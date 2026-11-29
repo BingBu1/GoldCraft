@@ -7,6 +7,7 @@
 #include "../../../guest/cof/light_equipment.hpp"
 #include "../game_mode.h"
 #include "../scenario/core/human_kick.h"
+#include "../scenario/core/scenario_death_requests.h"
 #include "../scenario/core/game_rules_gate.h"
 #include "goldcraft/csol_gameplay_settings_api.hpp"
 #include <algorithm>
@@ -265,10 +266,11 @@ bool CSOL_CustomFeatureEnabled(custom::Feature feature)
     return registered && current && index < custom::FeatureCount && Available(feature) &&
         (publishing ? current->Enabled(feature) : variables[index].value == 1);
 }
-int CSOL_ReadZombieGibChance(bool weaponHeadshot)
+int CSOL_ReadZombieGibChance(CSOLZombieGibKill kill)
 {
-    if (!CSOL_CustomFeatureEnabled(custom::Feature::ZombieGibs)) return 0;
-    return static_cast<int>(LiveNumber(weaponHeadshot ? custom::Setting::ZombieGibHeadChance :
+    if (kill == CSOLZombieGibKill::None || !CSOL_CustomFeatureEnabled(custom::Feature::ZombieGibs)) return 0;
+    if (kill == CSOLZombieGibKill::HumanKick) return 100;
+    return static_cast<int>(LiveNumber(kill == CSOLZombieGibKill::WeaponHeadshot ? custom::Setting::ZombieGibHeadChance :
         custom::Setting::ZombieGibChance).value_or(0));
 }
 std::optional<int> CSOL_ReadAmmoRefillPrice()

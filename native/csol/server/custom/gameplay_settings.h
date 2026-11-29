@@ -6,12 +6,14 @@
 #include "../../scenario/custom/monster_buff.hpp"
 #include "../../scenario/custom/monster_population.hpp"
 
+enum class CSOLZombieGibKill : std::uint8_t;
+
 void CSOL_InitGameplaySettings();
 void CSOL_PollGameplaySettings();
 void CSOL_UpdateGameplayBodyStains() noexcept;
 void CSOL_ShutdownGameplaySettings();
 bool CSOL_CustomFeatureEnabled(csol::scenario::custom::Feature feature);
-int CSOL_ReadZombieGibChance(bool weaponHeadshot);
+int CSOL_ReadZombieGibChance(CSOLZombieGibKill kill);
 std::optional<int> CSOL_ReadAmmoRefillPrice();
 int CSOL_ReadNightEquipmentPrice(bool lantern);
 csol::scenario::custom::SnapshotPtr CSOL_CustomSettings();

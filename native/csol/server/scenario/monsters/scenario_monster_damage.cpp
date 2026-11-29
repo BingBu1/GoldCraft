@@ -652,8 +652,13 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
             arguments.action = call.ActionCredit();
             const auto* type = monster->Type();
             if (type->propensity == 0 && type->priority != 2 && type->skill < 1000 && call.Player())
-                arguments.gibKill = !independentAction && weaponHeadshot ? CSOLZombieGibKill::WeaponHeadshot :
-                    CSOLZombieGibKill::Normal;
+            {
+                if (call.Action() == CSOLMonsterActionKind::HumanKick)
+                    arguments.gibKill = CSOLZombieGibKill::HumanKick;
+                else
+                    arguments.gibKill = !independentAction && weaponHeadshot ?
+                        CSOLZombieGibKill::WeaponHeadshot : CSOLZombieGibKill::Normal;
+            }
             const auto result = m_deaths.Request(*monster, arguments);
             if (m_valid && spawn.SameSession() && result == CSOLDeathRequestResult::Failed)
                 fail(m_deaths.Error().c_str());

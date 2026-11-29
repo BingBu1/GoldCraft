@@ -187,7 +187,7 @@ bool CCSOLMonsterDeathOwner::ExecuteDeath(CCSOLScenarioMonster& monster,
             models.flesh && m_gibChance && arguments.gibKill != CSOLZombieGibKill::None && g_engfuncs.pfnRandomLong &&
             !(call.Current()->pev->effects & EF_NODRAW))
         {
-            const int chance = m_gibChance(arguments.gibKill == CSOLZombieGibKill::WeaponHeadshot);
+            const int chance = m_gibChance(arguments.gibKill);
             if (chance > 0 && RANDOM_LONG(1, 100) <= chance && call.Current())
             {
                 const int count = RANDOM_LONG(4, 5);
