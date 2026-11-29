@@ -68,6 +68,30 @@ def main():
         raise ValueError("Native text menu draw ABI changed")
     records.append({"platform":"windows","module":"client","symbolName":"GoldCraftTextMenu_Draw",
                     "kind":"function","payload":{"func_rva":"0x5C7F0","func_size":"0x3CA"}})
+    # CHudHealth::Draw invokes the radar painter after its HUD, observer and
+    # visibility checks. The painter's local-slot dead test is a second gate.
+    radar_checks = (
+        (0xCF54C, "e0 d9 04 10"),
+        (0x4DA43, "f3 0f 10 45 08 51 8b cb f3 0f 11 04 24 e8 6b 0c 00 00"),
+        (0x4E6C0, "55 8b ec 83 e4 f8 83 ec 74"),
+        (0x4E6F8, "6b 77 7c 74"),
+        (0x4E711, "80 be 14 58 12 10 01 0f 84 9a 08 00 00"),
+        (0x4E9BB, "b9 40 00 00 00"),
+        (0x4E9D2, "b9 80 00 00 00"),
+        (0x4EFC9, "c2 04 00"),
+    )
+    for rva, encoded in radar_checks:
+        expected = bytes.fromhex(encoded)
+        if raw(rva, len(expected)) != expected:
+            raise ValueError(f"Native radar ABI changed at {rva:#x}")
+    records.extend((
+        {"platform": "windows", "module": "client", "symbolName": "GoldCraftRadar_Draw",
+         "kind": "function", "payload": {"func_rva": "0x4E6C0", "func_size": "0x90C"}},
+        {"platform": "windows", "module": "client", "symbolName": "GoldCraftRadar_PlayerDead",
+         "kind": "global", "payload": {"gv_rva": "0x125814", "gv_va": "0x10125814",
+             "gv_sig": "80 BE ?? ?? ?? ?? 01", "gv_sig_va": "0x1004E711",
+             "gv_inst_offset": "0x0", "gv_inst_disp": "0x2", "gv_inst_length": "0x7"}},
+    ))
     # Matched native CHudSniperScope::Draw. CSOL's scope has one owner;
     # suppress this host-only FOV<45 layer when an extended module draws it.
     if (raw(0x64F90,6)!=bytes.fromhex("55 8b ec 83 ec 5c") or

@@ -50,5 +50,7 @@ inline void PaintQueuedOverlays()
 
 void InitializeOverlayCompositor();
 void ShutdownOverlayCompositor();
-void ResetTextMenuPaint();
+void ResetNativeOverlayPaint();
+void ResetScenarioRadarVideo();
+void PrepareScenarioRadar();
 }

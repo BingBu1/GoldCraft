@@ -434,7 +434,8 @@ static int VidInit()
     ClearScene();
     // A video mode change does not re-send the server's sign-on definitions.
     // Keep inventory until SynchronizeSession observes an actual session change.
-    ResetTextMenuPaint();
+    ResetNativeOverlayPaint();
+    ResetScenarioRadarVideo();
     WeaponVideoInit();
     StatusIconsVideoInit();
     DamageDisplayVideoInit();
@@ -496,6 +497,7 @@ static void HudShutdown()
 static void Frame(double time)
 {
     SynchronizeFrameSession();
+    PrepareScenarioRadar();
     BodyStainsFrame();
     PrepareCofLightEquipment();
     GuestCofAudioFrame();
@@ -536,7 +538,7 @@ static void CreateMove(float frame, usercmd_t* cmd, int active)
 }
 static int Redraw(float time, int intermission)
 {
-    ResetTextMenuPaint();
+    ResetNativeOverlayPaint();
     CacheParticleHudTime(time);
     const int result = WeaponRedraw(time, intermission);
     DrawStatusIcons(time);

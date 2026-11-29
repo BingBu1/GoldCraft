@@ -59,6 +59,8 @@ STARTUP_SYMBOLS = {
     }),
     'client': ('124d6034a6b28b40', {
         'GoldCraftTextMenu_Draw': ('function', 0x5c7f0),
+        'GoldCraftRadar_Draw': ('function', 0x4e6c0),
+        'GoldCraftRadar_PlayerDead': ('global', 0x125814),
         'GoldCraftSniperScope_Draw': ('function', 0x64f90),
         'GoldCraftCofInput_CreateMove': ('function', 0x5b320),
         'GoldCraftCofInput_MaximumSlot': ('global', 0x1179d8),
