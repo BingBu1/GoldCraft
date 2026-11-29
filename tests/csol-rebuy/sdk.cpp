@@ -992,11 +992,15 @@ void AmmoRefill(Fixture& fixture)
  fixture.engine.Set("csol_custom_ammo_refill", "1");
  open("1999");
  player.m_signals.Update();
+ Require(!player.CanPlayerBuy(false), "refill is exercised outside the native buy zone");
+ player.m_bIsVIP = true;
  open("2000");
+ player.m_bIsVIP = false;
+ CSGameRules()->m_bCTCantBuy = true;
+ open("2000");
+ CSGameRules()->m_bCTCantBuy = false;
  Check(player.m_iAccount == 16000 && partial() && fixture.debits.empty(),
-   "disabled, stale and outside-zone offers leave both weapons and money untouched");
- player.m_signals.Signal(SIGNAL_BUY);
- player.m_signals.Update();
+   "disabled, stale, VIP and team-restricted refills leave ammo and money untouched");
  player.m_iAccount = 1999;
  open("2000");
  Check(player.m_iAccount == 1999 && partial() && fixture.debits.empty(), "insufficient funds change no ammo");
@@ -1017,7 +1021,7 @@ void AmmoRefill(Fixture& fixture)
  Check(player.m_iAccount == 14000 && fixture.debits == std::vector<int>{-2000} &&
    rifle->m_iClip == rifle->iMaxClip() && fixture.Ammo(*rifle) == rifle->iMaxAmmo1() &&
    pistol->m_iClip == pistol->iMaxClip() && fixture.Ammo(*pistol) == pistol->iMaxAmmo1(),
-   "one charge fills both magazines and both actual reserve caps");
+   "one portable refill outside the zone fills both magazines and both actual reserve caps");
  Check(rifle->m_fInReload && player.m_flNextAttack == 1 && rifle->m_flNextPrimaryAttack == 2 &&
    fixture.Grenade("Flashbang") == 1 && player.m_rebuyStruct.m_primaryAmmo == fixture.Ammo(*rifle) &&
    player.m_rebuyStruct.m_secondaryAmmo == fixture.Ammo(*pistol),
@@ -1075,9 +1079,11 @@ void NightShop(Fixture& fixture)
   "noon and dusk transactions leave cash and inventory untouched");
  step(1035, custom::Phase::Night);
  player.m_signals.Update();
+ Require(!player.CanPlayerBuy(false), "night equipment is exercised outside the native buy zone");
+ player.m_bIsVIP = true;
  buy("cof_lantern", "1500");
- Check(fixture.debits.empty(), "the lighting shop uses the original location gate");
- player.m_signals.Signal(SIGNAL_BUY); player.m_signals.Update();
+ player.m_bIsVIP = false;
+ Check(!inventory(light::Lantern.id) && fixture.debits.empty(), "VIP cannot use portable lighting");
  buy("cof_lantern", "600");
  buy("cof_flare", "150");
  Check(fixture.debits.empty(), "quotes from the former prices cannot debit");
@@ -1085,9 +1091,23 @@ void NightShop(Fixture& fixture)
  buy("cof_flare", "300");
  Check(fixture.debits.empty() && !inventory(light::Flare.id), "insufficient funds cannot create equipment");
  player.m_iAccount = 16000;
+ fixture.intermediate = [&](CBasePlayer&) { CSGameRules()->m_bCTCantBuy = true; };
  buy("cof_lantern", "1500");
- Require(inventory(light::Lantern.id) && player.m_iAccount == 14500, "one lantern costs 1500");
- Require(!CSOL_RulesRejected() && player.CanPlayerBuy(false), "lantern delivery preserves the active shop and scenario");
+ fixture.intermediate = {};
+ CSGameRules()->m_bCTCantBuy = false;
+ Check(!inventory(light::Lantern.id) && player.m_iAccount == 16000 && fixture.debits == std::vector<int>{-1500},
+  "a team restriction during debit refunds the whole price and grants no lantern");
+ fixture.debits.clear();
+ fixture.intermediate = [&](CBasePlayer&) { fixture.engine.Set("csol_custom_night_flare_price", "350"); };
+ buy("cof_flare", "300");
+ fixture.intermediate = {};
+ Check(!inventory(light::Flare.id) && player.m_iAccount == 16000 && fixture.debits == std::vector<int>{-300},
+  "a changed flare quote during debit is refunded without stock");
+ fixture.engine.Set("csol_custom_night_flare_price", "300");
+ fixture.debits.clear();
+ buy("cof_lantern", "1500");
+ Require(inventory(light::Lantern.id) && player.m_iAccount == 14500, "one portable lantern costs 1500");
+ Require(!CSOL_RulesRejected() && !player.CanPlayerBuy(false), "portable delivery leaves the player outside the buy zone");
  buy("cof_lantern", "1500");
  Check(player.m_iAccount == 14500 && fixture.debits.size() == 1, "owned lantern cannot charge twice");
  for (int i = 0; i < light::MaximumFlares + 1; ++i) buy("cof_flare", "300");
@@ -1095,6 +1115,9 @@ void NightShop(Fixture& fixture)
   player.m_iAccount == 14500 - 300 * light::MaximumFlares &&
   fixture.debits.size() == 1 + light::MaximumFlares, "each real flare costs 300 up to the same stock cap");
  fixture.engine.Set("csol_custom_night_flare_price", "350");
+ Require(fixture.Command({"csol_buy_menu", "41"}), "ordinary B shop checks location after a portable light purchase");
+ Check(fixture.Last().result == Result::Unavailable, "using the portable shop does not open the B catalog outside the zone");
+ player.m_signals.Signal(SIGNAL_BUY); player.m_signals.Update();
  Require(fixture.Command({"csol_buy_menu", "42"}), "B shop receives the same live offer prices");
  const auto offer = std::find_if(fixture.packets.begin(), fixture.packets.end(), [&](const auto& raw) {
   Packet packet;

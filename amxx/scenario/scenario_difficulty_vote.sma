@@ -13,7 +13,7 @@ const TaskBallot = 4102;
 // Read by the player's M menu. -1 unavailable, 0 ready, positive = map being voted on.
 public csol_difficulty_ballot_map = -1;
 new HookChain:g_OpeningHook;
-new g_MenuId, g_DifficultyCvar, g_Maximum, g_Keys;
+new g_MenuId, g_DifficultyCvar, g_Maximum, g_KeepRank, g_Keys;
 new Float:g_Deadline, Float:g_NextVote;
 new bool:g_Dirty;
 new g_Userid[33], g_Choice[33], g_Count[sizeof g_DifficultyNames];
@@ -21,7 +21,7 @@ new g_ShownSecond, g_Text[512];
 
 public plugin_init()
 {
-    register_plugin(DIFFICULTY_BALLOT_PLUGIN, "1.0.1", "GoldCraft contributors");
+    register_plugin(DIFFICULTY_BALLOT_PLUGIN, "1.1.0", "GoldCraft contributors");
     if (csol_game_mode_current() != _:CSOL_MODE_SCENARIO) return;
     g_DifficultyCvar = get_cvar_pointer("csol_scenario_difficulty");
     if (!g_DifficultyCvar || csol_scenario_admin_api_version() != 1 ||
@@ -86,9 +86,10 @@ bool:BeginVote(Float:deadline)
     new active, pending, maximum, mapId;
     if (csol_difficulty_ballot_map != 0 ||
         !csol_scenario_difficulty_info(active, pending, maximum, mapId) || mapId <= 0 ||
-        maximum < 1 || maximum >= sizeof g_DifficultyNames) return false;
+        active < 1 || active > maximum || maximum >= sizeof g_DifficultyNames) return false;
     csol_difficulty_ballot_map = mapId;
     g_Maximum = maximum;
+    g_KeepRank = active;
     g_Keys = (1 << maximum) - 1;
     g_Deadline = deadline;
     g_ShownSecond = -1;
@@ -103,7 +104,7 @@ bool:BeginVote(Float:deadline)
 
 public client_disconnected(id)
 {
-    if (g_Choice[id])
+    if (csol_difficulty_ballot_map > 0 && g_Choice[id])
     {
         g_Count[g_Choice[id]]--;
         g_Dirty = true;
@@ -132,7 +133,8 @@ BuildText(seconds)
 {
     new length = formatex(g_Text, charsmax(g_Text), "\y全服难度投票  \w%d 秒^n^n", seconds);
     for (new rank = 1; rank <= g_Maximum; rank++)
-        length += formatex(g_Text[length], charsmax(g_Text) - length, "\r%d. \w%s    \y%d 票^n",
+        length += formatex(g_Text[length], charsmax(g_Text) - length,
+            rank == g_KeepRank ? "\r%d. \w维持当前难度（%s）    \y%d 票^n" : "\r%d. \w%s    \y%d 票^n",
             rank, g_DifficultyNames[rank], g_Count[rank]);
 }
 
@@ -140,7 +142,8 @@ ShowBallot(id)
 {
     new choice = g_Choice[id], text[576];
     g_Userid[id] = get_user_userid(id);
-    if (choice) formatex(text, charsmax(text), "%s^n\w已选 %s，结束前可改投", g_Text, g_DifficultyNames[choice]);
+    if (choice) formatex(text, charsmax(text), "%s^n\w已选 %s，结束前可改投", g_Text,
+        choice == g_KeepRank ? "维持当前难度" : g_DifficultyNames[choice]);
     else formatex(text, charsmax(text), "%s^n\w按数字键投票", g_Text);
     show_menu(id, g_Keys, text, -1, DIFFICULTY_BALLOT_MENU);
 }
@@ -188,8 +191,21 @@ FinishVote()
     new active, pending, maximum, currentMap;
     if (!csol_scenario_difficulty_info(active, pending, maximum, currentMap) || currentMap != mapId)
         return;
+    // A same-map replay can change the active rank during the ballot. Keep
+    // votes follow the running difficulty along with any votes for that rank.
+    if (active != g_KeepRank)
+    {
+        g_Count[active] += g_Count[g_KeepRank];
+        g_Count[g_KeepRank] = 0;
+    }
     new winner = WinningRank(active);
     if (!winner) { client_print(0, print_chat, "[难度投票] 无人投票，继续当前对局。"); return; }
+
+    if (winner == active)
+    {
+        client_print(0, print_chat, "[难度投票] 维持当前难度（%s），共 %d 票，继续当前对局。", g_DifficultyNames[active], g_Count[active]);
+        return;
+    }
 
     new previous[64];
     get_pcvar_string(g_DifficultyCvar, previous, charsmax(previous));

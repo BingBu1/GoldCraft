@@ -282,18 +282,18 @@ bool RefillAmmo(CBasePlayer& player, bool apply, std::array<int, 2> rewards = {}
     return changed;
 }
 
+template<class Current>
+bool CanUsePortableShop(CBasePlayer& player, const Current& current)
+{
+    return current() && Eligible(&player) && current() && !player.m_bIsVIP && !CSGameRules()->m_bCTCantBuy;
+}
+
 template<class Current, class SameBuyer>
 void BuyAmmoRefill(CBasePlayer& player, Client& state, int quotedPrice,
     const Current& current, const SameBuyer& sameBuyer)
 {
-    const auto allowed = [&] {
-        return current() && Eligible(&player) && current() && player.CanPlayerBuy(false) && current();
-    };
-    if (!allowed())
-    {
-        if (current()) ClientPrint(player.pev, HUD_PRINTTALK, "请在购买区购买弹药。\n");
-        return;
-    }
+    const auto allowed = [&] { return CanUsePortableShop(player, current); };
+    if (!allowed()) return;
     const auto price = CSOL_ReadAmmoRefillPrice();
     if (!price || *price != quotedPrice)
     {
@@ -343,10 +343,7 @@ template<class Current, class SameBuyer>
 void BuyWeaponSupply(CBasePlayer& player, Client& state, WeaponSupply offer, int quotedPrice,
     const Current& current, const SameBuyer& sameBuyer)
 {
-    // The blind-box shop removes the buy-zone requirement for this transaction.
-    const auto allowed = [&] {
-        return current() && Eligible(&player) && current() && !player.m_bIsVIP && !CSGameRules()->m_bCTCantBuy;
-    };
+    const auto allowed = [&] { return CanUsePortableShop(player, current); };
     if (!allowed()) return;
     const auto prices = CSOL_ReadBlindBoxPrices();
     const auto pools = blindBoxPools;
@@ -437,12 +434,35 @@ void BuyWeaponSupply(CBasePlayer& player, Client& state, WeaponSupply offer, int
     ClientPrint(player.pev, HUD_PRINTTALK, notice);
 }
 
+template<class Current, class SameBuyer, class Allowed>
+Result BuyLightEquipment(CBasePlayer& player, Client& state, const Item& item,
+    const Current& current, const SameBuyer& sameBuyer, const Allowed& allowed, std::optional<int> quote = {})
+{
+    const auto available = [&] { return allowed() && Available(&player, item) && current(); };
+    if (!available()) return Result::Unavailable;
+    const int price = Price(&player, item);
+    if (quote && *quote != price) return Result::Unavailable;
+    if (player.m_iAccount < price) return Result::Insufficient;
+    const bool granted = Debit(player, state, price, sameBuyer, [&] {
+        return available() && Price(&player, item) == price && CSOL_GiveLightEquipment(player, item.id);
+    });
+    return granted ? Result::Success : Result::Failed;
+}
+
 template<class Current, class SameBuyer>
 Result Purchase(CBasePlayer& player, Client& state, const Item& item,
-    const Current& current, const SameBuyer& sameBuyer, int quotedPrice = -1)
+    const Current& current, const SameBuyer& sameBuyer)
 {
-    if (!IsDirectPurchaseItem(item) || !current() || !Eligible(&player) || !current()) return Result::Unavailable;
-    if(!player.CanPlayerBuy(false)||!current())return Result::Unavailable;
+    if (!IsDirectPurchaseItem(item)) return Result::Unavailable;
+    if (guest::cof::light::Find(item.id))
+    {
+        const auto allowed = [&] {
+            return current() && Eligible(&player) && current() && player.CanPlayerBuy(false) && current();
+        };
+        return BuyLightEquipment(player, state, item, current, sameBuyer, allowed);
+    }
+    if (!current() || !Eligible(&player) || !current() || !player.CanPlayerBuy(false) || !current())
+        return Result::Unavailable;
     // The native weapon buyer already rejects owned guns. Its extension
     // delivery counterpart can replace them, so restore the original common
     // purchase gate here, before availability, balance and any debit/grant.
@@ -453,17 +473,7 @@ Result Purchase(CBasePlayer& player, Client& state, const Item& item,
     }
     if(!Available(&player,item)||!current())return Result::Unavailable;
     const int price=Price(&player,item);
-    if (quotedPrice >= 0 && price != quotedPrice) return Result::Unavailable;
     if(!IsAmmunition(item.id)&&player.m_iAccount<price)return Result::Insufficient;
-    if (guest::cof::light::Find(item.id))
-    {
-        const bool granted = Debit(player, state, price, sameBuyer, [&] {
-            return current() && Eligible(&player) && current() && player.CanPlayerBuy(false) &&
-                current() && Available(&player, item) && current() && Price(&player, item) == price &&
-                CSOL_GiveLightEquipment(player, item.id);
-        });
-        return granted ? Result::Success : Result::Failed;
-    }
     // MP+192C is independent from the replay guard. Internal delivery must
     // not let a hook snapshot the temporary inventory before the common tail.
     state.delivering=true;
@@ -774,7 +784,8 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
     if(supply){BuyWeaponSupply(*player,state,*supply,id,current,sameBuyer);return true;}
     if (lightOffer)
     {
-        const auto result = Purchase(*player, state, *lightOffer, current, sameBuyer, id);
+        const auto allowed = [&] { return CanUsePortableShop(*player, current); };
+        const auto result = BuyLightEquipment(*player, state, *lightOffer, current, sameBuyer, allowed, id);
         if (!current()) return true;
         switch (result)
         {
@@ -789,7 +800,7 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
             ClientPrint(player->pev, HUD_PRINTCENTER, "#Not_Enough_Money");
             break;
         case Result::Unavailable:
-            ClientPrint(player->pev, HUD_PRINTTALK, "照明装备暂不可购买。请在永夜的购买区重新打开菜单并检查库存。\n");
+            ClientPrint(player->pev, HUD_PRINTTALK, "照明装备暂不可购买。请在永夜重新打开菜单，确认报价和库存。\n");
             break;
         default:
             ClientPrint(player->pev, HUD_PRINTTALK, "照明装备购买失败。\n");

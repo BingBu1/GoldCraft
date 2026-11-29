@@ -646,7 +646,7 @@
         },
         "ammo_refill": {
             "enabled": true,
-            "comment": "允许存活玩家在购买区一次补满随身主副武器的弹匣和备弹。",
+            "comment": "允许存活玩家在任意地点一次补满主副武器的弹匣和备弹。",
             "values": {
                 "ammo_refill_price": {
                     "value": 2000,

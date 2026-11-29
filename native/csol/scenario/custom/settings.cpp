@@ -40,7 +40,7 @@ constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::NightPlayerLights, "night_player_lights", "csol_custom_night_player_lights", "永夜全员互见随身光；客户端管理灯池与跟随，服务器仅同步阶段和配置。自定义默认开启。", true, Scope::Immediate},
     {Feature::ZombieGibs, "zombie_gibs", "csol_custom_zombie_gibs", "开启僵尸爆尸。玩家击杀普通僵尸或精英时喷出4到5块碎片，尸体立即消失。当前地图即时生效。", true, Scope::Immediate},
     {Feature::NightEquipment, "night_equipment", "csol_custom_night_equipment", "允许玩家在永夜期间购买提灯和照明弹。", true, Scope::Immediate},
-    {Feature::AmmoRefill, "ammo_refill", "csol_custom_ammo_refill", "允许存活玩家在购买区一次补满随身主副武器的弹匣和备弹。", true, Scope::Immediate}
+    {Feature::AmmoRefill, "ammo_refill", "csol_custom_ammo_refill", "允许存活玩家在任意地点一次补满主副武器的弹匣和备弹。", true, Scope::Immediate}
 }};
 
 // Bounds are host configuration/overflow limits, not recovered CSOL values.

@@ -207,13 +207,45 @@ void Exercise()
         v.Call(v.h.opening); Check(!v.h.task, "same-map replay does not start a chain of opening ballots");
         v.h.now = 179.9f; v.Start(2); Check(!v.h.task && v.h.notice.find("再次发起") != std::string::npos, "global cooldown applies to another player");
         v.h.now = 180; v.Start(2); Check(v.h.task && players[1].text.find("20 秒") != std::string::npos, "cooldown expires exactly sixty seconds after the result");
-        v.Tick(200); Check(v.h.replays == 1, "no votes leaves current challenge running");
+        v.Tick(200); Check(v.h.requests == 1 && v.h.replayRequests == 1 && v.h.notice.find("无人投票") != std::string::npos,
+            "an empty ballot adds no difficulty or replay request");
+    }
+    {
+        Ballot v; auto& players = v.h.players;
+        v.h.cvars[1] = "04"; players[1].userid = 11; v.Call(v.h.opening);
+        Check(players[1].text.find("2. \\w维持当前难度（普通）    \\y0 票") != std::string::npos &&
+            players[1].text.find("普通    ") == std::string::npos, "the active rank has one explicitly labeled keep choice");
+        v.Choose(1, 3); v.Tick(101); v.Choose(1, 2);
+        players[2].userid = 12; v.Tick(102);
+        Check(players[1].text.find("已选 维持当前难度") != std::string::npos &&
+            players[2].text.find("维持当前难度（普通）    \\y1 票") != std::string::npos &&
+            players[2].text.find("困难    \\y0 票") != std::string::npos, "a late joiner sees the changed vote counted once");
+        v.Choose(2, 2); v.Tick(120);
+        Check(!v.h.requests && !v.h.replayRequests && !v.h.restores && v.h.pending == 4 &&
+            v.h.cvars[1] == "04" && !players[1].menu && !players[2].menu &&
+            v.h.notice.find("继续当前对局") != std::string::npos, "keep closes the opening ballot and preserves the pending difficulty");
+        v.h.now = 179; v.Start(); Check(!v.h.task, "a keep result starts the usual cooldown");
+        v.h.now = 180; v.Start(); Check(v.h.task, "a manual vote can start exactly one minute after keep");
+        v.Choose(1, 4); v.Tick(200);
+        Check(v.h.replays == 1 && v.h.requests == 1 && v.h.pending == 4, "a later vote for a different rank replays once");
+    }
+    {
+        Ballot v; v.h.cvars[1] = "04";
+        for (int id = 1; id <= 4; ++id) v.h.players[id].userid = id;
+        v.Start();
+        v.Choose(1, 2); v.Choose(2, 5); v.Choose(3, 3); v.Choose(4, 3);
+        v.h.active = 5; v.Tick(120);
+        Check(!v.h.requests && !v.h.replayRequests && v.h.pending == 4 && v.h.cvars[1] == "04" &&
+            v.h.notice.find("维持当前难度") != std::string::npos,
+            "keep follows an externally changed active rank and combines with explicit votes for it");
     }
     for (int active : {2, 6})
     {
         Ballot v; v.h.active = active; v.h.maximum = 7;
         v.h.players[1].userid = 1; v.h.players[2].userid = 2; v.Start(); v.Choose(1,2); v.Choose(2,6);
-        v.Tick(120); Check(v.h.replays == 1 && v.h.pending == active, "tied current rank wins and still replays");
+        v.Tick(120);
+        Check(!v.h.requests && !v.h.replayRequests && v.h.pending == 4 && v.h.cvars[1] == "0" &&
+            v.h.notice.find("维持当前难度") != std::string::npos, "a tie favors keep without changing the pending setting");
     }
     {
         Ballot v; v.h.active = 1; v.h.players[1].userid = 1; v.h.players[2].userid = 2;

@@ -21,7 +21,7 @@
 
 ## R4 之后已登记的服务端修复
 
-下一累计包需同时收录玩家 M 菜单、独立的 `scenario_difficulty_vote.amxx` 和 `plugins-scenario-difficulty-vote.ini`，沿用服主的插件主清单。常用服磁盘已安装 0.7.1 管理菜单与 1.0.1 选票。此项只需服务端更新。 [难度投票](../amxx/scenario/README.md#玩家难度投票)
+下一累计包需同时收录玩家 M 菜单、独立的 `scenario_difficulty_vote.amxx` 和 `plugins-scenario-difficulty-vote.ini`，沿用服主的插件主清单。下批选票使用 1.1.0，维持当前难度胜出时继续当前波次。配套 mp.dll 允许玩家在地图任意位置使用 M 菜单补弹或购买永夜照明装备。两项都在服务端生效。 [难度投票](../amxx/scenario/README.md#玩家难度投票)
 
 下一累计服包的服务端 DLL 同时包含《灾难先兆》换章装备继承、爆点的大号血迹与碎块撞击贴花。大号血迹候选 SHA-256 为 `54d6a1b81292cdd6a9adffd2fba553dc00921bcfd11c4c3e2e84f04c66346b47`。玩家可继续使用现有客户端。 [换章实测](2026-11-25_修复-灾难先兆换章装备继承-report.md) · [爆尸实测](2026-11-21_实现-大灾变爆尸-report.md#2026-11-25-爆尸喷溅和碎块撞击贴花)
 
