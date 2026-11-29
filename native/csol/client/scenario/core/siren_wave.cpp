@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "siren_wave.hpp"
+#include "siren_shock.hpp"
 #include "../../runtime.hpp"
 #include "../../user_message_chain.hpp"
 #include "../../../scenario/custom/siren_wave.hpp"
@@ -137,6 +138,7 @@ void PaintRing(triangleapi_t& tri, const Horn& horn, float progress, float opaci
 
 void InitializeSirenWave()
 {
+    InitializeSirenShock();
     wave::LocalOutline();
     InstallChainedUserMessage(wave::Message,Receive,previous);
     InstallChainedUserMessage("InitHUD",Init,previousInit);
@@ -144,6 +146,7 @@ void InitializeSirenWave()
 
 void ResetSirenWave()
 {
+    ResetSirenShock();
     cast = {};
     sprite = nullptr;
     casts = frames = segments = clipped = 0;
@@ -177,6 +180,7 @@ void DrawSirenWave()
 
 void SirenWaveDiagnostics(std::ostream& out)
 {
+    SirenShockDiagnostics(out);
     out << ",\"sirenWave\":{\"casts\":" << casts << ",\"frames\":" << frames << ",\"segments\":" << segments
         << ",\"blockedRays\":" << clipped << ",\"active\":" << cast.active << ",\"started\":" << cast.started
         << ",\"sprite\":" << (sprite != nullptr) << ",\"horns\":[";

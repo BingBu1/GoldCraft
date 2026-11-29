@@ -9,6 +9,7 @@ import wave
 import numpy as np
 
 
+RING_SOUND = "siren_head/ear_ring.wav"
 WINDUP_SOUND = "siren_head/inhale.wav"
 SOUND = "siren_head/shockwave.wav"
 SAMPLE_RATE = 22050
@@ -140,6 +141,15 @@ def render_windup(cache=CACHE):
     add_take(inhale, breath, 0, .018, .94, 1.0,
              [(0, 0), (.024, .9), (.10, 1), (.53, 1), (.65, .78), (.68, 0)])
     return game_pcm(inhale, .205)
+
+
+def render_ring():
+    """A four-second mono aftertone. GoldSrc spatializes it at the release point."""
+    time = np.arange(4 * MIX_RATE) / MIX_RATE
+    phase = 2 * np.pi * (315 * time + 15 * (1 - np.exp(-2 * time)))
+    tail = (1 - np.exp(-20 * time)) * np.exp(-.68 * time) * np.minimum(1, (4 - time) / .48)
+    hum = np.sin(phase) + .27 * np.sin(2.013 * phase + .22) + .12 * np.sin(.403 * phase)
+    return game_pcm(hum * tail, .32)
 
 
 def game_pcm(mix, peak):

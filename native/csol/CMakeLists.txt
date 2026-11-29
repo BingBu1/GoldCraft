@@ -32,7 +32,7 @@ add_library(CSOLSupport SHARED client/plugin.cpp client/resources.cpp client/seq
     scenario/core/message_table.cpp scenario/core/message_resource.cpp scenario/core/config.cpp scenario/core/spawn_points.cpp
     scenario/core/dialogue_resources.cpp scenario/core/wave_events.cpp
     client/scenario/core/playerclip.cpp
-    client/scenario/core/siren_wave.cpp
+    client/scenario/core/siren_wave.cpp client/scenario/core/siren_shock.cpp
     client/scenario/core/status_icons.cpp client/scenario/core/status_icons_gl.cpp client/scenario/core/wall_status.cpp client/overlay_layers.cpp client/crash_recorder.cpp
     client/scenario/core/damage_numbers.cpp client/scenario/core/damage_styles.cpp client/scenario/core/damage_display.cpp client/scenario/core/damage_options.cpp
     client/weapons/weapon_inventory.cpp client/session.cpp client/crosshair.cpp client/pickup_history.cpp client/weapons/beamgun.cpp client/weapons/beamgun_scope.cpp weapons/beamgun_state.cpp weapons/weapon_slots.cpp
@@ -40,7 +40,7 @@ add_library(CSOLSupport SHARED client/plugin.cpp client/resources.cpp client/seq
     "${SDK}/HLSDK/common/interface.cpp")
 target_compile_features(CSOLSupport PRIVATE cxx_std_20)
 target_sources(CSOLSupport PRIVATE client/scenario/core/stamina_hud.cpp)
-set_source_files_properties(client/scenario/core/stamina_hud.cpp PROPERTIES INCLUDE_DIRECTORIES "${SDK}/VGUI;${SDK}/Interface/VGUI;${METAHOOK_ROOT}/Plugins/VGUI2Extension/include/Interface")
+set_source_files_properties(client/scenario/core/stamina_hud.cpp client/scenario/core/siren_shock.cpp PROPERTIES INCLUDE_DIRECTORIES "${SDK}/VGUI;${SDK}/Interface/VGUI;${METAHOOK_ROOT}/Plugins/VGUI2Extension/include/Interface")
 target_sources(CSOLSupport PRIVATE client/weapons/guest_cof.cpp
     ../guest/cof/aim_fov.cpp ../guest/cof/presentation_protocol.cpp
     ../guest/cof/client/revolver_cylinder.cpp

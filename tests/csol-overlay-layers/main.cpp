@@ -37,6 +37,13 @@ int main()
     Check(trace.empty(), "active compositor defers every overlay");
     PaintQueuedOverlays();
     Check(trace == "WHSBMV", "compositor paints bottom to top: HUD, skills above panels, menus last");
+    trace.clear();
+    QueueOverlayPaint(OverlayLayer::ScenarioRespawnUi, Wall);
+    QueueOverlayPaint(OverlayLayer::TextMenu, Style);
+    QueueOverlayPaint(OverlayLayer::MapVote, Vote);
+    QueueOverlayPaint(OverlayLayer::BuyMenu, Buy);
+    PaintQueuedOverlays(Skills);
+    Check(trace == "WSHMV", "siren hit paints above gameplay and below text, buy and vote menus");
     trace.clear(); PaintQueuedOverlays();
     Check(trace.empty(), "a frame's queue is consumed once");
 

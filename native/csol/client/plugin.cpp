@@ -65,6 +65,7 @@
 #include "scenario/core/challenge_environment.hpp"
 #include "scenario/core/body_stains.hpp"
 #include "scenario/core/siren_wave.hpp"
+#include "scenario/core/siren_shock.hpp"
 #include "scenario/core/night_player_lights.hpp"
 #include "scenario/core/cof_movement_input.hpp"
 #include "scenario/core/standalone_movement_input.hpp"
@@ -571,6 +572,7 @@ static int UpdateClientData(client_data_s* data, float time)
     // Think through HUD_UpdateClientData; HUD_Frame does not own this step.
     if(data)CacheParticleClientData(*data);
     const int result = GuestCofUpdateClientData(data, time);
+    if (data) SirenShockFov(*data);
     if(ResourceReadsAllowed())UpdateParticleEmitters();
     return result;
 }
@@ -585,6 +587,7 @@ static void CalcRefdef(ref_params_t* params)
     }
     GuestCofForwardDisplacementViewStage(*params);
     CameraRefdef(params);
+    SirenShockView(*params);
     ChallengeEnvironmentView(params->waterlevel, params->movevars);
     NightPlayerLightsView(*params);
     CofLightEquipmentView(*params);

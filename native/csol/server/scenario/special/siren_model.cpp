@@ -3,6 +3,7 @@
 #include "siren_model.h"
 #include "siren_head.h"
 #include "../../../scenario/custom/siren_wave.hpp"
+#include "../../../scenario/custom/siren_shock.hpp"
 #include "../core/scenario_entity_access.h"
 #include <algorithm>
 #include <charconv>
@@ -174,6 +175,16 @@ void CSOL_PrecacheSirenHead(const std::shared_ptr<const CSOLScenarioEntityAccess
     if (!access->Allowed()) return;
     if (!candidate.waveMessage)
         ALERT(at_console,"[Special Infected] Siren Head wave visuals unavailable (horns, sprite or message).\n");
+    namespace shock = csol::siren_shock;
+    if (g_engfuncs.pfnRegUserMsg)
+        candidate.shockMessage = std::max(0, REG_USER_MSG(shock::Message, sizeof(shock::Wire)));
+    if (!access->Allowed()) return;
+    if (candidate.shockMessage && GET_FILE_SIZE(shock::RingFile) > 0 && access->Allowed())
+        candidate.shockSound = PRECACHE_SOUND(shock::Ring) > 0;
+    if (!access->Allowed()) return;
+    if (!candidate.shockMessage || !candidate.shockSound)
+        ALERT(at_console, "[Special Infected] Siren shock feedback: message=%d ring=%d\n",
+              candidate.shockMessage, int(candidate.shockSound));
     model = std::move(candidate);
     owner = access;
 }

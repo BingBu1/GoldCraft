@@ -23,7 +23,8 @@ struct ModelData
     int armCount{}, armFirst{};
     Vector armMin{}, armMax{}, hullMin{}, hullMax{}, standMin{}, standMax{};
     float clipRadius{}, clipBottom{}, clipTop{}, crouchTop{};
-    int waveMessage{};
+    int waveMessage{}, shockMessage{};
+    bool shockSound{};
 };
 const ModelData* CurrentModel(const std::shared_ptr<const CSOLScenarioEntityAccess>& access);
 }

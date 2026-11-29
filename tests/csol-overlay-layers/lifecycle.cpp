@@ -13,7 +13,7 @@ const char* GetCurrentGameLanguage(){return "schinese";}
 #include "generated/extension.inc"
 #include "native/csol/client/overlay_layers.cpp"
 
-namespace csol::client { metahook_api_t* api{}; }
+namespace csol::client { metahook_api_t* api{}; void PaintSirenShock(){} void ReleaseSirenShockVideo(){} void PrepareSirenShockVideo(){} }
 namespace fixture {
 using namespace csol::client;
 unsigned checks{},failures{};

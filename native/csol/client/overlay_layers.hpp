@@ -39,13 +39,17 @@ inline void QueueOverlayPaint(OverlayLayer layer, void (*paint)())
 }
 
 // Paints this frame's queue bottom to top. A painter cannot requeue into it.
-inline void PaintQueuedOverlays()
+inline void PaintQueuedOverlays(void (*paintBeforeMenus)() = nullptr)
 {
     const auto frame = overlay_detail::queued;
     overlay_detail::queued = {};
     if(!ResourceReadsAllowed())return;
-    for (const auto paint : frame)
-        if (paint) paint();
+    for (std::size_t i = 0; i < frame.size(); ++i)
+    {
+        if (i == static_cast<std::size_t>(OverlayLayer::TextMenu) && paintBeforeMenus)
+            paintBeforeMenus();
+        if (frame[i]) frame[i]();
+    }
 }
 
 void InitializeOverlayCompositor();

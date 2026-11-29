@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime.hpp"
 #include "overlay_layers.hpp"
+#include "scenario/core/siren_shock.hpp"
 #include "scenario/core/scenario_upgrades.hpp"
 #include "weapons/weapon_inventory.hpp"
 #include <IVGUI2Extension.h>
@@ -146,7 +147,7 @@ public:
     {
         if (!context->IsPost) return;
         PaintRadarSnow();
-        PaintQueuedOverlays();
+        PaintQueuedOverlays(MenuPaintAllowed() ? PaintSirenShock : nullptr);
     }
     void HideGameUI(VGUI2Extension_CallbackContext* context) override
     { if (context->IsPost) gameUiVisible = false; }
@@ -165,6 +166,7 @@ void ResetNativeOverlayPaint()
 
 void ResetScenarioRadarVideo()
 {
+    ReleaseSirenShockVideo();
     radarSize = 0;
     paintRadarSnow = false;
     snowUploadAttempted = false;
@@ -174,6 +176,7 @@ void ResetScenarioRadarVideo()
 
 void PrepareScenarioRadar()
 {
+    PrepareSirenShockVideo();
     if (!radarDrawHook || snowUploadAttempted || ScenarioHudLevel() < 0) return;
     SCREENINFO screen{};
     screen.iSize = sizeof(screen);

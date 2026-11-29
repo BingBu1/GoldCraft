@@ -4,6 +4,7 @@
 #include "siren_terrain.h"
 #include "special_combat.h"
 #include "../../../scenario/custom/siren_wave.hpp"
+#include "../../../scenario/custom/siren_shock.hpp"
 #include "../core/game_rules_gate.h"
 #include "../core/scenario_drops.h"
 #include "../core/scenario_entity_lookup.h"
@@ -458,7 +459,23 @@ void SirenBehavior::Attack(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& sel
             (!applied && player->pev->health >= before)) continue;
         if (attack == Shockwave && runtime->players)
         {
-            runtime->players->ApplySirenShock(*player,gpGlobals->time,4.f);
+            namespace shock = csol::siren_shock;
+            const float release = gpGlobals->time;
+            const bool slowed = runtime->players->ApplySirenShock(*player, release, shock::Duration);
+            if (!call.Current() || pose_ != attack) return;
+            if (!slowed || !model_.shockMessage || victim.Get<CBasePlayer>() != player ||
+                player->m_iNumSpawns != life || !Survivor(player) || player->IsBot()) continue;
+            const auto identity = runtime->players->MonsterSkillLife(victim);
+            if (!identity) continue;
+            // A private reliable impact follows the same life and cover checks as damage.
+            // Its seed does not consume the game's random stream.
+            static std::uint32_t sequence{};
+            if (!++sequence) ++sequence;
+            const auto packet = shock::Encode({identity->first, identity->second, sequence, release,
+                shock::Duration, damage / 40.f, {origin.x, origin.y, origin.z + wave::SourceHeight}, model_.shockSound, self.entindex()});
+            MESSAGE_BEGIN(MSG_ONE, model_.shockMessage, nullptr, player->pev);
+            for (const auto word : packet) WRITE_LONG(std::bit_cast<std::int32_t>(word));
+            MESSAGE_END();
             if (!call.Current() || pose_ != attack) return;
         }
         if (attack == Stomp) player->pev->punchangle.x = std::min(player->pev->punchangle.x,-5.f);

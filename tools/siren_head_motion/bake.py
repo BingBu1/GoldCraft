@@ -20,7 +20,7 @@ from footfalls import LEFT_STEP, RIGHT_STEP, STOMP_LOAD, STOMP_HIT, write_footfa
 from motion import FRAMES, FPS, IMPACT, STRIDE
 from reactions import DEATH_BRACE, DEATH_FALL, DEATH_HORN, DEATH_RUNDOWN, DEATH_VOICE, FLINCH, write_reactions
 from shockwave import EVENT_ID, EVENT_OPTION, RELEASE_FRAME, WINDUP_FRAME
-from sound import SOUND, WINDUP_SOUND, render_windup, write_wave
+from sound import RING_SOUND, SOUND, WINDUP_SOUND, render_ring, render_windup, write_wave
 
 # The compiler links new streams into the known reference's contiguous mesh prefix.
 SOURCE_SHA256 = "675191b5f8dbf803e974e42779e2212c06d63b7efc44001fa2a063a539d091a3"
@@ -312,6 +312,7 @@ def main():
                 content = (src / (name + ".smd")).read_bytes()
                 (args.smd_dir / (name + ".smd")).write_bytes(content)
         if args.sound_dir:
+            write_wave(args.sound_dir / RING_SOUND, render_ring())
             write_wave(args.sound_dir / WINDUP_SOUND, render_windup())
             write_wave(args.sound_dir / SOUND)
             write_footfalls(args.sound_dir)
