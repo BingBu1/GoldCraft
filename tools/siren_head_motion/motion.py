@@ -3,9 +3,11 @@
 from math import sin, cos, pi
 import numpy as np
 import shockwave
+import crouch
 
 FPS = 40
-FRAMES = {"walk": 89, "stomp": 97, "flinch": 33, "death": 153, "shockwave": 113}
+FRAMES = {"walk": 89, "stomp": 97, "flinch": 33, "death": 153, "shockwave": 113,
+          "sit_down": crouch.SIT_FRAMES, "crouch_walk": crouch.CYCLE_FRAMES, "crouch_death": 101}
 STRIDE = 44.0
 IMPACT = 49
 
@@ -349,6 +351,12 @@ def sample(name, frame):
     if name == "walk":
         return walk(frame / (FRAMES["walk"] - 1))
     pose = walk(0)
+    if name == "sit_down":
+        return crouch.sit(pose, frame, ramp)
+    if name == "crouch_walk":
+        return crouch.low_pose(pose, frame / (crouch.CYCLE_FRAMES - 1), ramp)
+    if name == "crouch_death":
+        return crouch.fall(pose, frame, ramp)
     if name == "shockwave":
         return shockwave.apply(pose, frame, curve)
     if name == "death":

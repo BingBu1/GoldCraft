@@ -1,4 +1,4 @@
-"""Build a five-sequence GoldSrc monster MDL from the converted Siren Head body.
+"""Build an eight-sequence GoldSrc monster MDL from the converted Siren Head body.
 
 Run bake.py BODY.mdl --studiomdl PATH --output OUTPUT.mdl. Use --smd-dir to
 keep the editable SMD animation tracks. The model's origin is at floor level.
@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image
 from studio import Model, integer as i, matrices, accumulate
 from rig import Rig
+import crouch
 from footfalls import LEFT_STEP, RIGHT_STEP, STOMP_LOAD, STOMP_HIT, write_footfalls
 from motion import FRAMES, FPS, IMPACT, STRIDE
 from reactions import DEATH_BRACE, DEATH_FALL, DEATH_HORN, DEATH_RUNDOWN, DEATH_VOICE, FLINCH, write_reactions
@@ -25,6 +26,9 @@ from sound import SOUND, WINDUP_SOUND, render_windup, write_wave
 SOURCE_SHA256 = "675191b5f8dbf803e974e42779e2212c06d63b7efc44001fa2a063a539d091a3"
 ACTIVITIES = {
     "walk": "ACT_WALK",
+    "sit_down": "ACT_CROUCH",
+    "crouch_death": "ACT_DIESIMPLE",
+    "crouch_walk": "ACT_CROUCHIDLE",
     "stomp": "ACT_MELEE_ATTACK1",
     "flinch": "ACT_SMALL_FLINCH",
     "death": "ACT_DIESIMPLE",
@@ -36,6 +40,10 @@ ACTIVITIES = {
 BODY_SOUND = 1004
 VOICE_SOUND = 1008
 SEQUENCE_EVENTS = {
+    "crouch_death": ((0, VOICE_SOUND, DEATH_VOICE), (0, BODY_SOUND, DEATH_RUNDOWN),
+                     (25, BODY_SOUND, DEATH_BRACE), (57, BODY_SOUND, DEATH_FALL),
+                     (82, VOICE_SOUND, DEATH_HORN)),
+    "crouch_walk": ((0, BODY_SOUND, LEFT_STEP), ((crouch.CYCLE_FRAMES-1)//2, BODY_SOUND, RIGHT_STEP)),
     "walk": ((0, VOICE_SOUND, LEFT_STEP), ((FRAMES["walk"] - 1) // 2, VOICE_SOUND, RIGHT_STEP)),
     "stomp": ((12, VOICE_SOUND, STOMP_LOAD), (IMPACT, BODY_SOUND, STOMP_HIT)),
     "flinch": ((0, VOICE_SOUND, FLINCH),),
@@ -98,7 +106,7 @@ def write_source(rig, src):
         )
         qc.append(
             f'$sequence "{name}" "{name}" fps {FPS} {ACTIVITIES[name]} 1'
-            + (" loop" if name == "walk" else "")
+            + (" loop" if name in ("walk", "crouch_walk") else "")
             + events
         )
     (src / "motions.qc").write_text("\n".join(qc) + "\n", encoding="ascii")
@@ -176,9 +184,14 @@ def link_model(rig, compiled, worlds, staged):
         assert event_count == len(SEQUENCE_EVENTS.get(name, ()))
         if event_count:
             seti(q + 52, append(b[event_table : event_table + 76 * event_count]))
-        if name == "walk":
+        if name == "crouch_death":
+            seti(q + 40, 0)  # This clearance-specific clip is requested explicitly.
+        if name == "crouch_walk":
+            # ReGameDLL activity.h. The legacy compiler knows only stock HL activities.
+            seti(q + 40, 91)  # ACT_CROUCH_WALK
+        if name in ("walk", "crouch_walk"):
             # NPCs derive nominal ground speed from linear movement while the feet animate in place.
-            struct.pack_into("<3f", out, q + 76, STRIDE, 0, 0)
+            struct.pack_into("<3f", out, q + 76, STRIDE if name == "walk" else crouch.STRIDE, 0, 0)
         # Bound all rendered vertices across the clip, not the compiler's proxy skeleton.
         extrema = []
         for frame in worlds[name]:

@@ -5,9 +5,9 @@
 #define _scenario_test_studio_included
 
 // Studio v10 mstudioseqdesc_t and mstudioevent_t. Read once during map precache.
-// Only monster voice/body sound events are consumed by these stationary entities.
+// Only monster voice/body sound events are consumed by the test entities.
 enum _:StudioCue { Float:CueTime, CueChannel, CueSample[64] };
-enum _:StudioTrack { ClipIndex, Float:ClipDuration, ClipFirstCue, ClipCueCount };
+enum _:StudioTrack { ClipIndex, Float:ClipDuration, Float:ClipTravel, ClipFirstCue, ClipCueCount };
 const MAX_CREATURE_CUES = 32;
 
 stock ReadStudioInt(file, at)
@@ -34,6 +34,7 @@ stock bool:ReadCreatureTrack(file, size, table, count, const label[], const soun
             start < 0 || start > size || events > (size-start)/76) return false;
         track[ClipIndex] = i;
         track[ClipDuration] = float(frames-1)/fps;
+        track[ClipTravel] = Float:ReadStudioInt(file, base + 76);
         track[ClipFirstCue] = used;
         for (new e; e < events; e++)
         {

@@ -120,6 +120,9 @@ class Rig:
             ankle[2] = z - (cloud @ footrot[2]).min()
             corpse = float(p["corpse"])
             knee = np.array([1.0, sign * (0.15 + corpse * 0.65), 0.12 - corpse * 0.46])
+            if name in ("sit_down", "crouch_walk", "crouch_death"):
+                # Keep the knee pole away from the hip-to-ankle ray during the deep fold.
+                knee[1] -= sign * 0.20 * float(p["hand_blend"])
             if name == "stomp" and side == 1:
                 # Lead with the knee while the heel stays tucked beneath the thigh.
                 knee += p["knee_lift"] * np.array([0, -0.45, 0.9])
@@ -140,6 +143,9 @@ class Rig:
             pole = np.array(
                 [-1.0 + 0.75 * corpse, sign * (0.42 + corpse * 0.82), 0.02 + corpse * 0.68 - 0.82 * settled]
             )
+            if name in ("sit_down", "crouch_walk", "crouch_death"):
+                # Fold the load-bearing elbow aft as the wrist settles beside the knee.
+                pole = (1 - blend) * pole + blend * np.array([-1.0, sign * 0.32, -0.28])
             fingers = p["fingers"][side] * (1 - corpse) + np.array([0.88, sign * 0.26, -0.13]) * corpse
             rest_dir = self.basis[hand] @ local[hand + 3, :3, 3]
             neutral = swing(rest_dir, np.array([0.14, sign * 0.13, -1])) @ self.basis[hand]

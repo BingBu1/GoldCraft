@@ -3,6 +3,7 @@
   "files": [
     "amxx/scenario/scenario_creature_test.sma",
     "amxx/scenario/include/scenario_test_studio.inc",
+    "amxx/scenario/include/siren_terrain.inc",
     "amxx/scenario/configs/plugins-scenario-creature-test.ini",
     "docs/2026-11-28_验收-管理员模型放置.md",
     "docs/2026-11-28_制作-SCP682金源模型.md",
@@ -37,6 +38,7 @@
     "tools/scp682/track.py",
     "tools/scp682/views.py",
     "tools/siren_head_motion/bake.py",
+    "tools/siren_head_motion/crouch.py",
     "tools/siren_head_motion/footfalls.py",
     "tools/siren_head_motion/reactions.py",
     "tools/siren_head_motion/motion.py",
