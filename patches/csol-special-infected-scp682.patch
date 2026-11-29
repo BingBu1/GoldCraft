@@ -1,0 +1,826 @@
+diff --git a/amxx/scenario/goldcraft_scenario_admin.sma b/amxx/scenario/goldcraft_scenario_admin.sma
+index 74115f680e3ac9516a597ed18f9f0085c01acecd..743294e957ed6c5c205579d8d0013d604929cbe4 100644
+--- a/amxx/scenario/goldcraft_scenario_admin.sma
++++ b/amxx/scenario/goldcraft_scenario_admin.sma
+@@ -58,6 +58,7 @@ new const g_CustomKeys[][] = {
+     "loot_coins",
+     "night_equipment",
+     "ammo_refill",
++    "special_infected",
+     "midday_seconds",
+     "dusk_seconds",
+     "blind_box_price_1",
+@@ -157,6 +158,7 @@ new const g_CustomNames[][] = {
+     "战利品金币",
+     "永夜照明装备",
+     "武器弹药补给",
++    "特别感染者自动刷出",
+     "正午时长",
+     "黄昏时长",
+     "CoF补给价格",
+@@ -249,6 +251,8 @@ public plugin_init()
+     register_concmd("amx_scenario_vote", "CommandMapVote", ADMIN_CFG, "立即发起可视化选图投票", 0);
+     register_concmd("amx_scenario_finish", "CommandFinish", ADMIN_CFG, "<0=留图游玩|1=换图|2=同图重玩|3=投票换图>", 0);
+     register_concmd("amx_scenario_nextmap", "CommandNextMap", ADMIN_CFG, "<地图名> 设置通关后的目标地图", 0);
++    register_clcmd("amx_scenario_mastery", "CommandMastery", ADMIN_CFG, "查看手持武器熟练度", 0);
++    register_clcmd("amx_scenario_mastery_next", "CommandMastery", ADMIN_CFG, "手持武器熟练度升一档", 0);
+     register_clcmd("csol_custom_value", "CommandCustomValue", -1, "", 0);
+     g_FinishAction = get_cvar_pointer("csol_scenario_finish_action");
+     g_NextMap = get_cvar_pointer("csol_scenario_nextmap");
+@@ -554,13 +558,15 @@ ShowFinishMenu(id)
+     menu_additem(menu, "立即发起选图投票");
+     menu_additem(menu, "持久玩法设置（JSON / 可反复开关）");
+     if (is_plugin_loaded("Scenario Creature Placement") != -1)
+-    {
+         menu_additem(menu, "模型生成测试");
+-        menu_setprop(menu, MPROP_PERPAGE, 7);
+-        menu_setprop(menu, MPROP_NEXTNAME, "下一页");
+-        menu_setprop(menu, MPROP_BACKNAME, "上一页");
+-    }
+-    else menu_setprop(menu, MPROP_PERPAGE, 0);
++    new mastery[CsolHeldMastery], label[96];
++    if (csol_scenario_held_mastery(id, g_MenuUserid[id], false, mastery) >= 0)
++        formatex(label, charsmax(label), "手持武器熟练度升一档（当前 %d/3）", mastery[MasteryTier]);
++    else copy(label, charsmax(label), "手持武器熟练度升一档");
++    menu_additem(menu, label, "mastery_next");
++    menu_setprop(menu, MPROP_PERPAGE, 7);
++    menu_setprop(menu, MPROP_NEXTNAME, "下一页");
++    menu_setprop(menu, MPROP_BACKNAME, "上一页");
+     menu_setprop(menu, MPROP_EXIT, MEXIT_FORCE);
+     menu_setprop(menu, MPROP_EXITNAME, "关闭");
+     menu_display(id, menu);
+@@ -569,13 +575,19 @@ ShowFinishMenu(id)
+ public FinishMenuHandler(id, menu, item)
+ {
+     if (id < 1 || id >= sizeof g_Menu || g_Menu[id] != menu) return PLUGIN_HANDLED;
+-    new mapId = g_MenuMap[id], userid = g_MenuUserid[id];
++    new mapId = g_MenuMap[id], userid = g_MenuUserid[id], action[16];
++    if (item >= 0) menu_item_getinfo(menu, item, _, action, charsmax(action));
+     g_Menu[id] = -1;
+     menu_destroy(menu);
+     // Menu access can change while the menu is open. Never trust the earlier
+     // command check or let a disconnected client/other mode submit a change.
+     if (item < 0 || !Administrator(id, userid))
+         return PLUGIN_HANDLED;
++    if (equal(action, "mastery_next"))
++    {
++        ShowHeldMastery(id, userid, true);
++        return PLUGIN_HANDLED;
++    }
+     switch (item)
+     {
+         case 0: set_pcvar_string(g_FinishAction, "0");
+@@ -621,6 +633,36 @@ public FinishMenuHandler(id, menu, item)
+     return PLUGIN_HANDLED;
+ }
+ 
++public CommandMastery(id)
++{
++    if (!Administrator(id)) return PLUGIN_HANDLED;
++    new command[32];
++    read_argv(0, command, charsmax(command));
++    ShowHeldMastery(id, get_user_userid(id), bool:equal(command, "amx_scenario_mastery_next"));
++    return PLUGIN_HANDLED;
++}
++
++ShowHeldMastery(id, userid, bool:advance)
++{
++    new info[CsolHeldMastery];
++    new result = csol_scenario_held_mastery(id, userid, advance, info);
++    if (!Administrator(id, userid)) return;
++    if (result < 0)
++    {
++        client_print(id, print_chat, "[熟练度] 请在开启熟练度的大灾变地图中存活并持有武器。");
++        return;
++    }
++    new item = get_member(id, m_pActiveItem), name[48];
++    if (!is_nullent(item)) get_entvar(item, var_classname, name, charsmax(name));
++    new offset = equal(name, "weapon_", 7) ? 7 : 0;
++    if (advance && !result) client_print(id, print_chat, "[熟练度] 这把武器已满档。");
++    if (info[MasteryNextKills])
++        client_print(id, print_chat, "[熟练度] %s  %d/3 档，进度 %d/%d。", name[offset], info[MasteryTier], info[MasteryKills], info[MasteryNextKills]);
++    else
++        client_print(id, print_chat, "[熟练度] %s  3/3 档，进度 %d。", name[offset], info[MasteryKills]);
++    client_print(id, print_chat, "[熟练度] 换弹用时 %.0f%%，伤害 %.0f%%，射速 %.0f%%。", info[MasteryReloadTime]*100.0, info[MasteryDamage]*100.0, info[MasteryFireRate]*100.0);
++}
++
+ bool:DifficultyInfo(&active, &requested, &maximum, &mapId)
+ {
+     return ScenarioActive() && csol_scenario_difficulty_info(active, requested, maximum, mapId)
+diff --git a/amxx/scenario/scenario_creature_test.sma b/amxx/scenario/scenario_creature_test.sma
+index af8ca4e98e87e465cecf811278aac1abeb1fd625..3a32b69ea83f40fe2286ce7ab9da40170d72c434 100644
+--- a/amxx/scenario/scenario_creature_test.sma
++++ b/amxx/scenario/scenario_creature_test.sma
+@@ -11,6 +11,7 @@
+ 
+ #define CREATURE_PLUGIN "Scenario Creature Placement"
+ new const GHOST[] = "scenario_creature_ghost";
++new const SPECIAL[] = "monster_scp682";
+ new const ACTOR[] = "scenario_creature_target";
+ enum { Siren, Reptile, KindCount };
+ enum { Rest, Hurt, Dying, SitDown, LowWalk, LowDeath, LowAttack, TrackCount };
+@@ -106,7 +107,7 @@ public plugin_precache()
+ 
+ public plugin_init()
+ {
+-    register_plugin(CREATURE_PLUGIN, "1.4", "GoldCraft contributors");
++    register_plugin(CREATURE_PLUGIN, "1.5", "GoldCraft contributors");
+     if (csol_game_mode_current() != _:CSOL_MODE_SCENARIO) return;
+     register_clcmd("amx_creature_test", "OpenMenu", ADMIN_CFG);
+     register_forward(FM_CmdStart, "PlacementInput");
+@@ -144,9 +145,10 @@ public OpenMenu(id)
+     g_Menu[id] = menu;
+     g_Userid[id] = get_user_userid(id);
+     menu_additem(menu, "警笛头（遇障蹲走，近身横扫）");
+-    menu_additem(menu, Names[Reptile]);
++    menu_additem(menu, "SCP-682（特感）");
+     menu_additem(menu, "清除我放置的测试模型");
+     menu_additem(menu, "警笛头（静止靶）");
++    menu_additem(menu, "SCP-682（静止靶）");
+     menu_setprop(menu, MPROP_EXITNAME, "关闭");
+     menu_display(id, menu);
+     return PLUGIN_HANDLED;
+@@ -158,7 +160,9 @@ public SelectModel(id, menu, item)
+     CloseMenu(id);
+     if (item < 0 || !Allowed(id) || g_Userid[id] != get_user_userid(id)) return PLUGIN_HANDLED;
+     if (item == KindCount) { RemoveTargets(g_Userid[id]); return PLUGIN_HANDLED; }
+-    if (item > KindCount+1) return PLUGIN_HANDLED;
++    if (item > KindCount+2) return PLUGIN_HANDLED;
++    new bool:special = item == Reptile;
++    if (item == KindCount+2) item = Reptile;
+     new bool:travels = item == Siren;
+     if (item == KindCount+1) item = Siren;
+     if (engfunc(EngFunc_NumberOfEntities) >= g_MaxEdicts-8)
+@@ -178,6 +182,7 @@ public SelectModel(id, menu, item)
+     set_entvar(ent, var_renderamt, 105.0);
+     set_entvar(ent, var_iuser1, item);
+     set_entvar(ent, var_impulse, _:travels);
++    set_entvar(ent, var_iuser4, _:special);
+     set_entvar(ent, var_iuser3, get_user_userid(id));
+     engfunc(EngFunc_SetModel, ent, Models[item]);
+     set_entvar(ent, var_sequence, g_Tracks[item][Rest][ClipIndex]);
+@@ -207,9 +212,15 @@ CancelGhost(id)
+ }
+ 
+ RemoveTargets(userid)
++{
++    RemovePlacedClass(userid, ACTOR);
++    if (userid) RemovePlacedClass(userid, SPECIAL);
++}
++
++RemovePlacedClass(userid, const classname[])
+ {
+     new ent = -1;
+-    while ((ent = engfunc(EngFunc_FindEntityByString, ent, "classname", ACTOR)) > 0)
++    while ((ent = engfunc(EngFunc_FindEntityByString, ent, "classname", classname)) > 0)
+         if (!userid || get_entvar(ent, var_iuser3) == userid)
+             engfunc(EngFunc_RemoveEntity, ent);
+ }
+@@ -365,6 +376,28 @@ public PlacementInput(id, cmd)
+     if (pressed & IN_ATTACK)
+     {
+         if (!valid) client_print(id, print_center, "当前位置无法放置，请瞄准空旷地面");
++        else if (get_entvar(ent, var_iuser4))
++        {
++            new Float:where[3], Float:facing[3];
++            get_entvar(ent, var_origin, where);
++            get_entvar(ent, var_angles, facing);
++            new actor = rg_create_entity(SPECIAL);
++            if (!is_nullent(actor))
++            {
++                set_entvar(actor, var_iuser3, g_Userid[id]);
++                set_entvar(actor, var_origin, where);
++                set_entvar(actor, var_angles, facing);
++                dllfunc(DLLFunc_Spawn, actor);
++            }
++            if (!is_nullent(actor) && !(get_entvar(actor, var_flags) & FL_KILLME) &&
++                get_entvar(actor, var_takedamage) != DAMAGE_NO)
++            {
++                g_Suppress[id] = true;
++                CancelGhost(id);
++                client_print(id, print_center, "已召唤 SCP-682");
++            }
++            else client_print(id, print_center, "召唤失败，请检查场上数量、回合状态和落点");
++        }
+         else
+         {
+             g_Ghost[id] = 0;
+diff --git a/native/csol/config/gameplay.example.json b/native/csol/config/gameplay.example.json
+index b95c6461c8471a04e2553e9069ed24ebfd843896..3ffee95eeb36fab0fc61f7bbb40b4e10d3ebeb07 100644
+--- a/native/csol/config/gameplay.example.json
++++ b/native/csol/config/gameplay.example.json
+@@ -644,6 +644,11 @@
+                 }
+             }
+         },
++        "special_infected": {
++            "enabled": false,
++            "comment": "自动在幸存者附近的可达暗处刷出特别感染者，原图 BOSS 战期间暂停。",
++            "values": {}
++        },
+         "ammo_refill": {
+             "enabled": true,
+             "comment": "允许存活玩家在购买区一次补满随身主副武器的弹匣和备弹。",
+diff --git a/native/csol/scenario/custom/settings.cpp b/native/csol/scenario/custom/settings.cpp
+index 459ceca0233ca9e4a2459adfaf18e37ddb5161d3..bdcb2ae8ebca8c3b91237b47ae59cf10f0e9cd93 100644
+--- a/native/csol/scenario/custom/settings.cpp
++++ b/native/csol/scenario/custom/settings.cpp
+@@ -59,6 +59,7 @@ constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
+     {Feature::LootCoins, "loot_coins", "csol_custom_loot_coins", "本人拾取专属战利品箱时获得独立金币，M首页显示余额。", true, Scope::Immediate},
+     {Feature::NightEquipment, "night_equipment", "csol_custom_night_equipment", "允许玩家在永夜期间购买提灯和照明弹。", true, Scope::Immediate},
+     {Feature::AmmoRefill, "ammo_refill", "csol_custom_ammo_refill", "允许存活玩家在购买区一次补满随身主副武器的弹匣和备弹。", true, Scope::Immediate},
++    {Feature::SpecialInfected, "special_infected", "csol_custom_special_infected", "自动在幸存者附近的可达暗处刷出特别感染者，原图 BOSS 战期间暂停。", false, Scope::Immediate},
+ }};
+ 
+ // Bounds are host configuration/overflow limits, not recovered CSOL values.
+diff --git a/native/csol/scenario/custom/settings.hpp b/native/csol/scenario/custom/settings.hpp
+index 48330685a6028b58642b6339d9685a19614858ac..01bfa0e4caa986dafc17e44a4b2e1ab8ec13833f 100644
+--- a/native/csol/scenario/custom/settings.hpp
++++ b/native/csol/scenario/custom/settings.hpp
+@@ -21,7 +21,7 @@ namespace csol::scenario::custom
+ inline constexpr std::size_t MaximumBytes = 128 * 1024;
+ enum class Feature : std::uint8_t
+ { Kick, TimeCycle, BlindBox, Mastery, CofSprint, Blood, DuskBuff, NightBuff, ZombiePopulation, RandomHorde, DamageRefundCap, NightPlayerLights, ZombieGibs,
+-    WeaponCleaning, WeaponPermit, CofStart, ZombieSpeedCap, ZombieKillMoneyCap, LootCoins, NightEquipment, AmmoRefill, Count };
++    WeaponCleaning, WeaponPermit, CofStart, ZombieSpeedCap, ZombieKillMoneyCap, LootCoins, NightEquipment, AmmoRefill, SpecialInfected, Count };
+ enum class Setting : std::uint8_t
+ {
+     MiddaySeconds, DuskSeconds, BlindBoxPrice1, BlindBoxPrice2, BlindBoxPrice3,
+diff --git a/native/csol/server/custom/gameplay_settings.cpp b/native/csol/server/custom/gameplay_settings.cpp
+index 39a4d3dc780978a964fdaaea5b3971b9b7bba1c3..f9c57f52c484a9025cf9fc0f473f9bd026faf7d1 100644
+--- a/native/csol/server/custom/gameplay_settings.cpp
++++ b/native/csol/server/custom/gameplay_settings.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #include "precompiled.h"
+ #include "gameplay_settings.h"
++#include "../scenario/special/scp682.h"
+ #include "settings_store.hpp"
+ #include "body_stains.h"
+ #include "../buy_menu.h"
+@@ -34,6 +35,7 @@ csol::GameplayEditResult lastResult{csol::GameplayEditResult::Unavailable};
+ std::string failure;
+ bool Available(custom::Feature feature)
+ {
++    if (feature == custom::Feature::SpecialInfected) return CSOL_Scp682Ready();
+     if (feature == custom::Feature::Blood) return CSOL_BodyStainDeltaReady();
+     // Consumers register their capability as they are integrated. Publishing
+     // a configuration flag alone cannot claim an unimplemented gameplay path.
+diff --git a/native/csol/server/scenario/core/scenario_death_requests.cpp b/native/csol/server/scenario/core/scenario_death_requests.cpp
+index 2a43195b5276a97cd185cfb58311af29c7b08ffa..e21ac54130c4d1fef917840f2e20e85f3aeebb80 100644
+--- a/native/csol/server/scenario/core/scenario_death_requests.cpp
++++ b/native/csol/server/scenario/core/scenario_death_requests.cpp
+@@ -41,7 +41,7 @@ std::optional<CCSOLMonsterDeathRequests::Pending> CCSOLMonsterDeathRequests::Cap
+     CCSOLScenarioMonster& monster, const CSOLMonsterDeathArguments& arguments) const
+ {
+     auto* pool = monster.Pool();
+-    if (!pool || pool->Busy() || !pool->Borrowed(monster) || !monster.Type() ||
++    if (!pool || monster.Slot() >= CCSOLMonsterPool::Capacity || pool->Busy() || !pool->Borrowed(monster) || !monster.Type() ||
+         !monster.Behavior() || monster.pev->deadflag == DEAD_DEAD) return {};
+     const auto lease = pool->Lease(monster);
+     if (!lease) return {};
+diff --git a/native/csol/server/scenario/core/scenario_drops.cpp b/native/csol/server/scenario/core/scenario_drops.cpp
+index 046e1a2b2ab4833bb34b3e1cb16343bc78a17078..9b85a5293dea080c4679e12389b239a8d1e1d172 100644
+--- a/native/csol/server/scenario/core/scenario_drops.cpp
++++ b/native/csol/server/scenario/core/scenario_drops.cpp
+@@ -55,11 +55,12 @@ public:
+     void EXPORT ItemThink();
+     void EXPORT ItemTouch(CBaseEntity* other);
+     bool Configure(std::shared_ptr<CCSOLScenarioDrops> owner, const EHANDLE& player,
+-        std::uint64_t generation, const csol::scenario::DropItemRule& rule);
++        std::uint64_t generation, const csol::scenario::DropItemRule& rule, bool coinsOnly);
+     void Removing();
+     bool OwnerIs(edict_t& viewer) const;
+ 
+ private:
++    bool m_coinsOnly{};
+     void CompletePickup(CBasePlayer* recipient, bool creditCoins = false, int localCredit = 0);
+     friend class CCSOLScenarioDrops;
+     std::shared_ptr<CCSOLScenarioDrops> m_owner;
+@@ -224,12 +225,13 @@ void CCSOLScenarioDropItem::Spawn()
+ }
+ 
+ bool CCSOLScenarioDropItem::Configure(std::shared_ptr<CCSOLScenarioDrops> owner,
+-    const EHANDLE& player, std::uint64_t generation, const csol::scenario::DropItemRule& rule)
++    const EHANDLE& player, std::uint64_t generation, const csol::scenario::DropItemRule& rule, bool coinsOnly)
+ {
+     if (m_owner || m_removing || m_destroying || !owner || !owner->Active() || rule.dropEffect != 0)
+         return false;
+-    const auto ticket = owner->RegisterReward(player, generation, rule.rewardId);
+-    if (!ticket) return false;
++    m_coinsOnly = coinsOnly;
++    const auto ticket = coinsOnly ? 0 : owner->RegisterReward(player, generation, rule.rewardId);
++    if (!coinsOnly && !ticket) return false;
+     m_owner = owner;
+     ++owner->m_registered;
+     m_player = player;
+@@ -253,7 +255,7 @@ void CCSOLScenarioDropItem::ItemTouch(CBaseEntity* other)
+     const auto owner = m_owner;
+     auto* recipient = owner->Recipient(m_player, m_generation);
+     if (recipient != other || !HumanSurvivor(recipient) || !recipient->IsAlive()) return;
+-    const bool creditCoins = CoinDropsEnabled();
++    const bool creditCoins = m_coinsOnly || CoinDropsEnabled();
+     if (creditCoins)
+     {
+         if (m_nextCoinAttempt > gpGlobals->time || !g_engfuncs.pfnRandomLong) return;
+@@ -335,7 +337,7 @@ void CCSOLScenarioDropItem::ItemThink()
+         }
+     }
+     if (m_deadline > gpGlobals->time) return;
+-    if (!CoinDropsEnabled() && CanReceive(recipient) && !(recipient->pev->flags & FL_DORMANT))
++    if (!m_coinsOnly && !CoinDropsEnabled() && CanReceive(recipient) && !(recipient->pev->flags & FL_DORMANT))
+         CompletePickup(recipient);
+     else
+     {
+@@ -359,7 +361,7 @@ void CCSOLScenarioDropItem::Removing()
+     if (owner && !m_claimed)
+     {
+         m_claimed = true;
+-        if (m_coinReceipt || CoinDropsEnabled()) owner->DiscardReward(m_ticket);
++        if (m_coinsOnly || m_coinReceipt || CoinDropsEnabled()) owner->DiscardReward(m_ticket);
+         else owner->SubmitReward(m_ticket);
+     }
+ }
+@@ -435,7 +437,7 @@ bool CCSOLScenarioDrops::Position(CSOLMonsterDeathCall& call, const Vector& sour
+ }
+ 
+ bool CCSOLScenarioDrops::SpawnItem(CSOLMonsterDeathCall& call,
+-    const csol::scenario::DropItemRule& rule, const EHANDLE& recipient, std::size_t& created)
++    const csol::scenario::DropItemRule& rule, const EHANDLE& recipient, std::size_t& created, bool coinsOnly)
+ {
+     auto* monster = call.Current();
+     if (!Active() || !monster) return false;
+@@ -489,7 +491,7 @@ bool CCSOLScenarioDrops::SpawnItem(CSOLMonsterDeathCall& call,
+         return Active() && call.Current();
+     }
+     if (!Active() || m_removing || !call.Current() ||
+-        !item->Configure(shared_from_this(), recipient, generation, rule))
++        !item->Configure(shared_from_this(), recipient, generation, rule, coinsOnly))
+     {
+         removeCandidate();
+         return false;
+@@ -529,6 +531,18 @@ bool CCSOLScenarioDrops::SpawnItem(CSOLMonsterDeathCall& call,
+     return true;
+ }
+ 
++bool CCSOLScenarioDrops::DropSpecialCoins(CSOLMonsterDeathCall& call)
++{
++    if (!CoinDropsEnabled()) return true;
++    auto* killer = dynamic_cast<CBasePlayer*>(call.Attacker());
++    if (!HumanSurvivor(killer)) return true;
++    if (!Active() || m_removing || !call.Current() || !call.BelongsTo(m_session->Map())) return false;
++    csol::scenario::DropItemRule box{};
++    box.removeSeconds = 30;
++    std::size_t created{};
++    return SpawnItem(call, box, EHANDLE(killer), created, true) && created == 1;
++}
++
+ bool CCSOLScenarioDrops::MonsterKilled(CSOLMonsterDeathCall& call, int aliveCt, int totalCt,
+     csol::scenario::ConfigError& error)
+ {
+diff --git a/native/csol/server/scenario/core/scenario_drops.h b/native/csol/server/scenario/core/scenario_drops.h
+index 657456b7a21309662a794e216a9d9db337d22037..1d2dcb8af41e532f6d3085c0a50b27dc8d0c5d76 100644
+--- a/native/csol/server/scenario/core/scenario_drops.h
++++ b/native/csol/server/scenario/core/scenario_drops.h
+@@ -33,6 +33,7 @@ public:
+     // Counts are the rules' cached CT snapshot, not freshly scanned counts.
+     bool MonsterKilled(CSOLMonsterDeathCall& call, int aliveCt, int totalCt,
+         csol::scenario::ConfigError& error);
++    bool DropSpecialCoins(CSOLMonsterDeathCall& call);
+     // Called while player identity is still valid, before map/round teardown.
+     // Removing an unclaimed box follows the same event path as the original.
+     void RemoveItems();
+@@ -61,7 +62,7 @@ private:
+     bool Position(CSOLMonsterDeathCall& call, const Vector& source, const EHANDLE& recipient,
+         std::size_t created, Vector& result);
+     bool SpawnItem(CSOLMonsterDeathCall& call, const csol::scenario::DropItemRule& rule,
+-        const EHANDLE& recipient, std::size_t& created);
++        const EHANDLE& recipient, std::size_t& created, bool coinsOnly = false);
+ 
+     struct CoinRow
+     {
+diff --git a/native/csol/server/scenario/core/scenario_gameplay.cpp b/native/csol/server/scenario/core/scenario_gameplay.cpp
+index 0f1cf149f564438724bdf0e29f8f4b77588bbef6..8cd58d8f03636d9f9ce4619e1cd0f3cfde1d9241 100644
+--- a/native/csol/server/scenario/core/scenario_gameplay.cpp
++++ b/native/csol/server/scenario/core/scenario_gameplay.cpp
+@@ -67,6 +67,7 @@ bool CCSOLScenarioGameplay::BeginRound(std::size_t roundIndex, float now, float
+     struct ResetScope { bool& flag; ~ResetScope() { flag = false; } } scope{m_resetting};
+     m_resetting = true;
+     ++m_generation;
++    m_specialDirector = {};
+     if (replay) SetPopulationPhase(csol::scenario::custom::Phase::Ended);
+     const auto generation = m_generation;
+     // Death callbacks carry this dispatcher's generation. Cancel them before
+@@ -247,6 +248,8 @@ bool CCSOLScenarioGameplay::Update(CHalfLifeMultiplay& rules, float thinkTime,
+     }
+     if (!m_deaths.Error().message.empty()) return Fail(m_deaths.Error().message.c_str());
+     if (!m_deaths.Requests().Error().empty()) return Fail(m_deaths.Requests().Error().c_str());
++    m_specialDirector.Update(m_session, m_populationPhase, aliveCtCount);
++    if (m_generation != generation || !Active()) return false;
+     if (!frame.managerTailReached) return true;
+     // MP11388566 joins both the completed and skipped player-scan paths.
+     // Preserve Frame's actual continuation rather than re-reading rule gates
+diff --git a/native/csol/server/scenario/core/scenario_gameplay.h b/native/csol/server/scenario/core/scenario_gameplay.h
+index 6b7fbce183c038a08ded0098a98b70ad4635ca41..c3518d882ed1c6bb88eeff038247d648493b11f1 100644
+--- a/native/csol/server/scenario/core/scenario_gameplay.h
++++ b/native/csol/server/scenario/core/scenario_gameplay.h
+@@ -4,6 +4,7 @@
+ #include "scenario_session.h"
+ #include "../monsters/scenario_monster_factory.h"
+ #include "scenario_event_sink.h"
++#include "../special/director.h"
+ #include "../../../scenario/core/map_support.hpp"
+ #include "../../../scenario/custom/phase.hpp"
+ 
+@@ -68,6 +69,7 @@ private:
+     CCSOLMonsterFactory m_factory;
+     csol::scenario::ConfigError m_error;
+     csol::scenario::custom::Phase m_populationPhase{csol::scenario::custom::Phase::Ended};
++    CSOLSpecialDirector m_specialDirector;
+     std::optional<double> m_hordeCooldownFrom, m_hordeStartedAt;
+     std::optional<std::size_t> m_ordinaryWaveLimit;
+     bool m_ordinaryWaveLimitRead{};
+diff --git a/native/csol/server/scenario/core/scenario_nav_path.cpp b/native/csol/server/scenario/core/scenario_nav_path.cpp
+index ca0a3404fcf7dc7246ff60e9e60adac6f2e3e976..4fbbf8cc83233977c83fc8c0e97f7a99ab2ebcc6 100644
+--- a/native/csol/server/scenario/core/scenario_nav_path.cpp
++++ b/native/csol/server/scenario/core/scenario_nav_path.cpp
+@@ -103,7 +103,8 @@ bool CSOL_ComputeScenarioPathPositions(std::span<CNavPath::PathSegment, 256> pat
+ 
+ bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWorld& world,
+     const Vector& start, const Vector& goal, bool climber,
+-    std::span<const CNavLadder* const> climberLadders)
++    std::span<const CNavLadder* const> climberLadders, bool allowLadders,
++    std::span<const CSOLNavBlockedEdge> blocked)
+ {
+     csol::scenario::perf::Scope performance(csol::scenario::perf::Timer::Route);
+     route.Invalidate();
+@@ -149,8 +150,13 @@ bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWor
+     }
+     if (!Finite(endpoint)) return fail();
+     CNavArea* closest{};
+-    route.search = CSOL_FindScenarioRoute(startArea, goalArea, goal, climber, climberLadders, closest);
++    route.search = CSOL_FindScenarioRoute(startArea, goalArea, goal, climber, climberLadders, closest, allowLadders, blocked);
+     if (route.search == CSOLNavSearchResult::Failed || !closest) return fail();
++    if (!allowLadders && route.search == CSOLNavSearchResult::Partial)
++    {
++        if (closest == startArea) return fail();
++        closest->GetClosestPointOnArea(&goal, &endpoint);
++    }
+ 
+     // Keep the last 255 areas nearest the effective goal when the corridor is
+     // longer. The original caps count before walking backwards into storage;
+diff --git a/native/csol/server/scenario/core/scenario_nav_path.h b/native/csol/server/scenario/core/scenario_nav_path.h
+index b2fd5d5ac72c89a1ed8750ac95c603c1e7067d9a..6924d3bfb0fb7ae55e8f4fde8700dc0765d83990 100644
+--- a/native/csol/server/scenario/core/scenario_nav_path.h
++++ b/native/csol/server/scenario/core/scenario_nav_path.h
+@@ -32,4 +32,5 @@ struct CSOLScenarioRoute
+ // Ground/trace callbacks can reset the world; no old area is read afterwards.
+ bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWorld& world,
+     const Vector& start, const Vector& goal, bool climber,
+-    std::span<const CNavLadder* const> climberLadders);
++    std::span<const CNavLadder* const> climberLadders, bool allowLadders = true,
++    std::span<const CSOLNavBlockedEdge> blocked = {});
+diff --git a/native/csol/server/scenario/core/scenario_nav_search.cpp b/native/csol/server/scenario/core/scenario_nav_search.cpp
+index 624a8c45106e4413c5bc411b85125e492de4dc86..a889cb665c93e805f0d1acf8d8b1b252f6e585dd 100644
+--- a/native/csol/server/scenario/core/scenario_nav_search.cpp
++++ b/native/csol/server/scenario/core/scenario_nav_search.cpp
+@@ -34,7 +34,8 @@ float Remaining(const CNavArea& area, const Vector& destination)
+ 
+ CSOLNavSearchResult CSOL_FindScenarioRoute(CNavArea* start, CNavArea* goal,
+     const Vector& destination, bool climber,
+-    std::span<const CNavLadder* const> climberLadders, CNavArea*& closest)
++    std::span<const CNavLadder* const> climberLadders, CNavArea*& closest, bool allowLadders,
++    std::span<const CSOLNavBlockedEdge> blocked)
+ {
+     using namespace csol::scenario::perf;
+     Scope performance(Timer::Search);
+@@ -77,6 +78,8 @@ CSOLNavSearchResult CSOL_FindScenarioRoute(CNavArea* start, CNavArea* goal,
+         {
+             Add(Counter::SearchEdges);
+             if (!valid || !next || next == area) return;
++            for (const auto& edge : blocked)
++                if (edge.from == area->GetID() && edge.to == next->GetID()) return;
+             if (!Finite(*next->GetCenter())) { valid = false; return; }
+             // MP 109347DB: squared centre distance, including ladder edges.
+             // The heuristic below is linear distance. Do not replace this
+@@ -105,6 +108,11 @@ CSOLNavSearchResult CSOL_FindScenarioRoute(CNavArea* start, CNavArea* goal,
+             for (const auto& connection : *area->GetAdjacentList(static_cast<NavDirType>(direction)))
+                 visit(connection.area, static_cast<NavTraverseType>(direction));
+ 
++        if (valid && !allowLadders)
++        {
++            area->AddToClosedList();
++            continue;
++        }
+         const auto restricted = [&](const CNavLadder* ladder)
+         {
+             return !climber && std::find(climberLadders.begin(), climberLadders.end(), ladder) !=
+diff --git a/native/csol/server/scenario/core/scenario_nav_search.h b/native/csol/server/scenario/core/scenario_nav_search.h
+index f4b2a8725b60c478307518c3d0d00fb5c5156868..ede329210f2748109f72a9b39c2427f88112fdfe 100644
+--- a/native/csol/server/scenario/core/scenario_nav_search.h
++++ b/native/csol/server/scenario/core/scenario_nav_search.h
+@@ -5,6 +5,7 @@
+ #include <span>
+ 
+ enum class CSOLNavSearchResult { Reached, Partial, Failed };
++struct CSOLNavBlockedEdge { unsigned from{}, to{}; };
+ 
+ // The map navigation owner supplies the actual ladders whose map targetname
+ // is "climber". This metadata is separate from the stock SDK ladder layout.
+@@ -12,4 +13,5 @@ enum class CSOLNavSearchResult { Reached, Partial, Failed };
+ // synchronous: no engine/plugin callbacks may release the NAV graph here.
+ CSOLNavSearchResult CSOL_FindScenarioRoute(CNavArea* start, CNavArea* goal,
+     const Vector& destination, bool climber,
+-    std::span<const CNavLadder* const> climberLadders, CNavArea*& closest);
++    std::span<const CNavLadder* const> climberLadders, CNavArea*& closest, bool allowLadders = true,
++    std::span<const CSOLNavBlockedEdge> blocked = {});
+diff --git a/native/csol/server/scenario/core/scenario_session.cpp b/native/csol/server/scenario/core/scenario_session.cpp
+index 7a4a83d25a1746a44e955c09cd3988f2e27ab9eb..443908b0817a3f18b3b3e35419033f84ea39ba51 100644
+--- a/native/csol/server/scenario/core/scenario_session.cpp
++++ b/native/csol/server/scenario/core/scenario_session.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #include "precompiled.h"
+ #include "scenario_session.h"
++#include "../special/scp682.h"
+ #include "human_kick.h"
+ #include "../../custom/gameplay_settings.h"
+ #include "scenario_player_runtime.h"
+@@ -539,6 +540,8 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
+     if (!m_map.EntityAccessAllowed()) return false;
+     // Every monster's initial Spawn calls Precache, so allocation belongs to
+     // world loading, not the first round/Think after loading has finished.
++    CSOL_PrecacheScp682(m_map.EntityAccess());
++    if (!m_map.EntityAccessAllowed()) return false;
+     if (!m_monsters.Initialize())
+         return Fail({"", {0, m_monsters.Error()}});
+ 
+diff --git a/native/csol/server/scenario/core/scenario_spawn_occupancy.cpp b/native/csol/server/scenario/core/scenario_spawn_occupancy.cpp
+index b1b0ac08e2d84f2d15d420b4dec859ed34e78ad7..9de3b4159d49f4e248b962f67645faf459f4252c 100644
+--- a/native/csol/server/scenario/core/scenario_spawn_occupancy.cpp
++++ b/native/csol/server/scenario/core/scenario_spawn_occupancy.cpp
+@@ -121,6 +121,7 @@ bool CCSOLScenarioOccupancy::Shutdown()
+ 
+ bool CCSOLScenarioOccupancy::ApplyPriority(CCSOLScenarioMonster& monster)
+ {
++    if (monster.Slot() >= m_slots.size()) return false;
+     if (m_busy || !Ready() || !PoolReady()) return false;
+     if (!m_pool.Borrowed(monster) || !monster.Type())
+         return Fail("scenario occupancy attributes have no borrowed type");
+@@ -134,6 +135,7 @@ bool CCSOLScenarioOccupancy::ApplyPriority(CCSOLScenarioMonster& monster)
+ bool CCSOLScenarioOccupancy::RebindType(CCSOLScenarioMonster& monster,
+     const csol::scenario::MonsterType* previous)
+ {
++    if (monster.Slot() >= m_slots.size()) return false;
+     // Do not reject m_busy: MakeRoom deliberately allows death to restore a
+     // Golden source type while its neighbor snapshot is being traversed.
+     // This operation changes no links, rank, lease or snapshot ordering.
+@@ -205,6 +207,7 @@ bool CCSOLScenarioOccupancy::Move(std::size_t index, const Vector& origin)
+ 
+ bool CCSOLScenarioOccupancy::Register(CCSOLScenarioMonster& monster, bool allowReturnedDeath)
+ {
++    if (monster.Slot() >= m_slots.size()) return false;
+     if (m_busy || !Ready() || !PoolReady()) return false;
+     const bool returnedDeath = allowReturnedDeath && monster.pev->deadflag == DEAD_DEAD &&
+         (monster.pev->effects & EF_NODRAW) != 0 && m_pool.Lease(monster) != 0;
+diff --git a/native/csol/server/scenario/monsters/scenario_monster_follow.cpp b/native/csol/server/scenario/monsters/scenario_monster_follow.cpp
+index 149244ce734beb487b24b2712c23df0a3d16e28f..79c7f57b757cce805d81f109a1771d304a9aee60 100644
+--- a/native/csol/server/scenario/monsters/scenario_monster_follow.cpp
++++ b/native/csol/server/scenario/monsters/scenario_monster_follow.cpp
+@@ -176,13 +176,14 @@ bool CCSOLMonsterPathFollower::UpdateStuck(const Vector& centroid, bool usingLad
+ 
+ bool CCSOLMonsterPathFollower::Build(CSOLMonsterSpawnCall& call,
+     const CCSOLScenarioNavWorld& world, const Vector& feet, const Vector& goal,
+-    bool climber, std::span<const CNavLadder* const> climberLadders)
++    bool climber, std::span<const CNavLadder* const> climberLadders, bool allowLadders,
++    std::span<const CSOLNavBlockedEdge> blocked)
+ {
+     Reset();
+     const auto revision = m_revision, generation = world.Generation();
+     if (!Active(call)) return false;
+     CSOLScenarioRoute candidate;
+-    const bool built = CSOL_BuildScenarioRoute(candidate, world, feet, goal, climber, climberLadders);
++    const bool built = CSOL_BuildScenarioRoute(candidate, world, feet, goal, climber, climberLadders, allowLadders, blocked);
+     // Nested callbacks can replace this route without replacing the entity.
+     if (revision != m_revision || generation != world.Generation() || !Active(call))
+     {
+@@ -199,6 +200,21 @@ bool CCSOLMonsterPathFollower::Build(CSOLMonsterSpawnCall& call,
+     return true;
+ }
+ 
++bool CCSOLMonsterPathFollower::NextGroundPortal(const CCSOLScenarioNavWorld& world, const CNavArea* here,
++    CSOLNavBlockedEdge& edge, Vector& point) const
++{
++    if (!here || m_route.generation != world.Generation()) return false;
++    for (int i = 1; i < m_route.count; ++i)
++    {
++        const auto& next = m_route.segments[i];
++        if (m_route.segments[i-1].area != here || next.area == here || next.ladder) continue;
++        edge = {here->GetID(), next.area->GetID()};
++        point = next.pos;
++        return true;
++    }
++    return false;
++}
++
+ int CCSOLMonsterPathFollower::FindClosest(Query& q, Vector& close) const
+ {
+     float closest = 1.0e10f;
+diff --git a/native/csol/server/scenario/monsters/scenario_monster_follow.h b/native/csol/server/scenario/monsters/scenario_monster_follow.h
+index b6d168b40536dd052b5010b0e16a3f838e7b8b01..9485e6637d00e54a4d4b32d25129dba67e00cdfd 100644
+--- a/native/csol/server/scenario/monsters/scenario_monster_follow.h
++++ b/native/csol/server/scenario/monsters/scenario_monster_follow.h
+@@ -61,7 +61,10 @@ public:
+     void ResetStuck();
+     bool Build(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world,
+         const Vector& feet, const Vector& goal, bool climber,
+-        std::span<const CNavLadder* const> climberLadders);
++        std::span<const CNavLadder* const> climberLadders, bool allowLadders = true,
++        std::span<const CSOLNavBlockedEdge> blocked = {});
++    bool NextGroundPortal(const CCSOLScenarioNavWorld& world, const CNavArea* here,
++        CSOLNavBlockedEdge& edge, Vector& point) const;
+     CSOLMonsterFollowStep Update(CSOLMonsterSpawnCall& call,
+         const CCSOLScenarioNavWorld& world,
+         const csol::scenario::MonsterAppearance& appearance,
+diff --git a/native/csol/server/scenario/monsters/scenario_monster_pool.cpp b/native/csol/server/scenario/monsters/scenario_monster_pool.cpp
+index 75b3594fd87acb7f1ebd2334b777ff05466e77d7..4933742314dd7e2bb3dae62483187388d0f388f3 100644
+--- a/native/csol/server/scenario/monsters/scenario_monster_pool.cpp
++++ b/native/csol/server/scenario/monsters/scenario_monster_pool.cpp
+@@ -498,7 +498,7 @@ CCSOLScenarioMonster* CCSOLMonsterPool::At(std::size_t slot) const
+     // failures reached indirectly through a captured death's Lease check.
+     if (!EntityAccessAllowed() || !gpGlobals || !gpGlobals->pStringBase || slot >= m_slots.size()) return nullptr;
+     auto* base = m_slots[slot].entity.Get<CBaseEntity>();
+-    if (!Live(base) || !FClassnameIs(base->pev, "monster_entity")) return nullptr;
++    if (!Live(base) || !FClassnameIs(base->pev, slot == Scp682Slot ? "monster_scp682" : "monster_entity")) return nullptr;
+     auto* entity = dynamic_cast<CCSOLScenarioMonster*>(base);
+     return entity && entity->m_pool == this && entity->m_slot == slot ? entity : nullptr;
+ }
+@@ -583,7 +583,7 @@ bool CCSOLMonsterPool::Initialize()
+     Operation operation(m_busy);
+     ++m_generation;
+     m_error.clear();
+-    for (std::size_t i = 0; i < m_slots.size(); ++i)
++    for (std::size_t i = 0; i < Capacity; ++i)
+     {
+         const auto name = ALLOC_STRING("monster_entity");
+         if (!EntityAccessAllowed()) return false;
+@@ -667,9 +667,30 @@ bool CCSOLMonsterPool::ForgetMap()
+     return true;
+ }
+ 
++bool CCSOLMonsterPool::AttachScp682(CCSOLScenarioMonster& monster, const csol::scenario::MonsterType& type)
++{
++    if (!EntityAccessAllowed() || m_state != CSOLMonsterPoolState::Ready || m_busy ||
++        m_slots[Scp682Slot].identity || monster.m_pool || !Live(&monster) ||
++        !FClassnameIs(monster.pev, "monster_scp682") ||
++        m_lastLease == std::numeric_limits<std::uint64_t>::max()) return false;
++    Operation operation(m_busy);
++    auto& slot = m_slots[Scp682Slot];
++    slot.entity = &monster;
++    slot.identity = &monster;
++    slot.lease = ++m_lastLease;
++    slot.borrowed = true;
++    monster.m_slot = Scp682Slot;
++    monster.m_pool = this;
++    monster.m_type = &type;
++    monster.m_typeId = type.id;
++    monster.m_damageEffects = std::make_shared<CCSOLMonsterEffects>();
++    ++m_registered;
++    return true;
++}
++
+ bool CCSOLMonsterPool::Validate()
+ {
+-    for (std::size_t i = 0; i < m_slots.size(); ++i)
++    for (std::size_t i = 0; i < Capacity; ++i)
+         if (!At(i)) return Fail("scenario monster pool lost an owned entity");
+     return true;
+ }
+@@ -679,6 +700,20 @@ bool CCSOLMonsterPool::Return(std::size_t slot, bool clearCallbacks)
+     auto* monster = At(slot);
+     if (!monster) return Fail("scenario monster return has no valid entity");
+     auto& record = m_slots[slot];
++    if (slot == Scp682Slot)
++    {
++        // A special has its own edict. Detach before removal can reenter.
++        record = {};
++        --m_registered;
++        monster->m_pool = nullptr;
++        monster->m_type = nullptr;
++        monster->m_behaviorReady = false;
++        monster->pev->takedamage = DAMAGE_NO;
++        monster->SetThink(nullptr);
++        monster->SetTouch(nullptr);
++        UTIL_Remove(monster);
++        return true;
++    }
+     // NODRAW is the original guard against duplicate return. Do not infer
+     // that a non-solid/dead entity has already returned: death precedes Free.
+     if (record.borrowed && (!(monster->pev->effects & EF_NODRAW) || monster->HostState().gibbed))
+@@ -723,8 +758,9 @@ bool CCSOLMonsterPool::RestartRound()
+     Operation operation(m_busy);
+     ++m_generation;
+     if (!Validate()) return false;
++    if (At(Scp682Slot) && !Return(Scp682Slot)) return false;
+     // Preserve idle FIFO. Append only borrowed slots, in ascending slot order.
+-    for (std::size_t i = 0; i < m_slots.size(); ++i)
++    for (std::size_t i = 0; i < Capacity; ++i)
+     {
+         // Destination round reset must not carry an old player's DOT into
+         // the new round. Ordinary Free and early death parking still retain it.
+@@ -759,7 +795,7 @@ CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterTyp
+     }
+     if (m_idle.empty() && priority != 0)
+     {
+-        for (std::size_t i = 0; i < m_slots.size(); ++i)
++        for (std::size_t i = 0; i < Capacity; ++i)
+         {
+             const auto* oldType = At(i)->m_type;
+             if (!oldType || oldType->priority != 0 ||
+@@ -832,7 +868,7 @@ CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterTyp
+ bool CCSOLMonsterPool::BeginDeath(CCSOLScenarioMonster& monster, float freeAt,
+     csol::scenario::SpawnPoints& points)
+ {
+-    if (m_busy || !Borrowed(monster) || monster.pev->deadflag == DEAD_DEAD ||
++    if (m_busy || monster.Slot() >= Capacity || !Borrowed(monster) || monster.pev->deadflag == DEAD_DEAD ||
+         !std::isfinite(freeAt) || freeAt <= 0) return false;
+     Operation operation(m_busy);
+     if (m_slots[monster.m_slot].priority != 2)
+@@ -849,7 +885,7 @@ bool CCSOLMonsterPool::BeginDeath(CCSOLScenarioMonster& monster, float freeAt,
+ bool CCSOLMonsterPool::HasSolidMonster(int type) const
+ {
+     if (m_state != CSOLMonsterPoolState::Ready) return false;
+-    for (std::size_t i = 0; i < m_slots.size(); ++i)
++    for (std::size_t i = 0; i < Capacity; ++i)
+         if (const auto* monster = At(i); monster && monster->pev->solid != SOLID_NOT &&
+             monster->TypeId() == type) return true;
+     return false;
+@@ -868,5 +904,5 @@ void CCSOLMonsterPool::EntityDestroyed(CCSOLScenarioMonster& monster)
+     if (m_slots[monster.m_slot].identity != &monster) return;
+     m_slots[monster.m_slot] = {};
+     if (m_registered) --m_registered;
+-    if (EntityAccessAllowed()) Fail("scenario monster private data was destroyed before pool shutdown");
++    if (monster.m_slot < Capacity && EntityAccessAllowed()) Fail("scenario monster private data was destroyed before pool shutdown");
+ }
+diff --git a/native/csol/server/scenario/monsters/scenario_monster_pool.h b/native/csol/server/scenario/monsters/scenario_monster_pool.h
+index 562f5a1ad286b1ad8dcec2afa5dcbc66d96601aa..c9f84bb3bbb65046c300b77bcfa5a169664f6dd9 100644
+--- a/native/csol/server/scenario/monsters/scenario_monster_pool.h
++++ b/native/csol/server/scenario/monsters/scenario_monster_pool.h
+@@ -171,6 +171,10 @@ class CCSOLMonsterPool
+ {
+ public:
+     static constexpr std::size_t Capacity = 45;
++    // Wave code iterates Capacity. The additional slot is created on demand.
++    static constexpr std::size_t Scp682Slot = Capacity;
++    static constexpr std::size_t CombatCapacity = Capacity + 1;
++    bool AttachScp682(CCSOLScenarioMonster& monster, const csol::scenario::MonsterType& type);
+     static constexpr std::array<int, 3> CategoryLimits{39, 4, 2};
+     CCSOLMonsterPool() = default;
+     ~CCSOLMonsterPool();
+@@ -243,7 +247,7 @@ private:
+     bool InstallBehavior(CCSOLScenarioMonster& monster, std::unique_ptr<CCSOLMonsterBehavior> behavior);
+     void Park(CCSOLScenarioMonster& monster, bool clearCallbacks = true);
+     void RemoveOwned();
+-    std::array<Slot, Capacity> m_slots{};
++    std::array<Slot, CombatCapacity> m_slots{};
+     std::array<std::size_t, 3> m_category{};
+     std::deque<std::size_t> m_idle;
+     std::size_t m_active{};
+diff --git a/native/csol/server/weapons/guest_cof_light_equipment.cpp b/native/csol/server/weapons/guest_cof_light_equipment.cpp
+index 59758d73feef3c8a1cfb6f8c3dafcabca733b25c..d10a64cb5728b19974be67028fdd243760c68d57 100644
+--- a/native/csol/server/weapons/guest_cof_light_equipment.cpp
++++ b/native/csol/server/weapons/guest_cof_light_equipment.cpp
+@@ -452,7 +452,7 @@ void Flare::BurnNearbyMonsters()
+     };
+     if (!current()) return;
+     auto& pool = session->Monsters();
+-    if (!pool.ActiveCount() || pool.Busy()) return;
++    if (pool.Busy() || (!pool.ActiveCount() && !pool.At(pool.Scp682Slot))) return;
+     const Vector origin = pev->origin;
+     const auto inRange = [&](CCSOLScenarioMonster* target) {
+         if (!target || !target->Type() || target->pev->deadflag != DEAD_NO || target->pev->health <= 0 ||
+@@ -463,9 +463,9 @@ void Flare::BurnNearbyMonsters()
+     };
+     // A death can recycle another pool slot before its turn in this pulse.
+     struct Candidate { std::size_t slot; std::uint64_t lease; };
+-    std::array<Candidate, CCSOLMonsterPool::Capacity> candidates;
++    std::array<Candidate, CCSOLMonsterPool::CombatCapacity> candidates;
+     std::size_t count = 0;
+-    for (std::size_t slot = 0; slot < pool.Capacity; ++slot)
++    for (std::size_t slot = 0; slot < pool.CombatCapacity; ++slot)
+     {
+         auto* target = pool.At(slot);
+         if (inRange(target) && pool.Borrowed(*target))
+diff --git a/native/server/GoldCraft.targets b/native/server/GoldCraft.targets
+index 5cb359cc82686753a504dbcb336aa90fd85b9929..efaee8c5e65c0d1048574d5046f071f44bddad7a 100644
+--- a/native/server/GoldCraft.targets
++++ b/native/server/GoldCraft.targets
+@@ -166,7 +166,7 @@
+       <LanguageStandard>stdcpp20</LanguageStandard>
+       <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
+     </ClCompile>
+-    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\monsters\scenario_monster_heading.cpp;$(GoldCraftRoot)\native\csol\server\scenario\monsters\scenario_monster_melee.cpp">
++    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\special\director.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\scp682.cpp;$(GoldCraftRoot)\native\csol\server\scenario\monsters\scenario_monster_heading.cpp;$(GoldCraftRoot)\native\csol\server\scenario\monsters\scenario_monster_melee.cpp">
+       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+       <LanguageStandard>stdcpp20</LanguageStandard>
+       <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>

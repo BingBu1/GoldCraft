@@ -1,0 +1,810 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "precompiled.h"
+#include "scp682.h"
+#include "../core/game_rules_gate.h"
+#include "../core/scenario_drops.h"
+#include "../core/scenario_entity_lookup.h"
+#include "../core/scenario_gameplay.h"
+#include "../core/scenario_runtime.h"
+#include "../monsters/scenario_monster_damage.h"
+#include "../monsters/scenario_monster_follow.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+
+extern float (*g_pBoneTransform)[MAXSTUDIOBONES][3][4];
+
+namespace
+{
+constexpr char Model[] = "models/scp682/scp682.mdl";
+enum Pose { Run, Idle, Right, Left, Death, PoseCount };
+constexpr std::array Labels{"SCP_862_Run", "SCP_862_Idle", "SCP_862_Attack_Right",
+    "SCP_862_Attack_Left", "SCP_862_Death"};
+constexpr std::array Sounds{"scp682/run_near.wav", "scp682/run_far.wav", "scp682/breath.wav",
+    "scp682/attack_r.wav", "scp682/bite_r.wav", "scp682/attack_l.wav", "scp682/bite_l.wav",
+    "scp682/death.wav", "scp682/fall.wav", "scp682/settle.wav"};
+struct Cue { int frame{}, sound{}, channel{}; };
+struct Clip
+{
+    int sequence{}, endFrame{}, count{};
+    float fps{};
+    std::array<Cue, 3> cues{};
+    int biteFrame{-1};
+};
+struct ToothVertex { int bone; Vector point; };
+struct Jaw
+{
+    std::vector<Vector> teeth;
+    Vector mouth, center;
+    float radius{}, heading{};
+};
+struct Assets
+{
+    std::array<Clip, PoseCount> clips{};
+    std::vector<ToothVertex> teeth;
+    std::array<Jaw, 2> jaws;
+    float radius{}, bottom{}, top{};
+};
+std::weak_ptr<const CSOLScenarioEntityAccess> assetMap;
+Assets assets;
+
+// This is a custom gameplay record. Its identity is private to the special
+// slot and never enters a map's monster table, quotas or trigger counters.
+const csol::scenario::MonsterType ReptileType{.id = -682, .appearance = "scp682",
+    .attackDamage = 65, .health = 10000, .priority = 3, .propensity = 1};
+constexpr csol::scenario::MonsterAppearance ReptileHull{.name = "scp682", .model = Model,
+    .mins = {-38,-18,0}, .maxs = {34,18,56}, .centroidZ = 28, .eyesZ = 37};
+constexpr float ThinkInterval = 0.075f;
+
+template<class T> const T* Table(const byte* bytes, int size, int offset, int count)
+{
+    if (offset < int(sizeof(studiohdr_t)) || offset > size || count < 1 ||
+        size_t(count) > size_t(size - offset) / sizeof(T)) return nullptr;
+    return reinterpret_cast<const T*>(bytes + offset);
+}
+
+// The model author put the upper and lower tooth rows in a separate Studio
+// mesh. Read its unique skinned vertices once, irrespective of strip/fan order.
+bool ReadTeeth(const byte* bytes, int size, const studiohdr_t& hdr, std::vector<ToothVertex>& out)
+{
+    const auto* textures = Table<mstudiotexture_t>(bytes, size, hdr.textureindex, hdr.numtextures);
+    const auto* skins = Table<short>(bytes, size, hdr.skinindex, hdr.numskinref);
+    const auto* parts = Table<mstudiobodyparts_t>(bytes, size, hdr.bodypartindex, hdr.numbodyparts);
+    if (!textures || !skins || !parts || hdr.numbones <= 0 || hdr.numbones > MAXSTUDIOBONES) return false;
+    for (int i = 0; i < hdr.numbodyparts; ++i)
+    {
+        const auto* model = Table<mstudiomodel_t>(bytes, size, parts[i].modelindex, parts[i].nummodels);
+        if (!model) return false;
+        const auto* meshes = Table<mstudiomesh_t>(bytes, size, model->meshindex, model->nummesh);
+        const auto* verts = Table<Vector>(bytes, size, model->vertindex, model->numverts);
+        const auto* bones = Table<byte>(bytes, size, model->vertinfoindex, model->numverts);
+        if (!meshes || !verts || !bones) return false;
+        std::vector<bool> seen(model->numverts);
+        for (int j = 0; j < model->nummesh; ++j)
+        {
+            const auto& mesh = meshes[j];
+            if (mesh.skinref < 0 || mesh.skinref >= hdr.numskinref) return false;
+            const int skin = skins[mesh.skinref];
+            if (skin < 0 || skin >= hdr.numtextures) return false;
+            if (std::strncmp(textures[skin].name, "teeth.bmp", sizeof textures[skin].name)) continue;
+            int offset = mesh.triindex;
+            for (;;)
+            {
+                const short* command = Table<short>(bytes, size, offset, 1);
+                if (!command) return false;
+                const int count = std::abs(int(*command));
+                if (!count) break;
+                offset += sizeof(short);
+                const short* strip = Table<short>(bytes, size, offset, count * 4);
+                if (!strip || count < 3) return false;
+                offset += count * 4 * sizeof(short);
+                for (int k = 0; k < count; ++k)
+                {
+                    const int v = strip[k * 4];
+                    if (v < 0 || v >= model->numverts || bones[v] >= hdr.numbones) return false;
+                    if (seen[v]) continue;
+                    if (!std::isfinite(verts[v].LengthSquared()) || out.size() >= 2048) return false;
+                    seen[v] = true;
+                    out.push_back({bones[v], verts[v]});
+                }
+            }
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.bone < b.bone; });
+    return !out.empty();
+}
+
+bool ReadAssets(const byte* bytes, int size, Assets& out)
+{
+    if (!bytes || size < int(sizeof(studiohdr_t))) return false;
+    const auto* hdr = reinterpret_cast<const studiohdr_t*>(bytes);
+    if (hdr->id != 0x54534449 || hdr->version != 10 || hdr->length != size ||
+        !Table<mstudioattachment_t>(bytes, size, hdr->attachmentindex, hdr->numattachments)) return false;
+    const auto* sequences = Table<mstudioseqdesc_t>(bytes, size, hdr->seqindex, hdr->numseq);
+    if (!sequences || hdr->numseq != PoseCount) return false;
+    std::array<bool, Sounds.size()> seen{};
+    for (int p = 0; p < PoseCount; ++p)
+    {
+        const auto* seq = std::find_if(sequences, sequences + hdr->numseq, [&](const auto& s)
+        { return !std::strncmp(s.label, Labels[p], sizeof s.label); });
+        if (seq == sequences + hdr->numseq || seq->numframes < 2 || !(seq->fps > 0 && seq->fps <= 120) ||
+            bool(seq->flags & STUDIO_LOOPING) != (p == Idle || p == Run)) return false;
+        auto& clip = out.clips[p];
+        const auto* events = Table<mstudioevent_t>(bytes, size, seq->eventindex, seq->numevents);
+        if (!events || seq->numevents > int(clip.cues.size())) return false;
+        clip = {int(seq - sequences), seq->numframes - 1, seq->numevents, seq->fps};
+        for (int i = 0; i < clip.count; ++i)
+        {
+            const auto& event = events[i];
+            const auto sound = std::find_if(Sounds.begin(), Sounds.end(), [&](const char* path)
+            { return !std::strncmp(event.options, path, sizeof event.options); });
+            if (sound == Sounds.end() || (event.event != 1004 && event.event != 1008) ||
+                event.frame < 0 || event.frame > clip.endFrame || (i && event.frame < events[i-1].frame)) return false;
+            const int index = int(sound - Sounds.begin());
+            if (seen[index]) return false;
+            seen[index] = true;
+            clip.cues[i] = {event.frame, index, event.event == 1004 ? CHAN_BODY : CHAN_VOICE};
+            if ((p == Right && index == 4) || (p == Left && index == 6)) clip.biteFrame = event.frame;
+        }
+        const float x = std::max(std::abs(seq->bbmin.x), std::abs(seq->bbmax.x));
+        const float y = std::max(std::abs(seq->bbmin.y), std::abs(seq->bbmax.y));
+        const float radius = std::hypot(x, y);
+        if (!std::isfinite(radius) || !std::isfinite(seq->bbmin.z) || !std::isfinite(seq->bbmax.z)) return false;
+        out.radius = std::max(out.radius, radius + 2);
+        out.bottom = std::min(out.bottom, seq->bbmin.z - 2);
+        out.top = std::max(out.top, seq->bbmax.z + 2);
+    }
+    return out.clips[Right].biteFrame >= 0 && out.clips[Left].biteFrame >= 0 &&
+        std::all_of(seen.begin(), seen.end(), [](bool used) { return used; }) &&
+        ReadTeeth(bytes, size, *hdr, out.teeth);
+}
+
+// Capture the contact pose at the sound event itself. Right and Left sweep
+// into opposite signed yaw offsets from those implied by their clip names.
+bool PrepareJaws(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& monster)
+{
+    if (!assets.jaws[0].teeth.empty()) return true;
+    if (!g_pBoneTransform || !g_engfuncs.pfnGetBonePosition || !g_engfuncs.pfnGetAttachment) return false;
+    std::array<Jaw, 2> jaws;
+    const Vector origin = monster.pev->origin;
+    const float yaw = monster.pev->angles.y;
+    monster.pev->angles.y = 0;
+    for (Pose pose : {Right, Left})
+    {
+        auto& jaw = jaws[pose - Right];
+        const auto& clip = assets.clips[pose];
+        monster.pev->sequence = clip.sequence;
+        monster.pev->frame = clip.biteFrame * 256.f / clip.endFrame;
+        GET_ATTACHMENT(monster.edict(), 0, jaw.mouth, nullptr);
+        if (!call.Current()) return false;
+        jaw.mouth -= origin;
+        jaw.teeth.reserve(assets.teeth.size());
+        int bone = -1;
+        for (const auto& tooth : assets.teeth)
+        {
+            if (bone != tooth.bone)
+            {
+                bone = tooth.bone;
+                GET_BONE_POSITION(monster.edict(), bone, nullptr, nullptr);
+                if (!call.Current()) return false;
+            }
+            const auto& mat = (*g_pBoneTransform)[bone];
+            Vector point;
+            for (int axis = 0; axis < 3; ++axis)
+                point[axis] = DotProduct(tooth.point, Vector(mat[axis])) + (mat[axis][3] - origin[axis]);
+            if (!std::isfinite(point.LengthSquared())) return false;
+            jaw.teeth.push_back(point);
+            jaw.center += point;
+        }
+        jaw.center /= float(jaw.teeth.size());
+        jaw.heading = UTIL_VecToYaw(jaw.center);
+        for (const auto& point : jaw.teeth)
+            jaw.radius = std::max(jaw.radius, (point - jaw.center).Length());
+    }
+    monster.pev->angles.y = yaw;
+    assets.jaws = std::move(jaws);
+    return true;
+}
+
+bool Survivor(const CBasePlayer* player)
+{
+    return player && player->m_iTeam == CT && player->m_iJoiningState == JOINED &&
+        !player->has_disconnected && player->pev->deadflag == DEAD_NO && player->pev->health > 0 &&
+        !(player->pev->flags & (FL_SPECTATOR | FL_PROXY | FL_KILLME | FL_DORMANT | FL_FAKECLIENT));
+}
+
+void Hull(float yaw, Vector& lo, Vector& hi)
+{
+    const float a = yaw * (3.14159265f / 180), c = std::cos(a), s = std::sin(a);
+    const float x = std::abs(c) * 36 + std::abs(s) * 18;
+    const float y = std::abs(s) * 36 + std::abs(c) * 18;
+    lo = Vector(-2*c-x, -2*s-y, 0);
+    hi = Vector(-2*c+x, -2*s+y, 56);
+}
+
+bool Playable(const std::shared_ptr<CCSOLScenarioRuntime>& runtime)
+{
+    auto* rules = dynamic_cast<CHalfLifeMultiplay*>(g_pGameRules);
+    return runtime && !runtime->Closing() && runtime->session && runtime->gameplay &&
+        runtime->gameplay->Active() && runtime->session->Map().State() == CSOLScenarioMapState::RoundActive &&
+        rules && rules->IsGameStarted() && !rules->m_bRoundTerminating && !rules->IsFreezePeriod();
+}
+
+class ReptileBehavior final : public CCSOLMonsterBehavior
+{
+public:
+    explicit ReptileBehavior(const std::shared_ptr<CCSOLScenarioRuntime>& runtime) : runtime_(runtime) {}
+    void Think(CCSOLScenarioMonster& monster) override;
+    BOOL TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvars_t* actor, float amount, int bits) override;
+    void Killed(CCSOLScenarioMonster& monster, entvars_t* actor, int) override;
+    void Start(CCSOLScenarioMonster& monster, float now);
+private:
+    void Animate(CCSOLScenarioMonster& monster, Pose pose, float now);
+    bool Advance(CSOLMonsterSpawnCall& call, float now);
+    void Bite(CSOLMonsterSpawnCall& call);
+    bool CanBite(CSOLMonsterSpawnCall& call, CBasePlayer& target, Pose pose) const;
+    void Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt);
+    void Die(CCSOLScenarioMonster& monster, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
+        const CSOLMonsterDeathArguments& arguments);
+    void Heal(CCSOLScenarioMonster& monster, float now);
+
+    std::weak_ptr<CCSOLScenarioRuntime> runtime_;
+    CCSOLMonsterPathFollower path_;
+    EHANDLE target_, biterTarget_;
+    int biteLife_{};
+    csol::scenario::custom::MonsterPhaseRegeneration regen_;
+    Pose pose_{Idle};
+    int cue_{};
+    float frame_{}, sample_{}, rate_{1}, nextTarget_{}, nextRoute_{}, speed_{}, lastHit_{}, removeAt_{};
+    float burstStart_{}, burst_{}, suppressUntil_{};
+    Vector routeGoal_{}, via_{};
+    float retryAt_{}, viaUntil_{}, forgetEdges_{};
+    std::array<CSOLNavBlockedEdge, 4> blocked_{};
+    size_t blockedCount_{}, nextEdge_{};
+};
+}
+
+void CSOL_PrecacheScp682(const std::shared_ptr<const CSOLScenarioEntityAccess>& access)
+{
+    assetMap.reset();
+    if (!access || !access->Allowed() || !g_engfuncs.pfnLoadFileForMe || !g_engfuncs.pfnFreeFile ||
+        !g_engfuncs.pfnGetFileSize || !g_engfuncs.pfnPrecacheModel || !g_engfuncs.pfnPrecacheSound) return;
+    int size{};
+    byte* file = LOAD_FILE_FOR_ME(const_cast<char*>(Model), &size);
+    Assets candidate{};
+    const bool valid = ReadAssets(file, size, candidate);
+    if (file) FREE_FILE(file);
+    if (!access->Allowed()) return;
+    if (!valid) { ALERT(at_console, "[Special Infected] SCP-682 model unavailable or incompatible.\n"); return; }
+    for (const char* sound : Sounds)
+    {
+        const auto path = std::string("sound/") + sound;
+        const int bytes = GET_FILE_SIZE(path.c_str());
+        if (!access->Allowed()) return;
+        if (bytes <= 0) { ALERT(at_console, "[Special Infected] missing %s\n", path.c_str()); return; }
+    }
+    if (PRECACHE_MODEL(Model) <= 0 || !access->Allowed()) return;
+    for (const char* sound : Sounds)
+        if (PRECACHE_SOUND(sound) <= 0 || !access->Allowed()) return;
+    assets = std::move(candidate);
+    assetMap = access;
+}
+
+bool CSOL_Scp682Ready()
+{
+    const auto access = assetMap.lock();
+    return access && access->Allowed();
+}
+
+class CSOLScp682 final : public CCSOLScenarioMonster
+{
+public:
+    void Spawn() override;
+    void SetObjectCollisionBox() override;
+};
+
+LINK_ENTITY_TO_CLASS(monster_scp682, CSOLScp682, CCSEntity)
+
+void CSOLScp682::SetObjectCollisionBox()
+{
+    if (!Pool()) { CBaseEntity::SetObjectCollisionBox(); return; }
+    pev->absmin = pev->origin + Vector(-assets.radius, -assets.radius, assets.bottom);
+    pev->absmax = pev->origin + Vector( assets.radius,  assets.radius, assets.top);
+}
+
+void CSOLScp682::Spawn()
+{
+    if (Pool()) return; // A second DispatchSpawn cannot reset an active life.
+    CSOLScenarioSdkScope scope;
+    const auto access = scope.EntityAccess();
+    const auto runtime = CSOL_ScenarioRuntimeForAccess(access.get());
+    if (!scope.Current() || !Playable(runtime) || assetMap.lock() != access ||
+        !std::isfinite(pev->origin.x) || !std::isfinite(pev->origin.y) ||
+        !std::isfinite(pev->origin.z) || !std::isfinite(pev->angles.y))
+    { UTIL_Remove(this); return; }
+
+    const auto session = runtime->session;
+    auto& pool = session->Monsters();
+    if (!pool.AttachScp682(*this, ReptileType)) { UTIL_Remove(this); return; }
+    CSOLMonsterSpawnCall call(session->Map(), pool, runtime->gameplay->Deaths().Requests(), *this);
+    auto behavior = std::make_unique<ReptileBehavior>(runtime);
+    auto* ai = behavior.get();
+    if (!InstallBehavior(std::move(behavior))) { call.ReturnIncomplete(); return; }
+    const auto pin = RetainBehavior();
+    pev->angles.x = pev->angles.z = 0;
+    pev->team = TERRORIST;
+    pev->flags |= FL_MONSTER;
+    pev->movetype = MOVETYPE_STEP;
+    pev->solid = SOLID_SLIDEBOX;
+    pev->gravity = 1;
+    pev->view_ofs = Vector(0,0,37);
+    SET_MODEL(edict(), Model);
+    if (!call.Current()) return;
+    Vector lo, hi;
+    Hull(pev->angles.y, lo, hi);
+    UTIL_SetSize(pev, lo, hi);
+    if (!call.Current()) return;
+    const Vector origin = pev->origin;
+    UTIL_SetOrigin(pev, origin);
+    if (!call.Current()) return;
+    TraceResult tr{};
+    TRACE_MONSTER_HULL(edict(), origin, origin, dont_ignore_monsters, edict(), &tr);
+    if (!call.Current()) return;
+    if (tr.fStartSolid || tr.fAllSolid) { pool.Free(*this); return; }
+    // Support the centre and all four corners; a placement on a ledge can
+    // have a clear hull and still leave the torso suspended over the void.
+    for (const Vector& offset : std::array{Vector(0,0,0), Vector(lo.x,lo.y,0), Vector(lo.x,hi.y,0),
+        Vector(hi.x,lo.y,0), Vector(hi.x,hi.y,0)})
+    {
+        const Vector point = origin + offset;
+        UTIL_TraceLine(point + Vector(0,0,2), point - Vector(0,0,18), dont_ignore_monsters, edict(), &tr);
+        if (!call.Current()) return;
+        if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1 || tr.vecPlaneNormal.z < .7f ||
+            (tr.pHit && tr.pHit->v.solid != SOLID_BSP)) { pool.Free(*this); return; }
+    }
+    if (!RefreshTraceHull() || !call.Current() || !PrepareJaws(call, *this)) { call.ReturnIncomplete(); return; }
+    int humans{};
+    for (int i = 1; i <= gpGlobals->maxClients; ++i)
+    {
+        auto* player = dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(i, access));
+        if (!call.Current()) return;
+        if (Survivor(player)) ++humans;
+    }
+    const int difficulty = std::clamp(int(session->Difficulty().SelectedRow()), 1, 7);
+    pev->health = pev->max_health = ReptileType.health * (1 + .25f * std::max(0, humans - 1) + .10f * (difficulty - 1));
+    pev->takedamage = DAMAGE_AIM;
+    pev->deadflag = DEAD_NO;
+    ai->Start(*this, gpGlobals->time);
+    SetThink(&CCSOLScenarioMonster::BehaviorThink);
+    pev->nextthink = gpGlobals->time + ThinkInterval;
+}
+
+namespace
+{
+void ReptileBehavior::Animate(CCSOLScenarioMonster& monster, Pose pose, float now)
+{
+    pose_ = pose;
+    cue_ = 0;
+    frame_ = 0;
+    rate_ = 1;
+    monster.pev->sequence = assets.clips[pose].sequence;
+    monster.pev->frame = 0;
+    monster.pev->animtime = now;
+    monster.pev->framerate = 1;
+}
+
+void ReptileBehavior::Start(CCSOLScenarioMonster& monster, float now)
+{
+    Animate(monster, Idle, now);
+    sample_ = lastHit_ = now;
+    regen_.Reset(now);
+}
+
+bool ReptileBehavior::Advance(CSOLMonsterSpawnCall& call, float now)
+{
+    auto* monster = call.Current();
+    if (!monster) return false;
+    const auto pose = pose_;
+    const auto& clip = assets.clips[pose];
+    float next = frame_ + std::max(0.0f, now - sample_) * clip.fps * rate_;
+    const bool loop = pose == Run || pose == Idle;
+    // A stalled server resumes the current gait cycle without replaying
+    // footsteps for every skipped cycle. A one-shot attack still crosses its cue.
+    if (loop && next >= clip.endFrame)
+    {
+        next = std::fmod(next, float(clip.endFrame));
+        cue_ = 0;
+    }
+    frame_ = std::min(next, float(clip.endFrame));
+    monster->pev->frame = std::min(255.f, frame_ * 256.f / clip.endFrame);
+    monster->pev->animtime = now;
+    while (cue_ < clip.count && clip.cues[cue_].frame <= frame_)
+    {
+        const auto event = clip.cues[cue_++];
+        EMIT_SOUND(monster->edict(), event.channel, Sounds[event.sound], 1, ATTN_NORM);
+        if (!(monster = call.Current()) || pose_ != pose) return false;
+        if ((pose == Right && event.sound == 4) || (pose == Left && event.sound == 6))
+        {
+            Bite(call);
+            if (!(monster = call.Current()) || pose_ != pose) return false;
+        }
+    }
+    if ((pose == Right || pose == Left) && next >= clip.endFrame) Animate(*monster, Idle, now);
+    return true;
+}
+
+void ReptileBehavior::Bite(CSOLMonsterSpawnCall& call)
+{
+    auto* monster = call.Current();
+    auto* target = biterTarget_.Get<CBasePlayer>();
+    if (monster && Survivor(target) && target->m_iNumSpawns == biteLife_ &&
+        CanBite(call, *target, pose_))
+        target->TakeDamage(monster->pev, monster->pev, ReptileType.attackDamage, DMG_SLASH);
+}
+
+bool ReptileBehavior::CanBite(CSOLMonsterSpawnCall& call, CBasePlayer& target, Pose pose) const
+{
+    auto* monster = call.Current();
+    if (!monster || (pose != Right && pose != Left)) return false;
+    const auto& jaw = assets.jaws[pose - Right];
+    const float yaw = monster->pev->angles.y * (3.14159265f / 180), c = std::cos(yaw), s = std::sin(yaw);
+    const Vector feet = monster->pev->origin;
+    const auto rotate = [&](const Vector& p) { return Vector(c*p.x-s*p.y, s*p.x+c*p.y, p.z); };
+    const Vector center = target.pev->origin - feet;
+    const Vector lo = center + target.pev->mins, hi = center + target.pev->maxs;
+    const Vector jawCenter = rotate(jaw.center);
+    for (int axis = 0; axis < 3; ++axis)
+        if (jawCenter[axis]+jaw.radius < lo[axis] || jawCenter[axis]-jaw.radius > hi[axis]) return false;
+
+    Vector contact;
+    bool touches{};
+    for (const auto& tooth : jaw.teeth)
+    {
+        if (tooth.z < lo.z || tooth.z > hi.z) continue;
+        const Vector p = rotate(tooth);
+        if (p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y) continue;
+        contact = feet + p;
+        touches = true;
+        break;
+    }
+    if (!touches) return false;
+    const int life = target.m_iNumSpawns;
+    const EHANDLE victim(&target);
+    const Vector torso = feet + Vector(0,0,30);
+    const Vector mouth = feet + rotate(jaw.mouth);
+    // A jaw can extend past a fence. Check both sides of the jaw and any
+    // intervening solid against the same contact selected for this attack.
+    for (const Vector& start : {torso, mouth})
+    {
+        TraceResult tr{};
+        UTIL_TraceLine(start, contact, dont_ignore_monsters, dont_ignore_glass, monster->edict(), &tr);
+        if (!call.Current() || pose_ == Death || victim.Get<CBasePlayer>() != &target ||
+            !Survivor(&target) || target.m_iNumSpawns != life) return false;
+        if ((tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1) && tr.pHit != target.edict()) return false;
+    }
+    return true;
+}
+
+void ReptileBehavior::Heal(CCSOLScenarioMonster& monster, float now)
+{
+    // Integrate on either side of the grace period and suppression boundary,
+    // including frames that straddle both, without losing fractional HP.
+    const float graceEnd = lastHit_ + 4.0f;
+    auto healUntil = [&](float end, float at)
+    {
+        const float factor = (at >= graceEnd ? 2.5f : 1.f) * (at < suppressUntil_ ? .5f : 1.f);
+        csol::scenario::custom::MonsterPhaseBuff buff;
+        buff.regenerationPerSecond = monster.pev->max_health * .02f * factor;
+        regen_.Tick(end, buff, true, monster.pev->health, monster.pev->max_health);
+    };
+    float from = sample_;
+    for (const float boundary : {std::min(graceEnd, suppressUntil_), std::max(graceEnd, suppressUntil_)})
+        if (boundary > from && boundary < now) { healUntil(boundary, from); from = boundary; }
+    healUntil(now, from);
+}
+
+void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt)
+{
+    auto* monster = call.Current();
+    if (!monster) return;
+    auto* target = target_.Get<CBasePlayer>();
+    if (now >= nextTarget_ || !Survivor(target))
+    {
+        // Hysteresis keeps two equidistant players from flipping the facing every tick.
+        CBasePlayer* choice = Survivor(target) ? target : nullptr;
+        float best = choice ? (choice->pev->origin-monster->pev->origin).LengthSquared() * .70f :
+            std::numeric_limits<float>::max();
+        if (now >= nextTarget_ || choice)
+        {
+            const auto access = monster->Pool()->EntityAccess();
+            for (int i=1; i<=gpGlobals->maxClients; ++i)
+            {
+                auto* p = dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(i, access));
+                if (!call.Current() || pose_ == Death) return;
+                if (!Survivor(p)) continue;
+                const float distance = (p->pev->origin-monster->pev->origin).LengthSquared();
+                if (distance < best) { best = distance; choice = p; }
+            }
+            nextTarget_ = now + .45f;
+        }
+        if (choice != target)
+        {
+            path_.Reset();
+            nextRoute_ = now;
+            speed_ = viaUntil_ = retryAt_ = 0;
+            blockedCount_ = nextEdge_ = 0;
+        }
+        target = choice;
+        target_ = target;
+    }
+    monster->pev->velocity.x = monster->pev->velocity.y = 0;
+    const auto idle = [&] { if (pose_ != Idle) Animate(*monster, Idle, now); };
+    if (!target) { idle(); return; }
+    const Vector separation = target->Center() - (monster->pev->origin + Vector(0,0,30));
+    const float distance = separation.Length2D();
+    const float yaw = monster->pev->angles.y;
+    const float targetYaw = UTIL_VecToYaw(separation);
+    const auto current = [&] { return call.Current() && pose_ != Death &&
+        target_.Get<CBasePlayer>() == target && Survivor(target); };
+    const Vector feet = monster->pev->origin;
+    const Vector goal = target->pev->origin + Vector(0,0,target->pev->mins.z);
+    const auto& world = nav.World();
+    const auto& right = assets.jaws[0];
+    const auto& left = assets.jaws[1];
+    const float rightError = std::remainder(targetYaw - yaw - right.heading, 360.f);
+    const float leftError  = std::remainder(targetYaw - yaw - left.heading, 360.f);
+    const Pose preferred = std::abs(rightError) <= std::abs(leftError) ? Right : Left;
+    const auto& jaw = assets.jaws[preferred - Right];
+    bool local = false;
+    if (distance < jaw.center.Length2D() + jaw.radius + 52 && std::abs(separation.z) < 62)
+    {
+        for (Pose side : {preferred, preferred == Right ? Left : Right})
+        {
+            if (CanBite(call, *target, side))
+            {
+                if (!current()) return;
+                biterTarget_ = target;
+                biteLife_ = target->m_iNumSpawns;
+                Animate(*monster, side, now);
+                return;
+            }
+            if (!current()) return;
+        }
+        TraceResult tr{};
+        UTIL_TraceLine(feet + Vector(0,0,30), target->Center(), dont_ignore_monsters, dont_ignore_glass,
+                       monster->edict(), &tr);
+        if (!current()) return;
+        local = tr.pHit == target->edict() && !tr.fStartSolid && !tr.fAllSolid;
+    }
+    if (now < retryAt_ && (goal-routeGoal_).LengthSquared() < 48*48) { idle(); return; }
+    const bool retreat = local && distance < jaw.center.Length2D() - 4;
+    float heading = targetYaw - jaw.heading;
+    if (!local)
+    {
+        if (now >= forgetEdges_) blockedCount_ = nextEdge_ = 0;
+        if (now >= nextRoute_ && (!path_.HasRoute() || (goal-routeGoal_).LengthSquared() >= 36*36))
+        {
+            routeGoal_ = goal;
+            nextRoute_ = now + .65f;
+            path_.Build(call, world, feet, goal, false, {}, false,
+                        std::span<const CSOLNavBlockedEdge>(blocked_.data(), blockedCount_));
+            if (!current()) return;
+        }
+        CSOLMonsterFollowInput input{};
+        input.moveYaw = yaw;
+        input.running = true;
+        // The generic human-width feelers can alternate left/right as this
+        // long body turns in place. Check its actual hull and portal below.
+        const auto step = path_.Update(call, world, ReptileHull, input);
+        if (!current()) return;
+        if (step.result != CSOLMonsterFollowResult::Moving) { idle(); return; }
+        if ((via_-feet).Length2D() < 16) viaUntil_ = 0;
+        const Vector waypoint = now < viaUntil_ ? via_ : step.goal;
+        if ((waypoint-feet).Length2D() < 2) { idle(); return; }
+        heading = UTIL_VecToYaw(waypoint-feet);
+    }
+    const float turn = std::clamp(std::remainder(heading-yaw,360.f), -150.f*dt, 150.f*dt);
+    const float facing = std::remainder(yaw+turn,360.f);
+    if (std::abs(turn) > .01f)
+    {
+        Vector lo, hi;
+        Hull(facing, lo, hi);
+        const auto oldLo = monster->pev->mins, oldHi = monster->pev->maxs;
+        UTIL_SetSize(monster->pev, lo, hi);
+        if (!call.Current() || pose_ == Death) return;
+        TraceResult tr{};
+        TRACE_MONSTER_HULL(monster->edict(), feet, feet, dont_ignore_monsters, monster->edict(), &tr);
+        if (!call.Current() || pose_ == Death) return;
+        if (tr.fStartSolid || tr.fAllSolid)
+        {
+            UTIL_SetSize(monster->pev, oldLo, oldHi);
+            if (call.Current() && pose_ != Death) idle();
+            return;
+        }
+        monster->pev->angles.y = facing;
+    }
+    if (!current()) return;
+    const float reference = std::max(0.f, target->pev->maxspeed);
+    const float factor = .72f + .13f * std::clamp((distance - 250.f) / 350.f, 0.f, 1.f);
+    const float ceiling = std::max(0.f, reference - 30.f);
+    const float desired = std::min(ceiling, reference * factor);
+    speed_ = std::min(ceiling, speed_ + std::clamp(desired-speed_, -300.f*dt, 300.f*dt));
+    if (speed_ < 1 || dt <= 0 || std::abs(std::remainder(heading-facing,360.f)) > (local ? 12 : 45))
+    { idle(); return; }
+    const float a = facing * (3.14159265f / 180);
+    const Vector direction(std::cos(a), std::sin(a), 0);
+    float stride = speed_ * dt;
+    if (local) stride = std::min(stride, std::abs(distance - jaw.center.Length2D()));
+    if (stride < .25f) { idle(); return; }
+    if (retreat) stride = -stride;
+    const Vector end = feet + stride * direction;
+    const auto sweep = [&](const Vector& start, const Vector& dest, TraceResult& tr)
+    {
+        TRACE_MONSTER_HULL(monster->edict(), start, dest, dont_ignore_monsters, monster->edict(), &tr);
+        return current() && !tr.fStartSolid && !tr.fAllSolid && tr.flFraction == 1;
+    };
+    TraceResult tr{};
+    bool clear = sweep(feet, end, tr);
+    if (!current()) return;
+    const bool brush = !tr.pHit || tr.pHit->v.solid == SOLID_BSP;
+    if (!clear && brush)
+    {
+        const Vector lift(0,0,StepHeight);
+        clear = sweep(feet, feet+lift, tr) && sweep(feet+lift, end+lift, tr);
+        if (!current()) return;
+    }
+    if (clear && (monster->pev->flags & FL_ONGROUND))
+    {
+        WALK_MOVE(monster->edict(), facing, stride, WALKMOVE_NORMAL);
+        if (!current()) return;
+        const float travelled = DotProduct(monster->pev->origin-feet, direction) * (retreat ? -1.f : 1.f);
+        if (travelled > .25f)
+        {
+            if (pose_ != Run) Animate(*monster, Run, now);
+            rate_ = monster->pev->framerate = std::clamp(travelled/(dt*185.f), .35f, 1.35f);
+            return;
+        }
+    }
+    idle();
+    if (!(monster->pev->flags & FL_ONGROUND)) return;
+    routeGoal_ = goal;
+    retryAt_ = now + .4f;
+    if (local || !brush) return;
+    // When the look-ahead cuts a corner, try its actual NAV portal first.
+    // A physically closed crossing gets a bounded, per-creature exclusion.
+    auto* here = world.AreaAt(feet + Vector(0,0,2));
+    if (!current()) return;
+    CSOLNavBlockedEdge edge;
+    Vector portal;
+    if (path_.NextGroundPortal(world, here, edge, portal))
+    {
+        Vector offset = portal - feet;
+        offset.z = 0;
+        const float len = offset.Length2D();
+        if (now >= viaUntil_ && len > 16 &&
+            sweep(feet, feet + offset * (std::min(len, 40.f) / len), tr))
+        {
+            via_ = portal;
+            viaUntil_ = now + 1.5f;
+            return;
+        }
+        if (!current()) return;
+        blocked_[nextEdge_] = edge;
+        nextEdge_ = (nextEdge_+1) % blocked_.size();
+        blockedCount_ = std::min(blockedCount_+1, blocked_.size());
+        forgetEdges_ = now + 6;
+    }
+    viaUntil_ = 0;
+    nextRoute_ = retryAt_;
+    path_.Reset();
+}
+
+void ReptileBehavior::Think(CCSOLScenarioMonster& monster)
+{
+    const auto runtime = runtime_.lock();
+    if (!runtime || runtime->Closing() || !runtime->gameplay || !runtime->session) return;
+    const auto session = runtime->session;
+    const auto gameplay = runtime->gameplay;
+    CSOLMonsterSpawnCall call(session->Map(), session->Monsters(), gameplay->Deaths().Requests(), monster, this);
+    if (!call.Current()) return;
+    const float now = gpGlobals->time;
+    const float dt = std::clamp(now-sample_, 0.f, .2f);
+    monster.pev->nextthink = now + ThinkInterval;
+    if (!Playable(runtime))
+    {
+        monster.pev->velocity.x = monster.pev->velocity.y = 0;
+        monster.Pool()->Free(monster);
+        return;
+    }
+    if (pose_ == Death && now >= removeAt_) { monster.Pool()->Free(monster); return; }
+    if (!Advance(call, now)) return;
+    if (pose_ != Death) Heal(monster, now);
+    sample_ = now;
+    if (pose_ == Death || pose_ == Left || pose_ == Right) return;
+    const auto nav = session->ScenarioNavigation();
+    if (nav && nav->World().Ready()) Move(call, *nav, now, dt);
+}
+
+BOOL ReptileBehavior::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvars_t* actor,
+    float amount, int bits)
+{
+    const auto runtime = runtime_.lock();
+    if (!Playable(runtime) || pose_ == Death || !std::isfinite(amount) || amount <= 0 ||
+        !runtime->monsterDamageServices || runtime->monsterDamageServices->DamageSuppressed()) return FALSE;
+    const auto gameplay = runtime->gameplay;
+    CSOLMonsterSpawnCall spawn(runtime->session->Map(), *monster.Pool(), gameplay->Deaths().Requests(), monster, this);
+    if (!spawn.Current()) return FALSE;
+    const EHANDLE inflictor(source ? CBaseEntity::Instance(source) : nullptr);
+    if (!spawn.Current()) return FALSE;
+    const EHANDLE attacker(actor ? CBaseEntity::Instance(actor) : nullptr);
+    if (!spawn.Current() || pose_ == Death) return FALSE;
+    const bool active = true;
+    CSOLMonsterDamageCall hit(spawn, inflictor, attacker, amount, bits, {}, active,
+        [](const void* p) { return static_cast<const CSOLMonsterSpawnCall*>(p)->Current() != nullptr; }, &spawn);
+    CSOL_CaptureMonsterActionDamage(hit);
+    if (!hit.Current()) return FALSE;
+    auto* player = hit.Player();
+    if (player && (player->has_disconnected || player->m_iTeam != CT)) return FALSE;
+    if (actor && !player && !FNullEnt(ENT(actor))) return FALSE;
+    if (!hit.Current()) return FALSE;
+    const float now = gpGlobals->time;
+    Heal(monster, now);
+    const float dealt = std::min(amount, monster.pev->health);
+    monster.pev->health -= dealt;
+    CSOLMonsterDeathArguments death{};
+    death.attacker = player;
+    death.inflictor = inflictor;
+    death.action = hit.ActionCredit();
+    CSOL_CommitMonsterActionHealth(hit);
+    const bool lethal = monster.pev->health <= 0;
+    CSOL_FinishMonsterActionDamage(hit, lethal);
+    if (!spawn.Current() || pose_ == Death) return TRUE;
+    if (lethal) { Die(monster, runtime, death); return TRUE; }
+    lastHit_ = now;
+    if (now-burstStart_ >= 2) { burstStart_ = now; burst_ = 0; }
+    burst_ += dealt;
+    if (burst_ >= monster.pev->max_health * .10f)
+    {
+        suppressUntil_ = now + 2.5f;
+        burst_ = 0;
+    }
+    return TRUE;
+}
+
+void ReptileBehavior::Killed(CCSOLScenarioMonster& monster, entvars_t* actor, int)
+{
+    const auto runtime = runtime_.lock();
+    if (!Playable(runtime) || pose_ == Death) return;
+    CSOLMonsterDeathArguments death{};
+    if (actor) death.attacker = CBaseEntity::Instance(actor);
+    Die(monster, runtime, death);
+}
+
+void ReptileBehavior::Die(CCSOLScenarioMonster& monster, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
+    const CSOLMonsterDeathArguments& arguments)
+{
+    if (pose_ == Death || !monster.Pool() || !monster.Pool()->Borrowed(monster)) return;
+    const auto session = runtime->session;
+    const auto gameplay = runtime->gameplay;
+    CSOLMonsterDeathCall call(session->Map(), gameplay->Deaths().Requests(), monster, arguments);
+    if (!call.Current()) return;
+    const float now = gpGlobals->time;
+    // Consume this life before a sound, pickup or hook can reenter Killed.
+    Animate(monster, Death, now);
+    sample_ = now;
+    monster.pev->health = 0;
+    monster.pev->takedamage = DAMAGE_NO;
+    monster.pev->deadflag = DEAD_DEAD;
+    monster.pev->solid = SOLID_NOT;
+    monster.pev->velocity = g_vecZero;
+    monster.pev->movetype = MOVETYPE_NONE;
+    const auto& clip = assets.clips[Death];
+    removeAt_ = now + clip.endFrame / clip.fps + 6;
+    monster.pev->nextthink = now + ThinkInterval;
+    const auto drops = runtime->drops;
+    if (drops && !drops->DropSpecialCoins(call) && call.Current())
+        ALERT(at_console, "[Special Infected] Could not create the SCP-682 kill reward.\n");
+}
+}
