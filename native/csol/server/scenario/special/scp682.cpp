@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scp682.h"
+#include "special_combat.h"
+#include "../core/scenario_player_runtime.h"
 #include "../core/game_rules_gate.h"
 #include "../core/scenario_drops.h"
 #include "../core/scenario_entity_lookup.h"
@@ -208,12 +210,8 @@ bool PrepareJaws(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& monster)
     return true;
 }
 
-bool Survivor(const CBasePlayer* player)
-{
-    return player && player->m_iTeam == CT && player->m_iJoiningState == JOINED &&
-        !player->has_disconnected && player->pev->deadflag == DEAD_NO && player->pev->health > 0 &&
-        !(player->pev->flags & (FL_SPECTATOR | FL_PROXY | FL_KILLME | FL_DORMANT | FL_FAKECLIENT));
-}
+using csol::special::Survivor;
+using csol::special::Playable;
 
 void Hull(float yaw, Vector& lo, Vector& hi)
 {
@@ -224,21 +222,12 @@ void Hull(float yaw, Vector& lo, Vector& hi)
     hi = Vector(-2*c+x, -2*s+y, 56);
 }
 
-bool Playable(const std::shared_ptr<CCSOLScenarioRuntime>& runtime)
-{
-    auto* rules = dynamic_cast<CHalfLifeMultiplay*>(g_pGameRules);
-    return runtime && !runtime->Closing() && runtime->session && runtime->gameplay &&
-        runtime->gameplay->Active() && runtime->session->Map().State() == CSOLScenarioMapState::RoundActive &&
-        rules && rules->IsGameStarted() && !rules->m_bRoundTerminating && !rules->IsFreezePeriod();
-}
-
-class ReptileBehavior final : public CCSOLMonsterBehavior
+class ReptileBehavior final : public csol::special::Combat
 {
 public:
-    explicit ReptileBehavior(const std::shared_ptr<CCSOLScenarioRuntime>& runtime) : runtime_(runtime) {}
+    explicit ReptileBehavior(const std::shared_ptr<CCSOLScenarioRuntime>& runtime) : Combat(runtime) {}
     void Think(CCSOLScenarioMonster& monster) override;
-    BOOL TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvars_t* actor, float amount, int bits) override;
-    void Killed(CCSOLScenarioMonster& monster, entvars_t* actor, int) override;
+    void Injured(CCSOLScenarioMonster& monster, CBasePlayer*, float now, float dealt) override;
     void Start(CCSOLScenarioMonster& monster, float now);
 private:
     void Animate(CCSOLScenarioMonster& monster, Pose pose, float now);
@@ -247,10 +236,10 @@ private:
     bool CanBite(CSOLMonsterSpawnCall& call, CBasePlayer& target, Pose pose) const;
     void Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt);
     void Die(CCSOLScenarioMonster& monster, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
-        const CSOLMonsterDeathArguments& arguments);
+        const CSOLMonsterDeathArguments& arguments) override;
+    void BeforeHit(CCSOLScenarioMonster& monster, float now) override { Heal(monster, now); }
     void Heal(CCSOLScenarioMonster& monster, float now);
 
-    std::weak_ptr<CCSOLScenarioRuntime> runtime_;
     CCSOLMonsterPathFollower path_;
     EHANDLE target_, biterTarget_;
     int biteLife_{};
@@ -327,7 +316,7 @@ void CSOLScp682::Spawn()
 
     const auto session = runtime->session;
     auto& pool = session->Monsters();
-    if (!pool.AttachScp682(*this, ReptileType)) { UTIL_Remove(this); return; }
+    if (!pool.AttachSpecial(CSOLSpecialKind::Scp682, *this, ReptileType)) { UTIL_Remove(this); return; }
     CSOLMonsterSpawnCall call(session->Map(), pool, runtime->gameplay->Deaths().Requests(), *this);
     auto behavior = std::make_unique<ReptileBehavior>(runtime);
     auto* ai = behavior.get();
@@ -626,7 +615,9 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         monster->pev->angles.y = facing;
     }
     if (!current()) return;
-    const float reference = std::max(0.f, target->pev->maxspeed);
+    const auto runtime = runtime_.lock();
+    const float unslowed = runtime && runtime->players ? runtime->players->SirenReference(*target, now) : 0.f;
+    const float reference = std::max(0.f, unslowed > 0 ? unslowed : target->pev->maxspeed);
     const float factor = .72f + .13f * std::clamp((distance - 250.f) / 350.f, 0.f, 1.f);
     const float ceiling = std::max(0.f, reference - 30.f);
     const float desired = std::min(ceiling, reference * factor);
@@ -727,41 +718,8 @@ void ReptileBehavior::Think(CCSOLScenarioMonster& monster)
     if (nav && nav->World().Ready()) Move(call, *nav, now, dt);
 }
 
-BOOL ReptileBehavior::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvars_t* actor,
-    float amount, int bits)
+void ReptileBehavior::Injured(CCSOLScenarioMonster& monster, CBasePlayer*, float now, float dealt)
 {
-    const auto runtime = runtime_.lock();
-    if (!Playable(runtime) || pose_ == Death || !std::isfinite(amount) || amount <= 0 ||
-        !runtime->monsterDamageServices || runtime->monsterDamageServices->DamageSuppressed()) return FALSE;
-    const auto gameplay = runtime->gameplay;
-    CSOLMonsterSpawnCall spawn(runtime->session->Map(), *monster.Pool(), gameplay->Deaths().Requests(), monster, this);
-    if (!spawn.Current()) return FALSE;
-    const EHANDLE inflictor(source ? CBaseEntity::Instance(source) : nullptr);
-    if (!spawn.Current()) return FALSE;
-    const EHANDLE attacker(actor ? CBaseEntity::Instance(actor) : nullptr);
-    if (!spawn.Current() || pose_ == Death) return FALSE;
-    const bool active = true;
-    CSOLMonsterDamageCall hit(spawn, inflictor, attacker, amount, bits, {}, active,
-        [](const void* p) { return static_cast<const CSOLMonsterSpawnCall*>(p)->Current() != nullptr; }, &spawn);
-    CSOL_CaptureMonsterActionDamage(hit);
-    if (!hit.Current()) return FALSE;
-    auto* player = hit.Player();
-    if (player && (player->has_disconnected || player->m_iTeam != CT)) return FALSE;
-    if (actor && !player && !FNullEnt(ENT(actor))) return FALSE;
-    if (!hit.Current()) return FALSE;
-    const float now = gpGlobals->time;
-    Heal(monster, now);
-    const float dealt = std::min(amount, monster.pev->health);
-    monster.pev->health -= dealt;
-    CSOLMonsterDeathArguments death{};
-    death.attacker = player;
-    death.inflictor = inflictor;
-    death.action = hit.ActionCredit();
-    CSOL_CommitMonsterActionHealth(hit);
-    const bool lethal = monster.pev->health <= 0;
-    CSOL_FinishMonsterActionDamage(hit, lethal);
-    if (!spawn.Current() || pose_ == Death) return TRUE;
-    if (lethal) { Die(monster, runtime, death); return TRUE; }
     lastHit_ = now;
     if (now-burstStart_ >= 2) { burstStart_ = now; burst_ = 0; }
     burst_ += dealt;
@@ -770,16 +728,6 @@ BOOL ReptileBehavior::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* sourc
         suppressUntil_ = now + 2.5f;
         burst_ = 0;
     }
-    return TRUE;
-}
-
-void ReptileBehavior::Killed(CCSOLScenarioMonster& monster, entvars_t* actor, int)
-{
-    const auto runtime = runtime_.lock();
-    if (!Playable(runtime) || pose_ == Death) return;
-    CSOLMonsterDeathArguments death{};
-    if (actor) death.attacker = CBaseEntity::Instance(actor);
-    Die(monster, runtime, death);
 }
 
 void ReptileBehavior::Die(CCSOLScenarioMonster& monster, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,

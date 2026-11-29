@@ -1,0 +1,375 @@
+diff --git a/amxx/scenario/scenario_creature_test.sma b/amxx/scenario/scenario_creature_test.sma
+index 3a32b69ea83f40fe2286ce7ab9da40170d72c434..e770a8c368cd0d984a5ccc26f2437ae741d65530 100644
+--- a/amxx/scenario/scenario_creature_test.sma
++++ b/amxx/scenario/scenario_creature_test.sma
+@@ -11,7 +11,7 @@
+ 
+ #define CREATURE_PLUGIN "Scenario Creature Placement"
+ new const GHOST[] = "scenario_creature_ghost";
+-new const SPECIAL[] = "monster_scp682";
++new const SpecialClasses[][] = { "monster_siren_head", "monster_scp682" };
+ new const ACTOR[] = "scenario_creature_target";
+ enum { Siren, Reptile, KindCount };
+ enum { Rest, Hurt, Dying, SitDown, LowWalk, LowDeath, LowAttack, TrackCount };
+@@ -107,7 +107,7 @@ public plugin_precache()
+ 
+ public plugin_init()
+ {
+-    register_plugin(CREATURE_PLUGIN, "1.5", "GoldCraft contributors");
++    register_plugin(CREATURE_PLUGIN, "1.6", "GoldCraft contributors");
+     if (csol_game_mode_current() != _:CSOL_MODE_SCENARIO) return;
+     register_clcmd("amx_creature_test", "OpenMenu", ADMIN_CFG);
+     register_forward(FM_CmdStart, "PlacementInput");
+@@ -144,11 +144,12 @@ public OpenMenu(id)
+     new menu = menu_create("模型生成测试^n选择模型后，用准星定位", "SelectModel");
+     g_Menu[id] = menu;
+     g_Userid[id] = get_user_userid(id);
+-    menu_additem(menu, "警笛头（遇障蹲走，近身横扫）");
++    menu_additem(menu, "警笛头（特感）");
+     menu_additem(menu, "SCP-682（特感）");
+     menu_additem(menu, "清除我放置的测试模型");
+     menu_additem(menu, "警笛头（静止靶）");
+     menu_additem(menu, "SCP-682（静止靶）");
++    menu_additem(menu, "警笛头（低梁与横扫测试）");
+     menu_setprop(menu, MPROP_EXITNAME, "关闭");
+     menu_display(id, menu);
+     return PLUGIN_HANDLED;
+@@ -160,11 +161,11 @@ public SelectModel(id, menu, item)
+     CloseMenu(id);
+     if (item < 0 || !Allowed(id) || g_Userid[id] != get_user_userid(id)) return PLUGIN_HANDLED;
+     if (item == KindCount) { RemoveTargets(g_Userid[id]); return PLUGIN_HANDLED; }
+-    if (item > KindCount+2) return PLUGIN_HANDLED;
+-    new bool:special = item == Reptile;
++    if (item > KindCount+3) return PLUGIN_HANDLED;
++    new bool:special = item == Siren || item == Reptile;
++    new bool:travels = item == Siren || item == KindCount+3;
+     if (item == KindCount+2) item = Reptile;
+-    new bool:travels = item == Siren;
+-    if (item == KindCount+1) item = Siren;
++    else if (item >= KindCount+1) item = Siren;
+     if (engfunc(EngFunc_NumberOfEntities) >= g_MaxEdicts-8)
+     {
+         client_print(id, print_chat, "[模型测试] 实体空间不足，请先清除测试模型。");
+@@ -214,7 +215,7 @@ CancelGhost(id)
+ RemoveTargets(userid)
+ {
+     RemovePlacedClass(userid, ACTOR);
+-    if (userid) RemovePlacedClass(userid, SPECIAL);
++    if (userid) for (new kind; kind < KindCount; kind++) RemovePlacedClass(userid, SpecialClasses[kind]);
+ }
+ 
+ RemovePlacedClass(userid, const classname[])
+@@ -381,7 +382,8 @@ public PlacementInput(id, cmd)
+             new Float:where[3], Float:facing[3];
+             get_entvar(ent, var_origin, where);
+             get_entvar(ent, var_angles, facing);
+-            new actor = rg_create_entity(SPECIAL);
++            new kind = get_entvar(ent, var_iuser1);
++            new actor = rg_create_entity(SpecialClasses[kind]);
+             if (!is_nullent(actor))
+             {
+                 set_entvar(actor, var_iuser3, g_Userid[id]);
+@@ -394,7 +396,7 @@ public PlacementInput(id, cmd)
+             {
+                 g_Suppress[id] = true;
+                 CancelGhost(id);
+-                client_print(id, print_center, "已召唤 SCP-682");
++                client_print(id, print_center, "已召唤 %s", Names[kind]);
+             }
+             else client_print(id, print_center, "召唤失败，请检查场上数量、回合状态和落点");
+         }
+diff --git a/native/csol/server/custom/action_stamina.cpp b/native/csol/server/custom/action_stamina.cpp
+index d6a0bbd98e0ee428c43f9076ee4687c9a65a7e72..80e77c1d63f6e3b87ad1a51aa3e253542bb82e7b 100644
+--- a/native/csol/server/custom/action_stamina.cpp
++++ b/native/csol/server/custom/action_stamina.cpp
+@@ -387,7 +387,8 @@ bool CSOL_TickStandaloneMovementFrame(const Runtime& runtime, csol::scenario::Co
+         if (!state) { if (!error.message.empty()) return false; continue; }
+         const auto serial = state->serial;
+         const auto valid = [&] { return current() && state->Current(runtime, *player) && state->serial == serial; };
+-        if (!unlocked && state->frameMovement)
++        const bool maySprint = unlocked && (!runtime->players || runtime->players->SirenReference(*player, now) <= 0);
++        if (!maySprint && state->frameMovement)
+         {
+             state->frameMovement = false;
+             state->stamina.ClearRun();
+@@ -396,7 +397,7 @@ bool CSOL_TickStandaloneMovementFrame(const Runtime& runtime, csol::scenario::Co
+                 return false;
+             state->input = {};
+         }
+-        if (!unlocked || !state->input.ready)
++        if (!maySprint || !state->input.ready)
+         {
+             if (!AdvanceRecovery(*state, runtime, *player, now, error, false) || !valid() ||
+                 (!state->input.probed && (!PublishInput(*state, runtime, *player, error, InputUpdate::Probe) || !valid())))
+@@ -438,7 +439,8 @@ bool CSOL_ActionStaminaInputReady(const Runtime& runtime, CBasePlayer& player,
+ }
+ bool CSOL_ActionStaminaRunCommand(const Runtime& runtime, CBasePlayer& player, bool requested, std::string_view life)
+ {
+-    if (operating || life.empty() || !SprintUnlocked(runtime)) return false;
++    if (operating || life.empty() || !SprintUnlocked(runtime) ||
++        (requested && runtime->players && runtime->players->SirenReference(player, gpGlobals->time) > 0)) return false;
+     std::uint64_t token{};
+     const auto parsed = std::from_chars(life.data(), life.data() + life.size(), token);
+     if (parsed.ec != std::errc{} || parsed.ptr != life.data() + life.size() || !token) return false;
+diff --git a/native/csol/server/scenario/core/game_rules_gate.cpp b/native/csol/server/scenario/core/game_rules_gate.cpp
+index 176283600f8ba91ae30af9237475c78e8dd5e461..c133b82b5330bcdbfec04dd1367e0714666e3a08 100644
+--- a/native/csol/server/scenario/core/game_rules_gate.cpp
++++ b/native/csol/server/scenario/core/game_rules_gate.cpp
+@@ -2224,7 +2224,11 @@ public:
+             csol::scenario::ConfigError error;
+             if (!profiles->ApplyMonsterStatusMovement(player, weaponSpeed, gpGlobals->time, limited, error))
+             { CSOL_RejectGameRules(error.message.c_str()); return; }
+-            if (limited) return;
++            if (limited)
++            {
++                profiles->LimitSirenSpeed(player, gpGlobals->time);
++                return;
++            }
+         }
+         // StandAlone1080DD40 takes the native selected weapon speed. Existing
+         // status/freeze/observer restrictions keep their higher-priority path;
+@@ -2236,6 +2240,7 @@ public:
+         if (standalone)
+         {
+             player.pev->maxspeed = *standalone;
++            if (profiles && gpGlobals) profiles->LimitSirenSpeed(player, gpGlobals->time);
+             return;
+         }
+         const auto players = session->Players();
+@@ -2252,6 +2257,7 @@ public:
+             float speed = absolute > 0 ? absolute : player.pev->maxspeed;
+             speed += profiles->SkillSpeed(handle, gpGlobals->time);
+             player.pev->maxspeed = csol::scenario::skills::CharacterActionMaxSpeed(player, speed);
++            profiles->LimitSirenSpeed(player, gpGlobals->time);
+         }
+     }
+ private:
+diff --git a/native/csol/server/scenario/core/scenario_player_motion.cpp b/native/csol/server/scenario/core/scenario_player_motion.cpp
+index 3319a57b4e9b260d3466e276b8b512969c889ebc..f897e25782ffb1fe444a2222af7f39f11c976971 100644
+--- a/native/csol/server/scenario/core/scenario_player_motion.cpp
++++ b/native/csol/server/scenario/core/scenario_player_motion.cpp
+@@ -94,6 +94,33 @@ bool CCSOLScenarioPlayerRuntime::ApplyMonsterStatusMovement(CBasePlayer& player,
+     return true;
+ }
+ 
++bool CCSOLScenarioPlayerRuntime::ApplySirenShock(CBasePlayer& player, float now, float duration)
++{
++    const EHANDLE handle(&player);
++    const auto state = Resolve(handle);
++    if (!state || player.pev->deadflag != DEAD_NO || player.pev->health <= 0 ||
++        !std::isfinite(now + duration) || duration <= 0) return false;
++    const auto life = state->monsterLifeSerial;
++    if (state->sirenShockUntil <= now) state->sirenReferenceSpeed = player.pev->maxspeed;
++    state->sirenShockUntil = std::max(state->sirenShockUntil, now + duration);
++    player.ResetMaxSpeed();
++    return Resolve(handle) == state && state->monsterLifeSerial == life;
++}
++
++void CCSOLScenarioPlayerRuntime::LimitSirenSpeed(CBasePlayer& player, float now)
++{
++    const auto state = Resolve(EHANDLE(&player));
++    if (!state || state->sirenShockUntil <= now || player.pev->deadflag != DEAD_NO) return;
++    state->sirenReferenceSpeed = player.pev->maxspeed;
++    if (player.pev->maxspeed > 1.f) player.pev->maxspeed = std::max(1.f, player.pev->maxspeed * .5f);
++}
++
++float CCSOLScenarioPlayerRuntime::SirenReference(CBasePlayer& player, float now) const
++{
++    const auto state = Find(EHANDLE(&player), player.entindex());
++    return state && state->sirenShockUntil > now ? state->sirenReferenceSpeed : 0.f;
++}
++
+ bool CCSOLScenarioPlayerRuntime::RemoveMonsterFrost(const EHANDLE& handle)
+ {
+     const auto keepAlive = shared_from_this();
+diff --git a/native/csol/server/scenario/core/scenario_player_runtime.cpp b/native/csol/server/scenario/core/scenario_player_runtime.cpp
+index bff0fd2cd1946b9398c98ecb54b45f70bd88c49f..1f5a69789047018144ad930903870ae007e47506 100644
+--- a/native/csol/server/scenario/core/scenario_player_runtime.cpp
++++ b/native/csol/server/scenario/core/scenario_player_runtime.cpp
+@@ -144,6 +144,7 @@ std::vector<CSOLScenarioStatBuff> ReleaseProtection(CSOLScenarioPlayerRuntimeSta
+     state.monsterTrapUntil = 0;
+     state.monsterTrapPending = false;
+     state.monsterTrapMovementApplied = false;
++    state.sirenShockUntil = state.sirenReferenceSpeed = 0;
+     state.monsterMotion.Clear();
+     state.monsterMotionApplied = false;
+     ++state.skillLifeSerial;
+@@ -1444,7 +1445,9 @@ bool CCSOLScenarioPlayerRuntime::UpdatePlayerBuffs(CBasePlayer& player, float no
+     }
+     // Expiry can expose another ring entry, including an expired middle one.
+     // At equality keep the entry, but return to the ordinary speed branch.
+-    if (state->monsterMotion.HasExpiredEnd(now) ||
++    const bool shockExpired = state->sirenShockUntil > 0 && now >= state->sirenShockUntil;
++    if (shockExpired) state->sirenShockUntil = state->sirenReferenceSpeed = 0;
++    if (shockExpired || state->monsterMotion.HasExpiredEnd(now) ||
+         (state->monsterMotionApplied && !state->monsterMotion.AnyActive(now)))
+     {
+         const auto life = state->monsterLifeSerial;
+@@ -1480,7 +1483,9 @@ bool CCSOLScenarioPlayerRuntime::ResetMonsterSkillState(const EHANDLE& handle)
+     auto* player = state ? dynamic_cast<CBasePlayer*>(handle.Get<CBaseEntity>()) : nullptr;
+     if (!player) return true;
+     const auto life = ++state->monsterLifeSerial;
+-    const bool movement = state->monsterTrapMovementApplied || !state->monsterMotion.Empty() || state->monsterMotionApplied;
++    const bool movement = state->sirenShockUntil > 0 || state->monsterTrapMovementApplied ||
++        !state->monsterMotion.Empty() || state->monsterMotionApplied;
++    state->sirenShockUntil = state->sirenReferenceSpeed = 0;
+     const bool restoreGravity = state->monsterTrapMovementApplied;
+     state->monsterTrapUntil = 0;
+     state->monsterTrapPending = false;
+diff --git a/native/csol/server/scenario/core/scenario_player_runtime.h b/native/csol/server/scenario/core/scenario_player_runtime.h
+index e5e1cd12275b4a94c118ff99619304046cb89053..f6ac39d77d3569504982fb777fe83fea60060686 100644
+--- a/native/csol/server/scenario/core/scenario_player_runtime.h
++++ b/native/csol/server/scenario/core/scenario_player_runtime.h
+@@ -308,6 +308,7 @@ struct CSOLScenarioPlayerRuntimeState
+     // Original +2E94 changes only on the ordinary weapon-speed branch.
+     // Switching weapons during an active ring changes its final cap, not B.
+     float monsterMotionWeaponSpeed{};
++    float sirenShockUntil{}, sirenReferenceSpeed{};
+     int classId{-1};
+     CSOLScenarioPlayerProfile profile;
+     CSOLScenarioClassModSource classModSource{CSOLScenarioClassModSource::Uninitialized};
+@@ -503,6 +504,9 @@ public:
+     bool ApplyMonsterStatusMovement(CBasePlayer& player, float weaponSpeed, float now,
+         bool& active, csol::scenario::ConfigError& error);
+     bool RemoveMonsterFrost(const EHANDLE& player);
++    bool ApplySirenShock(CBasePlayer& player, float now, float duration);
++    void LimitSirenSpeed(CBasePlayer& player, float now);
++    float SirenReference(CBasePlayer& player, float now) const;
+     bool ResetMonsterSkillState(const EHANDLE& player);
+     bool ActivateCharacterSkill(CSOLPlayerRecoveryCall& call, bool& activated,
+         csol::scenario::ConfigError& error);
+diff --git a/native/csol/server/scenario/core/scenario_session.cpp b/native/csol/server/scenario/core/scenario_session.cpp
+index 443908b0817a3f18b3b3e35419033f84ea39ba51..966eee3f08133bf4bfc34e935bbf2be0d3fc20de 100644
+--- a/native/csol/server/scenario/core/scenario_session.cpp
++++ b/native/csol/server/scenario/core/scenario_session.cpp
+@@ -2,6 +2,7 @@
+ #include "precompiled.h"
+ #include "scenario_session.h"
+ #include "../special/scp682.h"
++#include "../special/siren_head.h"
+ #include "human_kick.h"
+ #include "../../custom/gameplay_settings.h"
+ #include "scenario_player_runtime.h"
+@@ -542,6 +543,8 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
+     // world loading, not the first round/Think after loading has finished.
+     CSOL_PrecacheScp682(m_map.EntityAccess());
+     if (!m_map.EntityAccessAllowed()) return false;
++    CSOL_PrecacheSirenHead(m_map.EntityAccess());
++    if (!m_map.EntityAccessAllowed()) return false;
+     if (!m_monsters.Initialize())
+         return Fail({"", {0, m_monsters.Error()}});
+ 
+diff --git a/native/csol/server/scenario/monsters/scenario_monster_pool.cpp b/native/csol/server/scenario/monsters/scenario_monster_pool.cpp
+index 4933742314dd7e2bb3dae62483187388d0f388f3..86f0b2e21e0ad2567c5131c28d59f6066840d0a1 100644
+--- a/native/csol/server/scenario/monsters/scenario_monster_pool.cpp
++++ b/native/csol/server/scenario/monsters/scenario_monster_pool.cpp
+@@ -498,7 +498,8 @@ CCSOLScenarioMonster* CCSOLMonsterPool::At(std::size_t slot) const
+     // failures reached indirectly through a captured death's Lease check.
+     if (!EntityAccessAllowed() || !gpGlobals || !gpGlobals->pStringBase || slot >= m_slots.size()) return nullptr;
+     auto* base = m_slots[slot].entity.Get<CBaseEntity>();
+-    if (!Live(base) || !FClassnameIs(base->pev, slot == Scp682Slot ? "monster_scp682" : "monster_entity")) return nullptr;
++    const char* classname = slot < Capacity ? "monster_entity" : CSOLSpecialClassnames[slot - Capacity];
++    if (!Live(base) || !FClassnameIs(base->pev, classname)) return nullptr;
+     auto* entity = dynamic_cast<CCSOLScenarioMonster*>(base);
+     return entity && entity->m_pool == this && entity->m_slot == slot ? entity : nullptr;
+ }
+@@ -667,19 +668,21 @@ bool CCSOLMonsterPool::ForgetMap()
+     return true;
+ }
+ 
+-bool CCSOLMonsterPool::AttachScp682(CCSOLScenarioMonster& monster, const csol::scenario::MonsterType& type)
++bool CCSOLMonsterPool::AttachSpecial(CSOLSpecialKind kind, CCSOLScenarioMonster& monster,
++    const csol::scenario::MonsterType& type)
+ {
+-    if (!EntityAccessAllowed() || m_state != CSOLMonsterPoolState::Ready || m_busy ||
+-        m_slots[Scp682Slot].identity || monster.m_pool || !Live(&monster) ||
+-        !FClassnameIs(monster.pev, "monster_scp682") ||
++    const auto index = static_cast<std::size_t>(kind);
++    if (index >= CSOLSpecialClassnames.size() || !EntityAccessAllowed() ||
++        m_state != CSOLMonsterPoolState::Ready || m_busy || m_slots[SpecialSlot(kind)].identity ||
++        monster.m_pool || !Live(&monster) || !FClassnameIs(monster.pev, CSOLSpecialClassnames[index]) ||
+         m_lastLease == std::numeric_limits<std::uint64_t>::max()) return false;
+     Operation operation(m_busy);
+-    auto& slot = m_slots[Scp682Slot];
++    auto& slot = m_slots[SpecialSlot(kind)];
+     slot.entity = &monster;
+     slot.identity = &monster;
+     slot.lease = ++m_lastLease;
+     slot.borrowed = true;
+-    monster.m_slot = Scp682Slot;
++    monster.m_slot = SpecialSlot(kind);
+     monster.m_pool = this;
+     monster.m_type = &type;
+     monster.m_typeId = type.id;
+@@ -700,7 +703,7 @@ bool CCSOLMonsterPool::Return(std::size_t slot, bool clearCallbacks)
+     auto* monster = At(slot);
+     if (!monster) return Fail("scenario monster return has no valid entity");
+     auto& record = m_slots[slot];
+-    if (slot == Scp682Slot)
++    if (slot >= Capacity)
+     {
+         // A special has its own edict. Detach before removal can reenter.
+         record = {};
+@@ -758,7 +761,8 @@ bool CCSOLMonsterPool::RestartRound()
+     Operation operation(m_busy);
+     ++m_generation;
+     if (!Validate()) return false;
+-    if (At(Scp682Slot) && !Return(Scp682Slot)) return false;
++    for (std::size_t slot = Capacity; slot < CombatCapacity; ++slot)
++        if (At(slot) && !Return(slot)) return false;
+     // Preserve idle FIFO. Append only borrowed slots, in ascending slot order.
+     for (std::size_t i = 0; i < Capacity; ++i)
+     {
+diff --git a/native/csol/server/scenario/monsters/scenario_monster_pool.h b/native/csol/server/scenario/monsters/scenario_monster_pool.h
+index c9f84bb3bbb65046c300b77bcfa5a169664f6dd9..f90ac505b56869b74cd9e9590b11ad19785b82bd 100644
+--- a/native/csol/server/scenario/monsters/scenario_monster_pool.h
++++ b/native/csol/server/scenario/monsters/scenario_monster_pool.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #pragma once
+ #include "../core/scenario_entity_access.h"
++#include "../special/kind.h"
+ 
+ #include "cbase.h"
+ #include "ehandle.h"
+@@ -171,10 +172,10 @@ class CCSOLMonsterPool
+ {
+ public:
+     static constexpr std::size_t Capacity = 45;
+-    // Wave code iterates Capacity. The additional slot is created on demand.
+-    static constexpr std::size_t Scp682Slot = Capacity;
+-    static constexpr std::size_t CombatCapacity = Capacity + 1;
+-    bool AttachScp682(CCSOLScenarioMonster& monster, const csol::scenario::MonsterType& type);
++    // Only the original 45 participate in wave quotas, eviction and the idle FIFO.
++    static constexpr std::size_t SpecialSlot(CSOLSpecialKind kind) { return Capacity + static_cast<std::size_t>(kind); }
++    static constexpr std::size_t CombatCapacity = Capacity + CSOLSpecialClassnames.size();
++    bool AttachSpecial(CSOLSpecialKind kind, CCSOLScenarioMonster& monster, const csol::scenario::MonsterType& type);
+     static constexpr std::array<int, 3> CategoryLimits{39, 4, 2};
+     CCSOLMonsterPool() = default;
+     ~CCSOLMonsterPool();
+diff --git a/native/csol/server/weapons/guest_cof_light_equipment.cpp b/native/csol/server/weapons/guest_cof_light_equipment.cpp
+index d10a64cb5728b19974be67028fdd243760c68d57..aa6fed9e2d3fcc778c59d94b36562e04c8c5f93b 100644
+--- a/native/csol/server/weapons/guest_cof_light_equipment.cpp
++++ b/native/csol/server/weapons/guest_cof_light_equipment.cpp
+@@ -452,7 +452,7 @@ void Flare::BurnNearbyMonsters()
+     };
+     if (!current()) return;
+     auto& pool = session->Monsters();
+-    if (pool.Busy() || (!pool.ActiveCount() && !pool.At(pool.Scp682Slot))) return;
++    if (pool.Busy() || (!pool.ActiveCount() && pool.RegisteredCount() <= pool.Capacity)) return;
+     const Vector origin = pev->origin;
+     const auto inRange = [&](CCSOLScenarioMonster* target) {
+         if (!target || !target->Type() || target->pev->deadflag != DEAD_NO || target->pev->health <= 0 ||
+diff --git a/native/server/GoldCraft.targets b/native/server/GoldCraft.targets
+index efaee8c5e65c0d1048574d5046f071f44bddad7a..534fc854b9694db2adf3444c74d4e5a3c4913749 100644
+--- a/native/server/GoldCraft.targets
++++ b/native/server/GoldCraft.targets
+@@ -166,7 +166,7 @@
+       <LanguageStandard>stdcpp20</LanguageStandard>
+       <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
+     </ClCompile>
+-    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\special\director.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\scp682.cpp;$(GoldCraftRoot)\native\csol\server\scenario\monsters\scenario_monster_heading.cpp;$(GoldCraftRoot)\native\csol\server\scenario\monsters\scenario_monster_melee.cpp">
++    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\special\director.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\scp682.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\special_combat.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\siren_model.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\siren_head.cpp;$(GoldCraftRoot)\native\csol\server\scenario\monsters\scenario_monster_heading.cpp;$(GoldCraftRoot)\native\csol\server\scenario\monsters\scenario_monster_melee.cpp">
+       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+       <LanguageStandard>stdcpp20</LanguageStandard>
+       <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>

@@ -65,6 +65,7 @@ void Balrog11FlameDiagnostics(std::ostream&){}void RenderSettingsDiagnostics(std
 bool EmotionVoiceStudioEvent(const mstudioevent_t*,const cl_entity_t*){return false;}
 MeleeHandScope::MeleeHandScope(cl_entity_t*,int){}
 MeleeHandScope::~MeleeHandScope(){}
+void SirenWaveDiagnostics(std::ostream&){}
 void BuyMenuDiagnostics(std::ostream&){}
 bool CannonStudioEvent(const mstudioevent_t*,const cl_entity_t*){++fixture::cannonEventCalls;return fixture::cannonEventHandled;}
 void WeaponDiagnostics(std::ostream&){}void CameraDiagnostics(std::ostream&){}void ProjectileDiagnostics(std::ostream&){}

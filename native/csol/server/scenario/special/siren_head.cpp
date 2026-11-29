@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "precompiled.h"
+#include "siren_head.h"
+#include "siren_terrain.h"
+#include "special_combat.h"
+#include "../../../scenario/custom/siren_wave.hpp"
+#include "../core/game_rules_gate.h"
+#include "../core/scenario_drops.h"
+#include "../core/scenario_entity_lookup.h"
+#include "../core/scenario_gameplay.h"
+#include "../core/scenario_runtime.h"
+#include "../core/scenario_player_runtime.h"
+#include "../monsters/scenario_monster_follow.h"
+#include <algorithm>
+#include <bit>
+#include <cmath>
+
+namespace
+{
+using namespace csol::siren;
+namespace wave = csol::siren_wave;
+using csol::special::Survivor;
+constexpr float ThinkInterval = .075f;
+const csol::scenario::MonsterType SirenType{.id = -683, .appearance = "siren_head",
+    .attackDamage = 48, .health = 12000, .priority = 3, .propensity = 1};
+// NAV areas describe human passages. The lower-body hull follows the route,
+// then the terrain query decides which posture can take the next step.
+constexpr csol::scenario::MonsterAppearance RouteHull{.name = "siren_head", .model = Model,
+    .mins = {-16,-16,0}, .maxs = {16,16,36}, .centroidZ = 18, .eyesZ = 24};
+
+bool Visible(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, CBasePlayer& player,
+             const Vector& from, const Vector& to)
+{
+    TraceResult tr{};
+    UTIL_TraceLine(from,to,dont_ignore_monsters,dont_ignore_glass,self.edict(),&tr);
+    return call.Current() && !tr.fStartSolid && !tr.fAllSolid &&
+        (tr.flFraction >= 1 || tr.pHit == player.edict());
+}
+
+// Sample the two authored attachments at the actual release frame, even if
+// the AI tick advanced past it. All occlusion work is done once per cast.
+void EmitWave(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const ModelData& model)
+{
+    if (!model.waveMessage) return;
+    const auto& clip = model.clips[Shockwave];
+    const auto current = [&] { return call.Current() && self.pev->deadflag == DEAD_NO &&
+        self.pev->sequence == clip.sequence; };
+    const float originalFrame = self.pev->frame;
+    const float yaw = self.pev->angles.y;
+    const Vector center = self.pev->origin + Vector(0,0,wave::SourceHeight);
+    const auto targets = wave::WorldOutline({center.x,center.y,center.z}, yaw);
+    std::array<Vector, wave::Horns> horns;
+    self.pev->frame = float(clip.strike) * 256.f / clip.last;
+    for (int h = 0; h < wave::Horns; ++h)
+    {
+        GET_ATTACHMENT(self.edict(), h, horns[h], nullptr);
+        if (!current()) return;
+    }
+    self.pev->frame = originalFrame;
+    std::array<std::array<int, wave::Samples>, wave::Horns> reach{};
+    for (int h = 0; h < wave::Horns; ++h)
+    {
+        if (!std::isfinite(horns[h].LengthSquared())) return;
+        TraceResult throat{};
+        UTIL_TraceLine(center, horns[h], dont_ignore_monsters, dont_ignore_glass, self.edict(), &throat);
+        if (!current()) return;
+        if (throat.fStartSolid || throat.fAllSolid || throat.flFraction < 1) continue;
+        for (int i = 0; i < wave::Samples; ++i)
+        {
+            TraceResult tr{};
+            UTIL_TraceLine(horns[h], Vector(targets[i].data()), dont_ignore_monsters,
+                           dont_ignore_glass, self.edict(), &tr);
+            if (!current()) return;
+            if (!tr.fAllSolid && !tr.fStartSolid)
+                reach[h][i] = int(255.f * std::clamp(tr.flFraction, 0.f, 1.f));
+        }
+    }
+    MESSAGE_BEGIN(MSG_PAS, model.waveMessage, center);
+    for (const Vector& p : {center, horns[0], horns[1]})
+        for (int axis = 0; axis < 3; ++axis) WRITE_LONG(std::bit_cast<std::int32_t>(p[axis]));
+    WRITE_LONG(std::bit_cast<std::int32_t>(yaw));
+    for (const auto& limits : reach)
+        for (int limit : limits) WRITE_BYTE(limit);
+    MESSAGE_END();
+}
+
+bool TouchArm(const Vector& a, const Vector& b, const Vector& lo, const Vector& hi, Vector& at)
+{
+    const Vector delta = b-a;
+    float enter = 0, leave = 1;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const float low = lo[axis]-8-a[axis], high = hi[axis]+8-a[axis];
+        if (std::abs(delta[axis]) < .0001f)
+        {
+            if (low > 0 || high < 0) return false;
+            continue;
+        }
+        const float t0 = low/delta[axis], t1 = high/delta[axis];
+        enter = std::max(enter, std::min(t0,t1));
+        leave = std::min(leave, std::max(t0,t1));
+        if (enter > leave) return false;
+    }
+    for (int axis = 0; axis < 3; ++axis) at[axis] = std::clamp(a[axis]+enter*delta[axis], lo[axis], hi[axis]);
+    return true;
+}
+
+bool InSweep(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const ModelData& model,
+             CBasePlayer& player, int first, int past)
+{
+    const Vector p = self.pev->origin, f = Facing(self.pev->angles.y), offset = player.pev->origin-p;
+    const Vector lo = player.pev->mins, hi = player.pev->maxs;
+    const float margin = 8 + std::max({-lo.x,-lo.y,hi.x,hi.y}) * (std::abs(f.x)+std::abs(f.y));
+    const float x = DotProduct(offset, f), y = -offset.x*f.y + offset.y*f.x;
+    if (x < model.armMin.x-margin || x > model.armMax.x+margin || y < model.armMin.y-margin ||
+        y > model.armMax.y+margin || offset.z+hi.z < model.armMin.z-8 || offset.z+lo.z > model.armMax.z+8)
+        return false;
+    const Vector worldLo = player.pev->origin+lo, worldHi = player.pev->origin+hi;
+    for (int i = first; i < past; ++i)
+    {
+        Vector a = FromLocal(p, f, model.arm[i][0]);
+        for (int part = 1; part <= 2; ++part)
+        {
+            const Vector b = FromLocal(p, f, model.arm[i][part]);
+            Vector contact;
+            if (TouchArm(a,b,worldLo,worldHi,contact))
+            {
+                if (Visible(call,self,player,Vector(p.x,p.y,contact.z),contact) &&
+                    Visible(call,self,player,a,contact)) return true;
+                if (!call.Current()) return false;
+            }
+            a = b;
+        }
+    }
+    return false;
+}
+
+class SirenBehavior final : public csol::special::Combat
+{
+public:
+    SirenBehavior(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, const ModelData& model)
+        : Combat(runtime), model_(model) {}
+    void Think(CCSOLScenarioMonster& self) override;
+    bool Start(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self);
+private:
+    void Injured(CCSOLScenarioMonster& self, CBasePlayer*, float now, float) override;
+    void Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
+             const CSOLMonsterDeathArguments& args) override;
+    void Begin(CCSOLScenarioMonster& self, Pose pose, float now, float frame = 0, bool rise = false);
+    void RenderFrame(CCSOLScenarioMonster& self, float now, float rate) const;
+    void Resize(CCSOLScenarioMonster& self, float standing) const;
+    bool Cues(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, float until);
+    void Attack(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, int first = 0, int past = 0);
+    CBasePlayer* Select(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, float now);
+    void Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const CCSOLScenarioNavigation& nav,
+              CBasePlayer& target, float now, float dt);
+    void Blocked(const CCSOLScenarioNavWorld& world, const Vector& feet, float now);
+
+    const ModelData& model_;
+    CCSOLMonsterPathFollower path_;
+    EHANDLE target_;
+    Vector routeEnd_{};
+    std::array<CSOLNavBlockedEdge, 4> excluded_{};
+    std::size_t excludeCount_{}, nextEdge_{};
+    Pose pose_{Walk};
+    bool rising_{}, struck_{};
+    int nextCue_{}, armSample_{};
+    std::uint32_t swingHits_{};
+    float frame_{}, clock_{}, nextTarget_{}, nextRoute_{}, nextShock_{}, nextFlinch_{}, removeAt_{}, forgetEdges_{};
+};
+
+void SirenBehavior::RenderFrame(CCSOLScenarioMonster& self, float now, float rate) const
+{
+    self.pev->frame = std::clamp(frame_ * 256.f / model_.clips[pose_].last, 0.f, 255.f);
+    self.pev->animtime = now;
+    self.pev->framerate = rate;
+}
+
+void SirenBehavior::Begin(CCSOLScenarioMonster& self, Pose pose, float now, float frame, bool rise)
+{
+    pose_ = pose;
+    frame_ = frame;
+    clock_ = now;
+    rising_ = rise;
+    nextCue_ = armSample_ = 0;
+    swingHits_ = 0;
+    struck_ = false;
+    self.pev->sequence = model_.clips[pose].sequence;
+    const bool gait = pose == Walk || pose == Crouch;
+    RenderFrame(self, now, gait ? 0.f : rise ? -1.f : 1.f);
+}
+
+void SirenBehavior::Resize(CCSOLScenarioMonster& self, float standing) const
+{
+    const Vector f = Facing(self.pev->angles.y);
+    const auto& lo = model_.hullMin;
+    const auto& hi = model_.hullMax;
+    const Vector side(-f.y, f.x, 0);
+    Vector mins(-16,-16,0), maxs(16,16,36);
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        const float back = std::min(f[axis]*lo.x,f[axis]*hi.x) + std::min(side[axis]*lo.y,side[axis]*hi.y);
+        const float front = std::max(f[axis]*lo.x,f[axis]*hi.x) + std::max(side[axis]*lo.y,side[axis]*hi.y);
+        mins[axis] += (back+16)*standing;
+        maxs[axis] += (front-16)*standing;
+    }
+    maxs.z += (model_.standMax.z-36)*standing;
+    if (self.pev->mins != mins || self.pev->maxs != maxs) UTIL_SetSize(self.pev, mins, maxs);
+}
+
+bool SirenBehavior::Start(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self)
+{
+    const Vector f = Facing(self.pev->angles.y);
+    Terrain terrain{call, self.edict(), model_};
+    Vector feet = self.pev->origin;
+    if (!terrain.Footing(feet,f,true) || !terrain.Duck(feet,feet)) return false;
+    const bool standing = terrain.Standing(feet,f);
+    if (!call.Current()) return false;
+    Resize(self, standing ? 1 : 0);
+    if (!call.Current()) return false;
+    UTIL_SetOrigin(self.pev, feet);
+    if (!call.Current() || !self.RefreshTraceHull() || !call.Current()) return false;
+    Begin(self,standing ? Walk : Crouch,gpGlobals->time);
+    self.SetThink(&CCSOLScenarioMonster::BehaviorThink);
+    self.pev->nextthink = gpGlobals->time + ThinkInterval;
+    return true;
+}
+
+bool SirenBehavior::Cues(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, float until)
+{
+    const auto pose = pose_;
+    const auto& clip = model_.clips[pose];
+    while (nextCue_ < clip.count && clip.cues[nextCue_].frame <= until)
+    {
+        const auto& cue = clip.cues[nextCue_++];
+        EMIT_SOUND(self.edict(),cue.channel,cue.sound,1,ATTN_NORM);
+        if (!call.Current() || pose_ != pose) return false;
+    }
+    return true;
+}
+
+CBasePlayer* SirenBehavior::Select(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, float now)
+{
+    auto* const old = target_.Get<CBasePlayer>();
+    CBasePlayer* choice = Survivor(old) ? old : nullptr;
+    if (now < nextTarget_) return choice;
+    nextTarget_ = now + .4f;
+    float best = choice ? (choice->pev->origin-self.pev->origin).LengthSquared()*.7f :
+        std::numeric_limits<float>::max();
+    const auto access = self.Pool()->EntityAccess();
+    for (int i=1; i<=gpGlobals->maxClients; ++i)
+    {
+        auto* p = dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(i, access));
+        if (!call.Current() || self.pev->deadflag != DEAD_NO) return nullptr;
+        if (!Survivor(p)) continue;
+        const float distance = (p->pev->origin-self.pev->origin).LengthSquared();
+        if (distance < best) { best = distance; choice = p; }
+    }
+    if (old != choice)
+    {
+        path_.Reset();
+        nextRoute_ = now;
+        excludeCount_ = nextEdge_ = 0;
+        target_ = choice;
+    }
+    return choice;
+}
+
+void SirenBehavior::Blocked(const CCSOLScenarioNavWorld& world, const Vector& feet, float now)
+{
+    CSOLNavBlockedEdge edge{};
+    Vector portal;
+    if (path_.NextGroundPortal(world,world.AreaAt(feet+Vector(0,0,4)),edge,portal))
+    {
+        excluded_[nextEdge_] = edge;
+        nextEdge_ = (nextEdge_+1) % excluded_.size();
+        excludeCount_ = std::min(excludeCount_+1,excluded_.size());
+        forgetEdges_ = now + 3;
+    }
+    path_.Reset();
+    nextRoute_ = now + .45f;
+}
+
+void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
+    const CCSOLScenarioNavigation& nav, CBasePlayer& target, float now, float dt)
+{
+    const Pose gait = pose_;
+    const Vector feet = self.pev->origin;
+    const Vector goal = target.pev->origin + Vector(0,0,target.pev->mins.z);
+    const auto current = [&] { return call.Current() && pose_ == gait &&
+        target_.Get<CBasePlayer>() == &target && Survivor(&target); };
+    const auto& world = nav.World();
+    Terrain terrain{call,self.edict(),model_};
+    const auto& clip = model_.clips[gait];
+    const Vector delta = target.Center() - (feet + Vector(0,0,36));
+    const float distance = delta.Length2D();
+    const float bearing = UTIL_VecToYaw(delta);
+    // Stop before choosing an attack or trying an obstructed step. Only
+    // actual displacement below advances the walk cycle or its footsteps.
+    RenderFrame(self, now, 0);
+    if (gait == Crouch && InSweep(call,self,model_,target,0,model_.armCount) && current())
+    { Begin(self,Sweep,now); return; }
+    if (!current()) return;
+    const bool inStompRange = distance <= 145 && std::abs(delta.z) <= 90;
+    const bool waveRange = distance >= 250 && distance <= wave::Range && now >= nextShock_;
+    bool direct = false;
+    if (gait == Walk && (inStompRange || waveRange))
+    {
+        const auto origin = feet + Vector(0,0,inStompRange ? 48.f : wave::SourceHeight);
+        direct = Visible(call,self,target,origin,target.Center());
+        if (!current()) return;
+        if (direct)
+        {
+            const float gap = std::remainder(bearing-self.pev->angles.y,360.f);
+            if (std::abs(gap) <= (inStompRange ? 48.f : 55.f))
+            {
+                if (inStompRange) Begin(self,Stomp,now);
+                else
+                {
+                    nextShock_ = now + RANDOM_FLOAT(14,20);
+                    if (current()) Begin(self,Shockwave,now);
+                }
+                return;
+            }
+        }
+    }
+    float heading = bearing;
+    if (!direct)
+    {
+        if (now >= forgetEdges_) excludeCount_ = nextEdge_ = 0;
+        if (now >= nextRoute_ && (!path_.HasRoute() || (goal-routeEnd_).LengthSquared() >= 36*36))
+        {
+            routeEnd_ = goal;
+            nextRoute_ = now + .65f;
+            path_.Build(call,world,feet,goal,false,{},false,{excluded_.data(),excludeCount_});
+            if (!current()) return;
+        }
+        CSOLMonsterFollowInput input{};
+        input.moveYaw = self.pev->angles.y;
+        input.running = true;
+        input.crouching = gait == Crouch;
+        const auto step = path_.Update(call,world,RouteHull,input);
+        if (!current()) return;
+        if (step.result != CSOLMonsterFollowResult::Moving)
+        {
+            if (step.result == CSOLMonsterFollowResult::Stuck || step.result == CSOLMonsterFollowResult::FellOff)
+                Blocked(world,feet,now);
+            return;
+        }
+        heading = UTIL_VecToYaw(step.goal-feet);
+    }
+    const float gap = std::remainder(heading-self.pev->angles.y,360.f);
+    const float yaw = std::remainder(self.pev->angles.y+std::clamp(gap,-110.f*dt,110.f*dt),360.f);
+    const Vector facing = Facing(yaw);
+    if (gait == Walk && std::abs(gap) > .1f && !terrain.Standing(feet,facing))
+    {
+        if (current()) Begin(self,Sit,now);
+        return;
+    }
+    if (!current()) return;
+    self.pev->angles.y = yaw;
+    Resize(self, gait == Walk ? 1.f : 0.f);
+    if (!current() || std::abs(gap) > 40 || direct) return;
+    Vector next = feet + facing*(dt*clip.travel*clip.fps/clip.last);
+    if (!terrain.Footing(next,facing,true) || !terrain.Step(feet,next))
+    {
+        if (!current()) return;
+        if (gait == Crouch && terrain.Standing(feet,facing) && current())
+            Begin(self,Sit,now,float(model_.clips[Sit].last),true);
+        else if (current()) Blocked(world,feet,now);
+        return;
+    }
+    if (gait == Walk && !terrain.Standing(next,facing))
+    {
+        if (current()) Begin(self,Sit,now);
+        return;
+    }
+    if (!current()) return;
+    UTIL_SetOrigin(self.pev,next);
+    if (!current()) return;
+    const float advanced = frame_ + dt*clip.fps;
+    const float half = clip.last * .5f;
+    const bool planted = (frame_ < half && advanced >= half) || advanced >= clip.last;
+    if (!Cues(call,self,std::min(advanced,float(clip.last)))) return;
+    frame_ = advanced;
+    if (frame_ >= clip.last)
+    {
+        frame_ = std::fmod(frame_,float(clip.last));
+        nextCue_ = 0;
+        if (!Cues(call,self,frame_)) return;
+    }
+    if (gait == Crouch && planted && terrain.Standing(next,facing,24) && current())
+        Begin(self,Sit,now,float(model_.clips[Sit].last),true);
+    else if (current()) RenderFrame(self,now,1);
+}
+
+void SirenBehavior::Attack(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, int first, int past)
+{
+    const auto runtime = runtime_.lock();
+    if (!csol::special::Playable(runtime)) return;
+    const auto access = self.Pool()->EntityAccess();
+    const auto attack = pose_;
+    const auto origin = self.pev->origin;
+    const auto f = Facing(self.pev->angles.y);
+    for (int i = 1; i <= gpGlobals->maxClients && i <= 32; ++i)
+    {
+        const auto bit = std::uint32_t{1} << (i-1);
+        if (swingHits_ & bit) continue;
+        auto* player = dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(i, access));
+        if (!call.Current() || pose_ != attack) return;
+        if (!Survivor(player) || player->pev->takedamage == DAMAGE_NO) continue;
+        const EHANDLE victim(player);
+        const int life = player->m_iNumSpawns;
+        float damage = SirenType.attackDamage;
+        int damageType = DMG_SLASH;
+        if (attack == Sweep)
+        {
+            if (!InSweep(call,self,model_,*player,first,past))
+            {
+                if (!call.Current() || pose_ != attack) return;
+                continue;
+            }
+        }
+        else
+        {
+            const bool wave = attack == Shockwave;
+            const auto centre = player->Center();
+            const Vector start = origin + Vector(0,0,wave ? csol::siren_wave::SourceHeight : 48.f);
+            const Vector delta = centre-start;
+            const float dist = delta.Length();
+            if (wave)
+            {
+                const float planar = delta.Length2D();
+                if (dist > csol::siren_wave::Range || DotProduct(delta,f) < planar*csol::siren_wave::FanCos) continue;
+                damage = 40 - 20*std::clamp(dist/csol::siren_wave::Range,0.f,1.f);
+                damageType = DMG_SONIC;
+            }
+            else
+            {
+                if (delta.Length2D() > 145 || std::abs(delta.z) > 96 ||
+                    DotProduct(delta,f) < -24) continue;
+                damage = 80;
+                damageType = DMG_CRUSH;
+            }
+            if (!Visible(call,self,*player,start,centre))
+            {
+                if (!call.Current() || pose_ != attack) return;
+                continue;
+            }
+        }
+        if (!call.Current() || pose_ != attack) return;
+        if (victim.Get<CBasePlayer>() != player || player->m_iNumSpawns != life || !Survivor(player)) continue;
+        swingHits_ |= bit;
+        const float before = player->pev->health;
+        const auto applied = player->TakeDamage(self.pev,self.pev,damage,damageType);
+        if (!call.Current() || pose_ != attack) return;
+        if (victim.Get<CBasePlayer>() != player || player->m_iNumSpawns != life || !Survivor(player) ||
+            (!applied && player->pev->health >= before)) continue;
+        if (attack == Shockwave && runtime->players)
+        {
+            runtime->players->ApplySirenShock(*player,gpGlobals->time,4.f);
+            if (!call.Current() || pose_ != attack) return;
+        }
+        if (attack == Stomp) player->pev->punchangle.x = std::min(player->pev->punchangle.x,-5.f);
+    }
+}
+
+void SirenBehavior::Think(CCSOLScenarioMonster& self)
+{
+    const auto runtime = runtime_.lock();
+    if (!runtime || !runtime->session || !runtime->gameplay || !self.Pool()) return;
+    const auto session = runtime->session;
+    CSOLMonsterSpawnCall call(session->Map(), *self.Pool(), runtime->gameplay->Deaths().Requests(), self, this);
+    if (!call.Current()) return;
+    const float now = gpGlobals->time, elapsed = std::max(0.f,now-clock_);
+    clock_ = now;
+    self.pev->nextthink = now+ThinkInterval;
+    if (!csol::special::Playable(runtime) || (removeAt_ > 0 && now >= removeAt_))
+    { self.Pool()->Free(self); return; }
+    if (pose_ == Walk || pose_ == Crouch)
+    {
+        auto* target = Select(call,self,now);
+        if (!call.Current() || self.pev->deadflag != DEAD_NO) return;
+        const auto nav = session->ScenarioNavigation();
+        if (target && nav && nav->World().Ready()) Move(call,self,*nav,*target,now,std::min(elapsed,.1125f));
+        else RenderFrame(self,now,0);
+        return;
+    }
+    const Pose playing = pose_;
+    const auto& clip = model_.clips[playing];
+    if (playing == Sit)
+    {
+        Terrain terrain{call,self.edict(),model_};
+        if (rising_ && !terrain.Standing(self.pev->origin,Facing(self.pev->angles.y)))
+        {
+            if (call.Current() && pose_ == Sit) Begin(self,Sit,now,frame_);
+            return;
+        }
+        if (!call.Current() || pose_ != Sit) return;
+        frame_ = std::clamp(frame_ + elapsed*clip.fps*(rising_ ? -1.f : 1.f),0.f,float(clip.last));
+        const float t = frame_/clip.last;
+        Resize(self,1.f-t*t*(3.f-2.f*t));
+        if (!call.Current() || pose_ != Sit) return;
+        if (rising_ && frame_ == 0) Begin(self,Walk,now);
+        else if (!rising_ && frame_ == clip.last) Begin(self,Crouch,now);
+        else RenderFrame(self,now,rising_ ? -1.f : 1.f);
+        return;
+    }
+    frame_ = std::min(float(clip.last),frame_+elapsed*clip.fps);
+    RenderFrame(self,now,frame_ < clip.last ? 1.f : 0.f);
+    if (!Cues(call,self,frame_)) return;
+    if ((playing == Shockwave || playing == Stomp) && !struck_ && frame_ >= clip.strike)
+    {
+        struck_ = true;
+        if (playing == Shockwave)
+        {
+            EmitWave(call,self,model_);
+            if (!call.Current() || pose_ != playing) return;
+        }
+        Attack(call,self);
+    }
+    else if (playing == Sweep && frame_ >= model_.armFirst && armSample_ < model_.armCount)
+    {
+        const int first = armSample_;
+        armSample_ = std::min(model_.armCount,1 + int((frame_-model_.armFirst)*2));
+        if (first < armSample_ && frame_ <= model_.armFirst + .5f*model_.armCount + .05f*clip.fps)
+            Attack(call,self,first,armSample_);
+    }
+    if (!call.Current() || pose_ != playing || frame_ < clip.last) return;
+    if (playing == Death || playing == CrouchDeath) self.pev->nextthink = removeAt_;
+    else Begin(self,playing == Sweep ? Crouch : Walk,now);
+}
+
+void SirenBehavior::Injured(CCSOLScenarioMonster& self, CBasePlayer*, float now, float)
+{
+    if (pose_ == Walk && now >= nextFlinch_)
+    {
+        nextFlinch_ = now + 2;
+        Begin(self,Flinch,now);
+    }
+}
+
+void SirenBehavior::Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
+                       const CSOLMonsterDeathArguments& args)
+{
+    CSOLMonsterDeathCall call(runtime->session->Map(),runtime->gameplay->Deaths().Requests(),self,args);
+    if (!call.Current() || self.pev->deadflag != DEAD_NO) return;
+    const float now = gpGlobals->time;
+    const bool low = pose_ == Crouch || pose_ == Sweep ||
+        (pose_ == Sit && frame_ >= model_.clips[Sit].last*.5f);
+    Begin(self,low ? CrouchDeath : Death,now);
+    self.pev->health = 0;
+    self.pev->takedamage = DAMAGE_NO;
+    self.pev->deadflag = DEAD_DEAD;
+    self.pev->solid = SOLID_NOT;
+    self.pev->velocity = g_vecZero;
+    self.pev->nextthink = now + ThinkInterval;
+    const auto& clip = model_.clips[pose_];
+    removeAt_ = now + clip.last/clip.fps + 6;
+    const auto drops = runtime->drops;
+    if (drops && !drops->DropSpecialCoins(call) && call.Current())
+        ALERT(at_console,"[Special Infected] Could not create the Siren Head kill reward.\n");
+}
+}
+
+class CSOLSirenHead final : public CCSOLScenarioMonster
+{
+public:
+    void Spawn() override;
+    void SetObjectCollisionBox() override;
+};
+LINK_ENTITY_TO_CLASS(monster_siren_head, CSOLSirenHead, CCSEntity)
+
+void CSOLSirenHead::SetObjectCollisionBox()
+{
+    const auto* model = Pool() ? csol::siren::CurrentModel(Pool()->EntityAccess()) : nullptr;
+    if (!model) { CBaseEntity::SetObjectCollisionBox(); return; }
+    pev->absmin = pev->origin + Vector(-model->clipRadius,-model->clipRadius,model->clipBottom);
+    pev->absmax = pev->origin + Vector(model->clipRadius,model->clipRadius,model->clipTop);
+}
+
+void CSOLSirenHead::Spawn()
+{
+    if (Pool()) return;
+    CSOLScenarioSdkScope scope;
+    const auto access = scope.EntityAccess();
+    const auto runtime = CSOL_ScenarioRuntimeForAccess(access.get());
+    const auto* model = csol::siren::CurrentModel(access);
+    if (!scope.Current() || !model || !csol::special::Playable(runtime) ||
+        !std::isfinite(pev->origin.LengthSquared()) || !std::isfinite(pev->angles.y))
+    { UTIL_Remove(this); return; }
+    const auto session = runtime->session;
+    auto& pool = session->Monsters();
+    if (!pool.AttachSpecial(CSOLSpecialKind::SirenHead,*this,SirenType)) { UTIL_Remove(this); return; }
+    CSOLMonsterSpawnCall call(session->Map(),pool,runtime->gameplay->Deaths().Requests(),*this);
+    auto ai = std::make_unique<SirenBehavior>(runtime,*model);
+    auto* actor = ai.get();
+    if (!InstallBehavior(std::move(ai))) { call.ReturnIncomplete(); return; }
+    const auto pin = RetainBehavior();
+    pev->angles.x = pev->angles.z = 0;
+    pev->team = TERRORIST;
+    pev->flags |= FL_MONSTER;
+    pev->movetype = MOVETYPE_NONE;
+    pev->solid = SOLID_SLIDEBOX;
+    pev->view_ofs = Vector(0,0,36);
+    SET_MODEL(edict(),csol::siren::Model);
+    if (!call.Current()) return;
+    if (!actor->Start(call,*this)) { call.ReturnIncomplete(); return; }
+    int survivors{};
+    for (int slot = 1; slot <= gpGlobals->maxClients; ++slot)
+    {
+        auto* player = dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(slot,access));
+        if (!call.Current()) return;
+        if (Survivor(player)) ++survivors;
+    }
+    const int difficulty = std::clamp(int(session->Difficulty().SelectedRow()),1,7);
+    pev->health = pev->max_health = SirenType.health*(1+.25f*std::max(0,survivors-1)+.10f*(difficulty-1));
+    pev->deadflag = DEAD_NO;
+    pev->takedamage = DAMAGE_AIM;
+}

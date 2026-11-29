@@ -2,6 +2,8 @@
 #include "precompiled.h"
 #include "director.h"
 #include "scp682.h"
+#include "siren_head.h"
+#include "siren_terrain.h"
 #include "../core/game_rules_gate.h"
 #include "../core/scenario_entity_lookup.h"
 #include "../core/scenario_session.h"
@@ -16,7 +18,16 @@ namespace
 struct View { Vector feet, eye, facing; };
 struct Candidate { CNavArea* area; int parent; NavDirType back; };
 constexpr size_t SearchBudget = 96;
-constexpr float Minimum = 450, Maximum = 1100;
+struct Profile
+{
+    CSOLSpecialKind kind;
+    float minimum, maximum, cooldownLow, cooldownHigh;
+};
+constexpr std::array Profiles{
+    Profile{CSOLSpecialKind::Scp682,450,1100,90,150},
+    Profile{CSOLSpecialKind::SirenHead,800,1800,180,300}
+};
+struct Site { Vector feet; bool standing{}; };
 
 struct Survey
 {
@@ -24,6 +35,7 @@ struct Survey
     const std::shared_ptr<const CSOLScenarioEntityAccess> access;
     const std::uint64_t round;
     const CSOLScenarioSdkScope& scope;
+    const Profile& profile;
     std::array<View, 32> views;
     int count{};
 
@@ -50,13 +62,13 @@ struct Survey
         return count != 0;
     }
 
-    bool Hidden(const Vector& feet) const
+    bool Hidden(const Vector& feet, float top) const
     {
         for (int i=0; i<count; ++i)
         {
             const auto& viewer = views[i];
-            if ((feet-viewer.feet).LengthSquared() < Minimum*Minimum) return false;
-            for (float height : {28.f, 56.f})
+            if ((feet-viewer.feet).LengthSquared() < profile.minimum*profile.minimum) return false;
+            for (float height : {top*.5f, top})
             {
                 const Vector sample = feet + Vector(0,0,height);
                 if (DotProduct(sample-viewer.eye, viewer.facing) <= 0) continue;
@@ -72,9 +84,11 @@ struct Survey
     {
         // ReHLDS's standing human hull is 32 by 32 by 72. A 36-unit duck
         // hull is swept at two heights for the reptile's 56-unit torso.
-        for (float z : {19.f, 39.f})
+        const int layers = profile.kind == CSOLSpecialKind::SirenHead ? 1 : 2;
+        for (int layer = 0; layer < layers; ++layer)
         {
             TraceResult tr{};
+            const float z = layer == 0 ? 19.f : 39.f;
             UTIL_TraceHull(from + Vector(0,0,z), to + Vector(0,0,z), ignore_monsters, head_hull, nullptr, &tr);
             if (!Current() || tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1) return false;
         }
@@ -90,7 +104,7 @@ struct Survey
             Vector portal;
             float width{};
             entry.area->ComputePortal(next.area, entry.back, &portal, &width);
-            if (width < 18) return false;
+            if (width < (profile.kind == CSOLSpecialKind::SirenHead ? 16.f : 18.f)) return false;
             portal.z = entry.area->GetZ(&portal);
             Vector landing = portal;
             landing.z = next.area->GetZ(&landing);
@@ -104,19 +118,20 @@ struct Survey
 
     bool Spawn(const Vector& at, const Vector& toward) const
     {
-        auto* ed = CREATE_NAMED_ENTITY(MAKE_STRING("monster_scp682"));
+        const char* classname = CSOLSpecialClassnames[static_cast<size_t>(profile.kind)];
+        auto* ed = CREATE_NAMED_ENTITY(MAKE_STRING(classname));
         if (!Current() || !ed || ed->free) return false;
         const EHANDLE entity(ed);
         ed->v.origin = at + Vector(0,0,1);
         ed->v.angles = Vector(0,UTIL_VecToYaw(toward-at),0);
         const int result = DispatchSpawn(ed);
         if (!Current()) return false;
-        auto* monster = session.Monsters().At(CCSOLMonsterPool::Scp682Slot);
+        auto* monster = session.Monsters().At(CCSOLMonsterPool::SpecialSlot(profile.kind));
         return result >= 0 && monster && entity.Get<CBaseEntity>() == monster &&
             session.Monsters().Borrowed(*monster) && monster->pev->takedamage != DAMAGE_NO;
     }
 
-    bool Search(int player, unsigned rotation) const
+    bool Search(int player, unsigned rotation, Site& result, const Site* required = nullptr) const
     {
         auto nav = session.ScenarioNavigation();
         if (!nav || !nav->World().Ready()) return false;
@@ -127,17 +142,43 @@ struct Survey
         nodes[0] = {start, -1, NORTH};
         size_t used = 1;
         int traces = 0;
+        bool fallback = false;
+        const auto* model = profile.kind == CSOLSpecialKind::SirenHead ? csol::siren::CurrentModel(access) : nullptr;
+        if (profile.kind == CSOLSpecialKind::SirenHead && !model) return false;
         for (size_t i=0; i<used && Current(); ++i)
         {
             const auto* area = nodes[i].area;
             const Vector pos = *area->GetCenter();
             const float distance = (pos-anchor).LengthSquared();
-            if (distance >= Minimum*Minimum && distance <= Maximum*Maximum && Hidden(pos))
+            if (distance >= profile.minimum*profile.minimum && distance <= profile.maximum*profile.maximum &&
+                (!required || (required->feet-pos).LengthSquared() < 4) && Hidden(pos,56))
             {
-                if (Reachable(nodes,int(i),anchor) && Spawn(pos,anchor)) return true;
-                if (++traces >= 12 || !Current()) return false;
+                if (!Current()) return false;
+                if (!model)
+                {
+                    if (Reachable(nodes,int(i),anchor) && Spawn(pos,anchor)) return true;
+                }
+                else
+                {
+                    csol::siren::Terrain terrain{*this,nullptr,*model};
+                    const Vector f = csol::siren::Facing(UTIL_VecToYaw(anchor-pos));
+                    Vector feet = pos;
+                    if (terrain.Footing(feet,f,true) && terrain.Duck(feet,feet))
+                    {
+                        const bool standing = terrain.Standing(feet,f);
+                        const float top = standing ? model->standMax.z : model->crouchTop;
+                        if (Current() && (!required || required->standing == standing) &&
+                            Hidden(feet,top) && Reachable(nodes,int(i),anchor))
+                        {
+                            result = {pos,standing};
+                            if (required || standing) return true;
+                            fallback = true;
+                        }
+                    }
+                }
+                if (++traces >= 12 || !Current()) break;
             }
-            if (!Current() || distance > Maximum*Maximum) continue;
+            if (!Current() || distance > profile.maximum*profile.maximum) continue;
             for (unsigned side=0; side<NUM_DIRECTIONS && used<nodes.size(); ++side)
             {
                 const auto dir = static_cast<NavDirType>((side+rotation)%NUM_DIRECTIONS);
@@ -155,7 +196,7 @@ struct Survey
                 }
             }
         }
-        return false;
+        return fallback && Current();
     }
 };
 
@@ -176,28 +217,79 @@ void CSOLSpecialDirector::Update(CCSOLScenarioSession& session, csol::scenario::
     using namespace csol::scenario::custom;
     if (!CSOL_CustomFeatureEnabled(Feature::SpecialInfected) || aliveCtCount <= 0)
     {
-        nextCheck = nextSpawn = 0;
+        *this = {};
         return;
     }
     const float now = gpGlobals->time;
     if (now < nextCheck) return;
     nextCheck = now + 1;
     auto& pool = session.Monsters();
-    if (pool.Busy() || pool.At(pool.Scp682Slot) || BossPresent(pool)) { nextSpawn = 0; return; }
-    CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(&session));
-    Survey survey{session, session.Map().EntityAccess(), session.Map().RoundGeneration(), scope, {}};
-    if (!survey.Current()) return;
-    if (!nextSpawn)
+    if (pool.Busy()) return;
+    if (BossPresent(pool))
     {
-        const float seconds = RANDOM_FLOAT(90,150);
-        if (survey.Current()) nextSpawn = now + seconds * (phase == Phase::Night ? .75f : phase == Phase::Dusk ? .9f : 1.f);
+        nextSpawn = nextSiren = warningEnds = 0;
         return;
     }
-    if (now < nextSpawn || !survey.Collect()) return;
-    const int player = RANDOM_LONG(0,survey.count-1);
-    if (!survey.Current() || player < 0 || player >= survey.count) return;
-    const auto rotation = unsigned(RANDOM_LONG(0,3));
-    if (!survey.Current()) return;
-    const bool spawned = survey.Search(player,rotation);
-    if (survey.Current()) nextSpawn = spawned ? 0 : now + 5;
+    CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(&session));
+    for (const auto& profile : Profiles)
+    {
+        const bool siren = profile.kind == CSOLSpecialKind::SirenHead;
+        float& deadline = siren ? nextSiren : nextSpawn;
+        Survey survey{session, session.Map().EntityAccess(), session.Map().RoundGeneration(), scope, profile, {}};
+        if (!survey.Current()) return;
+        if (pool.At(pool.SpecialSlot(profile.kind)) || !(siren ? CSOL_SirenHeadReady() : CSOL_Scp682Ready()))
+        {
+            deadline = 0;
+            if (siren) warningEnds = 0;
+            continue;
+        }
+        if (!deadline)
+        {
+            const float seconds = RANDOM_FLOAT(profile.cooldownLow,profile.cooldownHigh);
+            if (!survey.Current()) return;
+            const float scale = phase == Phase::Night ? (siren ? .65f : .75f) :
+                phase == Phase::Dusk ? (siren ? .8f : .9f) : 1.f;
+            deadline = now + seconds*scale;
+            continue;
+        }
+        if (now < deadline)
+        {
+            if (siren && warningEnds) nextCheck = std::min(nextCheck,warningEnds);
+            continue;
+        }
+        if (!survey.Collect()) continue;
+        const unsigned rotation = unsigned(RANDOM_LONG(0,3));
+        if (!survey.Current()) return;
+        const int player = RANDOM_LONG(0,survey.count-1);
+        if (!survey.Current() || player < 0 || player >= survey.count) return;
+        Site found{};
+        if (siren && warningEnds)
+        {
+            if (now < warningEnds) { nextCheck = std::min(nextCheck,warningEnds); continue; }
+            const Site reserved{Vector(warningFeet.data()),warningStanding};
+            warningEnds = 0;
+            bool spawned = false;
+            for (int n = 0; n < survey.count && !spawned; ++n)
+            {
+                const int viewer = (player+n) % survey.count;
+                if (survey.Search(viewer,rotation,found,&reserved))
+                    spawned = survey.Spawn(found.feet,survey.views[viewer].feet);
+                if (!survey.Current()) return;
+            }
+            deadline = spawned ? 0 : now+5;
+            continue;
+        }
+        const bool selected = survey.Search(player,rotation,found);
+        if (!survey.Current()) return;
+        if (!selected) { deadline = now+5; continue; }
+        if (!siren) { deadline = 0; continue; }
+        warningFeet = {found.feet.x,found.feet.y,found.feet.z};
+        warningStanding = found.standing;
+        warningEnds = now + 2.5f;
+        deadline = warningEnds;
+        // A positional warning can be heard before the entity exists. At its
+        // deadline Search repeats LOS, current door/hull clearance and route.
+        UTIL_EmitAmbientSound(ENT(0),found.feet+Vector(0,0,36),"siren_head/flinch.wav",1,.35f,0,82);
+        if (!survey.Current()) return;
+    }
 }

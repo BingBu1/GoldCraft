@@ -150,6 +150,7 @@ void ResetBuyMenu(){}
 void ResetDamageDisplay(){}
 void ResetSpray(){}
 void ResetScenarioKill(){}
+void ResetSirenWave(){}
 void ResetScenarioEffects(){}
 void ResetCharacterSkillEffects(){}
 void ResetScenarioSmoke(){}

@@ -46,6 +46,7 @@ void ResetStatusIcons(){}
 void ResetWallStatus(){}
 void ResetBuyMenu(){}
 void ResetScenarioKill(){}
+void ResetSirenWave(){}
 void ResetScenarioEffects(){}
 void ResetScenarioSmoke(){}
 void ResetScenarioUpgrades(){}

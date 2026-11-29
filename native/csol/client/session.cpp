@@ -27,6 +27,7 @@
 #include "scenario/core/stamina_audio.hpp"
 #include "scenario/core/stamina_hud.hpp"
 #include "scenario/core/body_stains.hpp"
+#include "scenario/core/siren_wave.hpp"
 #include "scenario/bosses/boss_health.hpp"
 #include "scenario/core/scenario_round_hud_client.hpp"
 #include "scenario/core/scenario_respawn_ui.hpp"
@@ -70,6 +71,7 @@ void ResetSession()
     ResetChallengePhase();
     ResetChallengeEnvironment();
     ResetBodyStains();
+    ResetSirenWave();
     ResetMonsterStains();
     ResetCofMovementInput();
     ResetStandaloneMovementInput();

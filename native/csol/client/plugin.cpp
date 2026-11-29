@@ -64,6 +64,7 @@
 #include "scenario/core/challenge_phase.hpp"
 #include "scenario/core/challenge_environment.hpp"
 #include "scenario/core/body_stains.hpp"
+#include "scenario/core/siren_wave.hpp"
 #include "scenario/core/night_player_lights.hpp"
 #include "scenario/core/cof_movement_input.hpp"
 #include "scenario/core/standalone_movement_input.hpp"
@@ -394,6 +395,7 @@ static void Init()
     InitializeScenarioMusic();
     InitializeScenarioKill();
     InitializeScenarioEffects();
+    InitializeSirenWave();
     InitializeMonsterImpact();
     InitializeCharacterSkillEffects();
     InitializeScenarioSmoke();
@@ -605,6 +607,7 @@ static void Transparent()
     DrawChallengeEnvironment();
     DrawGuestCofParticles(true);
     DrawWorldEffects();
+    DrawSirenWave();
     DrawSprays();
 }
 static void PlayerMove(playermove_t* move, int server)

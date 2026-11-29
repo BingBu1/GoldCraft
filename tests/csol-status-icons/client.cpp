@@ -57,6 +57,7 @@ void ResetCamera(){}
 void ResetProjectiles(){}
 void ResetCharacters(){}
 void ResetScenarioKill(){}
+void ResetSirenWave(){}
 void ResetScenarioEffects(){}
 void ResetCharacterSkillEffects(){}
 void ResetScenarioSmoke(){}
