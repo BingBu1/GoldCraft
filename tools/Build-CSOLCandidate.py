@@ -25,6 +25,7 @@ SOURCE_DIRS = ('native/csol', 'native/guest/cof', 'native/engine', 'native/inclu
                'external/MetaHookSv-20261007/thirdparty/glew_fork', 'external/amxmodx/public',
                'amxx/game_modes', 'amxx/scenario', 'cmake')
 SOURCE_EXTENSIONS = {'.cpp', '.c', '.h', '.hpp', '.inc', '.sma', '.cmake', '.targets', '.vcxproj'}
+SCENARIO_PLUGINS = ('goldcraft_game_mode', 'goldcraft_scenario_admin', 'scenario_difficulty_vote')
 
 
 def safe(path, base=ROOT):
@@ -124,7 +125,7 @@ def seal(output):
         if row['nlink'] != 1:
             raise ValueError(f'Build artifact is shared: {path}')
         artifacts.append(row)
-    for name in ('goldcraft_game_mode', 'goldcraft_scenario_admin'):
+    for name in SCENARIO_PLUGINS:
         path = output / 'amxx/plugins' / (name + '.amxx')
         if not path.stat().st_size:
             raise ValueError(f'Empty Pawn bytecode: {path}')
@@ -206,7 +207,7 @@ def plan(output, resource_plan, server, client, http_url, http_port, resource_ro
     caps = importlib.util.module_from_spec(caps_spec)
     caps_spec.loader.exec_module(caps)
     renderer_capabilities = caps.verify_renderer(output / 'client/CSOLSupport.dll', renderer or renderer_path)
-    for name in ('goldcraft_game_mode', 'goldcraft_scenario_admin'):
+    for name in SCENARIO_PLUGINS:
         add(output / 'amxx/plugins' / (name + '.amxx'), server / 'cstrike/addons/amxmodx/plugins' / (name + '.amxx'), 'pawn')
     for path in sorted((output / 'gamedata').rglob('*.json')):
         add(path, client / 'cstrike/metahook/gamedata' / path.relative_to(output / 'gamedata'), 'catalog')
@@ -234,6 +235,15 @@ def plan(output, resource_plan, server, client, http_url, http_port, resource_ro
 
     configs = server / 'cstrike/addons/amxmodx/configs'
     active = [path for path in configs.glob('plugins*.ini') if path.name == 'plugins.ini' or path.name.startswith('plugins-')]
+    ballot_list = 'plugins-scenario-difficulty-vote.ini'
+    registrations = [words for path in active for line in path.read_bytes().splitlines()
+                     if (words := line.partition(b';')[0].lower().split()) and words[0] == b'scenario_difficulty_vote.amxx']
+    if not registrations:
+        if (configs / ballot_list).exists():
+            raise ValueError(f'Existing {ballot_list} has no active difficulty vote entry')
+        add(ROOT / 'amxx/scenario/configs' / ballot_list, configs / ballot_list, 'configuration')
+    elif len(registrations) != 1 or b'disabled' in registrations[0]:
+        raise ValueError('Difficulty vote registration is duplicate or explicitly disabled')
     admin = re.compile(rb'^\s*goldcraft_scenario_admin\.amxx(?:[ \t]|$)', re.MULTILINE)
     registrations = [path for path in active if admin.search(path.read_bytes())]
     if len(registrations) > 1 or any(re.search(rb'^\s*goldcraft_scenario_admin\.amxx\s+disabled\b', path.read_bytes(), re.MULTILINE) for path in registrations):

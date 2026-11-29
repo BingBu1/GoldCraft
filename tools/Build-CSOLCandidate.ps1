@@ -36,9 +36,10 @@ Invoke-CandidateStep 'client' {
     & "$PSScriptRoot/Build-CSOLSupport.ps1" -Output "$destination/client" -Fresh -LibraryOnly -MaxJobs $MaxJobs -CharacterFont $CharacterFont
 }
 Invoke-CandidateStep 'amxx' {
-    # The pinned builder launches at most one process per selected plugin.
-    # Exactly these two production plugins keep this phase within two CPUs.
     & "$PSScriptRoot/Build-AMXX.ps1" -Plugins @('goldcraft_game_mode','goldcraft_scenario_admin') -Output "$destination/amxx"
+    # Keep the upstream compiler pool within the existing two-job budget.
+    & "$PSScriptRoot/Build-AMXX.ps1" -Plugins 'scenario_difficulty_vote' -Output "$destination/amxx-ballot"
+    Copy-Item -LiteralPath "$destination/amxx-ballot/plugins/scenario_difficulty_vote.amxx" -Destination "$destination/amxx/plugins/" -ErrorAction Stop
 }
 Invoke-CandidateStep 'engine-catalog' {
     & $python -B "$PSScriptRoot/Build-PrecacheGameData.py" --engine "$client/hw.dll" --output "$destination/gamedata/goldcraft-precache"

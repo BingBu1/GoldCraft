@@ -4,6 +4,7 @@
 #include <reapi>
 #include <csol_game_mode>
 #include <csol_scenario_admin>
+#include <csol_difficulty_ballot>
 
 #define PLUGIN_NAME "GoldCraft 大灾变管理"
 
@@ -231,13 +232,12 @@ new const g_CustomNames[][] = {
     "黄昏和永夜步行倍率"
 };
 
-// Original cso_chn localization, CSO_ZBS_DIFF_GRADE1..7.
-new const g_DifficultyNames[][] = { "", "入门", "普通", "困难", "噩梦", "地狱", "炼狱", "炼狱Ⅰ" };
+new g_BallotState = -1;
 
 public plugin_init()
 {
     for (new id; id < sizeof g_Menu; id++) g_Menu[id] = -1;
-    register_plugin(PLUGIN_NAME, "0.7.0", "GoldCraft contributors");
+    register_plugin(PLUGIN_NAME, "0.7.1", "GoldCraft contributors");
     register_clcmd("chooseteam", "CommandChooseTeam", -1, "", 0);
     register_concmd("amx_scenario_menu", "CommandMenu", ADMIN_CFG, "打开大灾变管理", 0);
     register_concmd("amx_scenario_difficulty", "CommandDifficulty", ADMIN_CFG, "[1..7] 设置下次重玩难度", 0);
@@ -291,6 +291,7 @@ public plugin_end()
 
 public plugin_cfg()
 {
+    g_BallotState = get_xvar_id(DIFFICULTY_BALLOT_STATE);
     if (ScenarioActive() && is_plugin_loaded("Menus Front-End") != -1)
         AddMenuItem("大灾变管理", "amx_scenario_menu", ADMIN_CFG, PLUGIN_NAME);
 }
@@ -305,6 +306,7 @@ public CommandChooseTeam(id)
     // Retain the native M binding and initial selection in every mode.
     if (!ScenarioJoined(id))
         return PLUGIN_CONTINUE;
+    if (g_BallotState >= 0 && get_xvar_num(g_BallotState) > 0) return PLUGIN_HANDLED;
     ClearCustomInput(id);
     ShowPlayerMenu(id);
     return PLUGIN_HANDLED;
@@ -331,6 +333,8 @@ ShowPlayerMenu(id)
     g_MenuUserid[id] = get_user_userid(id);
     menu_additem(menu, "购买系统", "0");
     if (Administrator(id)) menu_additem(menu, "管理员菜单", "2");
+    if (g_BallotState >= 0 && get_xvar_num(g_BallotState) == 0)
+        menu_additem(menu, "发起难度投票", "v");
     menu_setprop(menu, MPROP_EXITNAME, "关闭");
     menu_display(id, menu);
 }
@@ -348,7 +352,8 @@ public PlayerMenuHandler(id, menu, item)
         if (Administrator(id, userid)) ShowFinishMenu(id);
         return PLUGIN_HANDLED;
     }
-    if (equal(value, "0")) ShowPurchaseMenu(id);
+    if (equal(value, "v")) amxclient_cmd(id, DIFFICULTY_BALLOT_COMMAND);
+    else if (equal(value, "0")) ShowPurchaseMenu(id);
     return PLUGIN_HANDLED;
 }
 

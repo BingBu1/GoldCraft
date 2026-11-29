@@ -3,6 +3,9 @@
   "files": [
     "docs/2026-11-29_验收-SCP682寻路与扑咬.md",
     "patches/csol-special-infected-scp682.patch",
+    "amxx/scenario/scenario_difficulty_vote.sma",
+    "amxx/scenario/include/csol_difficulty_ballot.inc",
+    "amxx/scenario/configs/plugins-scenario-difficulty-vote.ini",
     "amxx/scenario/scenario_creature_test.sma",
     "amxx/scenario/include/scenario_test_studio.inc",
     "amxx/scenario/include/siren_sweep.inc",

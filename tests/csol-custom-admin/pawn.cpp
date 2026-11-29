@@ -16,6 +16,7 @@ namespace custom_menu_test
 struct Field { std::string key, comment; int type; float value, minimum, maximum; int nextMap{}, available{1}; };
 struct State : Context
 {
+    int ballotState{-1};
     int userid{71}, revision{5}, status{2}, busy{}, edits{}, editIndex{-1}, expectedUserid{}, expectedRevision{};
     bool settingsAvailable{true}, immediateSaved{};
     float editValue{};
@@ -41,6 +42,12 @@ struct State : Context
     }
 };
 State* state{};
+cell AMX_NATIVE_CALL BallotStateId(AMX* amx, cell* p)
+{
+    return Read(amx, p[1]) == "csol_difficulty_ballot_map" && state->ballotState >= 0 ? 1 : -1;
+}
+cell AMX_NATIVE_CALL BallotState(AMX*, cell*) { return state->ballotState; }
+cell AMX_NATIVE_CALL Absent(AMX*, cell*) { return -1; }
 cell AMX_NATIVE_CALL Userid(AMX*,cell*){return state->userid;}
 cell AMX_NATIVE_CALL CustomCvarPointer(AMX* amx, cell* params)
 {
@@ -161,6 +168,8 @@ cell AMX_NATIVE_CALL Edit(AMX*,cell* p)
     return 1;
 }
 const AMX_NATIVE_INFO overrides[]{
+    {"get_xvar_id",BallotStateId},{"get_xvar_num",BallotState},{"is_plugin_loaded",Absent},
+    {"amxclient_cmd",EngineCommand},
     {"get_user_userid",Userid},{"client_print",Notice},{"console_print",ConsoleNotice},{"min",Minimum},
     {"get_cvar_pointer",CustomCvarPointer},{"get_pcvar_float",CvarFloat},
     {"menu_setprop",Property},{"client_cmd",Command},{"engclient_cmd",EngineCommand},{"formatex",Format},
@@ -206,6 +215,24 @@ struct VM
 };
 void RootCases()
 {
+    for (bool admin : {false, true})
+    {
+        VM v;
+        if (!admin) v.s.flags = 0;
+        v.s.ballotState = 0;
+        v.Call("plugin_cfg");
+        v.Call("CommandChooseTeam", {1});
+        const int menu = v.s.shown;
+        const auto& items = v.s.menus.at(menu).items;
+        Check(items.size() == (admin ? 3u : 2u) && items.back().first == "发起难度投票",
+            "installed ballot appears for players and administrators");
+        v.Call("PlayerMenuHandler", {1, menu, static_cast<cell>(items.size() - 1)});
+        Check(v.s.engineCommands.size() == 1 && v.s.engineCommands.back().command == "csol_difficulty_vote" &&
+            v.s.engineCommands.back().menuDestroyed, "M dispatches after retiring the source menu");
+        v.s.ballotState = 98;
+        Check(v.Call("CommandChooseTeam", {1}) == 1 && v.s.shown == menu,
+            "M cannot replace a ballot between selecting a number and the next redraw");
+    }
     for(bool admin:{false,true})
     {
         VM v;if(!admin)v.s.flags=0;
