@@ -23,7 +23,7 @@ namespace wave = csol::siren_wave;
 using csol::special::Survivor;
 constexpr float ThinkInterval = .075f;
 const csol::scenario::MonsterType SirenType{.id = -683, .appearance = "siren_head",
-    .attackDamage = 48, .health = 12000, .priority = 3, .propensity = 1};
+    .attackDamage = 48, .health = 12000, .bonusMoney = 6500, .priority = 3, .propensity = 1};
 // NAV areas describe human passages. The lower-body hull follows the route,
 // then the terrain query decides which posture can take the next step.
 constexpr csol::scenario::MonsterAppearance RouteHull{.name = "siren_head", .model = Model,
@@ -214,7 +214,7 @@ bool SirenBehavior::Start(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self
     const Vector f = Facing(self.pev->angles.y);
     Terrain terrain{call, self.edict(), model_};
     Vector feet = self.pev->origin;
-    if (!terrain.Footing(feet,f,true) || !terrain.Duck(feet,feet)) return false;
+    if (!terrain.Footing(feet,f) || !terrain.Duck(feet,feet)) return false;
     const bool standing = terrain.Standing(feet,f);
     if (!call.Current()) return false;
     Resize(self, standing ? 1 : 0);
@@ -363,7 +363,7 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     Resize(self, gait == Walk ? 1.f : 0.f);
     if (!current() || std::abs(gap) > 40 || direct) return;
     Vector next = feet + facing*(dt*clip.travel*clip.fps/clip.last);
-    if (!terrain.Footing(next,facing,true) || !terrain.Step(feet,next))
+    if (!terrain.Footing(next,facing) || !terrain.Step(feet,next))
     {
         if (!current()) return;
         if (gait == Crouch && terrain.Standing(feet,facing) && current())
@@ -574,9 +574,7 @@ void SirenBehavior::Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLS
     self.pev->nextthink = now + ThinkInterval;
     const auto& clip = model_.clips[pose_];
     removeAt_ = now + clip.last/clip.fps + 6;
-    const auto drops = runtime->drops;
-    if (drops && !drops->DropSpecialCoins(call) && call.Current())
-        ALERT(at_console,"[Special Infected] Could not create the Siren Head kill reward.\n");
+    csol::special::AwardKill(*runtime, call);
 }
 }
 

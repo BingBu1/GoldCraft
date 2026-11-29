@@ -1,0 +1,14 @@
+diff --git a/native/csol/server/scenario/core/scenario_death_owner.cpp b/native/csol/server/scenario/core/scenario_death_owner.cpp
+index 26b96538d5ee7117810d7f9b8c375505648d8fca..0f3c9548c76582a04016e78382ab44d4ccacfe66 100644
+--- a/native/csol/server/scenario/core/scenario_death_owner.cpp
++++ b/native/csol/server/scenario/core/scenario_death_owner.cpp
+@@ -121,7 +121,8 @@
+         attacker = dynamic_cast<CBasePlayer*>(player.Get<CBaseEntity>());
+         const auto* victim = call.Current();
+         if (!attacker || !victim) return false;
+-        money = CSOL_LimitZombieKillMoney(*victim->Type(), money);
++        if (victim->Slot() < CCSOLMonsterPool::Capacity)
++            money = CSOL_LimitZombieKillMoney(*victim->Type(), money);
+         const auto balance = static_cast<std::int64_t>(attacker->m_iAccount) + money;
+         if (balance < std::numeric_limits<int>::min() || balance > std::numeric_limits<int>::max())
+             return fail("scenario kill money would overflow the native account");

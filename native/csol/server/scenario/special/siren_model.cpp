@@ -2,9 +2,12 @@
 #include "precompiled.h"
 #include "siren_model.h"
 #include "siren_head.h"
+#include "../core/scenario_playerclip_models.h"
+#include "../../../scenario/custom/siren_health.hpp"
 #include "../../../scenario/custom/siren_wave.hpp"
 #include "../../../scenario/custom/siren_shock.hpp"
 #include "../core/scenario_entity_access.h"
+#include "../core/scenario_session.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -23,6 +26,14 @@ constexpr std::array Sounds{"siren_head/step_left.wav", "siren_head/step_right.w
     "siren_head/death_fall.wav", "siren_head/death_horn.wav", "siren_head/inhale.wav", "siren_head/shockwave.wav"};
 ModelData model;
 std::weak_ptr<const CSOLScenarioEntityAccess> owner;
+struct HealthRecipient
+{
+    EHANDLE player;
+    std::uint64_t lease{};
+    csol::siren_health::Health value;
+};
+std::array<HealthRecipient, 33> recipients{};
+void ResetSirenHealthRecipients() { recipients = {}; }
 
 template<class T>
 const T* Table(const byte* file, int size, int offset, int count)
@@ -124,7 +135,7 @@ bool Read(const byte* file, int size, ModelData& out, bool& waveHorns)
         out.clipBottom = std::min(out.clipBottom, s->bbmin.z - 2);
         out.clipTop = std::max(out.clipTop, s->bbmax.z + 2);
         if (p == Crouch) out.crouchTop = s->bbmax.z;
-        if (p == Walk || p == Flinch || p == Sit || p == Crouch || p == CrouchDeath)
+        if (p == Walk)
             for (int axis = 0; axis < 3; ++axis)
             {
                 out.standMin[axis] = std::min(out.standMin[axis], s->bbmin[axis]);
@@ -147,6 +158,7 @@ void CSOL_PrecacheSirenHead(const std::shared_ptr<const CSOLScenarioEntityAccess
 {
     using namespace csol::siren;
     owner.reset();
+    ResetSirenHealthRecipients();
     if (!access || !access->Allowed() || !g_engfuncs.pfnLoadFileForMe || !g_engfuncs.pfnFreeFile ||
         !g_engfuncs.pfnGetFileSize || !g_engfuncs.pfnPrecacheSound || !g_engfuncs.pfnPrecacheModel) return;
     int size{};
@@ -185,8 +197,43 @@ void CSOL_PrecacheSirenHead(const std::shared_ptr<const CSOLScenarioEntityAccess
     if (!candidate.shockMessage || !candidate.shockSound)
         ALERT(at_console, "[Special Infected] Siren shock feedback: message=%d ring=%d\n",
               candidate.shockMessage, int(candidate.shockSound));
+    candidate.collision = CSOL_ScenarioCollisionSource();
+    if (!candidate.collision) return;
+    if (g_engfuncs.pfnRegUserMsg)
+        candidate.healthMessage = REG_USER_MSG(csol::siren_health::Message, csol::siren_health::Bytes);
+    if (!access->Allowed()) return;
     model = std::move(candidate);
     owner = access;
+}
+
+void CSOL_UpdateSirenHealth(CCSOLScenarioSession& session, CBasePlayer& player, bool force)
+{
+    using namespace csol::siren;
+    const auto& access = session.Map().EntityAccess();
+    const auto* data = CurrentModel(access);
+    if (!data || data->healthMessage <= 0 || (player.pev->flags & (FL_FAKECLIENT | FL_PROXY))) return;
+    const EHANDLE handle(&player);
+    const int slot = player.entindex();
+    if (!access->Allowed() || handle.Get<CBasePlayer>() != &player || slot < 1 || slot >= int(recipients.size())) return;
+    auto& pool = session.Monsters();
+    const auto* monster = pool.At(pool.SpecialSlot(CSOLSpecialKind::SirenHead));
+    csol::siren_health::Health value{};
+    std::uint64_t lease{};
+    if (session.Map().State() == CSOLScenarioMapState::RoundActive && monster &&
+        pool.Borrowed(*monster) && !(monster->pev->flags & FL_KILLME) && monster->pev->deadflag == DEAD_NO &&
+        monster->pev->takedamage != DAMAGE_NO && monster->pev->health > 0 && monster->pev->max_health > 0)
+    {
+        value.maximum = int(std::ceil(monster->pev->max_health));
+        value.current = std::min(value.maximum, int(std::ceil(monster->pev->health)));
+        lease = pool.Lease(*monster);
+    }
+    auto& last = recipients[slot];
+    if (!force && last.lease == lease && last.value == value && last.player.Get() == handle.Get()) return;
+    last = {handle, lease, value};
+    MESSAGE_BEGIN(MSG_ONE, data->healthMessage, nullptr, player.pev);
+    WRITE_LONG(value.current);
+    WRITE_LONG(value.maximum);
+    MESSAGE_END();
 }
 
 bool CSOL_SirenHeadReady()

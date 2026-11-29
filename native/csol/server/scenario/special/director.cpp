@@ -84,7 +84,13 @@ struct Survey
     {
         // ReHLDS's standing human hull is 32 by 32 by 72. A 36-unit duck
         // hull is swept at two heights for the reptile's 56-unit torso.
-        const int layers = profile.kind == CSOLSpecialKind::SirenHead ? 1 : 2;
+        if (profile.kind == CSOLSpecialKind::SirenHead)
+        {
+            const auto* model = csol::siren::CurrentModel(access);
+            if (!model) return false;
+            return csol::siren::Terrain{*this, nullptr, *model}.Duck(from + Vector(0,0,1), to + Vector(0,0,1), false);
+        }
+        constexpr int layers = 2;
         for (int layer = 0; layer < layers; ++layer)
         {
             TraceResult tr{};
@@ -163,7 +169,7 @@ struct Survey
                     csol::siren::Terrain terrain{*this,nullptr,*model};
                     const Vector f = csol::siren::Facing(UTIL_VecToYaw(anchor-pos));
                     Vector feet = pos;
-                    if (terrain.Footing(feet,f,true) && terrain.Duck(feet,feet))
+                    if (terrain.Footing(feet,f) && terrain.Duck(feet,feet))
                     {
                         const bool standing = terrain.Standing(feet,f);
                         const float top = standing ? model->standMax.z : model->crouchTop;

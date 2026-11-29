@@ -16,6 +16,7 @@
 #include "scenario_map_vote.h"
 #include "scenario_player_runtime.h"
 #include "scenario_playerclip.h"
+#include "../special/siren_head.h"
 #include "../../scenario_active_skill.h"
 #include "../../scenario_character_skills/host.hpp"
 #include "../../scenario_character_skills/effects.hpp"
@@ -2816,6 +2817,13 @@ bool CSOL_UpdateScenarioHud(CBasePlayer& player, bool force)
     if (!scope.Current() || handle.Get<CBaseEntity>() != &player) return false;
     if (!updated && !players->Error().message.empty())
         CSOL_RejectGameRules(players->Error().message.c_str());
+    if (updated)
+    {
+        const auto record = FindScenarioRules(g_pGameRules);
+        if (!record || record->retired || !record->runtime->session) return false;
+        CSOL_UpdateSirenHealth(*record->runtime->session, player, force);
+        if (!scope.Current() || handle.Get<CBaseEntity>() != &player) return false;
+    }
     if (updated && force)
     {
         const auto record = FindScenarioRules(g_pGameRules);

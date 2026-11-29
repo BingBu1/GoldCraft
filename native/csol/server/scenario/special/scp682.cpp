@@ -55,7 +55,7 @@ Assets assets;
 // This is a custom gameplay record. Its identity is private to the special
 // slot and never enters a map's monster table, quotas or trigger counters.
 const csol::scenario::MonsterType ReptileType{.id = -682, .appearance = "scp682",
-    .attackDamage = 65, .health = 10000, .priority = 3, .propensity = 1};
+    .attackDamage = 65, .health = 10000, .bonusMoney = 4000, .priority = 3, .propensity = 1};
 constexpr csol::scenario::MonsterAppearance ReptileHull{.name = "scp682", .model = Model,
     .mins = {-38,-18,0}, .maxs = {34,18,56}, .centroidZ = 28, .eyesZ = 37};
 constexpr float ThinkInterval = 0.075f;
@@ -751,8 +751,6 @@ void ReptileBehavior::Die(CCSOLScenarioMonster& monster, const std::shared_ptr<C
     const auto& clip = assets.clips[Death];
     removeAt_ = now + clip.endFrame / clip.fps + 6;
     monster.pev->nextthink = now + ThinkInterval;
-    const auto drops = runtime->drops;
-    if (drops && !drops->DropSpecialCoins(call) && call.Current())
-        ALERT(at_console, "[Special Infected] Could not create the SCP-682 kill reward.\n");
+    csol::special::AwardKill(*runtime, call);
 }
 }

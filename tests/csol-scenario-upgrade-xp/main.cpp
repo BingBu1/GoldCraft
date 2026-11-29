@@ -76,6 +76,9 @@ struct Fixture
             if (!std::strcmp(name, "ZBSVer2")) return 97;
             if (!std::strcmp(name, "MPToCL2")) return 98;
             if (!std::strcmp(name, "CsoSkState")) return 99;
+            if (!std::strcmp(name, "ValueSync")) return 107;
+            if (!std::strcmp(name, "TempEmit")) return 108;
+            if (!std::strcmp(name, "CsoSkFx")) return 109;
             throw std::runtime_error("unexpected message name");
         };
         g_engfuncs.pfnMessageBegin = [](int destination, int type, const float*, edict_t* recipient) {

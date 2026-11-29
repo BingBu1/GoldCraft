@@ -2,6 +2,7 @@
 #include "precompiled.h"
 #include "special_combat.h"
 #include "../core/scenario_gameplay.h"
+#include "../core/scenario_drops.h"
 #include "../core/scenario_runtime.h"
 #include "../monsters/scenario_monster_damage.h"
 #include <algorithm>
@@ -9,11 +10,19 @@
 
 namespace csol::special
 {
-bool Survivor(const CBasePlayer* player)
+namespace
+{
+bool RewardRecipient(const CBasePlayer* player)
 {
     return player && player->m_iTeam == CT && player->m_iJoiningState == JOINED &&
-        !player->has_disconnected && player->pev->deadflag == DEAD_NO && player->pev->health > 0 &&
+        !player->has_disconnected && (player->pev->flags & FL_CLIENT) &&
         !(player->pev->flags & (FL_SPECTATOR | FL_PROXY | FL_KILLME | FL_DORMANT | FL_FAKECLIENT));
+}
+}
+
+bool Survivor(const CBasePlayer* player)
+{
+    return RewardRecipient(player) && player->pev->deadflag == DEAD_NO && player->pev->health > 0;
 }
 
 bool Playable(const std::shared_ptr<CCSOLScenarioRuntime>& runtime)
@@ -24,11 +33,25 @@ bool Playable(const std::shared_ptr<CCSOLScenarioRuntime>& runtime)
         rules && rules->IsGameStarted() && !rules->m_bRoundTerminating && !rules->IsFreezePeriod();
 }
 
+void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
+{
+    const auto* victim = call.Current();
+    if (!victim || !RewardRecipient(dynamic_cast<CBasePlayer*>(call.Attacker()))) return;
+    const auto gameplay = runtime.gameplay;
+    const auto drops = runtime.drops;
+    csol::scenario::ConfigError error;
+    if (!gameplay->Deaths().AwardKillMoney(call, victim->Type()->bonusMoney, error) &&
+        call.Current() && !error.message.empty())
+        ALERT(at_console, "[Special Infected] Kill money: %s\n", error.message.c_str());
+    if (call.Current() && drops && !drops->DropSpecialCoins(call) && call.Current())
+        ALERT(at_console, "[Special Infected] Could not create the kill reward box.\n");
+}
+
 BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvars_t* actor,
     float amount, int bits)
 {
     const auto runtime = runtime_.lock();
-    if (!Playable(runtime) || monster.pev->deadflag != DEAD_NO || !std::isfinite(amount) || amount <= 0 ||
+    if (!Playable(runtime) || lethalCommitted_ || monster.pev->deadflag != DEAD_NO || !std::isfinite(amount) || amount <= 0 ||
         !runtime->monsterDamageServices || runtime->monsterDamageServices->DamageSuppressed()) return FALSE;
     const auto gameplay = runtime->gameplay;
     CSOLMonsterSpawnCall spawn(runtime->session->Map(), *monster.Pool(), gameplay->Deaths().Requests(), monster, this);
@@ -54,9 +77,18 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
     death.attacker = player;
     death.inflictor = inflictor;
     death.action = hit.ActionCredit();
-    CSOL_CommitMonsterActionHealth(hit);
     const bool lethal = monster.pev->health <= 0;
+    lethalCommitted_ = lethal;
+    CSOL_CommitMonsterActionHealth(hit);
     CSOL_FinishMonsterActionDamage(hit, lethal);
+    if (!spawn.Current() || monster.pev->deadflag != DEAD_NO) return TRUE;
+    if (player && hit.Player() == player && Survivor(player))
+    {
+        const auto registry = runtime->session->Players();
+        const int experience = int(std::min(dealt * .2f, 1500.f));
+        if (experience && registry && !registry->AddExperience(attacker, experience) && spawn.Current())
+            ALERT(at_console, "[Special Infected] Hit experience could not be credited.\n");
+    }
     if (!spawn.Current() || monster.pev->deadflag != DEAD_NO) return TRUE;
     if (lethal) { Die(monster, runtime, death); return TRUE; }
     Injured(monster, hit.Current() ? hit.Player() : nullptr, now, dealt);
@@ -66,7 +98,8 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
 void Combat::Killed(CCSOLScenarioMonster& monster, entvars_t* actor, int)
 {
     const auto runtime = runtime_.lock();
-    if (!Playable(runtime) || monster.pev->deadflag != DEAD_NO) return;
+    if (!Playable(runtime) || lethalCommitted_ || monster.pev->deadflag != DEAD_NO) return;
+    lethalCommitted_ = true;
     CSOLMonsterDeathArguments death{};
     if (actor) death.attacker = CBaseEntity::Instance(actor);
     Die(monster, runtime, death);

@@ -104,6 +104,8 @@ public:
     bool Reset();
     // Ending batches and death-table recursion share the map's live filter.
     CSOLMonsterDrainResult Drain(std::int32_t limit, bool includeBosses);
+    bool AwardKillMoney(CSOLMonsterDeathCall& call, std::int32_t baseMoney,
+        csol::scenario::ConfigError& error);
     CCSOLMonsterDeathRequests& Requests() { return m_requests; }
     const csol::scenario::ConfigError& Error() const { return m_error; }
 
@@ -112,8 +114,6 @@ private:
     // the same gates. This remains callable by the dispatcher via its base.
     bool ExecuteDeath(CCSOLScenarioMonster& monster,
         const CSOLMonsterDeathArguments& arguments) override;
-    bool AwardKillMoney(CSOLMonsterDeathCall& call, std::int32_t baseMoney,
-        csol::scenario::ConfigError& error);
     CCSOLScenarioMap& m_map;
     CCSOLMonsterPool& m_pool;
     CCSOLMonsterModels& m_models;

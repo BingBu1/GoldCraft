@@ -4,11 +4,13 @@
 
 class CCSOLScenarioRuntime;
 struct CSOLMonsterDeathArguments;
+class CSOLMonsterDeathCall;
 
 namespace csol::special
 {
 bool Playable(const std::shared_ptr<CCSOLScenarioRuntime>& runtime);
 bool Survivor(const CBasePlayer* player);
+void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call);
 
 class Combat : public CCSOLMonsterBehavior
 {
@@ -22,5 +24,7 @@ protected:
     virtual void Die(CCSOLScenarioMonster&, const std::shared_ptr<CCSOLScenarioRuntime>&,
         const CSOLMonsterDeathArguments&) = 0;
     std::weak_ptr<CCSOLScenarioRuntime> runtime_;
+private:
+    bool lethalCommitted_{};
 };
 }

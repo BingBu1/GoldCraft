@@ -4,6 +4,7 @@
 #include <array>
 #include <memory>
 class CSOLScenarioEntityAccess;
+class IRehldsServerData;
 
 namespace csol::siren
 {
@@ -25,6 +26,8 @@ struct ModelData
     float clipRadius{}, clipBottom{}, clipTop{}, crouchTop{};
     int waveMessage{}, shockMessage{};
     bool shockSound{};
+    IRehldsServerData* collision{};
+    int healthMessage{};
 };
 const ModelData* CurrentModel(const std::shared_ptr<const CSOLScenarioEntityAccess>& access);
 }

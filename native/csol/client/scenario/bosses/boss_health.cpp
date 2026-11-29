@@ -4,6 +4,9 @@
 #include "../../user_message_chain.hpp"
 #include "boss_health.hpp"
 #include "../../../scenario/bosses/boss_health.hpp"
+#include "../../../scenario/custom/siren_health.hpp"
+#include "../../../scenario/core/scenario_round_hud.hpp"
+#include <cstring>
 #include "../../../image_codec.hpp"
 #include <ostream>
 #include <cstdlib>
@@ -18,13 +21,17 @@ namespace csol::client
 namespace
 {
 boss_health::State state;
+siren_health::Health siren;
+wchar_t sirenLabel[56]{};
+int sirenLabelLength{};
+std::uint64_t sirenDraws{};
 vgui::ISurface* surface{};
 IVGUI2Extension* extension{};
 std::array<int, boss_health::Resources.size()> textures{};
 std::array<int, boss_health::AbilityResources.size()> abilityTextures{};
 vgui::HFont abilityFont{};
 HANDLE abilityFontMemory{};
-pfnUserMsgHook previousMessage{}, previousInit{}, previousHide{}, previousReset{};
+pfnUserMsgHook previousMessage{}, previousInit{}, previousHide{}, previousReset{}, previousSiren{};
 bool prepared{}, requested{}, gameUI{}, console{};
 int hidden{};
 std::uint64_t accepted{}, malformed{};
@@ -124,20 +131,53 @@ void PaintAbilities(int width, int height, int panelX)
         x += labelWidth + 9;
     }
 }
+void PaintSiren(int width, int height, bool mainBoss)
+{
+    if (!siren.maximum) return;
+    const int barWidth = std::min(width, std::clamp(width / 4, 180, 340));
+    const int left = (width - barWidth) / 2;
+    constexpr int scoreBottom = scenario_hud::Resources[unsigned(scenario_hud::Image::Background)].height;
+    const int y = std::max(scoreBottom + 4, mainBoss ? height * 170 / 768 : 0);
+    const int bottom = y + 24;
+    surface->DrawSetColor(20, 24, 27, 216);
+    surface->DrawFilledRect(left, y, left + barWidth, bottom + 4);
+    surface->DrawSetColor(79, 65, 62, 255);
+    surface->DrawFilledRect(left + 4, bottom - 3, left + barWidth - 4, bottom + 1);
+    surface->DrawSetColor(211, 96, 68, 255);
+    const int fill = int((barWidth - 8) * (double(siren.current) / siren.maximum));
+    surface->DrawFilledRect(left + 4, bottom - 3, left + 4 + fill, bottom + 1);
+    if (abilityFont)
+    {
+        surface->DrawSetTextFont(abilityFont);
+        surface->DrawSetTextColor(255,255,255,255);
+        surface->DrawSetTextPos(left + 6, y + 3);
+        surface->DrawPrintText(sirenLabel, sirenLabelLength);
+    }
+    ++sirenDraws;
+}
+
 void Paint()
 {
     ++paintCallbacks;
     if (!requested) return;
     requested = false;
     const auto* current = state.Current();
-    if (!surface || !prepared || !current || gameUI || console || (hidden & 4) ||
+    if (!surface || !prepared || (!current && !siren.maximum) || gameUI || console || (hidden & 4) ||
         engine.pfnGetCvarFloat("hud_draw") == 0) return;
-    const int left = state.Appearance() == 18 ? 0 : state.Appearance() == 125 ? 4 : 3;
-    if (!textures[left] || !textures[1] || !textures[2]) return;
     int width{}, height{};
     surface->GetScreenSize(width, height);
     const auto root = surface->GetEmbeddedPanel();
     if (!root) return;
+    if (siren.maximum)
+    {
+        surface->PushMakeCurrent(root, false);
+        PaintSiren(width, height, current != nullptr);
+        surface->DrawFlushText();
+        surface->PopMakeCurrent(root);
+    }
+    if (!current) return;
+    const int left = state.Appearance() == 18 ? 0 : state.Appearance() == 125 ? 4 : 3;
+    if (!textures[left] || !textures[1] || !textures[2]) return;
     const auto layout = boss_health::MakeLayout(width, height, current->ratio);
     surface->PushMakeCurrent(root, false);
     surface->DrawSetColor(255, 255, 255, 255);
@@ -216,6 +256,21 @@ int Receive(const char* name, int size, void* data)
     }
     return previousMessage ? previousMessage(name, size, data) : 1;
 }
+int ReceiveSiren(const char*, int size, void* data)
+{
+    SynchronizeSession();
+    static_assert(sizeof(siren) == siren_health::Bytes);
+    if (!data || size != sizeof(siren)) { ++malformed; return 1; }
+    siren_health::Health next{};
+    std::memcpy(&next, data, sizeof(next));
+    if (next.current < 0 || next.maximum < next.current || (next.current == 0 && next.maximum != 0))
+    { ++malformed; return 1; }
+    siren = next;
+    if (siren.maximum)
+        sirenLabelLength = std::swprintf(sirenLabel, std::size(sirenLabel), L"\u8b66\u7b1b\u5934   %d / %d",
+                                         siren.current, siren.maximum);
+    return 1;
+}
 int Init(const char* name, int size, void* data)
 { ResetBossHealth(); return previousInit ? previousInit(name, size, data) : 1; }
 int ResetLife(const char* name, int size, void* data)
@@ -235,6 +290,7 @@ void Install(const char* name, pfnUserMsgHook hook, pfnUserMsgHook& previous)
 }
 void InitializeBossHealth()
 {
+    Install(siren_health::Message, ReceiveSiren, previousSiren);
     Install("MPToCL", Receive, previousMessage);
     Install("InitHUD", Init, previousInit);
     Install("ResetHUD", ResetLife, previousReset);
@@ -249,8 +305,8 @@ void InitializeBossHealth()
         if (extension && surface) extension->RegisterBaseUICallbacks(&overlay);
     }
 }
-void ResetBossHealth() { state.Reset(); hidden = 0; requested = false; impact = {}; }
-void BossHealthFrame() { if (state.Current()) Prepare(); }
+void ResetBossHealth() { state.Reset(); siren = {}; hidden = 0; requested = false; impact = {}; }
+void BossHealthFrame() { if (state.Current() || siren.maximum) Prepare(); }
 void BossImpactCreateMove(int active)
 {
     if (!active || (impact[0] == 0 && impact[1] == 0) || !engine.GetViewAngles || !engine.SetViewAngles) return;
@@ -268,7 +324,7 @@ void BossImpactCreateMove(int active)
 void BossHealthVideoInit() { Release(); }
 void DrawBossHealth(int intermission)
 {
-    requested = !intermission && state.Current();
+    requested = !intermission && (state.Current() || siren.maximum);
     if (requested) ++drawRequests;
 }
 void ShutdownBossHealth()
@@ -282,6 +338,7 @@ void ShutdownBossHealth()
 void BossHealthDiagnostics(std::ostream& out)
 {
     const auto* current = state.Current();
+    out << "sirenHealth current=" << siren.current << " maximum=" << siren.maximum << " draws=" << sirenDraws << '\n';
     out << "bossHealth appearance=" << state.Appearance() << " entity=" << (current ? current->entity : 0)
         << " ratio=" << (current ? current->ratio : 0) << " prepared=" << prepared
         << " accepted=" << accepted << " rejected=" << malformed << " impacts=" << impacts

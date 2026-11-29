@@ -3,6 +3,7 @@
   "files": [
     "docs/2026-11-29_实现-警笛头特别感染者.md",
     "patches/csol-special-infected-siren.patch",
+    "patches/csol-special-infected-cash-cap.patch",
     "docs/2026-11-29_验收-SCP682寻路与扑咬.md",
     "patches/csol-special-infected-scp682.patch",
     "amxx/scenario/scenario_difficulty_vote.sma",

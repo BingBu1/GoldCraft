@@ -49,6 +49,24 @@ model_s* CSOL_ScenarioBrushModel(int modelIndex)
     });
 }
 
+IRehldsServerData* CSOL_ScenarioCollisionSource()
+{
+    return QueryServerData([](IRehldsServerData* data) { return data; });
+}
+
+CSOLBrushScene CSOL_ScenarioBrushScene(IRehldsServerData& data)
+{
+    const auto* world = data.GetWorldModel();
+    if (!world || world->type != mod_brush) return {};
+    return {&world->hulls[0], data.GetEdict(0), data.GetNumEdicts()};
+}
+
+const hull_s* CSOL_ScenarioSolidHull(IRehldsServerData& data, int modelIndex)
+{
+    const auto* model = data.GetModel(modelIndex);
+    return model && model->type == mod_brush ? &model->hulls[0] : nullptr;
+}
+
 std::array<const char*, 3> CSOL_ScenarioGibModelNames(const std::array<int, 3>& indices, int pieces)
 {
     return QueryServerData([&](IRehldsServerData* data) -> std::array<const char*, 3>
