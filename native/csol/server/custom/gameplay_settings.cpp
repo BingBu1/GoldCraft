@@ -265,10 +265,10 @@ bool CSOL_CustomFeatureEnabled(custom::Feature feature)
     return registered && current && index < custom::FeatureCount && Available(feature) &&
         (publishing ? current->Enabled(feature) : variables[index].value == 1);
 }
-int CSOL_ReadZombieGibChance(bool meleeHeadshot)
+int CSOL_ReadZombieGibChance(bool weaponHeadshot)
 {
     if (!CSOL_CustomFeatureEnabled(custom::Feature::ZombieGibs)) return 0;
-    return static_cast<int>(LiveNumber(meleeHeadshot ? custom::Setting::ZombieGibMeleeHeadChance :
+    return static_cast<int>(LiveNumber(weaponHeadshot ? custom::Setting::ZombieGibHeadChance :
         custom::Setting::ZombieGibChance).value_or(0));
 }
 std::optional<int> CSOL_ReadAmmoRefillPrice()

@@ -79,11 +79,11 @@ void Defaults()
     for (const auto& snapshot : {value, grouped})
         Check(snapshot->Enabled(Feature::ZombieGibs) &&
             snapshot->Integer(Setting::ZombieGibChance) == 2 &&
-            snapshot->Integer(Setting::ZombieGibMeleeHeadChance) == 50,
-            "existing settings files default to 2 percent and 50 percent for melee head kills");
+            snapshot->Integer(Setting::ZombieGibHeadChance) == 50,
+            "existing settings files default to 2 percent and 50 percent for weapon head kills");
     const auto disabled = Read(Document(R"("zombie_gibs":false)", R"("zombie_gib_chance":0,"zombie_gib_melee_head_chance":100)"));
     Check(!disabled->Enabled(Feature::ZombieGibs) && disabled->Integer(Setting::ZombieGibChance) == 0 &&
-        disabled->Integer(Setting::ZombieGibMeleeHeadChance) == 100,
+        disabled->Integer(Setting::ZombieGibHeadChance) == 100,
         "administrators can switch off gibs and persist both probability limits");
     Check(value->Integer(Setting::MiddaySeconds) == 180 && value->Integer(Setting::DuskSeconds) == 120,
         "authorized phase defaults are 180 and 120 seconds");

@@ -487,7 +487,7 @@
                 },
                 "zombie_gib_melee_head_chance": {
                     "value": 50,
-                    "comment": "近战武器命中头部并击杀时的爆尸概率（%）。"
+                    "comment": "武器爆头击杀的爆尸概率（%），默认 50。"
                 }
             }
         },

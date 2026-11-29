@@ -204,7 +204,8 @@ void CThrowingKnife::KnifeTouch(CBaseEntity* other)
         if (damage < 1.0f) damage = 0;
         ProjectileTrace("damage", this, gpGlobals->time - m_flSpawnTime, damage);
         ClearMultiDamage();
-        other->TraceAttack(attacker, damage, pev->velocity.Normalize(), &trace, DMG_BULLET);
+        const CSOLBodyStainShot strike(owner, *edict());
+        strike.TraceAttack(other, attacker, damage, pev->velocity.Normalize(), &trace, DMG_BULLET);
         ApplyMultiDamage(pev, attacker);
         if (transparentBrush)
         {

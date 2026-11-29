@@ -34,7 +34,7 @@ enum class Setting : std::uint8_t
     DuskLightLevel, NightLightLevel, LightStepSeconds, NightFogDensity,
     NightFogColor, NightFogStart, NightFogEnd, NightFogSkybox,
     SprintCostPerUnit, NightPlayerLightRadius, NightPlayerLightBrightness, NightPlayerLightColor,
-    HordeExtraZombies, BloodSplashRadius, ZombieGibChance, ZombieGibMeleeHeadChance,
+    HordeExtraZombies, BloodSplashRadius, ZombieGibChance, ZombieGibHeadChance,
     NightLanternPrice, NightFlarePrice, AmmoRefillPrice,
     Count
 };

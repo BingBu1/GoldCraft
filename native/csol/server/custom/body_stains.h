@@ -29,7 +29,7 @@ void CSOL_FlushMonsterStains(const CCSOLScenarioMessages& messages) noexcept;
 void CSOL_RecordBodyStains(CCSOLScenarioMonster& monster, entvars_s* attacker,
     const TraceResult* trace, const Vector& direction) noexcept;
 bool CSOL_IsMeleeStainTrace(const CCSOLScenarioMonster& monster, const TraceResult* trace) noexcept;
-bool CSOL_IsMeleeWeaponHeadTrace(const CCSOLScenarioMonster& monster, const TraceResult* trace,
+const edict_s* CSOL_WeaponHeadTraceSource(const CCSOLScenarioMonster& monster, const TraceResult* trace,
     const entvars_s* attacker) noexcept;
 void CSOL_ClearBodyStainSplash() noexcept;
 void CSOL_ApplyBodyStainSplash(CBaseEntity& victim, entvars_s* inflictor, entvars_s* attacker) noexcept;
@@ -42,6 +42,7 @@ public:
     enum class Contact { Unarmed };
     CSOLBodyStainShot(CBaseEntity* shooter, const Vector& source, const CBasePlayerItem* melee = nullptr) noexcept;
     CSOLBodyStainShot(CBasePlayer& attacker, const Vector& source, Contact) noexcept;
+    CSOLBodyStainShot(CBaseEntity* thrower, const edict_s& projectile) noexcept;
     ~CSOLBodyStainShot();
     CSOLBodyStainShot(const CSOLBodyStainShot&) = delete;
     CSOLBodyStainShot& operator=(const CSOLBodyStainShot&) = delete;
@@ -56,7 +57,8 @@ private:
     friend void CSOL_ClearBodyStain(CBaseEntity&) noexcept;
     bool CaptureOwner(CBasePlayer& player, const Vector& source) noexcept;
     void Splash(const Vector& hit) const noexcept;
-    const edict_s* meleeAttacker_{};
+    const edict_s* weaponAttacker_{};
+    const edict_s* projectile_{};
     const edict_s* owner_{};
     const edict_s* weapon_{};
     int ownerSerial_{}, weaponSerial_{}, spawn_{}, view_{}, held_{};

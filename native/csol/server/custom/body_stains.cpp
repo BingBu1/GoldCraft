@@ -52,7 +52,8 @@ struct AttackTrace
     const CSOLBodyStainShot& shot;
     const CBaseEntity* target;
     const TraceResult* trace;
-    const entvars_t* meleeHeadAttacker{};
+    const entvars_t* headAttacker{};
+    const edict_t* headSource{};
     bool recorded{}, melee{};
 };
 AttackTrace* attackTrace{};
@@ -361,15 +362,16 @@ void CSOL_CopyDroppedBodyStain(CWeaponBox& box, CBasePlayerItem& weapon) noexcep
 CSOLBodyStainShot::CSOLBodyStainShot(CBaseEntity* shooter, const Vector& source,
     const CBasePlayerItem* melee) noexcept
 {
-    if (!shooter || (!melee && (!enabled || !splashRadiusSquared))) return;
+    if (!shooter) return;
     auto* player = dynamic_cast<CBasePlayer*>(shooter);
     if (!player || !player->m_pActiveItem || (melee && player->m_pActiveItem != melee)) return;
     const auto* active = player->m_pActiveItem->edict();
     if (active->v.flags & FL_KILLME) return;
     const auto slot = player->m_pActiveItem->iItemSlot();
-    if (melee && slot == KNIFE_SLOT) meleeAttacker_ = player->edict();
-    if (!enabled || !player->pev->viewmodel || !player->pev->weaponmodel) return;
-    if (!melee && slot != PRIMARY_WEAPON_SLOT && slot != PISTOL_SLOT) return;
+    const bool firearm = slot == PRIMARY_WEAPON_SLOT || slot == PISTOL_SLOT;
+    if (melee ? slot == KNIFE_SLOT : firearm) weaponAttacker_ = player->edict();
+    if (!enabled || (!melee && (!firearm || !splashRadiusSquared)) ||
+        !player->pev->viewmodel || !player->pev->weaponmodel) return;
     if (!CaptureOwner(*player, source)) return;
     melee_ = melee != nullptr;
     weapon_ = active;
@@ -381,6 +383,11 @@ CSOLBodyStainShot::CSOLBodyStainShot(CBaseEntity* shooter, const Vector& source,
 CSOLBodyStainShot::CSOLBodyStainShot(CBasePlayer& attacker, const Vector& source, Contact) noexcept
 {
     CaptureOwner(attacker, source);
+}
+
+CSOLBodyStainShot::CSOLBodyStainShot(CBaseEntity* thrower, const edict_t& projectile) noexcept
+    : weaponAttacker_(thrower && thrower->IsPlayer() ? thrower->edict() : nullptr), projectile_(&projectile)
+{
 }
 
 bool CSOLBodyStainShot::CaptureOwner(CBasePlayer& player, const Vector& source) noexcept
@@ -406,14 +413,15 @@ void CSOLBodyStainShot::TraceAttack(CBaseEntity* target, entvars_t* attacker, fl
     const Vector& direction, TraceResult* trace, int damageType) const
 {
     const bool head = trace && trace->iHitgroup == HITGROUP_HEAD &&
-        meleeAttacker_ && attacker == &meleeAttacker_->v;
+        weaponAttacker_ && attacker == &weaponAttacker_->v;
     const bool stain = owner_ && attacker == &owner_->v && (melee_ || (damageType & DMG_BULLET));
     if (!head && !stain)
     {
         target->TraceAttack(attacker, damage, direction, trace, damageType);
         return;
     }
-    AttackTrace contact{*this, target, trace, head ? attacker : nullptr, false, stain && melee_};
+    AttackTrace contact{*this, target, trace, head ? attacker : nullptr,
+        projectile_ ? projectile_ : weaponAttacker_, false, stain && melee_};
     struct Restore
     {
         AttackTrace* previous;
@@ -477,11 +485,12 @@ bool CSOL_IsMeleeStainTrace(const CCSOLScenarioMonster& monster, const TraceResu
     return attackTrace && attackTrace->melee && attackTrace->target == &monster && attackTrace->trace == trace;
 }
 
-bool CSOL_IsMeleeWeaponHeadTrace(const CCSOLScenarioMonster& monster, const TraceResult* trace,
+const edict_t* CSOL_WeaponHeadTraceSource(const CCSOLScenarioMonster& monster, const TraceResult* trace,
     const entvars_t* attacker) noexcept
 {
-    return attacker && attackTrace && attackTrace->meleeHeadAttacker == attacker &&
-        attackTrace->target == &monster && attackTrace->trace == trace;
+    if (!attacker || !attackTrace || attackTrace->headAttacker != attacker ||
+        attackTrace->target != &monster || attackTrace->trace != trace) return nullptr;
+    return attackTrace->headSource;
 }
 
 void CSOL_RecordBodyStains(CCSOLScenarioMonster& monster, entvars_t* attacker,

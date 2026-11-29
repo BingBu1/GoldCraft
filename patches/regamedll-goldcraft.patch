@@ -4626,7 +4626,7 @@ index 6663e2e..b1184f2 100644
  	gMultiDamage.amount = 0;
  	gMultiDamage.type = 0;
 +	CSOL_ClearBodyStainSplash();
-+	CSOLMeleeHeadshotDamage::Clear();
++	CSOLWeaponHeadshotDamage::Clear();
  }
  
  LINK_HOOK_VOID_CHAIN(ApplyMultiDamage, (entvars_t *pevInflictor, entvars_t *pevAttacker), pevInflictor, pevAttacker)
@@ -4638,7 +4638,7 @@ index 6663e2e..b1184f2 100644
 +	auto* target = hEnt.Get<CBaseEntity>();
 +	if (!target) return;
 +	CSOL_ApplyBodyStainSplash(*target, pevInflictor, pevAttacker);
-+	const CSOLMeleeHeadshotDamage headshot(*target, pevInflictor, pevAttacker);
++	const CSOLWeaponHeadshotDamage headshot(*target, pevInflictor, pevAttacker);
 +	target->TakeDamage(pevInflictor, pevAttacker, gMultiDamage.amount, gMultiDamage.type);
  
  	// check again, the entity may be removed after taking damage
@@ -4647,7 +4647,7 @@ index 6663e2e..b1184f2 100644
  		gMultiDamage.amount = 0;
  	}
  
-+	CSOLMeleeHeadshotDamage::Clear();
++	CSOLWeaponHeadshotDamage::Clear();
  	gMultiDamage.amount += flDamage;
  }
  

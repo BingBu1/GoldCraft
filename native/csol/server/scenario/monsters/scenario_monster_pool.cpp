@@ -220,22 +220,24 @@ void CCSOLScenarioMonster::TraceAttack(entvars_t* attacker, float damage,
         (csol::monster_impact::DirectHit(damageType) || CSOL_IsMeleeStainTrace(*this, trace)))
         impact = csol::monster_impact::Classify("monster", STRING(pev->model),
             pev->solid, trace->iHitgroup, csol::monster_impact::UnknownBullet);
-    const bool meleeHeadshot = damage > 0 && trace->pHit == edict() &&
-        trace->iHitgroup == HITGROUP_HEAD && CSOL_IsMeleeWeaponHeadTrace(*this, trace, attacker);
+    const auto* headSource = damage > 0 && trace->pHit == edict() && trace->iHitgroup == HITGROUP_HEAD
+        ? CSOL_WeaponHeadTraceSource(*this, trace, attacker) : nullptr;
+    const float priorDamage = headSource && gMultiDamage.hEntity.Get<CBaseEntity>() == this
+        ? gMultiDamage.amount : 0.0f;
     AddMultiDamage(attacker, this, damage, damageType);
     // AddMultiDamage may flush another victim, whose hooks can change map,
     // restart the round, destroy this entity or reuse its pool slot.
-    if ((!meleeHeadshot && impact.kind == csol::monster_impact::Kind::None) || !session || !runtime ||
+    if ((!headSource && impact.kind == csol::monster_impact::Kind::None) || !session || !runtime ||
         !scope.Current() || !access->Allowed() || runtime->Closing() ||
         runtime->Generation() != generation || runtime->session != session ||
         &session->Monsters() != pool || pool->EntityAccess() != access ||
         session->Map().RoundGeneration() != round ||
         self.Get<CBaseEntity>() != this || m_pool != pool || !pool->Borrowed(*this) ||
         pool->Lease(*this) != lease || m_behavior != behavior) return;
-    // Knife swings clear the batch per target. A combined or replaced batch
-    // cannot inherit the head contact from this contribution.
-    if (meleeHeadshot && gMultiDamage.hEntity.Get<CBaseEntity>() == this && gMultiDamage.amount == damage)
-        CSOLMeleeHeadshotDamage::Record(*this, attacker, lease);
+    // AddMultiDamage clears the previous contact. The last accepted pellet
+    // supplies the hitgroup for this victim's single death roll.
+    if (headSource && gMultiDamage.hEntity.Get<CBaseEntity>() == this && gMultiDamage.amount == priorDamage + damage)
+        CSOLWeaponHeadshotDamage::Record(*this, attacker, *headSource, lease);
     if (impact.kind == csol::monster_impact::Kind::None) return;
     // Custom blood uses a local Studio mark instead of a second spray sprite.
     if (impact.kind == csol::monster_impact::Kind::Blood && CSOL_BodyStainsActive())

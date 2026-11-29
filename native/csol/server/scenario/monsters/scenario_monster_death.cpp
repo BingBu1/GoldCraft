@@ -6,31 +6,32 @@
 
 #include <utility>
 
-CSOLMeleeHeadshotDamage::CSOLMeleeHeadshotDamage(CBaseEntity& target, entvars_t* inflictor,
+CSOLWeaponHeadshotDamage::CSOLWeaponHeadshotDamage(CBaseEntity& target, entvars_t* inflictor,
     entvars_t* attacker) noexcept
     : m_hit(std::exchange(pending, {})), m_previous(active)
 {
     active = nullptr;
-    if (m_hit.target == &target && m_hit.attacker && attacker == inflictor &&
-        attacker == &m_hit.attacker->v && !m_hit.attacker->free &&
-        m_hit.attacker->serialnumber == m_hit.serial)
+    if (m_hit.target == &target && attacker == &m_hit.attacker->v && inflictor == &m_hit.source->v &&
+        !m_hit.attacker->free && m_hit.attacker->serialnumber == m_hit.attackerSerial &&
+        !m_hit.source->free && m_hit.source->serialnumber == m_hit.sourceSerial)
         active = this;
 }
 
-CSOLMeleeHeadshotDamage::~CSOLMeleeHeadshotDamage()
+CSOLWeaponHeadshotDamage::~CSOLWeaponHeadshotDamage()
 {
     active = m_previous;
 }
 
-bool CSOLMeleeHeadshotDamage::Consume(const CCSOLScenarioMonster& target,
+bool CSOLWeaponHeadshotDamage::Consume(const CCSOLScenarioMonster& target,
     const entvars_t* inflictor, const entvars_t* attacker) noexcept
 {
-    if (!active || active->m_hit.target != &target || inflictor != attacker ||
+    if (!active || active->m_hit.target != &target || inflictor != &active->m_hit.source->v ||
         attacker != &active->m_hit.attacker->v) return false;
     const auto hit = std::exchange(active, nullptr)->m_hit;
     const auto* pool = target.Pool();
     return pool && pool->Lease(target) == hit.lease && !hit.attacker->free &&
-        hit.attacker->serialnumber == hit.serial;
+        hit.attacker->serialnumber == hit.attackerSerial && !hit.source->free &&
+        hit.source->serialnumber == hit.sourceSerial;
 }
 
 CCSOLMonsterDeathStages::CCSOLMonsterDeathStages(CCSOLScenarioMonster& monster,

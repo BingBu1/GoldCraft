@@ -6,19 +6,20 @@
 
 class CCSOLMonsterModels;
 
-// A verified knife contact belongs to one multidamage batch and one pool lease.
-class CSOLMeleeHeadshotDamage
+// A confirmed weapon head hit belongs to one multidamage batch and one pool lease.
+class CSOLWeaponHeadshotDamage
 {
 public:
-    CSOLMeleeHeadshotDamage(CBaseEntity& target, entvars_t* inflictor, entvars_t* attacker) noexcept;
-    ~CSOLMeleeHeadshotDamage();
-    CSOLMeleeHeadshotDamage(const CSOLMeleeHeadshotDamage&) = delete;
-    CSOLMeleeHeadshotDamage& operator=(const CSOLMeleeHeadshotDamage&) = delete;
+    CSOLWeaponHeadshotDamage(CBaseEntity& target, entvars_t* inflictor, entvars_t* attacker) noexcept;
+    ~CSOLWeaponHeadshotDamage();
+    CSOLWeaponHeadshotDamage(const CSOLWeaponHeadshotDamage&) = delete;
+    CSOLWeaponHeadshotDamage& operator=(const CSOLWeaponHeadshotDamage&) = delete;
 
-    static void Record(CCSOLScenarioMonster& target, const entvars_t* attacker, std::uint64_t lease) noexcept
+    static void Record(CCSOLScenarioMonster& target, const entvars_t* attacker,
+        const edict_t& source, std::uint64_t lease) noexcept
     {
         if (const auto* entity = attacker->pContainingEntity)
-            pending = {&target, entity, lease, entity->serialnumber};
+            pending = {&target, entity, &source, lease, entity->serialnumber, source.serialnumber};
     }
     static void Clear() noexcept { pending.target = nullptr; }
     static bool Dispatching() noexcept { return active != nullptr; }
@@ -30,13 +31,14 @@ private:
     {
         const CBaseEntity* target{};
         const edict_t* attacker{};
+        const edict_t* source{};
         std::uint64_t lease{};
-        int serial{};
+        int attackerSerial{}, sourceSerial{};
     };
-    inline static Hit pending{nullptr, nullptr, 0, 0};
-    inline static CSOLMeleeHeadshotDamage* active{};
+    inline static Hit pending{nullptr, nullptr, nullptr, 0, 0, 0};
+    inline static CSOLWeaponHeadshotDamage* active{};
     Hit m_hit;
-    CSOLMeleeHeadshotDamage* m_previous;
+    CSOLWeaponHeadshotDamage* m_previous;
 };
 
 // Entity-state stages of a single synchronous death, owned on the death

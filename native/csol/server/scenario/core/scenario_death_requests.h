@@ -17,7 +17,7 @@ struct CSOLMonsterDeathContext
 };
 static_assert(sizeof(CSOLMonsterDeathContext) == 32);
 
-enum class CSOLZombieGibKill : std::uint8_t { None, Normal, MeleeHeadshot };
+enum class CSOLZombieGibKill : std::uint8_t { None, Normal, WeaponHeadshot };
 
 struct CSOLMonsterDeathArguments
 {

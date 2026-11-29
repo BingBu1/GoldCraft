@@ -97,7 +97,7 @@ public:
 class CCSOLMonsterDeathOwner final : public CCSOLMonsterDeathExecutor
 {
 public:
-    using GibChance = int (*)(bool meleeHeadshot);
+    using GibChance = int (*)(bool weaponHeadshot);
     CCSOLMonsterDeathOwner(CCSOLScenarioMap& map, CCSOLMonsterPool& pool,
         CCSOLMonsterModels& models, const CCSOLScenarioMessages& messages,
         CCSOLMonsterDeathServices& services, int mapId, GibChance gibChance = nullptr);
