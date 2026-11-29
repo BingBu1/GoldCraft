@@ -895,6 +895,11 @@ void P345Weapon::ItemPostFrame()
     {
         if (allowed) { if (!Emit({P345Effect::InventoryChanged})) return; SecondaryAttack(); }
     }
+    else if (allowed && EmptyReloadReady(action_, now))
+    {
+        m_fFireOnEmpty = 0;
+        if (!action_.pendingReload) Reload();
+    }
     else if ((buttons & 0x40u) && allowed && action_.ownerAttack <= now)
     {
         if (!Emit({P345Effect::InventoryChanged})) return;

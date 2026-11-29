@@ -150,8 +150,8 @@ void CheckM16Runtime(GlockRuntime& runtime,const fs::path& root)
     M16Backends backend;Check(runtime.Backend(player,backend)&&backend.preparedEffects==M16RequiredEffects);
     M16OwnerFrame frame;Check(backend.ownerFrame(backend.context,frame)&&frame.stamina==100&&frame.reserveLimit==60);
     edict_t entity;InitEdict(entity);auto* gun=CreateM16(entity.v);Check(gun);gun->Spawn();
-    Check(gun->ResourcesReady()&&gun->m_iId==M16HostId&&gun->m_iDefaultAmmo==20);
-    Check(gun->AddToPlayer(&player)&&gun->m_iClip==20&&gun->m_iPrimaryAmmoType==7);
+    Check(gun->ResourcesReady()&&gun->m_iId==M16HostId&&gun->m_iDefaultAmmo==35);
+    Check(gun->AddToPlayer(&player)&&gun->m_iClip==35&&gun->m_iPrimaryAmmoType==7);
     gun->AttachToPlayer(&player);player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]=gun;player.m_pActiveItem=gun;
     globals.time=500;player.pev->button=0;Check(gun->Deploy());
     globals.time=std::nextafter(gun->ActionState().primary,std::numeric_limits<float>::infinity());
@@ -160,7 +160,7 @@ void CheckM16Runtime(GlockRuntime& runtime,const fs::path& root)
     player.pev->button=IN_ATTACK;
     Check(runtime.BeginPreThink(player)&&runtime.BeginInput(player)&&runtime.AfterMovement(player));
     m16Fires=m16Pushes=0;gun->PrimaryAttack();
-    Check(gun->Status()==M16Status::Applied&&gun->m_iClip==19&&m16Fires==1&&m16Packets==32);
+    Check(gun->Status()==M16Status::Applied&&gun->m_iClip==34&&m16Fires==1&&m16Packets==32);
     Check(runtime.EndPostThink(player));
     // A missing sound endpoint must report failure without permanently revoking
     // the real weapon/owner; after the endpoint returns the next shot can fire.
@@ -171,10 +171,10 @@ void CheckM16Runtime(GlockRuntime& runtime,const fs::path& root)
     };
     command(0);Check(runtime.EndPostThink(player));command(IN_ATTACK);
     const auto writeString=g_engfuncs.pfnWriteString;g_engfuncs.pfnWriteString=nullptr;
-    gun->PrimaryAttack();Check(gun->Status()==M16Status::MissingBackend&&gun->m_iClip==18&&m16Packets==32);
+    gun->PrimaryAttack();Check(gun->Status()==M16Status::MissingBackend&&gun->m_iClip==33&&m16Packets==32);
     Check(backend.current(backend.context)&&m16Life.Current()&&runtime.EndPostThink(player));
     g_engfuncs.pfnWriteString=writeString;command(0);Check(runtime.EndPostThink(player));command(IN_ATTACK);
-    gun->PrimaryAttack();Check(gun->Status()==M16Status::Applied&&gun->m_iClip==17&&m16Fires==2&&m16Packets==64);
+    gun->PrimaryAttack();Check(gun->Status()==M16Status::Applied&&gun->m_iClip==32&&m16Fires==2&&m16Packets==64);
     Check(runtime.EndPostThink(player));player.pev->button=0;const auto loads=context.loads;
     // Failed action preparation and invalid rules cannot retire the current gun.
     const auto* existingThink = backend.playerThink;
@@ -191,7 +191,7 @@ void CheckM16Runtime(GlockRuntime& runtime,const fs::path& root)
     Check(gun->ActionState().loading&&gun->ActionState().ownerAttack==deadline&&gun->m_flNextPrimaryAttack==primary);
     Check(backend.ownerFrame(backend.context,frame)&&frame.stamina==37);
     globals.time=std::nextafter(deadline,std::numeric_limits<float>::infinity());gun->ItemPostFrame();
-    Check(!gun->ActionState().loading&&gun->m_iClip==20&&player.m_rgAmmo[7]==980&&context.loads==loads);
+    Check(!gun->ActionState().loading&&gun->m_iClip==35&&player.m_rgAmmo[7]==965&&context.loads==loads);
     globals.time=540;player.pev->button=0;gun->ItemPostFrame();gun->SecondaryAttack();
     const auto due=backend.playerThink->Deadline();Check(due>540&&backend.playerThink->SourceHostId()==M16HostId);
     gun->Holster();player.m_pActiveItem=nullptr;

@@ -893,14 +893,6 @@ bool ShotgunWeapon::CommonFrame() noexcept
         reserveHud_ = shot_.action.reserve;
     }
     MagazineActionState input{};
-    const auto refresh = [&]() noexcept
-    {
-        const auto& a = shot_.action;
-        input.clip = a.clip; input.reserve = a.reserve; input.action = a.action; input.special = a.special;
-        input.primary = a.primary; input.secondary = a.secondary; input.extra = a.extra;
-        input.idle = a.idle; input.ownerAttack = a.ownerAttack; input.aiming = a.aiming;
-    };
-    refresh();
     struct InputBridge
     {
         ShotgunWeapon& item; Lease lease; MagazineActionState& input;
@@ -910,6 +902,7 @@ bool ShotgunWeapon::CommonFrame() noexcept
             input.clip = a.clip; input.reserve = a.reserve; input.action = a.action; input.special = a.special;
             input.primary = a.primary; input.secondary = a.secondary; input.extra = a.extra;
             input.idle = a.idle; input.ownerAttack = a.ownerAttack; input.aiming = a.aiming;
+            input.pendingReload = a.pendingReload; input.loading = a.reloadStage != 0;
         }
     } bridge{*this, lease, input};
     const M16InputHost host{&bridge,

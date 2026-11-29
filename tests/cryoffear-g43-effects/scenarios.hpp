@@ -68,6 +68,9 @@ void CheckG43Effects(GlockEffects& effects,const GlockResources& glock)
         aimStates[1].key==aimStates[0].key&&aimStates[1].revision>aimStates[0].revision);
     const auto random=g_engfuncs.pfnRandomLong;g_engfuncs.pfnRandomLong=[](int low,int high){Check(low<=high);return low;};
     globals.time=gun.ActionState().primary+1;player.pev->button=IN_ATTACK;context.frame.pressed=1;
+    player.pev->punchangle = Vector{};
+    const float pitch = 1.5f + .5f * UTIL_SharedRandomFloat(player.random_seed + 4u, 0.f, 1.f);
+    const float yaw = UTIL_SharedRandomFloat(player.random_seed + 5u, -.75f, .75f);
     const auto beforeFire=packets.size();gun.PrimaryAttack();
     Check(gun.Status()==G43Status::Applied&&gun.m_iClip==9);
     unsigned smoke{},shotState{};
@@ -81,10 +84,10 @@ void CheckG43Effects(GlockEffects& effects,const GlockResources& glock)
         if(packets[i].id==messages.at(ControlMessage))
         {
             ControlData value;Check(DecodeControl(packets[i].bytes,value));
-            if(value.operation==ControlOperation::ShotState){Check(value.body==6);++shotState;}
+            if(value.operation==ControlOperation::ShotState)++shotState;
         }
     }
-    Check(smoke==1&&shotState==1);
+    Check(smoke==1&&shotState==0&&player.pev->punchangle.x==-pitch&&player.pev->punchangle.y==yaw);
     Check(effects.CrosshairSnapshot(player,{nullptr,PacketCurrent}));CrosshairSnapshot spread;
     Check(DecodeCrosshair(packets.back().bytes,spread)&&spread.key==aimStates[1].key);
     G43Event view{G43Effect::ViewAnimation};view.value=37;Check(effects.Dispatch(resources,runtimeView.binding,player,gun,view));

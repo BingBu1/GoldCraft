@@ -23,6 +23,8 @@ struct M16ShotFrame
     bool fireOnEmpty{}, infiniteAmmo{};
     M16Vector weaponOrigin{}, weaponViewOffset{}, ownerOrigin{}, viewAngles{};
     M16Basis initialBasis;
+    float burstInterval{.05F};
+    bool canContinueBurst{true};
 };
 enum class M16ShotEffect : unsigned char
 {

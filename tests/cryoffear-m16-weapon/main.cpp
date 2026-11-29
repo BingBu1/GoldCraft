@@ -75,7 +75,7 @@ bool Effect(void*,CBasePlayer&,CBasePlayerWeapon& item,const M16Event& e) noexce
     case M16Effect::ShotLatch:shotLatch=e.value;shotLatchDeadline=e.a;break;
     case M16Effect::Aim:Event(21,e.enabled);break;
     case M16Effect::InventoryChanged:
-        if(observeReload)Check(item.m_iClip==20&&item.m_fInReload&&item.m_pPlayer->m_rgAmmo[item.m_iPrimaryAmmoType]==20);
+        if(observeReload)Check(item.m_iClip==35&&item.m_fInReload&&item.m_pPlayer->m_rgAmmo[item.m_iPrimaryAmmoType]==5);
         if(fidgetMode)Event(kind);
         break;
     case M16Effect::ReserveHud:
@@ -288,7 +288,7 @@ int main(int argc,char** argv)
     Check(weapon.Deploy());Ready(20);weapon.PrimaryAttack();Check(weapon.m_iClip==survivorClip-1);
     {
         M16Weapon fresh;ItemInfo info{};
-        Check(fresh.GetItemInfo(&info)&&info.iId==902&&info.iMaxClip==20&&info.iMaxAmmo1==200&&
+        Check(fresh.GetItemInfo(&info)&&info.iId==902&&info.iMaxClip==35&&info.iMaxAmmo1==200&&
             info.iSlot==0&&info.iPosition==2&&!std::strcmp(info.pszName,"weapon_cof_m16")&&
             !std::strcmp(info.pszAmmo1,"556Nato")&&fresh.iItemSlot()==PRIMARY_WEAPON_SLOT&&!fresh.IsPistol());
         Check(!fresh.ResourcesReady()&&!fresh.GetItemInfo(nullptr));
@@ -325,15 +325,14 @@ int main(int argc,char** argv)
         events.clear();weapon.ItemPostFrame();
         Check(weapon.BurstMode()!=burst&&SawView(burst?30:27));
     }
-    // M16 requires an attack edge to start its group; scheduled shots ignore
-    // the long group deadline and remain tied to this inventory/life.
+    // A released trigger cannot start a group. Scheduled rounds retain the original owner life.
     Initialize();Ready();frame.pressed=0;events.clear();weapon.PrimaryAttack();
     Check(weapon.m_iClip==20&&events.empty());
     frame.pressed=1;weapon.PrimaryAttack();
     Check(weapon.m_iClip==19&&State().burstShots==1&&weapon.BurstPending()&&weapon.m_pfnThink);
-    Check(Bits(State().primary)==Bits(10.75F)&&Bits(State().idle)==Bits(float(10.0+.66)));
+    Check(Bits(State().primary)==Bits(10.36F)&&Bits(State().idle)==Bits(float(10.0+.66)));
     const float due=weapon.BurstDeadline();
-    Check(Bits(due)==Bits(10+.05F)&&Bits(weapon.pev->nextthink)==Bits(due));
+    Check(Bits(due)==Bits(10+.04F)&&Bits(weapon.pev->nextthink)==Bits(due));
     globals.time=std::nextafter(due,-INFINITY);weapon.ScheduledBurst();Check(weapon.m_iClip==19);
     globals.time=due;weapon.ScheduledBurst();Check(weapon.m_iClip==18&&State().burstShots==2);
     const float last=weapon.BurstDeadline();State().aiming=true;
@@ -398,6 +397,35 @@ int main(int argc,char** argv)
         current=true;player.pev->deadflag=DEAD_NO;player.pev->health=100;player.has_disconnected=false;
         Check(playerThink.Run(0,due)==PlayerThinkResult::Cancelled&&meleeCalls==before);
     }
+    // No further press edges: repeat bursts while held, finish the current burst
+    // after release, and resume on the first eligible frame after an empty reload.
+    for (int clip : {1, 2, 3, 4, 35})
+    {
+        Initialize(); Ready(); weapon.m_iClip = clip; player.m_rgAmmo[1] = 40;
+        player.pev->button = IN_ATTACK; frame.pressed = 0;
+        while (weapon.m_iClip > 0)
+        {
+            const int before = weapon.m_iClip;
+            weapon.ItemPostFrame();
+            Check(weapon.m_iClip == before - 1 && weapon.BurstPending() == (before > 1));
+            Drain();
+            Check(weapon.m_iClip == std::max(before - 3, 0));
+            globals.time = State().primary;
+        }
+        weapon.ItemPostFrame();
+        Check(weapon.m_fInReload && player.m_rgAmmo[1] == 40);
+        globals.time = State().ownerAttack;
+        weapon.ItemPostFrame();
+        Check(!weapon.m_fInReload && weapon.m_iClip == 35 && player.m_rgAmmo[1] == 5);
+        globals.time += .01F; weapon.ItemPostFrame();
+        Check(weapon.m_iClip == 34 && weapon.BurstPending());
+        player.pev->button = 0; Drain();
+        globals.time = State().primary; weapon.ItemPostFrame();
+        Check(weapon.m_iClip == 32 && !weapon.BurstPending());
+    }
+    Initialize(); Ready(); player.pev->button = IN_ATTACK; weapon.m_iClip = 1;
+    player.m_rgAmmo[1] = 0; weapon.ItemPostFrame(); globals.time = State().primary;
+    weapon.ItemPostFrame(); Check(!weapon.m_fInReload && !weapon.BurstPending() && !weapon.m_iClip);
     for(bool burst:{false,true})for(int clip:{0,4})
     {
         Initialize();Ready();if(!burst){weapon.ToggleFireMode();Ready(12);}
@@ -406,7 +434,7 @@ int main(int argc,char** argv)
         const auto done=State().ownerAttack;
         globals.time=std::nextafter(done,-INFINITY);weapon.ItemPostFrame();Check(weapon.m_iClip==0&&weapon.m_fInReload);
         globals.time=done;weapon.ItemPostFrame();
-        Check(weapon.m_iClip==20&&player.m_rgAmmo[1]==20&&!weapon.m_fInReload);
+        Check(weapon.m_iClip==35&&player.m_rgAmmo[1]==5&&!weapon.m_fInReload);
     }
     for(int limit:{60,200})for(int amount=1;amount<=41;++amount)
     {
@@ -416,7 +444,7 @@ int main(int argc,char** argv)
         g_engfuncs.pfnSetSize=[](edict_t*,const float*,const float*){};
         weapon.pev->health=float(amount);weapon.Spawn();player.m_rgAmmo[1]=0;frame.reserveLimit=limit;
         Check(weapon.ResourcesReady()&&weapon.AddToPlayer(&player));
-        Check(weapon.m_iClip==std::min(amount,20)&&player.m_rgAmmo[1]==std::max(amount-20,0));
+        Check(weapon.m_iClip==std::min(amount,35)&&player.m_rgAmmo[1]==std::max(amount-35,0));
         weapon.AttachToPlayer(&player);
         Check(weapon.pev->owner==player.edict()&&weapon.pev->movetype==MOVETYPE_FOLLOW&&weapon.m_pfnThink==nullptr);
     }
@@ -486,9 +514,9 @@ int main(int argc,char** argv)
         Ready();frame.pressed=1;weapon.PrimaryAttack();Drain();
         Check(rifleShots==3&&weapon.m_iClip==17);
         Ready(20);weapon.Reload();Ready(30);weapon.ItemPostFrame();
-        Check(weapon.m_iClip==20&&!weapon.m_fInReload);
+        Check(weapon.m_iClip==35&&!weapon.m_fInReload);
         weapon.Holster();Ready(31);Check(weapon.Deploy());
-        Ready(35);frame.pressed=1;weapon.PrimaryAttack();Drain();Check(rifleShots==6&&weapon.m_iClip==17);
+        Ready(35);frame.pressed=1;weapon.PrimaryAttack();Drain();Check(rifleShots==6&&weapon.m_iClip==32);
     }
     for(int count:{-1,1,2,33})
     {

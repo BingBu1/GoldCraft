@@ -89,7 +89,8 @@ inline void ApplyFirearmRecoil(CBasePlayerWeapon& weapon) noexcept
     case FindFirearm(Firearm::M16)->hostId: profiles = M16Recoil; movementFirst = true; break;
     case FindFirearm(Firearm::Famas)->hostId: profiles = FamasRecoil; movementFirst = true; break;
     case FindFirearm(Firearm::G43)->hostId:
-        state.punchangle.x -= UTIL_SharedRandomFloat(owner.random_seed + 4u, .75f, 1.25f) +
+        // The SDK truncates the random range to an integer before sampling.
+        state.punchangle.x -= 1.5f + .5f * UTIL_SharedRandomFloat(owner.random_seed + 4u, 0.f, 1.f) +
             state.punchangle.x * .25f;
         state.punchangle.y += UTIL_SharedRandomFloat(owner.random_seed + 5u, -.75f, .75f);
         return;

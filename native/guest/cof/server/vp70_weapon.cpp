@@ -1008,6 +1008,11 @@ void VP70Weapon::ItemPostFrame()
     {
         if (allowed) { if (!Emit({VP70Effect::InventoryChanged})) return; SecondaryAttack(); }
     }
+    else if (allowed && EmptyReloadReady(action_, now))
+    {
+        m_fFireOnEmpty = 0;
+        if (!action_.pendingReload) Reload();
+    }
     else if ((buttons & 0x40u) && allowed && action_.ownerAttack <= now)
     {
         if (!Emit({VP70Effect::InventoryChanged})) return;

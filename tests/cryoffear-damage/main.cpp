@@ -166,7 +166,7 @@ int main(int argc, char** argv)
     Check(config.Parse(v4Json,error)&&config.Find(Firearm::M16)&&
         *config.Find(Firearm::M16)==ScenarioDamage{90,120,3},"M16 minimum CS penetration missing");
     const auto* m16=FindFirearm(Firearm::M16);
-    Check(m16&&m16->hostId==902&&m16->originalId==9&&m16->clip==20&&m16->reserve==200&&
+    Check(m16&&m16->hostId==902&&m16->originalId==9&&m16->clip==35&&m16->reserve==200&&
         m16->price==3100&&m16->ammunitionPrice==40&&m16->ammunitionCount==20&&
         !FindPistol(902)&&!OriginalPistolId(9),"M16 metadata or host family mismatch");
     for(const auto& bad:{Changed(v4Json,"\"m16\"","\"mp5\""),Changed(v4Json,"\"shot\": 90","\"shot\": -1"),

@@ -70,6 +70,8 @@ def main():
         ROOT / 'native/guest/cof/server/g43_weapon.cpp',
         ROOT / 'native/guest/cof/g43_control.cpp',ROOT / 'native/guest/cof/g43_aim.cpp',
         ROOT / 'native/guest/cof/g43_frame.cpp',ROOT / 'native/guest/cof/g43_shot.cpp',
+        ROOT / 'native/guest/cof/server/famas_weapon.cpp',
+        *[ROOT/('native/guest/cof/'+name+'.cpp') for name in ('famas_control','famas_aim','famas_frame','famas_reload','famas_shot')],
         ROOT / 'native/guest/cof/mp5_primary.cpp',
         ROOT / 'native/guest/cof/automatic_sound.cpp',
         *[ROOT/('native/guest/cof/server/'+name+'.cpp') for name in ('control_dispatch','crosshair_dispatch','effects_dispatch','screen_shake','sound_dispatch')],
@@ -154,6 +156,17 @@ def main():
         (SDK / 'dlls/util.cpp', 'void UTIL_SetSize(')):
         inputs.add(path); lifecycle.append(body(path, sig).replace('m_ItemInfoEx', 'CSPlayerItem()->m_ItemInfo'))
     (output / 'sdk-world-lifecycle.inc').write_text('\n'.join(lifecycle), 'utf-8')
+    recoil_source = SDK / 'dlls/weapons.cpp'
+    inputs.add(recoil_source)
+    kickback = body(recoil_source, 'void EXT_FUNC CBasePlayerWeapon::__API_HOOK(KickBack)(')
+    (output / 'sdk-kickback.inc').write_text(
+        kickback.replace('EXT_FUNC ', '').replace('__API_HOOK(KickBack)', 'KickBack'), 'utf-8')
+    random_source = SDK / 'dlls/util.cpp'
+    inputs.add(random_source)
+    random_text = random_source.read_text('utf-8-sig')
+    seeds = random_text[random_text.index('unsigned int seed_table'):random_text.index('int g_groupmask')]
+    (output / 'sdk-shared-random.inc').write_text('static unsigned int glSeed;\n' + seeds + '\n'.join(body(random_source, signature) for signature in (
+        'unsigned int U_Random()', 'void U_Srand(', 'int UTIL_SharedRandomLong(', 'float UTIL_SharedRandomFloat(')), 'utf-8')
     aborts = []
     for header, classes in (
         ('cbase.h', ('CBaseEntity', 'CBaseDelay', 'CBaseAnimating', 'CBaseToggle')),

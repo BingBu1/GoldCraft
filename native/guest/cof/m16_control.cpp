@@ -63,7 +63,7 @@ M16ControlResult M16PrimaryTrigger(M16ControlState& state, bool attackPressed,
     if (!call.Emit(M16ControlEventKind::Shoot)) return call.result;
     // The original reads the mode after Shoot; the per-shot consumer owns
     // ammo, effects and burst continuation, including underwater rejection.
-    const double interval = state.burst ? .75 : .1;
+    const double interval = state.burst ? host.burstCycle : .1;
     action.primary = AddDouble(call.Time(), interval);
     action.secondary = AddDouble(call.Time(), interval);
     action.idle = AddDouble(call.Time(), .66);
@@ -97,7 +97,7 @@ M16ControlResult StartM16MagazineReload(M16ControlState& state, const MagazineSe
     if (ready != M16ControlResult::Applied) return ready;
     auto& action = state.action;
     // Host adaptation shared by the other CoF guns: preserve skill grants.
-    if (action.clip > 20 || action.reserve <= 0 || action.action == 1 || action.action > 2 ||
+    if (action.clip > host.magazineSize || action.reserve <= 0 || action.action == 1 || action.action > 2 ||
         action.special || action.pendingReload) return M16ControlResult::Ineligible;
     if (action.aiming)
     {
@@ -106,7 +106,7 @@ M16ControlResult StartM16MagazineReload(M16ControlState& state, const MagazineSe
     }
     const float now = call.Time();
     if (!FiniteClocks(action, now) || action.clip < 0) return M16ControlResult::InvalidInput;
-    if (action.primary > now || action.secondary > now || action.clip == 20)
+    if (action.primary > now || action.secondary > now || action.clip == host.magazineSize)
         return M16ControlResult::Ineligible;
     const bool loaded = action.clip != 0;
     const int sequence = (state.burst ? 10 : 3) + !loaded;
@@ -262,6 +262,12 @@ M16ControlResult DispatchM16FrameInput(const MagazineActionState& state, int& fi
     if ((owner.buttons & 0x800U) && owner.activityBlock <= 0 &&
         host.time(host.context) >= state.secondary)
         return attack(M16InputEvent::Secondary);
+    if (state.clip == 0 && owner.moveType != 5 && owner.activityBlock <= 0 &&
+        EmptyReloadReady(state, host.time(host.context)))
+    {
+        fireOnEmpty = 0;
+        return state.pendingReload ? M16ControlResult::Applied : emit(M16InputEvent::Reload);
+    }
     if ((owner.buttons & 0x40U) && owner.activityBlock <= 0 &&
         host.time(host.context) >= state.ownerAttack)
         return attack(M16InputEvent::Aim);

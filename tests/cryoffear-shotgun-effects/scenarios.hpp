@@ -79,6 +79,9 @@ void CheckShotgunEffects(GlockEffects& effects,const GlockResources& glock)
         aimStates[1].key==aimStates[0].key&&aimStates[1].revision>aimStates[0].revision);
     const auto random=g_engfuncs.pfnRandomLong;g_engfuncs.pfnRandomLong=[](int low,int high){Check(low<=high);return low;};
     globals.time=gun.ActionState().primary+1;player.pev->button=IN_ATTACK;context.frame.pressed=IN_ATTACK;
+    player.pev->flags |= FL_ONGROUND;
+    player.pev->punchangle = Vector{};
+    const float pitch = static_cast<float>(UTIL_SharedRandomLong(player.random_seed + 1u, 4, 6));
     const auto beforeFire=packets.size(),beforeBullets=shotgunBallisticsCalls;gun.PrimaryAttack();Check(gun.Status()==ShotgunStatus::Applied&&gun.m_iClip==4);
     unsigned smoke{},shotState{};
     for(std::size_t i=beforeFire;i<packets.size();++i)
@@ -91,10 +94,10 @@ void CheckShotgunEffects(GlockEffects& effects,const GlockResources& glock)
         if(packets[i].id==messages.at(ControlMessage))
         {
             ControlData value;Check(DecodeControl(packets[i].bytes,value));
-            if(value.operation==ControlOperation::ShotState){Check(value.body==5);++shotState;}
+            if(value.operation==ControlOperation::ShotState)++shotState;
         }
     }
-    Check(smoke==1&&shotState==1&&shotgunBallisticsCalls==beforeBullets+1);
+    Check(smoke==1&&shotState==0&&shotgunBallisticsCalls==beforeBullets+1&&player.pev->punchangle.x==-pitch);
     ShotgunEvent shell{ShotgunEffect::Shell};shell.first={1,2,3};shell.second={4,5,6};shell.a=90;shell.value=31;shell.other=2;
     Check(effects.Dispatch(resources,runtimeView.binding,player,gun,shell));
     const auto& packet=packets.back();Check(packet.destination==MSG_PVS&&packet.id==SVC_TEMPENTITY&&!packet.target);

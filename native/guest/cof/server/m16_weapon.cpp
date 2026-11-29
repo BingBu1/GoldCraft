@@ -33,6 +33,9 @@ bool Finite(const Vector& v) noexcept
 }
 float AddDouble(float now, double delay) noexcept { return static_cast<float>(double(now) + delay); }
 constexpr unsigned OriginalId = 9;
+constexpr int MagazineSize = FindFirearm(Firearm::M16)->clip;
+constexpr double BurstCycle = .36;
+constexpr float BurstInterval = .04F;
 constexpr std::uint64_t InventoryKind = 0x434f464d31360001ULL;
 }
 
@@ -275,7 +278,7 @@ void M16Weapon::Spawn()
     transitions_ = {};
     actionDeadline_ = emptyDeadline_ = wearDeadline_ = burstDeadline_ = 0;
     reserveHud_ = wearMaximum_ = wear_ = 0;
-    m_iDefaultAmmo = 20;
+    m_iDefaultAmmo = MagazineSize;
     burst_ = true; spreadIncrement_ = .75F;
     m_iSecondaryAmmoType = -1;
     m_iClip = 0;
@@ -297,7 +300,7 @@ void M16Weapon::Spawn()
     m_iId = M16HostId;
     m_pPlayer = nullptr;
     m_iPrimaryAmmoType = 0;
-    m_iDefaultAmmo = pev->health > 0 ? static_cast<int>(pev->health) : 20;
+    m_iDefaultAmmo = pev->health > 0 ? static_cast<int>(pev->health) : MagazineSize;
     m_iClip = pev->health == -2 ? -666 : 0;
     pev->renderfx = 99;
     SET_MODEL(edict(), STRING(prepared_.worldModelString));
@@ -326,7 +329,7 @@ int M16Weapon::GetItemInfo(ItemInfo* info)
     info->pszAmmo1 = Ammunition;
     info->iMaxAmmo1 = 200;
     info->iMaxAmmo2 = -1;
-    info->iMaxClip = 20;
+    info->iMaxClip = MagazineSize;
     info->iId = m_iId = M16HostId;
     info->iSlot = M16HudSlot;
     info->iPosition = M16HudPosition;
@@ -460,7 +463,7 @@ int M16Weapon::ExtractAmmo(CBasePlayerWeapon* weapon)
     int amount = m_iDefaultAmmo;
     if (target->m_iClip == 0)
     {
-        const int ready = amount < 20 ? amount : 20;
+        const int ready = std::min(amount, MagazineSize);
         target->m_iClip = ready;
         amount -= ready;
     }
@@ -666,7 +669,7 @@ void M16Weapon::Holster(int)
 M16ControlHost M16Weapon::ControlHost(ActionBridge& bridge) noexcept {
     return {&bridge, [](void* p) noexcept {
         return Current(&static_cast<ActionBridge*>(p)->lease);
-    }, [](void*) noexcept { return gpGlobals->time; }, ControlEvent};
+    }, [](void*) noexcept { return gpGlobals->time; }, ControlEvent, MagazineSize, BurstCycle};
 }
 
 bool M16Weapon::ControlEvent(void* context, const guest::cof::M16ControlEvent& e) noexcept
@@ -679,6 +682,7 @@ bool M16Weapon::ControlEvent(void* context, const guest::cof::M16ControlEvent& e
     switch (e.kind)
     {
     case M16ControlEventKind::Shoot:
+        self.action_.burstShots = 0;
         self.Shoot();
         if (!Current(&bridge.lease)) return false;
         control = {self.action_, self.burst_};
@@ -777,7 +781,9 @@ void M16Weapon::PrimaryAttack()
     M16OwnerFrame frame{}; if (!Check(frame)) return;
     M16ControlState control{action_, burst_};
     ActionBridge bridge{this, lease_, &control}; bridge.lease.active = true;
-    const auto result = M16PrimaryTrigger(control, (frame.pressed & 1U) != 0,
+    // A late weapon think still owns the remainder of the current group.
+    const bool triggerDown = ((m_pPlayer->pev->button | frame.pressed) & IN_ATTACK) != 0;
+    const auto result = M16PrimaryTrigger(control, triggerDown && !burstPending_,
         m_fFireOnEmpty != 0, ControlHost(bridge));
     if (!Current(&bridge.lease)) return;
     action_ = control.action; burst_ = control.burst;
@@ -819,6 +825,8 @@ void M16Weapon::Shoot()
         static M16Vector A(const Vector& v) noexcept { return {v.x,v.y,v.z}; }
     } bridge{*this,state,lease,shot};
     M16ShotFrame request{};
+    request.burstInterval = BurstInterval;
+    request.canContinueBurst = frame.infiniteAmmo || action_.clip > 1;
     request.damage=float(frame.bulletDamage);request.waterLevel=m_pPlayer->pev->waterlevel;
     request.shellModel=prepared_.shellModel;request.weaponEntity=g_engfuncs.pfnIndexOfEdict(lease.weapon);
     if(!Current(&lease))return;
@@ -1010,7 +1018,7 @@ void M16Weapon::ItemPostFrame()
     {
         MagazineReload reload{action_.clip,action_.reserve,action_.ownerAttack,true};
         ActionBridge bridge{this, lease_}; bridge.lease.active = true;
-        CommitMagazineReload(reload,20,0,gpGlobals->time,ReloadCommitted,&bridge);
+        CommitMagazineReload(reload,MagazineSize,0,gpGlobals->time,ReloadCommitted,&bridge);
         if (!Current(&bridge.lease)) return;
         if (bridge.callbackFailed) return;
         action_.clip = reload.clip; action_.reserve = reload.reserve; action_.loading = reload.loading;

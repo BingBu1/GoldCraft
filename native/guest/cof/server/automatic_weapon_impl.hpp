@@ -1035,6 +1035,11 @@ void AutomaticWeapon<Weapon>::ItemPostFrame()
     const bool allowed=frame.activityBlock<=0&&m_pPlayer->pev->movetype!=5;
     if((buttons&0x800u)&&frame.activityBlock<=0&&action_.secondary<=now)
     {if(allowed){if(!Emit({TMPEffect::InventoryChanged}))return;SecondaryAttack();}}
+    else if (allowed && EmptyReloadReady(action_, now))
+    {
+        m_fFireOnEmpty = 0;
+        if (!action_.pendingReload) Reload();
+    }
     else if((buttons&0x40u)&&allowed&&action_.ownerAttack<=now)
     {
         if(!Emit({TMPEffect::InventoryChanged}))return;

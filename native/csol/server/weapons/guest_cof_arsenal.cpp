@@ -511,6 +511,10 @@ protected:
             Sound(owner, sample.nativeAsset);
         return call.Current();
     }
+    bool EmptyReloadReady() const
+    {
+        return m_iClip == 0 && m_flNextPrimaryAttack <= 0 && HasReserve();
+    }
     bool HasReserve() const
     {
         return m_iPrimaryAmmoType>0 && m_iPrimaryAmmoType<MAX_AMMO_SLOTS && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]>0;
@@ -573,7 +577,8 @@ public:
             if(call.Current())Sound(*m_pPlayer,BrowningSounds[1]);
             return;
         }
-        if((m_pPlayer->m_afButtonPressed&IN_ATTACK) && m_flNextPrimaryAttack<=0)PrimaryAttack();
+        if (EmptyReloadReady()) Reload();
+        else if((m_pPlayer->m_afButtonPressed&IN_ATTACK) && m_flNextPrimaryAttack<=0)PrimaryAttack();
         else if(m_pPlayer->pev->button&IN_RELOAD)Reload();
         else if(m_flTimeWeaponIdle<=0 && m_pPlayer->pev->weaponanim!=1)SendWeaponAnim(1,0);
     }
@@ -734,7 +739,8 @@ public:
         if((action==Action::Reload || action==Action::Insert) && (pressed&IN_ATTACK))cancelReload=true;
         if(action!=Action::Ready && now>=due){Step(call);return;}
         if(action!=Action::Ready)return;
-        if(pressed&IN_CANCEL)Scope();
+        if (EmptyReloadReady()) Reload();
+        else if(pressed&IN_CANCEL)Scope();
         else if((pressed&IN_ATTACK) && m_flNextPrimaryAttack<=0)PrimaryAttack();
         else if((actor->button&IN_ATTACK2) && m_flNextSecondaryAttack<=0)SecondaryAttack();
         else if(actor->button&IN_RELOAD)Reload();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "native/csol/server/weapons/guest_cof_effects.hpp"
+#include "native/csol/server/weapons/guest_cof_recoil.hpp"
 #include "native/csol/server/weapons/guest_cof_p345_owner.hpp"
 #include "native/guest/cof/presentation_protocol.hpp"
 #include "native/guest/cof/particle_protocol.hpp"
@@ -12,6 +13,16 @@
 #include "native/guest/cof/server/player_think.hpp"
 #include "shared-owner-runtime-sdk.inc"
 #include <map>
+#include "sdk-kickback.inc"
+#include "sdk-shared-random.inc"
+
+namespace guest::cof
+{
+BallisticsStatus CheckCSRifleBallistics(const PistolBallistics&, const BallisticsCall&, int, CSRifleMaterial) noexcept
+{
+    std::abort(); // The host material solver has a separate SDK fixture.
+}
+}
 
 namespace dispatch_fixture
 {
@@ -19,6 +30,7 @@ using namespace csol::server::cof;
 bool valid=true,retireBegin{};
 unsigned inventoryCalls{},tabulates{},viewAnimations{},playbacks{};
 unsigned revolverShellEvents{},revolverFireEvents{},shotgunBallisticsCalls{};
+unsigned legacyRecoilEvents{};
 std::map<std::string,int> messages;
 struct Packet{int destination{},id{};edict_t* target{};std::vector<std::byte> bytes;};
 std::vector<Packet> packets;
@@ -50,7 +62,12 @@ void Engine()
                 angles[0]==0&&angles[1]==0&&angles[2]==0);++revolverShellEvents;return;
         }
         Check(delay==0);
-        if(flags==FEV_HOSTONLY)Check(index==36&&i==0&&j==0&&origin[0]==angles[0]);
+        if(flags==FEV_HOSTONLY)
+        {
+            Check(index==36&&i==0&&j==0&&origin[0]==angles[0]&&origin[1]==angles[1]&&origin[2]==angles[2]);
+            ++legacyRecoilEvents;
+            return;
+        }
         else if(i==21){Check(flags==0&&index==35&&j==19);++revolverFireEvents;return;}
         else Check(flags==1&&index==35&&(i==7||i==19||i==14||i==27||i==9||i==26||i==4)&&j==19);
         ++playbacks;
@@ -158,6 +175,7 @@ int main(int argc,char** argv)
     cold.world=MeleeWorld::Multiplayer;
     P345Backends backend{&pv.binding,P345OwnerView::BackendCurrent,P345OwnerView::BackendFrame,
         [](void*,CBasePlayer&,CBasePlayerWeapon&,const P345Event&) noexcept{return true;},P345RequiredEffects,pv.animation,pv.animationGeneration};
+    Check(effects.FillPrepared(resources,cold));
     Check(pistol.Bind(player,cold,backend)==P345Status::Ready);player.m_pActiveItem=&pistol;Check(pistol.Deploy());
     P345Event aim{P345Effect::Aim};aim.enabled=true;aim.value=55;aim.a=350;
     Check(effects.Dispatch(resources,runtimeView.binding,player,pistol,aim));const auto second=State();
@@ -174,7 +192,18 @@ int main(int argc,char** argv)
     const auto before=packets.size();shell.value=32;Check(!effects.Dispatch(resources,runtimeView.binding,player,pistol,shell)&&packets.size()==before);
     P345Event fire{P345Effect::FireEvent};fire.value=7;fire.other=1;
     Check(effects.Dispatch(resources,runtimeView.binding,player,pistol,fire)&&playbacks==1);
-    P345Event recoil{P345Effect::Recoil};recoil.first={1,3,3};Check(effects.Dispatch(resources,runtimeView.binding,player,pistol,recoil)&&playbacks==2);
+    const auto beforeRecoil = packets.size();
+    player.pev->punchangle = Vector{};
+    P345Event recoil{P345Effect::Recoil};recoil.first={1,3,3};
+    Check(effects.Dispatch(resources,runtimeView.binding,player,pistol,recoil)&&playbacks==1);
+    Check(effects.Dispatch(resources,runtimeView.binding,player,pistol,{P345Effect::Shake}));
+    Check(player.pev->punchangle.x == 0 && packets.size() == beforeRecoil);
+    P345Event pistolShot{P345Effect::ShotState};pistolShot.a=3;
+    Check(effects.Dispatch(resources,runtimeView.binding,player,pistol,pistolShot));
+    Check(player.pev->punchangle.x == -2 && player.pev->punchangle.y == 0 && packets.size() == beforeRecoil);
+    Check(legacyRecoilEvents == 0);
+    cold.melee.recoil(cold.melee.context, player, {1, 1, 8});
+    Check(legacyRecoilEvents == 1 && messages.contains("ScreenShake"));
     Check(effects.Dispatch(resources,runtimeView.binding,player,pistol,{P345Effect::FireSound}));
     SoundMessageData sound{};Check(DecodeSound(packets.back().bytes,sound)&&sound.sample=="weapons_new/p345/p345_fire.wav");
     P345Event view{P345Effect::ViewAnimation};view.value=33;Check(effects.Dispatch(resources,runtimeView.binding,player,pistol,view)&&viewAnimations==1);
@@ -249,8 +278,10 @@ int main(int argc,char** argv)
     Check(packets.back().id==messages.at("AmmoX")&&packets.back().bytes==expectedAmmo&&player.m_rgAmmo[1]==500);
     ammo.other=255;Check(!effects.Dispatch(revolverResources,runtimeView.binding,player,revolver,ammo,revolverState));
     RevolverEvent shotState{RevolverEffect::ShotState};shotState.a=4;
+    const auto beforeRevolverRecoil = packets.size();
+    player.pev->punchangle = Vector{};
     Check(effects.Dispatch(revolverResources,runtimeView.binding,player,revolver,shotState,revolverState));
-    ControlData shot{};Check(DecodeControl(packets.back().bytes,shot)&&shot.operation==ControlOperation::ShotState&&shot.body==4);
+    Check(player.pev->punchangle.x == -2 && packets.size() == beforeRevolverRecoil);
     shotState.a=3;Check(!effects.Dispatch(revolverResources,runtimeView.binding,player,revolver,shotState,revolverState));
     RevolverEvent shellSound{RevolverEffect::EjectEvent};shellSound.first={11,12,13};shellSound.a=1.25F;shellSound.value=5;
     Check(effects.Dispatch(revolverResources,runtimeView.binding,player,revolver,shellSound,revolverState)&&revolverShellEvents==1);
@@ -298,7 +329,7 @@ int main(int argc,char** argv)
     TMPResources tmpResources{};tmpResources.generation=glock.generation;tmpResources.events=glock.events;
     tmpResources.viewModelString=100;tmpResources.models[unsigned(TMPModel::Shell)]=31;
     TMPPrepared tmpCold{};Check(effects.FillPrepared(tmpResources,tmpCold));
-    Check(tmpCold.ballistics.customDecalMessage&&tmpCold.melee.shakeMessage&&tmpCold.particleReady&&
+    Check(tmpCold.ballistics.customDecalMessage&&tmpCold.melee.shakeMessage && tmpCold.melee.recoil&&tmpCold.particleReady&&
         tmpCold.deployPreludeReady&&tmpCold.world==MeleeWorld::Multiplayer);
     const auto tmpCapabilities=effects.TMPCapabilities();
     Check((tmpCapabilities&(1u<<unsigned(TMPEffect::Shell)))&&
@@ -328,8 +359,13 @@ int main(int argc,char** argv)
             packets.back().destination==MSG_ONE_UNRELIABLE);
     }
     TMPEvent tmpShot{TMPEffect::ShotState};tmpShot.a=1;
+    player.pev->flags |= FL_ONGROUND;
+    player.pev->flags &= ~FL_DUCKING;
+    player.pev->velocity = Vector{};
+    player.pev->punchangle = Vector{};
+    const auto beforeTmpRecoil = packets.size();
     Check(effects.Dispatch(tmpResources,runtimeView.binding,player,tmp,tmpShot,true));
-    Check(DecodeControl(packets.back().bytes,shot)&&shot.operation==ControlOperation::ShotState&&shot.body==1);
+    Check(player.pev->punchangle.x == -.725f && tmp.m_iShotsFired == 1 && packets.size() == beforeTmpRecoil);
     tmpShot.a=3;Check(!effects.Dispatch(tmpResources,runtimeView.binding,player,tmp,tmpShot,true));
     TMPEvent tmpSmoke{TMPEffect::Gunsmoke};tmpSmoke.value=19;tmpSmoke.enabled=true;tmpSmoke.modelString=100;
     Check(effects.Dispatch(tmpResources,runtimeView.binding,player,tmp,tmpSmoke,true));
@@ -353,7 +389,7 @@ int main(int argc,char** argv)
     MP5Resources mp5Resources{};mp5Resources.generation=glock.generation;mp5Resources.events=glock.events;
     mp5Resources.viewModelString=100;mp5Resources.models[unsigned(MP5Model::Shell)]=31;
     TMPPrepared mp5Cold{};Check(effects.FillPrepared(mp5Resources,mp5Cold));
-    Check(mp5Cold.ballistics.customDecalMessage&&mp5Cold.melee.shakeMessage&&mp5Cold.particleReady&&
+    Check(mp5Cold.ballistics.customDecalMessage&&mp5Cold.melee.shakeMessage && mp5Cold.melee.recoil&&mp5Cold.particleReady&&
         mp5Cold.deployPreludeReady&&mp5Cold.world==MeleeWorld::Multiplayer);
     Check(effects.MP5Capabilities()==(effects.TMPCapabilities()&~(1u<<unsigned(TMPEffect::FirstDraw))));
     MP5Weapon mp5;edict_t mp5Entity{};mp5Entity.serialnumber=93;mp5Entity.pvPrivateData=&mp5;
@@ -374,8 +410,21 @@ int main(int argc,char** argv)
     }
     Check(effects.Dispatch(mp5Resources,runtimeView.binding,player,mp5,tmpSmoke));
     Check(DecodeParticle(packets.back().bytes,particle)&&particle.originalWeapon==27);
+    player.pev->punchangle = Vector{};
+    const auto beforeMp5Recoil = packets.size();
     tmpShot.a=1;Check(effects.Dispatch(mp5Resources,runtimeView.binding,player,mp5,tmpShot));
-    Check(DecodeControl(packets.back().bytes,shot)&&shot.operation==ControlOperation::ShotState&&shot.body==1);
+    Check(player.pev->punchangle.x == -.25f && mp5.m_iShotsFired == 1 && packets.size() == beforeMp5Recoil);
+    for (int i = 0; i < 16; ++i) Check(effects.Dispatch(mp5Resources,runtimeView.binding,player,mp5,tmpShot));
+    Check(player.pev->punchangle.x == -2.25f && mp5.m_iShotsFired == 17 && packets.size() == beforeMp5Recoil);
+    RecoverFirearmRecoil(mp5, IN_ATTACK, 22.f);
+    Check(mp5.m_iShotsFired == 17);
+    RecoverFirearmRecoil(mp5, 0, 22.f);
+    Check(mp5.m_iShotsFired == 15 && mp5.m_flDecreaseShotsFired == 22.4f);
+    RecoverFirearmRecoil(mp5, 0, 22.41f);
+    Check(mp5.m_iShotsFired == 14);
+    mp5.m_fInReload = TRUE;
+    RecoverFirearmRecoil(mp5, IN_RELOAD, 22.42f);
+    Check(mp5.m_iShotsFired == 0 && !mp5.m_bDelayFire);
     tmpShot.a=3;Check(!effects.Dispatch(mp5Resources,runtimeView.binding,player,mp5,tmpShot));
     Check(effects.Dispatch(mp5Resources,runtimeView.binding,player,mp5,tmpShell)&&packets.back().bytes[0]==std::byte(TE_MODEL));
     for(int sequence:{0,7,8,11,19,20})
@@ -431,7 +480,11 @@ int main(int argc,char** argv)
     Check(!effects.Dispatch(m16Resources,runtimeView.binding,player,m16,{M16Effect::FireSound}));
     M16Event m16View{M16Effect::ViewAnimation};m16View.value=37;Check(effects.Dispatch(m16Resources,runtimeView.binding,player,m16,m16View));
     m16View.value=38;Check(!effects.Dispatch(m16Resources,runtimeView.binding,player,m16,m16View));
-    M16Event m16Shot{M16Effect::ShotState};m16Shot.a=3;Check(effects.Dispatch(m16Resources,runtimeView.binding,player,m16,m16Shot));
+    M16Event m16Shot{M16Effect::ShotState};m16Shot.a=3;
+    player.pev->punchangle = Vector{};
+    const auto beforeM16Recoil = packets.size();
+    Check(effects.Dispatch(m16Resources,runtimeView.binding,player,m16,m16Shot));
+    Check(player.pev->punchangle.x == -.65f && m16.m_iShotsFired == 1 && packets.size() == beforeM16Recoil);
     globals.time=m16.ActionState().primary+1;m16.ToggleFireMode();Check(m16.BurstMode()&&m16.Status()==M16Status::Applied);
     const auto writer=g_engfuncs.pfnWriteByte;g_engfuncs.pfnWriteByte=nullptr;
     const auto beforeModeRetry=packets.size();Check(!effects.SynchronizeSelection(player)&&packets.size()==beforeModeRetry);
@@ -445,13 +498,14 @@ int main(int argc,char** argv)
     g_engfuncs.pfnWriteByte=writer;Check(effects.SynchronizeSelection(player));
     Check(State().originalWeapon==0&&!State().m16Burst);const auto releasedMode=packets.size();
     Check(effects.SynchronizeSelection(player)&&packets.size()==releasedMode);
-    player.m_pActiveItem=&m16;Check(m16.Deploy());Check(LatestState().m16Burst==true);
+    player.m_pActiveItem=&m16;Check(m16.Deploy());Check(LatestState().m16Burst==true&&m16.m_iShotsFired==0);
     m16.Holster();player.m_pActiveItem=nullptr;g_engfuncs.pfnWriteByte=nullptr;Check(!effects.SynchronizeSelection(player));
     g_engfuncs.pfnWriteByte=writer;player.m_pActiveItem=&m16;Check(m16.Deploy());
     const auto supersededRelease=packets.size();Check(effects.SynchronizeSelection(player)&&packets.size()==supersededRelease);
     Check(LatestState().originalWeapon==9); // New current ownership replaces a failed old release.
     if(g43)CheckG43Effects(effects,glock);
     if(shotgun)CheckShotgunEffects(effects,glock);
+    Check(legacyRecoilEvents == 1 && messages.contains("ScreenShake"));
     for(unsigned slot=1;slot<=32;++slot)
     {
         FirstDrawLifecycle ledger;FirstDrawConnection key{1,slot,0,int(slot),slot};bool drawn=true;

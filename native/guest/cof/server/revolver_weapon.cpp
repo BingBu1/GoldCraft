@@ -953,6 +953,11 @@ void RevolverWeapon::ItemPostFrame()
     {
         if (allowed) { if (!Emit({RevolverEffect::InventoryChanged})) return; SecondaryAttack(); }
     }
+    else if (allowed && EmptyReloadReady(action_, now))
+    {
+        m_fFireOnEmpty = 0;
+        if (!action_.pendingReload) Reload();
+    }
     else if ((buttons & 0x40u) && allowed && action_.ownerAttack <= now)
     {
         if (!Emit({RevolverEffect::InventoryChanged})) return;

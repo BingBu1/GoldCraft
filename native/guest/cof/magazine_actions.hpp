@@ -18,6 +18,13 @@ struct MagazineActionState
     float primary{}, secondary{}, extra{}, idle{}, ownerAttack{};
 };
 
+// Called after the weapon's reload/aim/insert transitions and before firing.
+inline bool EmptyReloadReady(const MagazineActionState& state, float now) noexcept
+{
+    return state.clip == 0 && state.reserve > 0 && !state.action && !state.special &&
+        !state.loading && state.primary <= now && state.secondary <= now && state.ownerAttack <= now;
+}
+
 enum class MagazineEventKind : std::uint8_t
 {
     ViewAnimation, PlayerReloadLoaded, PlayerReloadEmpty,

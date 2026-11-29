@@ -27,6 +27,8 @@ struct M16ControlHost
     // owner, so the original post-consumer reads must not reuse entry time.
     float (*time)(void*) noexcept {};
     bool (*event)(void*, const M16ControlEvent&) noexcept {};
+    int magazineSize{20};
+    double burstCycle{.75};
 };
 enum class M16ControlResult : unsigned char
 {

@@ -1219,6 +1219,11 @@ void GlockWeapon::ItemPostFrame()
     {
         if (allowed) { if (!MeleeReady(frame) || !Emit({GlockEffect::InventoryChanged})) return; SecondaryAttack(); }
     }
+    else if (allowed && EmptyReloadReady(action_, now))
+    {
+        m_fFireOnEmpty = 0;
+        if (!action_.pendingReload) Reload();
+    }
     else if ((buttons & 0x40u) && allowed && action_.ownerAttack <= now)
     {
         const bool changeAim = action_.primary <= now && action_.secondary <= now && action_.extra <= now && !action_.action &&

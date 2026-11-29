@@ -123,9 +123,9 @@ M16ShotResult M16Shoot(M16ShotState& state, const M16ShotFrame& f, const M16Shot
     if (!call.Run([&]() noexcept { return host.sound(host.context, soundPosition); })) return call.result;
     M16ShotEvent latch{M16ShotEffect::ShotLatch}; latch.value = 1; latch.a = AddDouble(call.Time(), .2);
     if (!call.Emit(latch)) return call.result;
-    if (control.burst && ++action.burstShots < 3)
+    if (control.burst && ++action.burstShots < 3 && f.canContinueBurst)
     {
-        M16ShotEvent scheduled{M16ShotEffect::ScheduleBurst}; scheduled.a = call.Time() + .05F;
+        M16ShotEvent scheduled{M16ShotEffect::ScheduleBurst}; scheduled.a = call.Time() + f.burstInterval;
         if (!call.Emit(scheduled)) return call.result;
         state.burstDeadline = scheduled.a;
         state.burstPending = true;

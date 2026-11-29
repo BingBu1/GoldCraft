@@ -78,7 +78,7 @@ inline constexpr std::array<FirearmDefinition,FirearmKeys.size()> Firearms=[] {
     result[static_cast<unsigned>(Firearm::MP5)]={Firearm::MP5,901,27,30,300,2400,30,30,
         "weapon_cof_mp5","cof_mp5","客串武器·MP5A3",
         "models/guest/cof/mp5/v_mp5.mdl","models/guest/cof/mp5/p_mp5.mdl","models/guest/cof/mp5/w_mp5.mdl"};
-    result[static_cast<unsigned>(Firearm::M16)]={Firearm::M16,902,9,20,200,3100,40,20,
+    result[static_cast<unsigned>(Firearm::M16)]={Firearm::M16,902,9,35,200,3100,40,20,
         "weapon_cof_m16","556Nato","客串武器·M16",
         "models/guest/cof/m16/v_m16.mdl","models/guest/cof/m16/p_m16.mdl","models/guest/cof/m16/w_m16.mdl"};
     result[static_cast<unsigned>(Firearm::G43)]={Firearm::G43,903,26,10,100,3500,50,10,
