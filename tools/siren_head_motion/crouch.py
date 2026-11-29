@@ -5,6 +5,8 @@ import numpy as np
 SIT_FRAMES = 113             # 2.8 seconds to settle on the haunches.
 CYCLE_FRAMES = 145           # 3.6 seconds between left-foot contacts.
 STRIDE = 28.0
+SWEEP_FRAMES = 93
+SWEEP_CONTACT = range(34, 49)
 
 
 def low_pose(standing, phase, ease):
@@ -72,4 +74,33 @@ def fall(standing, frame, ease):
     pose["head"] += np.array([26*slump, 16*slump + 3*settle, -9*brace])
     pose["absolute_hands"] += [[2.7*brace, 2.5*slump, 0], [2.4*slump, -1.6*slump, 0]]
     pose["curl"] -= np.array([9*settle, 5*settle])
+    return pose
+
+
+def sweep(standing, frame, ease, curve):
+    """Plant the left hand, coil to the right, then rake across the floor."""
+    pose = low_pose(standing, 0, ease)
+    load = ease(frame / 29) * (1 - ease((frame - 31) / 15))
+    follow = ease((frame - 33) / 17) * (1 - ease((frame - 54) / 38))
+    pose["root"] += load * np.array([-1.5, 1.9, -1.2]) + follow * np.array([1.6, 1.2, -.8])
+    pose["pelvis"] += load * np.array([-2, 4, -9]) + follow * np.array([3, 5, 9])
+    pose["chest"] += load * np.array([-3, 6, -24]) + follow * np.array([4, 5, 23])
+    # The heavy horns lag behind the shoulders before settling back into the low gait.
+    horn_turn = curve(frame, [(0, 0), (22, -8), (34, -13), (44, -4), (55, 17), (68, 12), (92, 0)])[0]
+    pose["head"] += [1.5 * follow, 4 * load + 5 * follow, horn_turn]
+    pose["shrug"] += [2.5 * load, -2 * load + 3 * follow]
+    home = pose["absolute_hands"][1].copy()
+    # Wrist positions form an arc around the right shoulder. The left palm and
+    # both soles keep their floor contacts throughout the windup and recovery.
+    pose["absolute_hands"][1] = curve(frame, [
+        (0, *home), (12, 22, -24, 10), (26, 9, -39, 13), (32, 8, -40, 13),
+        (35, 19, -41, 12), (39, 40, -30, 10), (42, 48, -9, 9),
+        (45, 46, 13, 9), (49, 34, 30, 11), (55, 28, 32, 11),
+        (65, 38, 15, 12), (77, 38, -7, 10), (92, *home),
+    ])
+    extension = ease((frame - 22) / 13) * (1 - ease((frame - 54) / 25))
+    lateral = curve(frame, [(0, -.2), (32, -.87), (40, -.48), (44, .20), (51, .75), (92, -.2)])[0]
+    pose["fingers"][1] = [.74 + .18 * extension, lateral, -.72 + .51 * extension]
+    pose["curl"][1] += 12 * load - 21 * extension
+    pose["elbow_clearance"] = ease((frame - 15) / 20) * (1 - ease((frame - 71) / 21))
     return pose

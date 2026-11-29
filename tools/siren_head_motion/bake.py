@@ -1,4 +1,4 @@
-"""Build an eight-sequence GoldSrc monster MDL from the converted Siren Head body.
+"""Build a GoldSrc monster MDL from the converted Siren Head body.
 
 Run bake.py BODY.mdl --studiomdl PATH --output OUTPUT.mdl. Use --smd-dir to
 keep the editable SMD animation tracks. The model's origin is at floor level.
@@ -24,11 +24,13 @@ from sound import SOUND, WINDUP_SOUND, render_windup, write_wave
 
 # The compiler links new streams into the known reference's contiguous mesh prefix.
 SOURCE_SHA256 = "675191b5f8dbf803e974e42779e2212c06d63b7efc44001fa2a063a539d091a3"
+GAME_SCALE = 4.75
 ACTIVITIES = {
     "walk": "ACT_WALK",
     "sit_down": "ACT_CROUCH",
     "crouch_death": "ACT_DIESIMPLE",
     "crouch_walk": "ACT_CROUCHIDLE",
+    "crouch_attack": "ACT_MELEE_ATTACK2",
     "stomp": "ACT_MELEE_ATTACK1",
     "flinch": "ACT_SMALL_FLINCH",
     "death": "ACT_DIESIMPLE",
@@ -40,6 +42,7 @@ ACTIVITIES = {
 BODY_SOUND = 1004
 VOICE_SOUND = 1008
 SEQUENCE_EVENTS = {
+    "crouch_attack": ((8, BODY_SOUND, STOMP_LOAD),),
     "crouch_death": ((0, VOICE_SOUND, DEATH_VOICE), (0, BODY_SOUND, DEATH_RUNDOWN),
                      (25, BODY_SOUND, DEATH_BRACE), (57, BODY_SOUND, DEATH_FALL),
                      (82, VOICE_SOUND, DEATH_HORN)),
@@ -182,8 +185,23 @@ def link_model(rig, compiled, worlds, staged):
             seti(q + k, 0)
         event_count, event_table = struct.unpack_from("<ii", b, s + 48)
         assert event_count == len(SEQUENCE_EVENTS.get(name, ()))
-        if event_count:
-            seti(q + 52, append(b[event_table : event_table + 76 * event_count]))
+        events = bytearray(b[event_table : event_table + 76 * event_count])
+        if name == "crouch_attack":
+            # Store the scaled striking forearm, wrist and fingertip in private
+            # server events. The runtime reads these once, even on a headless host.
+            elbow, wrist, finger = (orig.names.index("Bip01 R " + bone)
+                                    for bone in ("Forearm", "Hand", "Finger11"))
+            tips = rig.surface.vertices[rig.surface.by_bone[finger]]
+            tip = tips[np.argmax(np.linalg.norm(tips, axis=1))]
+            for frame in crouch.SWEEP_CONTACT:
+                w = worlds[name][frame]
+                points = np.stack((w[elbow, :3, 3], w[wrist, :3, 3],
+                                   w[finger, :3, 3] + w[finger, :3, :3] @ tip))
+                payload = " ".join(str(round(v)) for v in (points * GAME_SCALE).flat).encode("ascii")
+                assert len(payload) < 64
+                events.extend(struct.pack("<3i64s", frame, 4, 0, payload))
+        if events:
+            seti(q + 48, len(events) // 76, append(events))
         if name == "crouch_death":
             seti(q + 40, 0)  # This clearance-specific clip is requested explicitly.
         if name == "crouch_walk":
@@ -241,7 +259,7 @@ def size_for_game(authored):
     def distances(offset, count):
         source = np.frombuffer(authored, dtype="<f4", count=count, offset=offset)
         dest = np.frombuffer(result, dtype="<f4", count=count, offset=offset)
-        np.multiply(source, np.float32(4.75), out=dest)
+        np.multiply(source, np.float32(GAME_SCALE), out=dest)
 
     distances(76, 15)  # Eye, movement hull and clipping bounds.
     for bone in range(i(authored, 140)):

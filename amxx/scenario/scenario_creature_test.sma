@@ -7,21 +7,26 @@
 #include <csol_game_mode>
 #include <scenario_test_studio>
 #include <siren_terrain>
+#include <siren_sweep>
 
 #define CREATURE_PLUGIN "Scenario Creature Placement"
 new const GHOST[] = "scenario_creature_ghost";
 new const ACTOR[] = "scenario_creature_target";
 enum { Siren, Reptile, KindCount };
-enum { Rest, Hurt, Dying, SitDown, LowWalk, LowDeath, TrackCount, Rise };
+enum { Rest, Hurt, Dying, SitDown, LowWalk, LowDeath, LowAttack, TrackCount };
+const Rise = TrackCount; // Plays SitDown backwards, without its own MDL track.
 const Float:TravelTick = 0.075;
 new g_Space[SirenSpace];
 new const Names[KindCount][] = { "警笛头", "SCP-682" };
 new const Models[KindCount][] = { "models/siren_head/siren_head.mdl", "models/scp682/scp682.mdl" };
 new const SoundDirs[KindCount][] = { "siren_head/", "scp682/" };
 new const Labels[KindCount][TrackCount][] = {
-    { "walk", "flinch", "death", "sit_down", "crouch_walk", "crouch_death" },
-    { "SCP_862_Idle", "", "SCP_862_Death", "", "", "" }
+    { "walk", "flinch", "death", "sit_down", "crouch_walk", "crouch_death", "crouch_attack" },
+    { "SCP_862_Idle", "", "SCP_862_Death", "", "", "", "" }
 };
+const Float:SweepDamage = 48.0;
+new Float:g_Sweep[MaxSweepPoses][3][3], g_SweepCount;
+new Float:g_SweepStart, Float:g_SweepRate, Float:g_SweepMin[3], Float:g_SweepMax[3];
 const Float:TestHealth = 200.0;
 const Float:RecoilTime = 0.25;
 const Float:CorpseHold = 6.0;
@@ -52,6 +57,9 @@ public plugin_precache()
             if (Labels[kind][track][0])
                 ok = ReadCreatureTrack(file, size, table, count, Labels[kind][track],
                     SoundDirs[kind], g_Tracks[kind][track], g_Cues, g_CueCount);
+            if (ok && kind == Siren && track == LowAttack)
+                ok = ReadSirenSweep(file,table+176*g_Tracks[kind][track][ClipIndex],g_Sweep,
+                    g_SweepCount,g_SweepStart,g_SweepRate,g_SweepMin,g_SweepMax);
         }
         if (ok)
         {
@@ -64,17 +72,13 @@ public plugin_precache()
                 {
                     lo = Float:ReadStudioInt(file, base + 96 + axis * 4);
                     hi = Float:ReadStudioInt(file, base + 108 + axis * 4);
-                    if (kind == Siren && track != Dying)
+                    if (kind == Siren && track != Dying && track != LowAttack)
                     {
                         switch (axis)
                         {
                             case 0: { g_Space[Back] = floatmin(g_Space[Back],lo); g_Space[Front] = floatmax(g_Space[Front],hi); }
                             case 1: { g_Space[LeftEdge] = floatmin(g_Space[LeftEdge],lo); g_Space[RightEdge] = floatmax(g_Space[RightEdge],hi); }
-                            case 2:
-                            {
-                                g_Space[TallTop] = floatmax(g_Space[TallTop],hi);
-                                if (track == LowWalk || track == LowDeath) g_Space[LowTop] = floatmax(g_Space[LowTop],hi);
-                            }
+                            case 2: g_Space[TallTop] = floatmax(g_Space[TallTop],hi);
                         }
                     }
                     if (axis < 2) radiusVec[axis] = floatmax(floatabs(lo), floatabs(hi));
@@ -102,7 +106,7 @@ public plugin_precache()
 
 public plugin_init()
 {
-    register_plugin(CREATURE_PLUGIN, "1.2", "GoldCraft contributors");
+    register_plugin(CREATURE_PLUGIN, "1.4", "GoldCraft contributors");
     if (csol_game_mode_current() != _:CSOL_MODE_SCENARIO) return;
     register_clcmd("amx_creature_test", "OpenMenu", ADMIN_CFG);
     register_forward(FM_CmdStart, "PlacementInput");
@@ -139,7 +143,7 @@ public OpenMenu(id)
     new menu = menu_create("模型生成测试^n选择模型后，用准星定位", "SelectModel");
     g_Menu[id] = menu;
     g_Userid[id] = get_user_userid(id);
-    menu_additem(menu, "警笛头（直行，遇障蹲走）");
+    menu_additem(menu, "警笛头（遇障蹲走，近身横扫）");
     menu_additem(menu, Names[Reptile]);
     menu_additem(menu, "清除我放置的测试模型");
     menu_additem(menu, "警笛头（静止靶）");
@@ -254,10 +258,8 @@ public TargetAbsBox(ent)
     return HAM_IGNORED;
 }
 
-RotatedBounds(ent, kind, Float:yaw)
+ModelBounds(kind, Float:c, Float:s, Float:mins[3], Float:maxs[3])
 {
-    new Float:c = floatcos(yaw, degrees), Float:s = floatsin(yaw, degrees);
-    new Float:mins[3], Float:maxs[3];
     for (new a; a<2; a++)
     {
         new Float:u = a ? s : c, Float:v = a ? c : -s;
@@ -265,7 +267,6 @@ RotatedBounds(ent, kind, Float:yaw)
         maxs[a] = floatmax(u*g_Mins[kind][0], u*g_Maxs[kind][0]) + floatmax(v*g_Mins[kind][1], v*g_Maxs[kind][1]);
     }
     maxs[2] = g_Maxs[kind][2];
-    engfunc(EngFunc_SetSize, ent, mins, maxs);
 }
 
 bool:PositionGhost(id, ent, const Float:view[3])
@@ -291,7 +292,23 @@ bool:PositionGhost(id, ent, const Float:view[3])
     point[2] += 1.0;
     set_entvar(ent, var_angles, angles);
     new kind = get_entvar(ent, var_iuser1);
-    RotatedBounds(ent, kind, angles[1]);
+    if (travels)
+    {
+        angle_vector(angles, ANGLEVECTOR_FORWARD, direction);
+        set_entvar(ent, var_movedir, direction);
+        supported = supported && SirenFooting(ent,point,direction,g_Trace,true) &&
+            SirenDuckTrace(ent,point,point,g_Trace);
+        new gait = (supported && !SirenCanStand(ent,point,direction,g_Space,0.0,g_Trace)) ? LowWalk : Rest;
+        set_entvar(ent,var_iuser2,gait);
+        set_entvar(ent,var_sequence,g_Tracks[Siren][gait][ClipIndex]);
+        SetSirenHeight(ent,gait == LowWalk ? SirenDuckHeight : g_Space[TallTop]);
+    }
+    else
+    {
+        new Float:lo[3], Float:hi[3];
+        ModelBounds(kind,floatcos(angles[1],degrees),floatsin(angles[1],degrees),lo,hi);
+        engfunc(EngFunc_SetSize,ent,lo,hi);
+    }
     engfunc(EngFunc_SetOrigin, ent, point);
     if (supported)
     {
@@ -300,15 +317,7 @@ bool:PositionGhost(id, ent, const Float:view[3])
         supported = !get_tr2(g_Trace, TR_StartSolid) && !get_tr2(g_Trace, TR_AllSolid);
     }
     // BSP player hulls have fixed dimensions. Check headroom explicitly for a tall target.
-    if (supported && travels)
-    {
-        angle_vector(angles, ANGLEVECTOR_FORWARD, direction);
-        set_entvar(ent, var_movedir, direction);
-        supported = SirenFooting(ent, point, direction, g_Trace) &&
-            SirenClear(ent, point, direction, g_Space, 0.0, 0.0, g_Space[TallTop], g_Trace);
-        engfunc(EngFunc_SetOrigin, ent, point);
-    }
-    else if (supported && kind == Siren)
+    if (supported && kind == Siren && !travels)
     {
         new Float:top[3];
         xs_vec_copy(point, top);
@@ -386,7 +395,7 @@ SpawnTarget(ent)
     set_entvar(ent, var_fuser2, angles[1]);
     engfunc(EngFunc_SetOrigin, ent, p);
     SetThink(ent, "ActorThink");
-    if (get_entvar(ent, var_impulse)) BeginGait(ent, Rest);
+    if (get_entvar(ent, var_impulse)) BeginGait(ent, get_entvar(ent,var_iuser2));
     else StartTrack(ent, Rest);
 }
 
@@ -394,11 +403,18 @@ SpawnTarget(ent)
 // the end of a hit pause in fuser4. All phase and movement changes share one clock.
 SetSirenHeight(ent, Float:height)
 {
-    new Float:lo[3], Float:hi[3];
-    get_entvar(ent, var_maxs, hi);
-    if (floatabs(hi[2]-height) < 0.01) return;
-    get_entvar(ent, var_mins, lo);
+    new Float:lo[3], Float:hi[3], Float:prev[3], Float:fwd[3];
+    get_entvar(ent,var_movedir,fwd);
+    ModelBounds(Siren,fwd[0],fwd[1],lo,hi);
+    new Float:t = floatclamp((height-SirenDuckHeight)/(g_Space[TallTop]-SirenDuckHeight),0.0,1.0);
+    for (new axis; axis<2; axis++)
+    {
+        lo[axis] = -SirenDuckRadius+(lo[axis]+SirenDuckRadius)*t;
+        hi[axis] = SirenDuckRadius+(hi[axis]-SirenDuckRadius)*t;
+    }
     hi[2] = height;
+    get_entvar(ent,var_maxs,prev);
+    if (xs_vec_equal(hi,prev)) return;
     engfunc(EngFunc_SetSize, ent, lo, hi);
 }
 
@@ -416,14 +432,14 @@ BeginGait(ent, gait, Float:phase = 0.0)
     set_entvar(ent, var_framerate, gait == Rise ? -1.0 : 1.0);
     set_entvar(ent, var_nextthink, now+TravelTick);
     if (gait == Rest) SetSirenHeight(ent, g_Space[TallTop]);
-    else if (gait == LowWalk) SetSirenHeight(ent, g_Space[LowTop]);
+    else if (gait == LowWalk) SetSirenHeight(ent, SirenDuckHeight);
     else SetSirenHeight(ent, SirenTransitionHeight(t, g_Space));
 }
 
 StopAtObstacle(ent, gait, Float:now, const Float:p[3], const Float:fwd[3])
 {
     // An exit can end less than a full low stride from a wall or ledge.
-    if (gait == LowWalk && SirenClear(ent,p,fwd,g_Space,0.0,g_Space[LowTop],g_Space[TallTop],g_Trace))
+    if (gait == LowWalk && SirenCanStand(ent,p,fwd,g_Space,0.0,g_Trace))
         BeginGait(ent,Rise,g_Tracks[Siren][SitDown][ClipDuration]);
     else HoldGait(ent,now,0.35);
 }
@@ -447,10 +463,18 @@ TravelThink(ent, gait)
     new Float:p[3], Float:fwd[3];
     get_entvar(ent, var_origin, p);
     get_entvar(ent, var_movedir, fwd);
+    // A player can already be blocking the next step when they come into reach.
+    if (gait == LowWalk && SweepPlayers(ent,p,fwd,0,g_SweepCount,false))
+    {
+        set_entvar(ent,var_button,0);     // Players already struck by this swing.
+        set_entvar(ent,var_oldbuttons,0); // First unconsumed trajectory sample.
+        StartTrack(ent,LowAttack);
+        return;
+    }
     if (gait == SitDown || gait == Rise)
     {
         // A closing door can interrupt the reverse clip at its current pose.
-        if (gait == Rise && !SirenClear(ent, p, fwd, g_Space, 0.0, g_Space[LowTop], g_Space[TallTop], g_Trace))
+        if (gait == Rise && !SirenCanStand(ent,p,fwd,g_Space,0.0,g_Trace))
         {
             BeginGait(ent, SitDown, phase);
             return;
@@ -466,17 +490,12 @@ TravelThink(ent, gait)
         new Float:next[3];
         xs_vec_mul_scalar(fwd,step,next);
         xs_vec_add(p,next,next);
-        if (!SirenFooting(ent,next,fwd,g_Trace)) { StopAtObstacle(ent,gait,now,p,fwd); return; }
-        new Float:start[3];
-        xs_vec_copy(p,start);
-        start[2] = floatmax(p[2],next[2]);
-        if (!SirenClear(ent,start,fwd,g_Space,step,0.0,g_Space[LowTop],g_Trace) ||
-            (next[2] < start[2]-0.1 && !SirenClear(ent,next,fwd,g_Space,0.0,0.0,g_Space[LowTop],g_Trace)))
+        if (!SirenFooting(ent,next,fwd,g_Trace,true) || !SirenDuckStep(ent,p,next,g_Trace))
         {
             StopAtObstacle(ent,gait,now,p,fwd);
             return;
         }
-        if (gait == Rest && !SirenClear(ent,start,fwd,g_Space,step,g_Space[LowTop],g_Space[TallTop],g_Trace))
+        if (gait == Rest && !SirenCanStand(ent,next,fwd,g_Space,0.0,g_Trace))
         {
             BeginGait(ent,SitDown);
             return;
@@ -487,7 +506,7 @@ TravelThink(ent, gait)
         if (phase >= duration)
         {
             // Return to the seated contact pose before unfolding so the feet stay planted.
-            if (gait == LowWalk && SirenClear(ent,next,fwd,g_Space,24.0,g_Space[LowTop],g_Space[TallTop],g_Trace))
+            if (gait == LowWalk && SirenCanStand(ent,next,fwd,g_Space,24.0,g_Trace))
             {
                 BeginGait(ent,Rise,g_Tracks[Siren][SitDown][ClipDuration]);
                 return;
@@ -536,6 +555,66 @@ PlayDueCues(ent, kind, trackState, Float:elapsed)
     set_entvar(ent, var_iuser4, cursor);
 }
 
+bool:SweepPlayerContact(ent,id,const Float:p[3],const Float:fwd[3],first,past)
+{
+    new Float:pos[3], Float:lo[3], Float:hi[3], Float:delta[3];
+    get_entvar(id,var_origin,pos);
+    get_entvar(id,var_mins,lo);
+    get_entvar(id,var_maxs,hi);
+    xs_vec_sub(pos,p,delta);
+    new Float:x = delta[0]*fwd[0]+delta[1]*fwd[1], Float:y = -delta[0]*fwd[1]+delta[1]*fwd[0];
+    new Float:margin = SweepThickness + floatmax(floatmax(-lo[0],hi[0]),floatmax(-lo[1],hi[1])) *
+        (floatabs(fwd[0])+floatabs(fwd[1]));
+    if (x < g_SweepMin[0]-margin || x > g_SweepMax[0]+margin ||
+        y < g_SweepMin[1]-margin || y > g_SweepMax[1]+margin ||
+        delta[2]+hi[2] < g_SweepMin[2]-SweepThickness || delta[2]+lo[2] > g_SweepMax[2]+SweepThickness)
+        return false;
+    xs_vec_add(pos,lo,lo);
+    xs_vec_add(pos,hi,hi);
+    for (new i=first; i<past; i++)
+    {
+        new Float:a[3], Float:b[3], Float:hit[3], Float:body[3];
+        xs_vec_copy(p,body);
+        SweepWorldPoint(p,fwd,g_Sweep[i][0],a);
+        for (new j=1; j<3; j++)
+        {
+            SweepWorldPoint(p,fwd,g_Sweep[i][j],b);
+            if (SweepContact(a,b,lo,hi,hit))
+            {
+                body[2] = hit[2];
+                if (SweepVisible(ent,id,body,hit,g_Trace) && SweepVisible(ent,id,a,hit,g_Trace))
+                    return true;
+            }
+            xs_vec_copy(b,a);
+        }
+    }
+    return false;
+}
+
+bool:SameSweep(ent,serial)
+{
+    return pev_valid(ent) && pev_serial(ent)==serial && get_entvar(ent,var_iuser2)==LowAttack;
+}
+
+bool:SweepPlayers(ent,const Float:p[3],const Float:fwd[3],first,past,bool:striking)
+{
+    new players[32], count, mask = striking ? get_entvar(ent,var_button) : 0;
+    get_players(players,count,"ah");
+    new serial = pev_serial(ent);
+    for (new i; i<count; i++)
+    {
+        new id = players[i], bit = 1 << (id-1);
+        if ((mask & bit) || !is_user_alive(id) || Float:get_entvar(id,var_takedamage)==DAMAGE_NO ||
+            !SweepPlayerContact(ent,id,p,fwd,first,past)) continue;
+        if (!striking) return true;
+        mask |= bit;
+        set_entvar(ent,var_button,mask);
+        ExecuteHamB(Ham_TakeDamage,id,ent,ent,SweepDamage,DMG_SLASH);
+        if (!SameSweep(ent,serial)) break;
+    }
+    return false;
+}
+
 public ActorThink(ent)
 {
     new kind = get_entvar(ent, var_iuser1), trackState = get_entvar(ent, var_iuser2);
@@ -555,6 +634,28 @@ public ActorThink(ent)
         set_entvar(ent, var_iuser4, 0);
     }
     PlayDueCues(ent, kind, trackState, elapsed);
+    if (trackState == LowAttack)
+    {
+        if (elapsed >= duration) { BeginGait(ent,LowWalk); return; }
+        new first = get_entvar(ent,var_oldbuttons);
+        if (elapsed >= g_SweepStart && first < g_SweepCount)
+        {
+            new past = min(g_SweepCount,1+floatround((elapsed-g_SweepStart)*g_SweepRate,floatround_floor));
+            if (past > first)
+            {
+                set_entvar(ent,var_oldbuttons,past);
+                // After an engine stall, never land a blow in the recovery pose.
+                if (elapsed <= g_SweepStart+float(g_SweepCount)/g_SweepRate+0.05)
+                {
+                    new Float:p[3], Float:fwd[3], serial = pev_serial(ent);
+                    get_entvar(ent,var_origin,p);
+                    get_entvar(ent,var_movedir,fwd);
+                    SweepPlayers(ent,p,fwd,first,past,true);
+                    if (!SameSweep(ent,serial)) return;
+                }
+            }
+        }
+    }
     if (kind == Reptile && trackState == Rest) ApplyRecoil(ent, now);
     if (elapsed >= duration && trackState == Hurt)
     {
@@ -593,7 +694,7 @@ public TargetDamage(ent, inflictor, attacker, Float:damage, damageBits)
     if (!FClassnameIs(ent, ACTOR)) return HAM_IGNORED;
     new priorTrack = get_entvar(ent, var_iuser2);
     if (priorTrack == Dying || priorTrack == LowDeath || !(damage > 0.0)) return HAM_SUPERCEDE;
-    new bool:low = priorTrack == LowWalk || priorTrack == SitDown || priorTrack == Rise;
+    new bool:low = priorTrack == LowWalk || priorTrack == SitDown || priorTrack == Rise || priorTrack == LowAttack;
     new Float:remaining = floatmax(0.0, Float:get_entvar(ent, var_health)-damage);
     set_entvar(ent, var_health, remaining);
     if (remaining <= 0.0)
@@ -613,8 +714,11 @@ public TargetDamage(ent, inflictor, attacker, Float:damage, damageBits)
         {
             new cue = g_Tracks[Siren][Hurt][ClipFirstCue];
             emit_sound(ent, g_Cues[cue][CueChannel], g_Cues[cue][CueSample], 1.0, ATTN_NORM, 0, PITCH_NORM);
-            set_entvar(ent, var_framerate, 0.0);
-            set_entvar(ent, var_animtime, now);
+            if (priorTrack != LowAttack)
+            {
+                set_entvar(ent, var_framerate, 0.0);
+                set_entvar(ent, var_animtime, now);
+            }
             set_entvar(ent, var_fuser4, now+RecoilTime);
         }
     }

@@ -79,7 +79,7 @@ class Rig:
             prior = orient[parents[j]] @ local[j, :3, :3]
             orient[j] = swing(prior @ local[child, :3, 3], direction) @ prior
 
-        def limb(a, b, c, target, pole):
+        def limb(a, b, c, target, pole, low_elbow=None):
             origin(a)
             start = xyz[a]
             ray = target - start
@@ -89,7 +89,18 @@ class Rig:
             length = np.clip(np.linalg.norm(ray), abs(la - lb) + 0.01, la + lb - 0.015)
             side = unit(pole - axis * (pole @ axis))
             along = (la * la - lb * lb + length * length) / (2 * length)
-            hinge = start + axis * along + side * np.sqrt(max(0.0, la * la - along * along))
+            centre = start + axis * along
+            radius = np.sqrt(max(0.0, la * la - along * along))
+            if low_elbow is not None:
+                weight, handedness, height = low_elbow
+                # The elbow lies on a circle around the shoulder-to-wrist ray.
+                # Pick the outward solution at the authored height under the beam.
+                across = unit(np.cross(axis, [0., 0., 1.]))
+                up = np.cross(across, axis)
+                lift = np.clip((height - centre[2]) / (radius * up[2]), -.98, .98)
+                low_side = up * lift + across * handedness * np.sqrt(1 - lift * lift)
+                side = unit((1 - weight) * side + weight * low_side)
+            hinge = centre + side * radius
             aim(a, b, hinge - start)
             origin(b)
             aim(b, c, start + length * axis - xyz[b])
@@ -120,7 +131,7 @@ class Rig:
             ankle[2] = z - (cloud @ footrot[2]).min()
             corpse = float(p["corpse"])
             knee = np.array([1.0, sign * (0.15 + corpse * 0.65), 0.12 - corpse * 0.46])
-            if name in ("sit_down", "crouch_walk", "crouch_death"):
+            if name in ("sit_down", "crouch_walk", "crouch_death", "crouch_attack"):
                 # Keep the knee pole away from the hip-to-ankle ray during the deep fold.
                 knee[1] -= sign * 0.20 * float(p["hand_blend"])
             if name == "stomp" and side == 1:
@@ -143,7 +154,7 @@ class Rig:
             pole = np.array(
                 [-1.0 + 0.75 * corpse, sign * (0.42 + corpse * 0.82), 0.02 + corpse * 0.68 - 0.82 * settled]
             )
-            if name in ("sit_down", "crouch_walk", "crouch_death"):
+            if name in ("sit_down", "crouch_walk", "crouch_death", "crouch_attack"):
                 # Fold the load-bearing elbow aft as the wrist settles beside the knee.
                 pole = (1 - blend) * pole + blend * np.array([-1.0, sign * 0.32, -0.28])
             fingers = p["fingers"][side] * (1 - corpse) + np.array([0.88, sign * 0.26, -0.13]) * corpse
@@ -187,7 +198,8 @@ class Rig:
                     bend = degrees([0, 0, np.clip(p["curl"][side] * amount, -14, 52)])
                     orient[j] = orient[j] @ bend
 
-            limb(upper, fore, hand, wrist, pole)
+            elbow = (p["elbow_clearance"], -sign, 7.5 if side == 0 else 9.5) if name == "crouch_attack" else None
+            limb(upper, fore, hand, wrist, pole, elbow)
             hand_chain()
             lowest = 999.0
             for j in range(hand, hand + 5):
@@ -197,7 +209,7 @@ class Rig:
             # Ease the wrist into a planted, curled hand as the torso drops past it.
             gap = 0.48 - lowest
             wrist[2] += (1 - grip) * 0.5 * (gap + np.hypot(gap, 1.15))
-            limb(upper, fore, hand, wrist, pole)
+            limb(upper, fore, hand, wrist, pole, elbow)
             hand_chain()
             for j in range(hand + 5, hand + 8):
                 follow(j)
