@@ -11,6 +11,7 @@
 #include "../core/scenario_gameplay.h"
 #include "../core/scenario_runtime.h"
 #include "../core/scenario_player_runtime.h"
+#include "../../scenario_character_skills/elite_manager.hpp"
 #include "../monsters/scenario_monster_follow.h"
 #include <algorithm>
 #include <bit>
@@ -22,6 +23,14 @@ using namespace csol::siren;
 namespace wave = csol::siren_wave;
 using csol::special::Survivor;
 constexpr float ThinkInterval = .075f;
+constexpr float ChaseRate = 1.6f;
+
+bool CanGrasp(const CBasePlayer& player)
+{
+    return player.pev->movetype == MOVETYPE_WALK && player.pev->takedamage != DAMAGE_NO &&
+        !(player.pev->flags & (FL_GODMODE | FL_FROZEN));
+}
+
 const csol::scenario::MonsterType SirenType{.id = -683, .appearance = "siren_head",
     .attackDamage = 48, .health = 12000, .bonusMoney = 6500, .priority = 3, .propensity = 1};
 // NAV areas describe human passages. The lower-body hull follows the route,
@@ -141,6 +150,7 @@ class SirenBehavior final : public csol::special::Combat
 public:
     SirenBehavior(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, const ModelData& model)
         : Combat(runtime), model_(model) {}
+    ~SirenBehavior() override { ReleaseGrip(); }
     void Think(CCSOLScenarioMonster& self) override;
     bool Start(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self);
 private:
@@ -156,6 +166,14 @@ private:
     void Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const CCSOLScenarioNavigation& nav,
               CBasePlayer& target, float now, float dt);
     void Blocked(const CCSOLScenarioNavWorld& world, const Vector& feet, float now);
+    bool TouchesPalm(const CCSOLScenarioMonster& self, const CBasePlayer& player) const;
+    void GrabTick(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, float now, float elapsed);
+    void ReleaseGrip();
+    EHANDLE graspTarget_;
+    Vector holdOffset_{};
+    int graspLife_{};
+    float nextGrab_{};
+    bool held_{}, missedGrab_{};
 
     const ModelData& model_;
     CCSOLMonsterPathFollower path_;
@@ -309,19 +327,35 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     {
         const auto origin = feet + Vector(0,0,inStompRange ? 48.f : wave::SourceHeight);
         direct = Visible(call,self,target,origin,target.Center());
+                    return;
+                }
+                const bool canGrab = model_.palmCount && now >= nextGrab_ && CanGrasp(target);
+                if (canGrab && TouchesPalm(self,target))
+                {
+                    graspTarget_ = &target;
+                    graspLife_ = target.m_iNumSpawns;
+                    missedGrab_ = false;
+                    nextGrab_ = now + 12.f;
+                    Begin(self,Grab,now);
+                    return;
+                }
+                // A stomp reaches farther than the right palm. Close the last
+                // step while a grab is ready so an ordinary chase can catch up.
+                if (!canGrab || distance <= model_.palm[0].Length2D())
+                {
+                    Begin(self,Stomp,now);
+                    return;
         if (!current()) return;
         if (direct)
         {
             const float gap = std::remainder(bearing-self.pev->angles.y,360.f);
             if (std::abs(gap) <= (inStompRange ? 48.f : 55.f))
             {
-                if (inStompRange) Begin(self,Stomp,now);
-                else
+                if (!inStompRange)
                 {
                     nextShock_ = now + RANDOM_FLOAT(14,20);
                     if (current()) Begin(self,Shockwave,now);
                 }
-                return;
             }
         }
     }
@@ -361,8 +395,8 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     if (!current()) return;
     self.pev->angles.y = yaw;
     Resize(self, gait == Walk ? 1.f : 0.f);
-    if (!current() || std::abs(gap) > 40 || direct) return;
-    Vector next = feet + facing*(dt*clip.travel*clip.fps/clip.last);
+    if (!current() || std::abs(gap) > 40) return;
+    Vector next = feet + facing*(dt*ChaseRate*clip.travel*clip.fps/clip.last);
     if (!terrain.Footing(next,facing) || !terrain.Step(feet,next))
     {
         if (!current()) return;
@@ -379,7 +413,7 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     if (!current()) return;
     UTIL_SetOrigin(self.pev,next);
     if (!current()) return;
-    const float advanced = frame_ + dt*clip.fps;
+    const float advanced = frame_ + dt*ChaseRate*clip.fps;
     const float half = clip.last * .5f;
     const bool planted = (frame_ < half && advanced >= half) || advanced >= clip.last;
     if (!Cues(call,self,std::min(advanced,float(clip.last)))) return;
@@ -392,7 +426,143 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     }
     if (gait == Crouch && planted && terrain.Standing(next,facing,24) && current())
         Begin(self,Sit,now,float(model_.clips[Sit].last),true);
-    else if (current()) RenderFrame(self,now,1);
+    else if (current()) RenderFrame(self,now,ChaseRate);
+}
+
+
+bool SirenBehavior::TouchesPalm(const CCSOLScenarioMonster& self, const CBasePlayer& player) const
+{
+    const Vector palm = FromLocal(self.pev->origin, Facing(self.pev->angles.y), model_.palm[0]);
+    const Vector offset = palm - player.pev->origin;
+    Vector gap;
+    for (int i=0; i<3; ++i) gap[i] = offset[i] - std::clamp(offset[i], player.pev->mins[i], player.pev->maxs[i]);
+    return gap.LengthSquared() <= 12.f * 12.f;
+}
+
+void SirenBehavior::ReleaseGrip()
+{
+    // Player movement is restored only while this same map, player life and
+    // movement type still belong to the grasp. Spawn and observer own later lives.
+    if (held_)
+    {
+        const auto runtime = runtime_.lock();
+        if (runtime && runtime->session && runtime->session->Map().EntityAccess()->Allowed())
+        {
+            auto* victim = graspTarget_.Get<CBasePlayer>();
+            if (victim && victim->m_iNumSpawns == graspLife_ && !victim->has_disconnected)
+            {
+                if (Survivor(victim) && victim->pev->movetype == MOVETYPE_NOCLIP)
+                {
+                    victim->pev->movetype = MOVETYPE_WALK;
+                    victim->pev->velocity = g_vecZero;
+                    victim->m_flFallVelocity = 0;
+                }
+                if (!runtime->eliteManager || !runtime->eliteManager->Cutscene())
+                    victim->EnableControl(TRUE);
+            }
+        }
+    }
+    held_ = false;
+    graspTarget_ = nullptr;
+}
+
+void SirenBehavior::GrabTick(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, float now, float elapsed)
+{
+    const auto& clip = model_.clips[Grab];
+    self.pev->nextthink = now + 1.f / clip.fps;
+    if (missedGrab_)
+    {
+        frame_ = std::max(0.f, frame_ - elapsed*clip.fps*1.5f);
+        if (frame_ <= 0) Begin(self,Walk,now);
+        else RenderFrame(self,now,-1.5f);
+        return;
+    }
+    const float previous = frame_;
+    frame_ = std::min(float(clip.last),frame_ + elapsed*clip.fps);
+    RenderFrame(self,now,1.f);
+    auto* victim = graspTarget_.Get<CBasePlayer>();
+    const auto current = [&] { return call.Current() == &self && pose_ == Grab && self.pev->deadflag == DEAD_NO; };
+    const auto sameLife = [&] { return victim && graspTarget_.Get<CBasePlayer>() == victim &&
+        Survivor(victim) && victim->m_iNumSpawns == graspLife_ && victim->pev->takedamage != DAMAGE_NO &&
+        !(victim->pev->flags & FL_GODMODE); };
+    const auto miss = [&] { ReleaseGrip(); missedGrab_ = true; };
+    if (previous < model_.graspFrame && frame_ >= model_.graspFrame)
+    {
+        if (!sameLife() || !CanGrasp(*victim) || frame_ > model_.graspFrame + 6 ||
+            !TouchesPalm(self,*victim)) { miss(); return; }
+        const Vector palm = FromLocal(self.pev->origin,Facing(self.pev->angles.y),model_.palm[0]);
+        if (!Visible(call,self,*victim,self.pev->origin+Vector(0,0,38),victim->Center()))
+        { if (current()) miss(); return; }
+        if (!current() || !sameLife()) return;
+        TraceResult contact{};
+        UTIL_TraceLine(palm,victim->Center(),dont_ignore_monsters,dont_ignore_glass,self.edict(),&contact);
+        if (!current()) return;
+        if (!sameLife() || ((contact.fStartSolid || contact.fAllSolid || contact.flFraction < 1) &&
+            contact.pHit != victim->edict())) { miss(); return; }
+        holdOffset_ = victim->pev->origin - palm;
+        held_ = true;
+        // PM_PlayerMove restores NONE to WALK after its ladder check. Frozen
+        // NOCLIP suppresses player input and gravity on both sides; the
+        // server traces the actual player hull along every palm segment.
+        victim->EnableControl(FALSE);
+        victim->pev->movetype = MOVETYPE_NOCLIP;
+        victim->pev->flags &= ~FL_ONGROUND;
+        victim->pev->groundentity = nullptr;
+        victim->pev->velocity = g_vecZero;
+    }
+    if (held_)
+    {
+        const auto runtime = runtime_.lock();
+        if (!sameLife() || victim->pev->movetype != MOVETYPE_NOCLIP || !(victim->pev->flags & FL_FROZEN) ||
+            (runtime && runtime->eliteManager && runtime->eliteManager->Cutscene())) { miss(); return; }
+        const float t = std::clamp((frame_ - model_.graspFrame) / float(model_.palmInterval),
+                                   0.f,float(model_.palmCount - 1));
+        const int i = std::min(int(t),model_.palmCount-2);
+        const Vector local = model_.palm[i] + (model_.palm[i+1]-model_.palm[i])*(t-i);
+        const Vector facing = Facing(self.pev->angles.y);
+        const float lift = t / (model_.palmCount-1);
+        const float blend = lift*lift*(3.f-2.f*lift);
+        const Vector destination = FromLocal(self.pev->origin,facing,local+Vector(-7.f,10.f,-6.f)*blend)
+                                   + holdOffset_*(1.f-blend);
+        TraceResult tr{};
+        UTIL_TraceHull(victim->pev->origin,destination,ignore_monsters,
+                       victim->pev->flags & FL_DUCKING ? head_hull : human_hull,victim->edict(),&tr);
+        if (!current()) return;
+        if (!sameLife() || tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1) { miss(); return; }
+        UTIL_SetOrigin(victim->pev,destination);
+        if (!current()) return;
+        if (!sameLife()) { miss(); return; }
+        victim->pev->velocity = g_vecZero;
+        if (frame_ >= model_.swallowFrame)
+        {
+            const float lethal = std::ceil(2.f*(victim->pev->health + std::max(0.f,victim->pev->armorvalue)) + 1.f);
+            const auto access = self.Pool()->EntityAccess();
+            const EHANDLE swallowed(victim);
+            const int life = graspLife_;
+            const auto sameVictim = [&]() -> CBasePlayer*
+            {
+                auto* player = access->Allowed() ? swallowed.Get<CBasePlayer>() : nullptr;
+                return player && player->m_iNumSpawns == life && !player->has_disconnected ? player : nullptr;
+            };
+            ReleaseGrip();
+            victim->TakeDamage(self.pev,self.pev,lethal,DMG_CRUSH | DMG_NEVERGIB);
+            // A player skill can absorb the damage. Consuming this same living
+            // survivor still executes the swallow, with one credited death.
+            auto* player = sameVictim();
+            if (current() && Survivor(player) && player->pev->takedamage != DAMAGE_NO &&
+                !(player->pev->flags & FL_GODMODE))
+            {
+                player->pev->health = 0;
+                player->Killed(self.pev,GIB_NEVER);
+                player = sameVictim();
+            }
+            // PlayerDeathThink also uses NODRAW to omit the client-side corpse.
+            // The last survivor can end the round inside TakeDamage.
+            if (player && player->pev->deadflag != DEAD_NO) player->pev->effects |= EF_NODRAW;
+            if (!current()) return;
+        }
+    }
+    if (frame_ >= clip.last) Begin(self,Walk,now);
 }
 
 void SirenBehavior::Attack(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, int first, int past)
@@ -493,7 +663,8 @@ void SirenBehavior::Think(CCSOLScenarioMonster& self)
     clock_ = now;
     self.pev->nextthink = now+ThinkInterval;
     if (!csol::special::Playable(runtime) || (removeAt_ > 0 && now >= removeAt_))
-    { self.Pool()->Free(self); return; }
+    { ReleaseGrip(); self.Pool()->Free(self); return; }
+    if (pose_ == Grab) { GrabTick(call,self,now,elapsed); return; }
     if (pose_ == Walk || pose_ == Crouch)
     {
         auto* target = Select(call,self,now);
@@ -568,6 +739,7 @@ void SirenBehavior::Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLS
     Begin(self,low ? CrouchDeath : Death,now);
     self.pev->health = 0;
     self.pev->takedamage = DAMAGE_NO;
+    ReleaseGrip();
     self.pev->deadflag = DEAD_DEAD;
     self.pev->solid = SOLID_NOT;
     self.pev->velocity = g_vecZero;

@@ -8,7 +8,7 @@ import crouch
 FPS = 40
 FRAMES = {"walk": 89, "stomp": 97, "flinch": 33, "death": 153, "shockwave": 113,
           "sit_down": crouch.SIT_FRAMES, "crouch_walk": crouch.CYCLE_FRAMES, "crouch_death": 101,
-          "crouch_attack": crouch.SWEEP_FRAMES}
+          "crouch_attack": crouch.SWEEP_FRAMES, "grab_eat": 181}
 STRIDE = 44.0
 IMPACT = 49
 
@@ -348,10 +348,38 @@ DEATH = {
 }
 
 
+
+GRAB_CONTACT = 40
+GRAB_SWALLOW = 144
+
+
+def grab_pose(pose, frame):
+    """A planted reach, closed right hand, slow lift to the right horn, then release."""
+    reach = ramp(frame / GRAB_CONTACT)
+    lift = ramp((frame - GRAB_CONTACT - 5) / (GRAB_SWALLOW - GRAB_CONTACT - 5))
+    recover = 1 - ramp((frame - GRAB_SWALLOW - 3) / 33)
+    bend = reach * (1 - .82 * lift) * recover
+    pose["root"] += np.array([3.4, 4.0, -11.3]) * bend
+    pose["pelvis"] += np.array([3., 15., -7.]) * bend
+    pose["chest"] += np.array([-5., 34., -9.]) * bend
+    pose["head"] += np.array([-6., 36., -14.]) * bend
+    # Turn the lower trumpet toward the raised hand and nod as the grip opens.
+    pose["head"] += np.array([10., 10., -21.]) * (lift * recover)
+    pose["hands"][0] += np.array([8., 9., 5.]) * bend
+    pose["shrug"] += np.array([3.5, -3.]) * bend
+    close = ramp((frame - 28) / 12) * (1 - ramp((frame - GRAB_SWALLOW) / 16))
+    pose["curl"][1] += 44 * close - 28 * ramp(frame / 20) * (1 - close) * recover
+    pose["fingers"][1] += np.array([.66, .33, .28]) * reach * recover
+    pose["reach"] = reach * recover
+    pose["lift"] = lift
+    return pose
+
 def sample(name, frame):
     if name == "walk":
         return walk(frame / (FRAMES["walk"] - 1))
     pose = walk(0)
+    if name == "grab_eat":
+        return grab_pose(pose, frame)
     if name == "sit_down":
         return crouch.sit(pose, frame, ramp)
     if name == "crouch_walk":

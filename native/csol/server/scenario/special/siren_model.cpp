@@ -19,7 +19,7 @@ namespace csol::siren
 namespace
 {
 constexpr std::array Labels{"walk", "stomp", "flinch", "death", "shockwave", "sit_down",
-    "crouch_walk", "crouch_death", "crouch_attack"};
+    "crouch_walk", "crouch_death", "crouch_attack", "grab_eat"};
 constexpr std::array Sounds{"siren_head/step_left.wav", "siren_head/step_right.wav",
     "siren_head/stomp_load.wav", "siren_head/stomp_hit.wav", "siren_head/flinch.wav",
     "siren_head/death_voice.wav", "siren_head/death_rundown.wav", "siren_head/death_brace.wav",
@@ -74,11 +74,38 @@ bool ReadArm(ModelData& out, int frame, std::string_view text)
     return at == end;
 }
 
+
+bool ReadPalm(ModelData& out, int frame, std::string_view text)
+{
+    if (out.palmCount >= int(out.palm.size())) return false;
+    if (!out.palmCount) out.graspFrame = frame;
+    else if (out.palmCount == 1) out.palmInterval = frame - out.graspFrame;
+    if (out.palmCount && (out.palmInterval < 1 || out.palmInterval > 8 ||
+        frame != out.graspFrame + out.palmCount*out.palmInterval)) return false;
+    const char* at = text.data();
+    const char* end = at + text.size();
+    auto& point = out.palm[out.palmCount];
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        while (at != end && *at == ' ') ++at;
+        int value{};
+        auto result = std::from_chars(at,end,value);
+        if (result.ec != std::errc{} || value < -2048 || value > 2048) return false;
+        at = result.ptr;
+        point[axis] = float(value);
+    }
+    if (at != end) return false;
+    ++out.palmCount;
+    out.swallowFrame = frame;
+    return true;
+}
+
 bool Read(const byte* file, int size, ModelData& out, bool& waveHorns)
 {
     if (!file || size < int(sizeof(studiohdr_t))) return false;
     const auto& hdr = *reinterpret_cast<const studiohdr_t*>(file);
-    if (hdr.id != 0x54534449 || hdr.version != 10 || hdr.length != size || hdr.numseq != PoseCount) return false;
+    if (hdr.id != 0x54534449 || hdr.version != 10 || hdr.length != size ||
+        (hdr.numseq != Grab && hdr.numseq != PoseCount)) return false;
     const auto* horns = Table<mstudioattachment_t>(file, size, hdr.attachmentindex, hdr.numattachments);
     waveHorns = horns && hdr.numattachments == 2 &&
         !std::strncmp(horns[0].name, "siren_left", sizeof horns[0].name) &&
@@ -90,7 +117,7 @@ bool Read(const byte* file, int size, ModelData& out, bool& waveHorns)
     const auto* seqs = Table<mstudioseqdesc_t>(file, size, hdr.seqindex, hdr.numseq);
     if (!seqs) return false;
     std::array<bool, Sounds.size()> seen{};
-    for (int p = 0; p < PoseCount; ++p)
+    for (int p = 0; p < hdr.numseq; ++p)
     {
         const auto* s = std::find_if(seqs, seqs + hdr.numseq, [&](const auto& v)
             { return std::strncmp(v.label, Labels[p], sizeof v.label) == 0; });
@@ -112,6 +139,11 @@ bool Read(const byte* file, int size, ModelData& out, bool& waveHorns)
             const char* end = static_cast<const char*>(std::memchr(e.options, 0, sizeof e.options));
             if (!end || e.frame < 0 || e.frame > clip.last || (i && e.frame < events[i-1].frame)) return false;
             const std::string_view text(e.options, size_t(end-e.options));
+            if (p == Grab && e.event == 5)
+            {
+                if (!ReadPalm(out,e.frame,text)) return false;
+                continue;
+            }
             if (p == Sweep && e.event == 4)
             {
                 if (!ReadArm(out, e.frame, text)) return false;
@@ -142,7 +174,8 @@ bool Read(const byte* file, int size, ModelData& out, bool& waveHorns)
                 out.standMax[axis] = std::max(out.standMax[axis], s->bbmax[axis]);
             }
     }
-    return out.armCount >= 3 && out.clips[Stomp].strike >= 0 && out.clips[Shockwave].strike >= 0 &&
+    return (hdr.numseq == Grab || (out.palmCount >= 2 && out.graspFrame > 0 &&
+            out.swallowFrame < out.clips[Grab].last)) && out.armCount >= 3 && out.clips[Stomp].strike >= 0 && out.clips[Shockwave].strike >= 0 &&
         out.standMax.z > 72 && out.standMax.z <= 1024 &&
         out.standMax.y > out.standMin.y && out.standMax.y-out.standMin.y <= 1024 &&
         std::all_of(seen.begin(), seen.end(), [](bool v) { return v; });

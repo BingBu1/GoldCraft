@@ -190,6 +190,20 @@ class Rig:
                 outside = np.array([5.0, sign * 13.0, 0.0])
                 wrist = (1 - grip) * wrist + grip * contact + np.sin(np.pi * grip) * outside
 
+            if name == "grab_eat" and side == 1:
+                # Drive the grasp by a point in the palm. The final target follows the
+                # actual mouth vertex as the head turns, using the same point baked below.
+                pad = local[hand + 3, :3, 3] * .62
+                catch = np.array([24., -4.3, 9.4])
+                mouth = xyz[6] + orient[6] @ self.mouths[side]
+                serve = mouth + np.array([2., -3.8, -4.8])
+                lift = p["lift"]
+                palm = (1-lift) * catch + lift * serve
+                palm += np.array([12., -20., 3.]) * np.sin(np.pi * lift)
+                weight = p["reach"]
+                wrist = (1-weight) * wrist + weight * (palm - wrist_rot @ pad)
+                pole = (1-weight) * pole + weight * np.array([-.48, -.95, -.20])
+
             def hand_chain():
                 orient[hand] = wrist_rot
                 for j, amount in ((hand + 1, 0.50), (hand + 2, 0.60), (hand + 3, 0.74), (hand + 4, 1.0)):

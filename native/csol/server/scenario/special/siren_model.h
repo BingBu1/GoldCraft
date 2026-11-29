@@ -9,7 +9,7 @@ class IRehldsServerData;
 namespace csol::siren
 {
 inline constexpr char Model[] = "models/siren_head/siren_head.mdl";
-enum Pose { Walk, Stomp, Flinch, Death, Shockwave, Sit, Crouch, CrouchDeath, Sweep, PoseCount };
+enum Pose { Walk, Stomp, Flinch, Death, Shockwave, Sit, Crouch, CrouchDeath, Sweep, Grab, PoseCount };
 struct Cue { int frame{}, channel{}; const char* sound{}; };
 struct Clip
 {
@@ -22,6 +22,8 @@ struct ModelData
     std::array<Clip, PoseCount> clips{};
     std::array<std::array<Vector, 3>, 63> arm{};
     int armCount{}, armFirst{};
+    std::array<Vector, 64> palm{};
+    int palmCount{}, graspFrame{}, swallowFrame{}, palmInterval{};
     Vector armMin{}, armMax{}, hullMin{}, hullMax{}, standMin{}, standMax{};
     float clipRadius{}, clipBottom{}, clipTop{}, crouchTop{};
     int waveMessage{}, shockMessage{};

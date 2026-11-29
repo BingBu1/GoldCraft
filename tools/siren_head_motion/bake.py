@@ -17,7 +17,7 @@ from studio import Model, integer as i, matrices, accumulate
 from rig import Rig
 import crouch
 from footfalls import LEFT_STEP, RIGHT_STEP, STOMP_LOAD, STOMP_HIT, write_footfalls
-from motion import FRAMES, FPS, IMPACT, STRIDE
+from motion import FRAMES, FPS, IMPACT, STRIDE, GRAB_CONTACT, GRAB_SWALLOW
 from reactions import DEATH_BRACE, DEATH_FALL, DEATH_HORN, DEATH_RUNDOWN, DEATH_VOICE, FLINCH, write_reactions
 from shockwave import EVENT_ID, EVENT_OPTION, RELEASE_FRAME, WINDUP_FRAME
 from sound import RING_SOUND, SOUND, WINDUP_SOUND, render_ring, render_windup, write_wave
@@ -27,6 +27,7 @@ SOURCE_SHA256 = "675191b5f8dbf803e974e42779e2212c06d63b7efc44001fa2a063a539d091a
 GAME_SCALE = 4.75
 ACTIVITIES = {
     "walk": "ACT_WALK",
+    "grab_eat": "ACT_SPECIAL_ATTACK1",
     "sit_down": "ACT_CROUCH",
     "crouch_death": "ACT_DIESIMPLE",
     "crouch_walk": "ACT_CROUCHIDLE",
@@ -200,6 +201,16 @@ def link_model(rig, compiled, worlds, staged):
                 payload = " ".join(str(round(v)) for v in (points * GAME_SCALE).flat).encode("ascii")
                 assert len(payload) < 64
                 events.extend(struct.pack("<3i64s", frame, 4, 0, payload))
+        if name == "grab_eat":
+            # Sample the authored palm every four frames, including closure and swallow.
+            # These private server cues share the same floor origin and yaw as the MDL.
+            hand = orig.names.index("Bip01 R Hand")
+            pad = rig.local[hand + 3, :3, 3] * .62
+            for frame in range(GRAB_CONTACT, GRAB_SWALLOW + 1, 4):
+                w = worlds[name][frame, hand]
+                palm = (w[:3, 3] + w[:3, :3] @ pad) * GAME_SCALE
+                payload = " ".join(str(round(v)) for v in palm).encode("ascii")
+                events.extend(struct.pack("<3i64s", frame, 5, 0, payload))
         if events:
             seti(q + 48, len(events) // 76, append(events))
         if name == "crouch_death":
