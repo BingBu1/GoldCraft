@@ -8,7 +8,7 @@ import crouch
 FPS = 40
 FRAMES = {"walk": 89, "stomp": 97, "flinch": 33, "death": 153, "shockwave": 113,
           "sit_down": crouch.SIT_FRAMES, "crouch_walk": crouch.CYCLE_FRAMES, "crouch_death": 101,
-          "crouch_attack": crouch.SWEEP_FRAMES, "grab_eat": 181}
+          "crouch_attack": crouch.SWEEP_FRAMES, "grab_eat": 181, "grab_miss": 41}
 STRIDE = 44.0
 IMPACT = 49
 
@@ -374,12 +374,35 @@ def grab_pose(pose, frame):
     pose["lift"] = lift
     return pose
 
+
+def grab_miss_pose(pose, frame):
+    """Follow through an empty grasp, fan the right fingers and recover with both feet planted."""
+    contact = grab_pose(walk(0), GRAB_CONTACT)
+    extended = 1 - ramp((frame - 9) / (FRAMES["grab_miss"] - 10))
+    for channel in ("root", "pelvis", "chest", "head", "hands", "shrug", "curl", "fingers"):
+        pose[channel] += (contact[channel] - pose[channel]) * extended
+
+    overshoot = ramp(frame / 8) * (1 - ramp((frame - 9) / 21))
+    open_hand = ramp((frame - 5) / 9) * (1 - ramp((frame - 23) / 17))
+    pose["chest"] += np.array([-4., 5., -8.]) * overshoot
+    pose["head"] += np.array([1., 8., -13.]) * overshoot
+    pose["curl"][1] -= 72 * open_hand
+    pose["fingers"][1] += np.array([.10, -.54, .08]) * open_hand
+    pose["reach"] = extended
+    pose["lift"] = 0.
+    pose["miss_offset"] = curve(frame, [(0, 0, 0, 0), (8, 3, -2, -.8),
+                                        (18, 0, -8, 1), (29, -5, -6, 4), (40, 0, 0, 0)])
+    return pose
+
+
 def sample(name, frame):
     if name == "walk":
         return walk(frame / (FRAMES["walk"] - 1))
     pose = walk(0)
     if name == "grab_eat":
         return grab_pose(pose, frame)
+    if name == "grab_miss":
+        return grab_miss_pose(pose, frame)
     if name == "sit_down":
         return crouch.sit(pose, frame, ramp)
     if name == "crouch_walk":

@@ -28,6 +28,7 @@ GAME_SCALE = 4.75
 ACTIVITIES = {
     "walk": "ACT_WALK",
     "grab_eat": "ACT_SPECIAL_ATTACK1",
+    "grab_miss": "ACT_SPECIAL_ATTACK2",
     "sit_down": "ACT_CROUCH",
     "crouch_death": "ACT_DIESIMPLE",
     "crouch_walk": "ACT_CROUCHIDLE",

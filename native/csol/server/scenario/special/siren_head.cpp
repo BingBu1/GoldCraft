@@ -485,7 +485,15 @@ void SirenBehavior::GrabTick(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& s
     const auto sameLife = [&] { return victim && graspTarget_.Get<CBasePlayer>() == victim &&
         Survivor(victim) && victim->m_iNumSpawns == graspLife_ && victim->pev->takedamage != DAMAGE_NO &&
         !(victim->pev->flags & FL_GODMODE); };
-    const auto miss = [&] { ReleaseGrip(); missedGrab_ = true; };
+    const auto miss = [&]
+    {
+        const bool emptyHand = !held_;
+        ReleaseGrip();
+        if (emptyHand && model_.clips[GrabMiss].last > 0)
+            Begin(self,GrabMiss,now);
+        else
+            missedGrab_ = true; // An interrupted lift or an older model can unwind from its current frame.
+    };
     if (previous < model_.graspFrame && frame_ >= model_.graspFrame)
     {
         if (!sameLife() || !CanGrasp(*victim) || frame_ > model_.graspFrame + 6 ||
@@ -493,7 +501,8 @@ void SirenBehavior::GrabTick(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& s
         const Vector palm = FromLocal(self.pev->origin,Facing(self.pev->angles.y),model_.palm[0]);
         if (!Visible(call,self,*victim,self.pev->origin+Vector(0,0,38),victim->Center()))
         { if (current()) miss(); return; }
-        if (!current() || !sameLife()) return;
+        if (!current()) return;
+        if (!sameLife()) { miss(); return; }
         TraceResult contact{};
         UTIL_TraceLine(palm,victim->Center(),dont_ignore_monsters,dont_ignore_glass,self.edict(),&contact);
         if (!current()) return;

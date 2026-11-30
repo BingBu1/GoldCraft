@@ -9,7 +9,7 @@ class IRehldsServerData;
 namespace csol::siren
 {
 inline constexpr char Model[] = "models/siren_head/siren_head.mdl";
-enum Pose { Walk, Stomp, Flinch, Death, Shockwave, Sit, Crouch, CrouchDeath, Sweep, Grab, PoseCount };
+enum Pose { Walk, Stomp, Flinch, Death, Shockwave, Sit, Crouch, CrouchDeath, Sweep, Grab, GrabMiss, PoseCount };
 struct Cue { int frame{}, channel{}; const char* sound{}; };
 struct Clip
 {

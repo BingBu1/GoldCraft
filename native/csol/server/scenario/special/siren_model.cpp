@@ -19,7 +19,8 @@ namespace csol::siren
 namespace
 {
 constexpr std::array Labels{"walk", "stomp", "flinch", "death", "shockwave", "sit_down",
-    "crouch_walk", "crouch_death", "crouch_attack", "grab_eat"};
+    "crouch_walk", "crouch_death", "crouch_attack", "grab_eat", "grab_miss"};
+static_assert(Labels.size() == PoseCount);
 constexpr std::array Sounds{"siren_head/step_left.wav", "siren_head/step_right.wav",
     "siren_head/stomp_load.wav", "siren_head/stomp_hit.wav", "siren_head/flinch.wav",
     "siren_head/death_voice.wav", "siren_head/death_rundown.wav", "siren_head/death_brace.wav",
@@ -105,7 +106,7 @@ bool Read(const byte* file, int size, ModelData& out, bool& waveHorns)
     if (!file || size < int(sizeof(studiohdr_t))) return false;
     const auto& hdr = *reinterpret_cast<const studiohdr_t*>(file);
     if (hdr.id != 0x54534449 || hdr.version != 10 || hdr.length != size ||
-        (hdr.numseq != Grab && hdr.numseq != PoseCount)) return false;
+        (hdr.numseq < Grab || hdr.numseq > PoseCount)) return false;
     const auto* horns = Table<mstudioattachment_t>(file, size, hdr.attachmentindex, hdr.numattachments);
     waveHorns = horns && hdr.numattachments == 2 &&
         !std::strncmp(horns[0].name, "siren_left", sizeof horns[0].name) &&
