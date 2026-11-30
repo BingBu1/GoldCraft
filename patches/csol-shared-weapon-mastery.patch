@@ -1,0 +1,586 @@
+diff --git a/amxx/scenario/goldcraft_scenario_admin.sma b/amxx/scenario/goldcraft_scenario_admin.sma
+index 35718c8f1f226e4a1a5183dab5ec96d10bab6a04..0372111ea58453f637a19b31104e4d1e4e20d9e5 100644
+--- a/amxx/scenario/goldcraft_scenario_admin.sma
++++ b/amxx/scenario/goldcraft_scenario_admin.sma
+@@ -251,8 +251,8 @@ public plugin_init()
+     register_concmd("amx_scenario_vote", "CommandMapVote", ADMIN_CFG, "立即发起可视化选图投票", 0);
+     register_concmd("amx_scenario_finish", "CommandFinish", ADMIN_CFG, "<0=留图游玩|1=换图|2=同图重玩|3=投票换图>", 0);
+     register_concmd("amx_scenario_nextmap", "CommandNextMap", ADMIN_CFG, "<地图名> 设置通关后的目标地图", 0);
+-    register_clcmd("amx_scenario_mastery", "CommandMastery", ADMIN_CFG, "查看手持武器熟练度", 0);
+-    register_clcmd("amx_scenario_mastery_next", "CommandMastery", ADMIN_CFG, "手持武器熟练度升一档", 0);
++    register_clcmd("amx_scenario_mastery", "CommandMastery", ADMIN_CFG, "查看全武器共享熟练度", 0);
++    register_clcmd("amx_scenario_mastery_next", "CommandMastery", ADMIN_CFG, "全武器共享熟练度升一档", 0);
+     register_clcmd("csol_custom_value", "CommandCustomValue", -1, "", 0);
+     g_FinishAction = get_cvar_pointer("csol_scenario_finish_action");
+     g_NextMap = get_cvar_pointer("csol_scenario_nextmap");
+@@ -566,8 +566,8 @@ ShowFinishMenu(id)
+         menu_additem(menu, "模型生成测试");
+     new mastery[CsolHeldMastery], label[96];
+     if (csol_scenario_held_mastery(id, g_MenuUserid[id], false, mastery) >= 0)
+-        formatex(label, charsmax(label), "手持武器熟练度升一档（当前 %d/3）", mastery[MasteryTier]);
+-    else copy(label, charsmax(label), "手持武器熟练度升一档");
++        formatex(label, charsmax(label), "全武器共享熟练度升一档（当前 %d/3）", mastery[MasteryTier]);
++    else copy(label, charsmax(label), "全武器共享熟练度升一档");
+     menu_additem(menu, label, "mastery_next");
+     menu_setprop(menu, MPROP_PERPAGE, 7);
+     menu_setprop(menu, MPROP_NEXTNAME, "下一页");
+@@ -590,7 +590,7 @@ public FinishMenuHandler(id, menu, item)
+         return PLUGIN_HANDLED;
+     if (equal(action, "mastery_next"))
+     {
+-        ShowHeldMastery(id, userid, true);
++        ShowPlayerMastery(id, userid, true);
+         return PLUGIN_HANDLED;
+     }
+     switch (item)
+@@ -643,28 +643,25 @@ public CommandMastery(id)
+     if (!Administrator(id)) return PLUGIN_HANDLED;
+     new command[32];
+     read_argv(0, command, charsmax(command));
+-    ShowHeldMastery(id, get_user_userid(id), bool:equal(command, "amx_scenario_mastery_next"));
++    ShowPlayerMastery(id, get_user_userid(id), bool:equal(command, "amx_scenario_mastery_next"));
+     return PLUGIN_HANDLED;
+ }
+ 
+-ShowHeldMastery(id, userid, bool:advance)
++ShowPlayerMastery(id, userid, bool:advance)
+ {
+     new info[CsolHeldMastery];
+     new result = csol_scenario_held_mastery(id, userid, advance, info);
+     if (!Administrator(id, userid)) return;
+     if (result < 0)
+     {
+-        client_print(id, print_chat, "[熟练度] 请在开启熟练度的大灾变地图中存活并持有武器。");
++        client_print(id, print_chat, "[熟练度] 请先在已开启熟练度的大灾变地图中以人类身份存活。");
+         return;
+     }
+-    new item = get_member(id, m_pActiveItem), name[48];
+-    if (!is_nullent(item)) get_entvar(item, var_classname, name, charsmax(name));
+-    new offset = equal(name, "weapon_", 7) ? 7 : 0;
+-    if (advance && !result) client_print(id, print_chat, "[熟练度] 这把武器已满档。");
++    if (advance && !result) client_print(id, print_chat, "[熟练度] 全武器共享熟练度已满档。");
+     if (info[MasteryNextKills])
+-        client_print(id, print_chat, "[熟练度] %s  %d/3 档，进度 %d/%d。", name[offset], info[MasteryTier], info[MasteryKills], info[MasteryNextKills]);
++        client_print(id, print_chat, "[熟练度] 全武器共享 %d/3 档，进度 %d/%d。", info[MasteryTier], info[MasteryKills], info[MasteryNextKills]);
+     else
+-        client_print(id, print_chat, "[熟练度] %s  3/3 档，进度 %d。", name[offset], info[MasteryKills]);
++        client_print(id, print_chat, "[熟练度] 全武器共享 3/3 档，进度 %d。", info[MasteryKills]);
+     client_print(id, print_chat, "[熟练度] 换弹用时 %.0f%%，伤害 %.0f%%，射速 %.0f%%。", info[MasteryReloadTime]*100.0, info[MasteryDamage]*100.0, info[MasteryFireRate]*100.0);
+ }
+ 
+diff --git a/amxx/scenario/include/csol_scenario_admin.inc b/amxx/scenario/include/csol_scenario_admin.inc
+index 2c9438a3056cfa8be5b91ecbfe2e29142f504407..2479d55cc44bb731c0593b6ef6ba7f2eff328453 100644
+--- a/amxx/scenario/include/csol_scenario_admin.inc
++++ b/amxx/scenario/include/csol_scenario_admin.inc
+@@ -9,7 +9,7 @@ enum CsolHeldMastery
+     MasteryTier, MasteryKills, MasteryNextKills,
+     Float:MasteryReloadTime, Float:MasteryDamage, Float:MasteryFireRate
+ };
+-// Current ADMIN_CFG actor, live held weapon. -1 unavailable, 0 read/full, 1 advanced.
++// Current ADMIN_CFG actor, shared map progress. -1 unavailable, 0 read/full, 1 advanced.
+ native csol_scenario_held_mastery(id, userid, bool:advance, info[CsolHeldMastery]);
+ 
+ native csol_scenario_admin_api_version();
+diff --git a/native/csol/client/weapons/melee.cpp b/native/csol/client/weapons/melee.cpp
+index 39a465fba3218c4ad648d1877d582a6de7e6f304..91c815d9a8c93e50735174df6ec20b5c4f06ca50 100644
+--- a/native/csol/client/weapons/melee.cpp
++++ b/native/csol/client/weapons/melee.cpp
+@@ -3,6 +3,7 @@
+ #include "../camera.hpp"
+ #include "../scenario/core/human_kick.hpp"
+ #include "weapon_module.hpp"
++#include "mastery_prediction.hpp"
+ #include "weapon_inventory.hpp"
+ #include "../../weapons/melee_identity.hpp"
+ #include "../../weapons/melee_prediction.hpp"
+@@ -271,8 +272,9 @@ bool PredictMeleeWeapon(local_state_t* from, local_state_t* to, usercmd_t* comma
+         const auto attack = melee::PendingAttack(variant, prediction.pendingAnimation);
+         const auto complete = melee::CompleteAttack(attack, PredictedContact(attack, source, *command));
+         prediction.pendingAnimation = 0; prediction.pendingTime = -1;
+-        weapon.m_flNextPrimaryAttack = complete.remaining.primary;
+-        weapon.m_flNextSecondaryAttack = complete.remaining.secondary;
++        const float pace = MasteryShotTime(weapon, 1.0f);
++        weapon.m_flNextPrimaryAttack = scenario::custom::MasteryRecovery(attack.hitDelay, complete.remaining.primary, pace);
++        weapon.m_flNextSecondaryAttack = scenario::custom::MasteryRecovery(attack.hitDelay, complete.remaining.secondary, pace);
+         weapon.m_flTimeWeaponIdle = complete.remaining.idle;
+         animation = complete.animation;
+     }
+@@ -287,8 +289,8 @@ bool PredictMeleeWeapon(local_state_t* from, local_state_t* to, usercmd_t* comma
+             ++prediction.serial;
+             prediction.pendingAnimation = attack.animation;
+             prediction.pendingTime = attack.hitDelay;
+-            weapon.m_flNextPrimaryAttack = attack.initial.primary;
+-            weapon.m_flNextSecondaryAttack = attack.initial.secondary;
++            weapon.m_flNextPrimaryAttack = MasteryShotTime(weapon, attack.initial.primary);
++            weapon.m_flNextSecondaryAttack = MasteryShotTime(weapon, attack.initial.secondary);
+             weapon.m_flTimeWeaponIdle = attack.initial.idle;
+             animation = attack.animation;
+             if (runFunctions) ++predictedAttacks;
+diff --git a/native/csol/client/weapons/weapons.cpp b/native/csol/client/weapons/weapons.cpp
+index 88ff31b78a0a8d5ba58a4a9951515b105c3c1700..c431af16b10441cca93412c4d931de9721ed7612 100644
+--- a/native/csol/client/weapons/weapons.cpp
++++ b/native/csol/client/weapons/weapons.cpp
+@@ -1026,11 +1026,11 @@ void WeaponPostRunCmd(local_state_t* from,local_state_t* to,usercmd_t* cmd,int r
+         }
+         const bool canShoot=(source.iuser3&1) && !(source.iuser3&2);
+         if((cmd->buttons&IN_ATTACK2) && weapon.m_flNextSecondaryAttack<=0 && canShoot)
+-        {animation=3;weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=1;weapon.m_flTimeWeaponIdle=1.1f;}
++        {animation=3;weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=MasteryShotTime(weapon,1.f);weapon.m_flTimeWeaponIdle=1.1f;}
+         else if((cmd->buttons&IN_ATTACK) && weapon.m_flNextPrimaryAttack<=0 && canShoot)
+         {
+             if(weapon.m_iClip>0)
+-            {--weapon.m_iClip;animation=1;weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=.9f;weapon.m_flTimeWeaponIdle=1.6f;}
++            {--weapon.m_iClip;animation=1;weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=MasteryShotTime(weapon,.9f);weapon.m_flTimeWeaponIdle=1.6f;}
+             else if(to->client.vuser4[1]>0)weapon.m_fInReload=1;
+         }
+         else if(weapon.m_iClip==0 && to->client.vuser4[1]>0 && weapon.m_flNextPrimaryAttack<=0)
+diff --git a/native/csol/config/gameplay.example.json b/native/csol/config/gameplay.example.json
+index 17a7a7dfae34d2bc6a17a783e180fe29b942ff93..e5331fc4e564d966b569a0bec5d459e64bb16fcb 100644
+--- a/native/csol/config/gameplay.example.json
++++ b/native/csol/config/gameplay.example.json
+@@ -277,7 +277,7 @@
+         },
+         "mastery": {
+             "enabled": true,
+-            "comment": "下次载图启用。本图熟练度默认100/500/1000，晋升时显示Tips。一档换弹，二档进一步加快换弹并增加伤害，三档再提高射速和伤害。",
++            "comment": "下次载图启用。每名玩家的全部武器共享本图击杀进度，默认100/500/1000，晋升时显示Tips。一档换弹，二档进一步加快换弹并增加伤害，三档再提高射速和伤害。",
+             "values": {
+                 "mastery_threshold_1": {
+                     "value": 100,
+diff --git a/native/csol/scenario/custom/settings.cpp b/native/csol/scenario/custom/settings.cpp
+index 70aba7fc3f9503d49f82a2f7db0617820e80e7d7..bd220e570c89adeaa53d4f423df0c55e0ad394b4 100644
+--- a/native/csol/scenario/custom/settings.cpp
++++ b/native/csol/scenario/custom/settings.cpp
+@@ -41,7 +41,7 @@ constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
+     {Feature::Kick, "kick", "csol_custom_kick", "F范围踢击开关；关闭不删除配置，可再次开启。", true, Scope::Immediate},
+     {Feature::TimeCycle, "time_cycle", "csol_custom_time_cycle", "即时开关时间阶段；开启从正午开始，关闭恢复地图环境；配套资源须已预载。", false, Scope::Immediate},
+     {Feature::BlindBox, "blind_box", "csol_custom_blind_box", "CoF/CS1.6/CSOL来源补给及手枪、近战类别补给在全图使用CS金钱购买，获得的枪械和投掷飞刀满弹交付。pools设置每把武器的相对权重，0停用。", true, Scope::Immediate},
+-    {Feature::Mastery, "mastery", "csol_custom_mastery", "下次载图启用。本图熟练度默认100/500/1000，晋升时显示Tips。一档换弹，二档进一步加快换弹并增加伤害，三档再提高射速和伤害。", true, Scope::NextMapSession},
++    {Feature::Mastery, "mastery", "csol_custom_mastery", "下次载图启用。每名玩家的全部武器共享本图击杀进度，默认100/500/1000，晋升时显示Tips。一档换弹，二档进一步加快换弹并增加伤害，三档再提高射速和伤害。", true, Scope::NextMapSession},
+     {Feature::CofSprint, "cof_sprint", "csol_custom_cof_sprint", "下次载入地图启用体力。正午为灾变原有移速，黄昏和永夜解锁疾跑，站姿疾跑地速为300。", false, Scope::NextMapSession},
+     {Feature::Blood, "blood", "csol_custom_blood", "僵尸受击后保留随机模型血迹，近距离枪击将血溅到射手手臂及手持枪械。血迹持续到对应实体离开本图，关闭时隐藏。", false, Scope::Immediate},
+     {Feature::DuskBuff, "dusk_buff", "csol_custom_dusk_buff", "黄昏普通怪的基础移速和回血；开关和数值在本图即时生效。", false, Scope::Immediate},
+diff --git a/native/csol/server/scenario/at_attack/maneuver_gear.cpp b/native/csol/server/scenario/at_attack/maneuver_gear.cpp
+index 4f5371904d98b1f0082c83babd72fcd155ec6a2d..68a44bbdc705cabca17e3de41f3fab866369ad11 100644
+--- a/native/csol/server/scenario/at_attack/maneuver_gear.cpp
++++ b/native/csol/server/scenario/at_attack/maneuver_gear.cpp
+@@ -5,6 +5,7 @@
+ #include "giants.h"
+ #include "../core/scenario_session.h"
+ #include "../../weapons/melee_purchase.h"
++#include "../../custom/weapon_mastery.h"
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
+@@ -427,7 +428,7 @@ bool Primary(CKnife& knife)
+     const bool hit = Cut(knife, *player, animation, false);
+     if (self.Get<CBaseEntity>() != &knife || owner.Get<CBaseEntity>() != player ||
+         player->m_pActiveItem != &knife || Gear(*player) != gear) return true;
+-    knife.m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + (hit ? 0.85f : 1.35f);
++    knife.m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + CSOL_MasteryShotTime(knife, hit ? 0.85f : 1.35f);
+     knife.m_flNextSecondaryAttack = UTIL_WeaponTimeBase() - 1;
+     knife.m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.53f;
+     gear->pendingKnife = &knife;
+@@ -476,7 +477,11 @@ void UpdateGear(CBasePlayer& player)
+     gear->pendingKnife = nullptr;
+     if (!knife || player.m_pActiveItem != knife || !Selected(player)) return;
+     if (animation == -1) ToggleAnchor(player, *gear);
+-    else Cut(*knife, player, animation, true);
++    else
++    {
++        const CSOLMasteryWeaponAction mastery(*knife, true);
++        Cut(*knife, player, animation, true);
++    }
+ }
+ 
+ bool Spray(CBasePlayer& player)
+diff --git a/native/csol/server/scenario/core/human_kick_damage.cpp b/native/csol/server/scenario/core/human_kick_damage.cpp
+index daedad97aa098c3958507401f9cef4c200d81f53..5f269365ea95caa1ababfbbbdd2bb8b7f5f616f7 100644
+--- a/native/csol/server/scenario/core/human_kick_damage.cpp
++++ b/native/csol/server/scenario/core/human_kick_damage.cpp
+@@ -2,6 +2,7 @@
+ #include "precompiled.h"
+ #include "human_kick_damage.h"
+ #include "../../custom/body_stains.h"
++#include "../../../../guest/cof/light_equipment.hpp"
+ #include "scenario_runtime.h"
+ #include "scenario_session.h"
+ #include "scenario_player_runtime.h"
+@@ -41,6 +42,7 @@ struct Hit
+     const CCSOLMonsterBehavior* behavior{};
+     std::uint64_t lease{};
+     CSOLMonsterActionCredit credit;
++    int weaponId{};
+     bool (*ownerCurrent)(const void*){};
+     const void* ownerContext{};
+     const CSOLBodyStainShot* stain{};
+@@ -108,6 +110,11 @@ CSOLMonsterActionDamageEntry::CSOLMonsterActionDamageEntry(CCSOLScenarioMonster&
+     enteredHit = hit;
+     m_bound = true;
+ }
++int CSOLMonsterActionDamageEntry::WeaponId() const
++{
++    return m_bound && enteredHit ? enteredHit->weaponId : 0;
++}
++
+ CSOLMonsterActionDamageEntry::~CSOLMonsterActionDamageEntry()
+ { enteredHit = static_cast<Hit*>(m_previous); }
+ 
+@@ -229,7 +236,8 @@ CSOLHumanKickDamageResult CSOL_HumanKickMonsterDamage(CCSOLScenarioMonster& targ
+ CSOLMonsterActionDamageResult CSOL_GuestCofPushbackMonsterDamage(CCSOLScenarioMonster& target,
+     CBasePlayer& actor, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
+     float baseDamage, csol::scenario::ConfigError& error,
+-    bool (*ownerCurrent)(const void*), const void* ownerContext, const CSOLBodyStainShot* stain)
++    bool (*ownerCurrent)(const void*), const void* ownerContext, const CSOLBodyStainShot* stain,
++    int sourceWeapon)
+ {
+     using Result = CSOLMonsterActionDamageResult;
+     if (!ownerCurrent || !ownerCurrent(ownerContext) ||
+@@ -245,6 +253,7 @@ CSOLMonsterActionDamageResult CSOL_GuestCofPushbackMonsterDamage(CCSOLScenarioMo
+         (target.pev->effects & EF_NODRAW) || actor.pev->deadflag != DEAD_NO ||
+         actor.has_disconnected || (actor.pev->flags & (FL_KILLME | FL_DORMANT))) return Result::Ignored;
+     Hit hit(target, actor, &actor, runtime, CSOLMonsterActionKind::GuestCofPushback, ownerCurrent, ownerContext);
++    hit.weaponId = sourceWeapon;
+     if (!hit.OwnerCurrent() || !hit.Current() ||
+         !CSOL_MonsterActionCreditCurrent(hit.credit, hit.actor.Get<CBasePlayer>())) return Result::Cancelled;
+     if (stain && stain->PrepareContact(target, nullptr, hit.trace)) hit.stain = stain;
+@@ -262,6 +271,7 @@ void CSOL_GuestCofFlareMonsterDamage(CCSOLScenarioMonster& target, CBaseEntity&
+     bool (*ownerCurrent)(const void*), const void* ownerContext)
+ {
+     Hit hit(target, flare, thrower, runtime, CSOLMonsterActionKind::GuestCofFlare, ownerCurrent, ownerContext);
++    hit.weaponId = guest::cof::light::Flare.id;
+     if (Hit::DamageCurrent(&hit))
+         target.TakeDamage(flare.pev, thrower ? thrower->pev : nullptr, 5.0f, DMG_BURN);
+ }
+diff --git a/native/csol/server/scenario/core/human_kick_damage.h b/native/csol/server/scenario/core/human_kick_damage.h
+index 3ada93628ba44b3b93fa51f1399d984171e49b69..bd29939fb5f590da0202c12cb08652b99a679d42 100644
+--- a/native/csol/server/scenario/core/human_kick_damage.h
++++ b/native/csol/server/scenario/core/human_kick_damage.h
+@@ -55,7 +55,8 @@ CSOLHumanKickDamageResult CSOL_HumanKickMonsterDamage(CCSOLScenarioMonster& targ
+ CSOLMonsterActionDamageResult CSOL_GuestCofPushbackMonsterDamage(CCSOLScenarioMonster& target,
+     CBasePlayer& actor, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
+     float baseDamage, csol::scenario::ConfigError& error,
+-    bool (*ownerCurrent)(const void*), const void* ownerContext, const CSOLBodyStainShot* stain = nullptr);
++    bool (*ownerCurrent)(const void*), const void* ownerContext, const CSOLBodyStainShot* stain = nullptr,
++    int sourceWeapon = 0);
+ 
+ // A thrown flare keeps burning if its thrower's player/life registration expires.
+ void CSOL_GuestCofFlareMonsterDamage(CCSOLScenarioMonster& target, CBaseEntity& flare,
+@@ -80,6 +81,7 @@ public:
+     CSOLMonsterActionDamageEntry(const CSOLMonsterActionDamageEntry&) = delete;
+     CSOLMonsterActionDamageEntry& operator=(const CSOLMonsterActionDamageEntry&) = delete;
+     bool Bound() const { return m_bound; }
++    int WeaponId() const;
+ private:
+     void* m_previous{};
+     bool m_bound{};
+diff --git a/native/csol/server/scenario/monsters/scenario_monster_damage.cpp b/native/csol/server/scenario/monsters/scenario_monster_damage.cpp
+index ccad5e07248b485b84a0b4b8187ef6e9e73829fb..a078b7edf47e86dd89cfb25270fb883d078bd6ad 100644
+--- a/native/csol/server/scenario/monsters/scenario_monster_damage.cpp
++++ b/native/csol/server/scenario/monsters/scenario_monster_damage.cpp
+@@ -669,8 +669,7 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
+                     arguments.gibKill = !independentAction && weaponHeadshot ?
+                         CSOLZombieGibKill::WeaponHeadshot : CSOLZombieGibKill::Normal;
+             }
+-            if (!independentAction && monster->Type() && monster->Type()->propensity == 0 &&
+-                monster->Type()->skill < 1000)
++            if (type->propensity == 0)
+                 arguments.mastery = CSOLMasteryHit::Credit(*monster, inflictor, attacker);
+             const auto result = m_deaths.Request(*monster, arguments);
+             if (m_valid && spawn.SameSession() && result == CSOLDeathRequestResult::Failed)
+diff --git a/native/csol/server/scenario/monsters/scenario_monster_pool.cpp b/native/csol/server/scenario/monsters/scenario_monster_pool.cpp
+index 86f0b2e21e0ad2567c5131c28d59f6066840d0a1..3ed7fd65d81cddc92a3b67f88497fbc0171089c4 100644
+--- a/native/csol/server/scenario/monsters/scenario_monster_pool.cpp
++++ b/native/csol/server/scenario/monsters/scenario_monster_pool.cpp
+@@ -260,7 +260,8 @@ BOOL CCSOLScenarioMonster::TakeDamage(entvars_t* inflictor, entvars_t* attacker,
+     bool characterSkill{};
+     const auto context = CSOL_ConsumeMonsterDamageContext(*this, inflictor, attacker, damageType, &characterSkill);
+     const PoolCall owner(*m_pool, *this);
+-    const CSOLMasteryHit mastery(*this, inflictor, attacker, characterSkill || actionEntry.Bound(), damage);
++    const CSOLMasteryHit mastery(*this, inflictor, attacker, characterSkill || actionEntry.Bound(), damage,
++        characterSkill ? 0 : actionEntry.WeaponId());
+     if (mastery.Enabled() && !owner.Current()) return FALSE;
+     auto* ordinary = dynamic_cast<CCSOLOrdinaryMonsterBehavior*>(behavior.get());
+     struct NumberOwner
+diff --git a/native/csol/server/scenario/special/special_combat.cpp b/native/csol/server/scenario/special/special_combat.cpp
+index de4b205a4314474b0c10298cbc574a81ee6d5fff..369c6cfbeec373731557968042c6adca0c78bdf0 100644
+--- a/native/csol/server/scenario/special/special_combat.cpp
++++ b/native/csol/server/scenario/special/special_combat.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #include "precompiled.h"
+ #include "special_combat.h"
++#include "../../custom/weapon_mastery.h"
+ #include "../core/scenario_gameplay.h"
+ #include "../core/scenario_drops.h"
+ #include "../core/scenario_breakable.h"
+@@ -48,6 +49,15 @@ void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
+         ALERT(at_console, "[Special Infected] Kill money: %s\n", error.message.c_str());
+     if (call.Current() && drops && !drops->DropSpecialCoins(call) && call.Current())
+         ALERT(at_console, "[Special Infected] Could not create the kill reward box.\n");
++
++    const auto credit = call.MasteryCredit();
++    if (!credit || !call.Current()) return;
++    auto* player = dynamic_cast<CBasePlayer*>(call.Attacker());
++    if (!RewardRecipient(player)) return;
++    const auto current = CSOL_MasteryPlayerCredit(runtime, *player, credit.weapon);
++    if (current.registration != credit.registration || current.playerSlot != credit.playerSlot) return;
++    if (auto* mastery = runtime.session->Mastery())
++        if (const unsigned tier = mastery->RecordKill(credit)) CSOL_ShowMasteryPromotion(*player, tier);
+ }
+ 
+ 
+@@ -301,6 +311,7 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
+     death.action = hit.ActionCredit();
+     if (player && Survivor(player)) RecordDamage(*player, attackerSlot, now, dealt);
+     const bool lethal = monster.pev->health <= 0;
++    if (lethal) death.mastery = CSOLMasteryHit::Credit(monster, source, actor);
+     lethalCommitted_ = lethal;
+     CSOL_CommitMonsterActionHealth(hit);
+     CSOL_FinishMonsterActionDamage(hit, lethal);
+diff --git a/native/csol/server/weapons/guest_cof_arsenal.cpp b/native/csol/server/weapons/guest_cof_arsenal.cpp
+index 24f48d80e85d130b6547b61f8cb99541003f56b9..1218599ce5d2e32007e9efa5b20bc778f0512a1c 100644
+--- a/native/csol/server/weapons/guest_cof_arsenal.cpp
++++ b/native/csol/server/weapons/guest_cof_arsenal.cpp
+@@ -348,7 +348,7 @@ public:
+         }
+         CSOLWeaponCall call(*this);
+         contact=Contact::Swing;due=gpGlobals->time+delay;
+-        m_flNextPrimaryAttack=primary;m_flTimeWeaponIdle=idle;
++        m_flNextPrimaryAttack=CSOL_MasteryShotTime(*this, primary);m_flTimeWeaponIdle=idle;
+         if(Identity()==Switchblade)m_flNextSecondaryAttack=idle;
+         SendWeaponAnim(sequence,0);
+         if(call.Current())m_pPlayer->SetAnimation(PLAYER_ATTACK1);
+@@ -359,6 +359,7 @@ public:
+         if(!Deployed() || contact!=Contact::None || m_flNextPrimaryAttack>0)return;
+         if(Identity()==Branch){
+             contact=Contact::Punch;due=gpGlobals->time+.3F;Lock(1);
++            m_flNextPrimaryAttack=m_flNextSecondaryAttack=CSOL_MasteryShotTime(*this, 1.F);
+             SendWeaponAnim(8,0);
+         }else if(Identity()==Switchblade){
+             reverse=!reverse;Lock(1.5F);SendWeaponAnim(reverse?4:9,0);
+@@ -370,6 +371,7 @@ public:
+         CSOLWeaponCall call(*this);
+         if(contact!=Contact::None && gpGlobals->time>=due){
+             const auto action=contact;contact=Contact::None;
++            const CSOLMasteryWeaponAction mastery(*this, true);
+             if(action==Contact::Punch){
+                 const PistolMeleeEffects fx{shakeMessage,true,Recoil,&call,csol::server::cof::P345MeleeSamples};
+                 const auto attack = HandAttackFor(Branch, false, true);
+@@ -546,7 +548,7 @@ public:
+         CSOLWeaponCall call(*this);
+         if(!Fire(spread,false,call))return;
+         buildup=next;
+-        m_flNextPrimaryAttack=m_iClip>0?.25F:1.F;
++        m_flNextPrimaryAttack=CSOL_MasteryShotTime(*this, m_iClip>0 ? .25F : 1.F);
+         m_flNextSecondaryAttack=m_flTimeWeaponIdle=1.F;
+         Eject(false,call);
+     }
+@@ -671,7 +673,7 @@ class HuntingRifle final : public Gun
+                     return c.call.Current() && CSOL_ReadGuestCofPushbackStamina(c.map,c.player,amount,infinite);},
+                 [](void* p,float requested) noexcept {auto& c=*static_cast<Context*>(p);
+                     return c.call.Current() && CSOL_DebitGuestCofPushbackStamina(c.map,c.player,requested);},
+-                {RifleSounds[4],RifleSounds[5]},recoilEvent,float(Resources(Rifle).secondary),false};
++                {RifleSounds[4],RifleSounds[5]},recoilEvent,float(Resources(Rifle).secondary),false,Rifle};
+             csol::server::cof::NativeLongGunPushback(*m_pPlayer,runtime,host);
+             break;
+         }
+@@ -704,6 +706,7 @@ public:
+         spread.scalar+=5;spread.recoveryDeadline=gpGlobals->time+1.8F;
+         if(scoped){pullingBolt=true;bolt=gpGlobals->time+.66F;}
+         eject=gpGlobals->time+.76F;Lock(1.66F);
++        m_flNextPrimaryAttack=CSOL_MasteryShotTime(*this, 1.66F);
+     }
+     void SecondaryAttack() override
+     {
+diff --git a/native/csol/server/weapons/guest_cof_host.cpp b/native/csol/server/weapons/guest_cof_host.cpp
+index 427c200d4161c63ce2d52927019c6c816884b8c7..e37b690de15097e2687a8b66e8ae5993fade78fc 100644
+--- a/native/csol/server/weapons/guest_cof_host.cpp
++++ b/native/csol/server/weapons/guest_cof_host.cpp
+@@ -207,7 +207,7 @@ bool DispatchAction(void* context,CBasePlayer& player,PlayerThinkKind kind) noex
+         {auto& c=*static_cast<Lease*>(p);return Current(p)&&SharedStaminaDebit(&c.row,amount)&&Current(p);}
+     } lease{row,row.actionLife};
+     const NativePushbackHost push{{&lease,Lease::Current},Lease::Stamina,Lease::Debit,
+-        {sounds[0],sounds[1]},event,damage,false};
++        {sounds[0],sounds[1]},event,damage,false,task->SourceHostId()};
+     const auto result=NativeLongGunPushback(player,runtime,push);
+     return ActionCallCurrent(context)&&(result==PushbackResult::Applied||result==PushbackResult::Ineligible);
+ }
+diff --git a/native/csol/server/weapons/guest_cof_pushback.cpp b/native/csol/server/weapons/guest_cof_pushback.cpp
+index ac07d2ff09a8a158b3b7b3025fbe13c34a067b75..3f796267591dd3def337ae9b5a13557b4e4b67a0 100644
+--- a/native/csol/server/weapons/guest_cof_pushback.cpp
++++ b/native/csol/server/weapons/guest_cof_pushback.cpp
+@@ -154,7 +154,7 @@ struct Call
+             csol::scenario::ConfigError error;
+             const auto result = CSOL_GuestCofPushbackMonsterDamage(*static_cast<CCSOLScenarioMonster*>(entity),
+                 c.actor, c.runtime, c.host.damage, error, [](const void* p) { return Current(const_cast<void*>(p)); },
+-                &c, c.stain ? &*c.stain : nullptr);
++                &c, c.stain ? &*c.stain : nullptr, c.host.sourceWeapon);
+             return Current(context) && (result == CSOLMonsterActionDamageResult::Applied ||
+                 result == CSOLMonsterActionDamageResult::Killed || result == CSOLMonsterActionDamageResult::Ignored);
+         }
+diff --git a/native/csol/server/weapons/guest_cof_pushback.hpp b/native/csol/server/weapons/guest_cof_pushback.hpp
+index 94eea4ff9469ae6ac849fc385f55bbe947b48ee0..f82c2f65df3f6823e6b2182c3fef57382e8e238a 100644
+--- a/native/csol/server/weapons/guest_cof_pushback.hpp
++++ b/native/csol/server/weapons/guest_cof_pushback.hpp
+@@ -18,6 +18,7 @@ struct NativePushbackHost
+     unsigned short recoilEvent{};
+     float damage{}; // Authored scenario melee value, independent of the held gun.
+     bool quietAudio{};
++    int sourceWeapon{}; // Captured by the weapon that scheduled this attack.
+ };
+ // Actual engine sphere traversal and native damage, on the authoritative game
+ // thread. The original player task owns timing; this call owns no weapon or AI.
+diff --git a/native/csol/server/weapons/wpn_melee.cpp b/native/csol/server/weapons/wpn_melee.cpp
+index 180bb9c7da3e7cef47098ba50e2436da9c265d83..0f7bec4603419e13d1f77b07cea17ddc5ceee1a4 100644
+--- a/native/csol/server/weapons/wpn_melee.cpp
++++ b/native/csol/server/weapons/wpn_melee.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #include "precompiled.h"
+ #include "../custom/body_stains.h"
++#include "../custom/weapon_mastery.h"
+ #include "weapons.h"
+ #include "wpn_melee.h"
+ #include "melee_trace.h"
+@@ -291,8 +292,8 @@ void CCSOLMelee::Begin(csol::melee::Button button)
+     CompletionSerial(*m_pPlayer, Variant()) = prediction.serial;
+     prediction.pendingAnimation = attack.animation;
+     prediction.pendingTime = attack.hitDelay;
+-    m_flNextPrimaryAttack = attack.initial.primary;
+-    m_flNextSecondaryAttack = attack.initial.secondary;
++    m_flNextPrimaryAttack = CSOL_MasteryShotTime(*this, attack.initial.primary);
++    m_flNextSecondaryAttack = CSOL_MasteryShotTime(*this, attack.initial.secondary);
+     m_flTimeWeaponIdle = attack.initial.idle;
+     SendWeaponAnim(attack.animation, UseDecrement());
+     if (Variant() == Variant::SkullAxe || button == Button::Secondary)
+@@ -312,6 +313,7 @@ void CCSOLMelee::DelayedAttack()
+     if (!prediction.pendingAnimation || !m_pPlayer || !m_pPlayer->IsAlive() || m_pPlayer->m_pActiveItem != this) {
+         CancelAttack(); return;
+     }
++    const CSOLMasteryWeaponAction mastery(*this, true);
+     const auto attack = PendingAttack(Variant(), prediction.pendingAnimation);
+     CancelAttack();
+     const auto& config = Config(Variant()).damage;
+@@ -395,8 +397,9 @@ void CCSOLMelee::DelayedAttack()
+     if ((Variant() == Variant::DragonSword || contact != Contact::Damageable) &&
+         !PlayAttackSound(*m_pPlayer, attack, contact, current)) return;
+     const auto complete = CompleteAttack(attack, contact);
+-    m_flNextPrimaryAttack = complete.remaining.primary;
+-    m_flNextSecondaryAttack = complete.remaining.secondary;
++    const float pace = CSOL_MasteryShotTime(*this, 1.0f);
++    m_flNextPrimaryAttack = csol::scenario::custom::MasteryRecovery(attack.hitDelay, complete.remaining.primary, pace);
++    m_flNextSecondaryAttack = csol::scenario::custom::MasteryRecovery(attack.hitDelay, complete.remaining.secondary, pace);
+     m_flTimeWeaponIdle = complete.remaining.idle;
+     if (complete.playerAttackAnimation) m_pPlayer->SetAnimation(PLAYER_ATTACK1);
+     if (!current()) return;
+diff --git a/native/csol/server/weapons/wpn_tknifeex2.cpp b/native/csol/server/weapons/wpn_tknifeex2.cpp
+index 77714897b33e4873b2a693bcbfc41f2517ad41de..1d6a710c0f36cf5e5888b5b2ce1b1e0ee564be72 100644
+--- a/native/csol/server/weapons/wpn_tknifeex2.cpp
++++ b/native/csol/server/weapons/wpn_tknifeex2.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #include "precompiled.h"
+ #include "../custom/body_stains.h"
++#include "../custom/weapon_mastery.h"
+ #include "guest_cof_host.hpp"
+ #include "guest_cof_light_equipment.hpp"
+ #include "guest_cof_arsenal.hpp"
+@@ -581,7 +582,7 @@ void CTKnifeEx2::SecondaryAttack()
+         ApplyMultiDamage(m_pPlayer->pev, m_pPlayer->pev);
+         FleshSound(m_pPlayer);
+     }
+-    m_flNextPrimaryAttack = m_flNextSecondaryAttack = 1.0f;
++    m_flNextPrimaryAttack = m_flNextSecondaryAttack = CSOL_MasteryShotTime(*this, 1.0f);
+     m_flTimeWeaponIdle = 1.1f;
+ }
+ 
+diff --git a/patches/regamedll-goldcraft.patch b/patches/regamedll-goldcraft.patch
+index 3a5dfa898a41e0bfb3cfe2bf08c50da18a3dd30f..4818e9d2c13fbd6f3fea7fb9bba893890c15a8f1 100644
+--- a/patches/regamedll-goldcraft.patch
++++ b/patches/regamedll-goldcraft.patch
+@@ -5809,7 +5809,7 @@ index cc4a3de..1b7eee0 100644
+  	{
+  		// display the game title if this key is set
+ diff --git a/regamedll/dlls/wpn_shared/wpn_knife.cpp b/regamedll/dlls/wpn_shared/wpn_knife.cpp
+-index 45269d5..7f3dfa5 100644
++index 45269d5..d7b489c 100644
+ --- a/regamedll/dlls/wpn_shared/wpn_knife.cpp
+ +++ b/regamedll/dlls/wpn_shared/wpn_knife.cpp
+ @@ -1,4 +1,8 @@
+@@ -5842,6 +5842,46 @@ index 45269d5..7f3dfa5 100644
+  	Swing(FALSE);
+  }
+  
++@@ -325,15 +330,15 @@ BOOL CKnife::Swing(BOOL fFirst)
++ 				}
++ 
++ 				// miss
++-				m_flNextPrimaryAttack = GetNextAttackDelay(0.35);
++-				m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.5f;
+++				m_flNextPrimaryAttack = GetNextAttackDelay(CSOL_MasteryShotTime(*this, 0.35f));
+++				m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + CSOL_MasteryShotTime(*this, 0.5f);
++ 			}
++ 			else
++ 			{
++ 				SendWeaponAnim(KNIFE_SHIELD_ATTACKHIT, UseDecrement() != FALSE);
++ 
++-				m_flNextPrimaryAttack = GetNextAttackDelay(1.0);
++-				m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.2f;
+++				m_flNextPrimaryAttack = GetNextAttackDelay(CSOL_MasteryShotTime(*this, 1.0f));
+++				m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + CSOL_MasteryShotTime(*this, 1.2f);
++ 			}
++ 
++ 			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 2.0f;
++@@ -366,15 +371,15 @@ BOOL CKnife::Swing(BOOL fFirst)
++ 				case 1: SendWeaponAnim(KNIFE_MIDATTACK2HIT, UseDecrement() != FALSE); break;
++ 			}
++ 
++-			m_flNextPrimaryAttack = GetNextAttackDelay(0.4);
++-			m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.5f;
+++			m_flNextPrimaryAttack = GetNextAttackDelay(CSOL_MasteryShotTime(*this, 0.4f));
+++			m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + CSOL_MasteryShotTime(*this, 0.5f);
++ 		}
++ 		else
++ 		{
++ 			SendWeaponAnim(KNIFE_SHIELD_ATTACKHIT, UseDecrement() != FALSE);
++ 
++-			m_flNextPrimaryAttack = GetNextAttackDelay(1.0);
++-			m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.2f;
+++			m_flNextPrimaryAttack = GetNextAttackDelay(CSOL_MasteryShotTime(*this, 1.0f));
+++			m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + CSOL_MasteryShotTime(*this, 1.2f);
++ 		}
++ 
++ 		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 2.0f;
+ @@ -390,8 +395,9 @@ BOOL CKnife::Swing(BOOL fFirst)
+  		m_pPlayer->SetAnimation(PLAYER_ATTACK1);
+  		ClearMultiDamage();
+@@ -5854,6 +5894,28 @@ index 45269d5..7f3dfa5 100644
+  			gpGlobals->v_forward,
+  			&tr,
+  			(DMG_NEVERGIB | DMG_BULLET));
++@@ -520,8 +526,8 @@ BOOL CKnife::Stab(BOOL fFirst)
++ 			m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 2.0f;
++ #endif
++ 
++-			m_flNextPrimaryAttack = GetNextAttackDelay(1.0);
++-			m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.0f;
+++			m_flNextPrimaryAttack = GetNextAttackDelay(CSOL_MasteryShotTime(*this, 1.0f));
+++			m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + CSOL_MasteryShotTime(*this, 1.0f);
++ 
++ 			// play wiff or swish sound
++ 			EMIT_SOUND_DYN(m_pPlayer->edict(),
++@@ -548,8 +554,8 @@ BOOL CKnife::Stab(BOOL fFirst)
++ 		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 2.0f;
++ #endif
++ 
++-		m_flNextPrimaryAttack = GetNextAttackDelay(1.1);
++-		m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 1.1f;
+++		m_flNextPrimaryAttack = GetNextAttackDelay(CSOL_MasteryShotTime(*this, 1.1f));
+++		m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + CSOL_MasteryShotTime(*this, 1.1f);
++ 
++ 		// play thwack, smack, or dong sound
++ 		float flVol = 1.0f;
+ @@ -560,7 +566,7 @@ BOOL CKnife::Stab(BOOL fFirst)
+  		// player "shoot" animation
+  		m_pPlayer->SetAnimation(PLAYER_ATTACK1);

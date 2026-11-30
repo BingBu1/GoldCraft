@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "patches/csol-shared-weapon-mastery.patch",
     "docs/2026-11-29_实现-警笛头特别感染者.md",
     "patches/csol-special-infected-siren.patch",
     "patches/csol-special-infected-cash-cap.patch",
