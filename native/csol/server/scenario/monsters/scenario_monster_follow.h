@@ -78,6 +78,7 @@ public:
         const CCSOLScenarioNavWorld& world);
     std::uint64_t Revision() const { return m_revision; }
     bool HasRoute() const { return m_route.count > 0; }
+    bool ReachesGoal() const { return HasRoute() && m_route.search == CSOLNavSearchResult::Reached; }
     std::optional<NavDirType> LadderDirection(CSOLMonsterSpawnCall& call,
         const CCSOLScenarioNavWorld& world) const;
 

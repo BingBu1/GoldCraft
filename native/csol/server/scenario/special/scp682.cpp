@@ -15,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <optional>
 
 extern float (*g_pBoneTransform)[MAXSTUDIOBONES][3][4];
 
@@ -239,6 +240,16 @@ private:
         const CSOLMonsterDeathArguments& arguments) override;
     void BeforeHit(CCSOLScenarioMonster& monster, float now) override { Heal(monster, now); }
     void Heal(CCSOLScenarioMonster& monster, float now);
+
+    struct Doorway
+    {
+        CSOLNavBlockedEdge edge;
+        Vector start, end;
+        bool waiting{};
+    };
+    std::optional<Doorway> door_;
+    bool DoorChanged(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world, const Vector& feet);
+    std::span<const CSOLNavBlockedEdge> Exclusions(std::array<CSOLNavBlockedEdge,4>& scratch) const;
 
     CCSOLMonsterPathFollower path_;
     EHANDLE target_, biterTarget_;
@@ -494,12 +505,56 @@ void ReptileBehavior::Heal(CCSOLScenarioMonster& monster, float now)
     healUntil(now, from);
 }
 
+std::span<const CSOLNavBlockedEdge> ReptileBehavior::Exclusions(std::array<CSOLNavBlockedEdge,4>& scratch) const
+{
+    if (!door_) return {blocked_.data(), blockedCount_};
+    // Give the observed door one of the same four slots used by target selection.
+    const size_t count = std::min(blockedCount_, scratch.size() - 1);
+    std::copy_n(blocked_.begin(), count, scratch.begin());
+    scratch[count] = door_->edge;
+    return {scratch.data(), count + 1};
+}
+
+bool ReptileBehavior::DoorChanged(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world, const Vector& feet)
+{
+    Doorway passage{};
+    if (door_) passage = *door_;
+    else
+    {
+        Vector portal;
+        if (!path_.HasRoute() || !path_.NextGroundPortal(world, world.AreaAt(feet + Vector(0,0,2)), passage.edge, portal))
+            return false;
+        Vector toward = portal - feet;
+        toward.z = 0;
+        const float distance = toward.Length2D();
+        // Sample only the upcoming NAV opening inside the follower's lookahead.
+        if (distance < 1 || distance > 300) return false;
+        toward /= distance;
+        constexpr float reach = -ReptileHull.mins[0];
+        const Vector center = portal + Vector(0,0,ReptileHull.centroidZ);
+        passage.start = center - toward * reach;
+        passage.end = center + toward * reach;
+    }
+    TraceResult tr{};
+    UTIL_TraceLine(passage.start, passage.end, ignore_monsters, dont_ignore_glass, call.Current()->edict(), &tr);
+    if (!call.Current() || pose_ == Death) return false;
+    auto* hit = tr.pHit;
+    const bool closed = hit && !hit->free && hit->v.solid == SOLID_BSP &&
+        (FClassnameIs(&hit->v, "func_door") || FClassnameIs(&hit->v, "func_door_rotating"));
+    if (closed == door_.has_value()) return false;
+    if (closed) door_ = passage;
+    else door_.reset();
+    return true;
+}
+
 void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt)
 {
     auto* monster = call.Current();
     if (!monster) return;
     auto* target = target_.Get<CBasePlayer>();
-    if (now >= nextTarget_ || !Survivor(target))
+    std::array<CSOLNavBlockedEdge,4> scratch;
+    const bool reassess = now >= nextTarget_;
+    if (reassess || !Survivor(target))
     {
         // Hysteresis keeps two equidistant players from flipping the facing every tick.
         CBasePlayer* choice = Survivor(target) ? target : nullptr;
@@ -520,6 +575,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         }
         if (choice != target)
         {
+            door_.reset();
             path_.Reset();
             nextRoute_ = now;
             speed_ = viaUntil_ = retryAt_ = 0;
@@ -567,19 +623,37 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         if (!current()) return;
         local = tr.pHit == target->edict() && !tr.fStartSolid && !tr.fAllSolid;
     }
+    if (reassess && (door_ || !local))
+    {
+        // Keep checking the same crossing during the detour, including both
+        // leaves of a split door. Ordinary movement still sweeps the whole hull.
+        if (DoorChanged(call, world, feet))
+        {
+            path_.Reset();
+            viaUntil_ = retryAt_ = 0;
+            nextRoute_ = now;
+        }
+        if (!current()) return;
+    }
     if (now < retryAt_ && (goal-routeGoal_).LengthSquared() < 48*48) { idle(); return; }
     const bool retreat = local && distance < jaw.center.Length2D() - 4;
     float heading = targetYaw - jaw.heading;
     if (!local)
     {
         if (now >= forgetEdges_) blockedCount_ = nextEdge_ = 0;
-        if (now >= nextRoute_ && (!path_.HasRoute() || (goal-routeGoal_).LengthSquared() >= 36*36))
+        const bool movedGoal = (goal-routeGoal_).LengthSquared() >= 36*36;
+        if (door_ && door_->waiting && !movedGoal) { idle(); return; }
+        if (now >= nextRoute_ && (!path_.HasRoute() || movedGoal))
         {
             routeGoal_ = goal;
             nextRoute_ = now + .65f;
-            path_.Build(call, world, feet, goal, false, {}, false,
-                        std::span<const CSOLNavBlockedEdge>(blocked_.data(), blockedCount_));
+            path_.Build(call, world, feet, goal, false, {}, false, Exclusions(scratch));
             if (!current()) return;
+            if (door_)
+            {
+                door_->waiting = !path_.ReachesGoal();
+                if (door_->waiting) { path_.Reset(); idle(); return; }
+            }
         }
         CSOLMonsterFollowInput input{};
         input.moveYaw = yaw;
