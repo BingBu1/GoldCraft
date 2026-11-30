@@ -223,6 +223,12 @@ void Hull(float yaw, Vector& lo, Vector& hi)
     hi = Vector(-2*c+x, -2*s+y, 56);
 }
 
+bool IsDoorBrush(edict_t* hit)
+{
+    return hit && !hit->free && hit->v.solid == SOLID_BSP &&
+        (FClassnameIs(hit, "func_door") || FClassnameIs(hit, "func_door_rotating"));
+}
+
 class ReptileBehavior final : public csol::special::Combat
 {
 public:
@@ -245,9 +251,13 @@ private:
     {
         CSOLNavBlockedEdge edge;
         Vector start, end;
+        std::array<Vector, 2> around{};
+        int waypoint{2};
         bool waiting{};
     };
     std::optional<Doorway> door_;
+    void FindDoorBypass(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world, const entvars_t& door,
+                        const Vector& feet, Doorway& passage) const;
     bool DoorChanged(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world, const Vector& feet);
     std::span<const CSOLNavBlockedEdge> Exclusions(std::array<CSOLNavBlockedEdge,4>& scratch) const;
 
@@ -515,6 +525,52 @@ std::span<const CSOLNavBlockedEdge> ReptileBehavior::Exclusions(std::array<CSOLN
     return {scratch.data(), count + 1};
 }
 
+void ReptileBehavior::FindDoorBypass(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world,
+    const entvars_t& door, const Vector& feet, Doorway& passage) const
+{
+    auto* self = call.Current();
+    auto* target = target_.Get<CBasePlayer>();
+    if (!self || !Survivor(target)) return;
+    const Vector goal = target->pev->origin;
+    const int axis = door.absmax.x - door.absmin.x < door.absmax.y - door.absmin.y ? 0 : 1;
+    const int side = 1 - axis;
+    const bool forward = feet[axis] < (door.absmin[axis] + door.absmax[axis]) * .5f;
+    // Leave room for the entire turning hull at the two corners of the brush.
+    const float margin = std::hypot(ReptileHull.mins[0], ReptileHull.mins[1]) + 3.f;
+    const Vector low = door.absmin, high = door.absmax;
+    const auto supported = [&](const Vector& p)
+    {
+        auto* area = world.AreaAt(p + Vector(0,0,StepHeight), StepHeight*2);
+        if (!area || std::abs(area->GetZ(&p) - feet.z) > StepHeight) return false;
+        TraceResult tr{};
+        UTIL_TraceLine(p + Vector(0,0,StepHeight), p - Vector(0,0,StepHeight), ignore_monsters, self->edict(), &tr);
+        return call.Current() && pose_ != Death && !tr.fStartSolid && !tr.fAllSolid &&
+            tr.flFraction < 1 && tr.vecPlaneNormal.z >= .7f && tr.pHit && tr.pHit->v.solid == SOLID_BSP;
+    };
+    const auto swept = [&](const Vector& a, const Vector& b)
+    {
+        TraceResult tr{};
+        TRACE_MONSTER_HULL(self->edict(), a, b, dont_ignore_monsters, self->edict(), &tr);
+        return call.Current() && pose_ != Death && !tr.fStartSolid && !tr.fAllSolid && tr.flFraction == 1;
+    };
+    float best = std::numeric_limits<float>::max();
+    for (const float edge : {low[side] - margin, high[side] + margin})
+    {
+        if (!call.Current() || pose_ == Death) return;
+        Vector entry = feet, exit = feet;
+        entry[axis] = forward ? low[axis]-margin : high[axis]+margin;
+        exit[axis] = forward ? high[axis]+margin : low[axis]-margin;
+        entry[side] = exit[side] = edge;
+        const float approach = (entry-feet).Length2D();
+        const float cost = approach + (exit-goal).Length2D();
+        if (approach > 360.f || cost >= best || !supported(entry) || !supported(exit) ||
+            !swept(feet, entry) || !swept(entry, exit)) continue;
+        passage.around = {entry, exit};
+        passage.waypoint = 0;
+        best = cost;
+    }
+}
+
 bool ReptileBehavior::DoorChanged(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world, const Vector& feet)
 {
     Doorway passage{};
@@ -539,10 +595,14 @@ bool ReptileBehavior::DoorChanged(CSOLMonsterSpawnCall& call, const CCSOLScenari
     UTIL_TraceLine(passage.start, passage.end, ignore_monsters, dont_ignore_glass, call.Current()->edict(), &tr);
     if (!call.Current() || pose_ == Death) return false;
     auto* hit = tr.pHit;
-    const bool closed = hit && !hit->free && hit->v.solid == SOLID_BSP &&
-        (FClassnameIs(&hit->v, "func_door") || FClassnameIs(&hit->v, "func_door_rotating"));
+    const bool closed = IsDoorBrush(hit);
     if (closed == door_.has_value()) return false;
-    if (closed) door_ = passage;
+    if (closed)
+    {
+        FindDoorBypass(call, world, hit->v, feet, passage);
+        if (!call.Current() || pose_ == Death) return false;
+        door_ = passage;
+    }
     else door_.reset();
     return true;
 }
@@ -603,7 +663,8 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     const Pose preferred = std::abs(rightError) <= std::abs(leftError) ? Right : Left;
     const auto& jaw = assets.jaws[preferred - Right];
     bool local = false;
-    if (distance < jaw.center.Length2D() + jaw.radius + 52 && std::abs(separation.z) < 62)
+    if ((!door_ || door_->waypoint == 2) && distance < jaw.center.Length2D() + jaw.radius + 52 &&
+        std::abs(separation.z) < 62)
     {
         for (Pose side : {preferred, preferred == Right ? Left : Right})
         {
@@ -638,7 +699,17 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     if (now < retryAt_ && (goal-routeGoal_).LengthSquared() < 48*48) { idle(); return; }
     const bool retreat = local && distance < jaw.center.Length2D() - 4;
     float heading = targetYaw - jaw.heading;
-    if (!local)
+    if (door_ && door_->waypoint < 2 && (door_->around[door_->waypoint] - feet).Length2D() < 4)
+        ++door_->waypoint;
+    const bool bypass = !local && door_ && door_->waypoint < 2;
+    float waypointDistance{};
+    if (bypass)
+    {
+        const Vector delta = door_->around[door_->waypoint] - feet;
+        waypointDistance = delta.Length2D();
+        heading = UTIL_VecToYaw(delta);
+    }
+    else if (!local)
     {
         if (now >= forgetEdges_) blockedCount_ = nextEdge_ = 0;
         const bool movedGoal = (goal-routeGoal_).LengthSquared() >= 36*36;
@@ -696,12 +767,13 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     const float ceiling = std::max(0.f, reference - 30.f);
     const float desired = std::min(ceiling, reference * factor);
     speed_ = std::min(ceiling, speed_ + std::clamp(desired-speed_, -300.f*dt, 300.f*dt));
-    if (speed_ < 1 || dt <= 0 || std::abs(std::remainder(heading-facing,360.f)) > (local ? 12 : 45))
+    if (speed_ < 1 || dt <= 0 || std::abs(std::remainder(heading-facing,360.f)) > (local || bypass ? 12 : 45))
     { idle(); return; }
     const float a = facing * (3.14159265f / 180);
     const Vector direction(std::cos(a), std::sin(a), 0);
     float stride = speed_ * dt;
     if (local) stride = std::min(stride, std::abs(distance - jaw.center.Length2D()));
+    if (bypass) stride = std::min(stride, waypointDistance);
     if (stride < .25f) { idle(); return; }
     if (retreat) stride = -stride;
     const Vector end = feet + stride * direction;
@@ -713,6 +785,8 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     TraceResult tr{};
     bool clear = sweep(feet, end, tr);
     if (!current()) return;
+    EHANDLE touchedDoor;
+    if (!clear && !door_ && IsDoorBrush(tr.pHit)) touchedDoor.Set(tr.pHit);
     const bool brush = !tr.pHit || tr.pHit->v.solid == SOLID_BSP;
     if (!clear && brush)
     {
@@ -736,6 +810,36 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     if (!(monster->pev->flags & FL_ONGROUND)) return;
     routeGoal_ = goal;
     retryAt_ = now + .4f;
+    if (auto* hit = touchedDoor.Get(); !door_ && IsDoorBrush(hit))
+    {
+        // The body can clip a door edge while the route's centre ray misses.
+        Doorway passage{};
+        Vector portal;
+        path_.NextGroundPortal(world, world.AreaAt(feet + Vector(0,0,2)), passage.edge, portal);
+        const Vector lo = hit->v.absmin, hi = hit->v.absmax;
+        const int axis = hi.x-lo.x < hi.y-lo.y ? 0 : 1;
+        const int side = 1-axis;
+        Vector center = (lo+hi)*.5f;
+        center[side] = std::clamp(feet[side],lo[side]+1,hi[side]-1);
+        center.z = std::clamp(feet.z+ReptileHull.centroidZ,lo.z+1,hi.z-1);
+        passage.start = passage.end = center;
+        passage.start[axis] = lo[axis]-4;
+        passage.end[axis] = hi[axis]+4;
+        FindDoorBypass(call, world, hit->v, feet, passage);
+        if (!current()) return;
+        door_ = passage;
+        viaUntil_ = 0;
+        path_.Reset();
+        nextRoute_ = retryAt_;
+        return;
+    }
+    if (bypass)
+    {
+        // A moving obstacle can close a corridor after the initial sweep.
+        door_->waypoint = 2;
+        path_.Reset();
+        return;
+    }
     if (local || !brush) return;
     // When the look-ahead cuts a corner, try its actual NAV portal first.
     // A physically closed crossing gets a bounded, per-creature exclusion.
