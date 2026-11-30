@@ -851,6 +851,7 @@ index 0b36057..ad54dda 100644
  			else
  			{
 diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
+index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2eeeecc048d 100644
 --- a/rehlds/engine/pr_cmds.cpp
 +++ b/rehlds/engine/pr_cmds.cpp
 @@ -27,6 +27,10 @@
@@ -864,7 +865,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  
  vec_t gHullMins[4][3] = {
  		{ 0.0f,   0.0f,   0.0f },
-@@ -112,45 +116,22 @@
+@@ -112,45 +116,22 @@ void EXT_FUNC PF_setsize_I(edict_t *e, const float *rgflMin, const float *rgflMa
  
  void EXT_FUNC PF_setmodel_I(edict_t *e, const char *m)
  {
@@ -873,28 +874,26 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
 -
 -#ifdef REHLDS_CHECKS
 -	for (; *check && i < MAX_MODELS; i++, check++)
+-#else
+-	for (; *check; i++, check++)
 +    if (!m) Host_Error("%s: NULL model name", __func__);
 +    int i = gc_precache.ModelIndex(m);
 +#ifndef REHLDS_FIXES
 +    for (size_t n = 0; !i && n < gc_precache.modelNames.size(); ++n)
 +        if (gc_precache.modelNames[n] && !Q_stricmp(gc_precache.modelNames[n], m)) i = int(n);
-+#endif
-+    if (!i && *m) Host_Error("%s: no precache: %s\n", __func__, m);
-+    e->v.modelindex = i;
-+#ifdef REHLDS_FIXES
-+    e->v.model = gc_precache.modelNames[i] - pr_strings;
- #else
--	for (; *check; i++, check++)
-+    e->v.model = m - pr_strings;
  #endif
 -	{
 -
 -		//use case-sensitive names to increase performance
--#ifdef REHLDS_FIXES
++    if (!i && *m) Host_Error("%s: no precache: %s\n", __func__, m);
++    e->v.modelindex = i;
+ #ifdef REHLDS_FIXES
 -		if (!Q_strcmp(*check, m))
--#else
++    e->v.model = gc_precache.modelNames[i] - pr_strings;
+ #else
 -		if (!Q_stricmp(*check, m))
--#endif
++    e->v.model = m - pr_strings;
+ #endif
 -
 -		{
 -			e->v.modelindex = i;
@@ -924,7 +923,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  }
  
  int EXT_FUNC PF_modelindex(const char *pstr)
-@@ -160,13 +141,13 @@
+@@ -160,13 +141,13 @@ int EXT_FUNC PF_modelindex(const char *pstr)
  
  int EXT_FUNC ModelFrames(int modelIndex)
  {
@@ -940,15 +939,14 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  }
  
  void EXT_FUNC PF_bprint(char *s)
-@@ -276,16 +257,16 @@
+@@ -276,16 +257,16 @@ void EXT_FUNC PF_ambientsound_I(edict_t *entity, float *pos, const char *samp, f
  	}
  	else
  	{
 -		for (i = 0; i < MAX_SOUNDS; i++)
--		{
--			if (g_psv.sound_precache[i] && !Q_stricmp(g_psv.sound_precache[i], samp))
 +		for (i = 0; i < (int)gc_precache.sounds.size(); i++)
-+		{
+ 		{
+-			if (g_psv.sound_precache[i] && !Q_stricmp(g_psv.sound_precache[i], samp))
 +			if (gc_precache.sounds[i] && !Q_stricmp(gc_precache.sounds[i], samp))
  			{
  				soundnum = i;
@@ -961,7 +959,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  		{
  			Con_Printf("no precache: %s\n", samp);
  			return;
-@@ -302,7 +283,7 @@
+@@ -302,7 +283,7 @@ void EXT_FUNC PF_ambientsound_I(edict_t *entity, float *pos, const char *samp, f
  	MSG_WriteCoord(pout, pos[1]);
  	MSG_WriteCoord(pout, pos[2]);
  
@@ -970,7 +968,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  	MSG_WriteByte(pout, (vol * 255.0));
  	MSG_WriteByte(pout, (attenuation * 64.0));
  	MSG_WriteShort(pout, ent);
-@@ -393,7 +374,7 @@
+@@ -393,7 +374,7 @@ void EXT_FUNC TraceModel(const float *v1, const float *v2, int hullNumber, edict
  	if (hullNumber < 0 || hullNumber > 3)
  		hullNumber = 0;
  
@@ -979,7 +977,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  	if (pmodel && pmodel->type == mod_brush)
  	{
  		oldMovetype = pent->v.movetype;
-@@ -498,7 +479,7 @@
+@@ -498,7 +479,7 @@ const char* EXT_FUNC TraceTexture(edict_t *pTextureEntity, const float *v1, cons
  	firstnode = 0;
  	if (pTextureEntity)
  	{
@@ -988,7 +986,16 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  		if (!pmodel || pmodel->type)
  			return NULL;
  
-@@ -1017,49 +998,14 @@
+@@ -602,7 +583,7 @@ void EXT_FUNC PF_TraceToss_DLL(edict_t *pent, edict_t *pentToIgnore, TraceResult
+ int EXT_FUNC TraceMonsterHull(edict_t *pEdict, const float *v1, const float *v2, int fNoMonsters, edict_t *pentToSkip, TraceResult *ptr)
+ {
+ 	qboolean monsterClip = (pEdict->v.flags & FL_MONSTERCLIP) ? TRUE : FALSE;
+-	trace_t trace = SV_Move(v1, pEdict->v.mins, pEdict->v.maxs, v2, fNoMonsters, pentToSkip, monsterClip);
++	trace_t trace = SV_MoveShape(v1, pEdict->v.mins, pEdict->v.maxs, v2, fNoMonsters, pentToSkip, monsterClip, pEdict);
+ 	if (ptr)
+ 	{
+ 		ptr->fAllSolid = trace.allsolid;
+@@ -1017,49 +998,14 @@ int EXT_FUNC PF_precache_sound_I(const char *s)
  
  int EXT_FUNC PF_precache_sound_I_internal(const char *s)
  {
@@ -1046,7 +1053,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  }
  
  unsigned short EXT_FUNC EV_Precache(int type, const char *psz)
-@@ -1290,7 +1236,7 @@
+@@ -1290,7 +1236,7 @@ void EXT_FUNC EV_Playback(int flags, const edict_t *pInvoker, unsigned short eve
  
  		if (pInvoker && !(flags & FEV_GLOBAL))
  		{
@@ -1055,7 +1062,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  				continue;
  		}
  
-@@ -1364,26 +1310,7 @@
+@@ -1364,26 +1310,7 @@ void EXT_FUNC EV_SV_Playback(int flags, int clientindex, unsigned short eventind
  
  int SV_LookupModelIndex(const char *name)
  {
@@ -1083,7 +1090,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  }
  
  int EXT_FUNC PF_precache_model_I(const char *s)
-@@ -1393,74 +1320,16 @@
+@@ -1393,74 +1320,16 @@ int EXT_FUNC PF_precache_model_I(const char *s)
  
  int EXT_FUNC PF_precache_model_I_internal(const char *s)
  {
@@ -1167,7 +1174,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  }
  
  int EXT_FUNC PF_precache_generic_I(const char *s)
-@@ -1489,31 +1358,12 @@
+@@ -1489,31 +1358,12 @@ int EXT_FUNC PF_precache_generic_I_internal(const char *s)
  	bool isSoundPrefixed = !Q_strnicmp(resName, "sound/", soundPrefixLength);
  
  	// TODO: check sound with index 0?
@@ -1201,7 +1208,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  }
  #else // REHLDS_FIXES
  int EXT_FUNC PF_precache_generic_I_internal(const char *s)
-@@ -1728,6 +1578,7 @@
+@@ -1728,6 +1578,7 @@ int EXT_FUNC PF_DecalIndex(const char *name)
  
  void EXT_FUNC PF_lightstyle_I(int style, const char *val)
  {
@@ -1209,7 +1216,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  #ifdef REHLDS_FIXES
  	Q_strlcpy(g_rehlds_sv.lightstyleBuffers[style], val);
  	g_psv.lightstyles[style] = g_rehlds_sv.lightstyleBuffers[style];
-@@ -1997,6 +1848,7 @@
+@@ -1997,6 +1848,7 @@ edict_t *EXT_FUNC CreateFakeClient_internal(const char *netname)
  	if (fakeclient->frames)
  		SV_ClearFrames(&fakeclient->frames);
  
@@ -1217,7 +1224,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  	Q_memset(fakeclient, 0, sizeof(client_t));
  	fakeclient->resourcesneeded.pPrev = &fakeclient->resourcesneeded;
  	fakeclient->resourcesneeded.pNext = &fakeclient->resourcesneeded;
-@@ -2097,6 +1949,8 @@
+@@ -2097,6 +1949,8 @@ sizebuf_t* EXT_FUNC WriteDest_Parm(int dest)
  		return &g_psv.reliable_datagram;
  	case MSG_PVS:
  	case MSG_PAS:
@@ -1226,7 +1233,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  		return &g_psv.multicast;
  	case MSG_SPEC:
  		return &g_psv.spectator;
-@@ -2128,7 +1982,7 @@
+@@ -2128,7 +1982,7 @@ void EXT_FUNC PF_MessageBegin_I(int msg_dest, int msg_type, const float *pOrigin
  	gMsgType = msg_type;
  	gMsgEntity = ed;
  	gMsgDest = msg_dest;
@@ -1235,7 +1242,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  	{
  		if (pOrigin)
  		{
-@@ -2144,6 +1998,7 @@
+@@ -2144,6 +1998,7 @@ void EXT_FUNC PF_MessageBegin_I(int msg_dest, int msg_type, const float *pOrigin
  
  	gMsgBuffer.flags = SIZEBUF_ALLOW_OVERFLOW;
  	gMsgBuffer.cursize = 0;
@@ -1243,7 +1250,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  }
  
  // Validates user message type and checks to see if it's variable length
-@@ -2222,6 +2077,14 @@
+@@ -2222,6 +2077,14 @@ void WriteMessageToBuffer(qboolean isVariableLengthMsg, sizebuf_t *buf)
  		}
  	}
  
@@ -1258,7 +1265,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  	// write the message type to the buffer
  	MSG_WriteByte(buf, gMsgType);
  
-@@ -2343,7 +2206,7 @@
+@@ -2343,7 +2206,7 @@ void EXT_FUNC PF_MessageEnd_I(void)
  		break;
  
  	case MSG_PVS_R:
@@ -1267,7 +1274,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  		break;
  
  	case MSG_PAS_R:
-@@ -2374,7 +2237,7 @@
+@@ -2374,7 +2237,7 @@ void EXT_FUNC PF_WriteShort_I(int iValue)
  {
  	if (!gMsgStarted)
  		Sys_Error("%s: called with no active message\n", __func__);
@@ -1276,7 +1283,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  }
  
  void EXT_FUNC PF_WriteLong_I(int iValue)
-@@ -2415,7 +2278,7 @@
+@@ -2415,7 +2278,7 @@ void EXT_FUNC PF_WriteEntity_I(int iValue)
  void EXT_FUNC PF_makestatic_I(edict_t *ent)
  {
  	MSG_WriteByte(&g_psv.signon, svc_spawnstatic);
@@ -1285,7 +1292,7 @@ diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
  	MSG_WriteByte(&g_psv.signon, ent->v.sequence);
  	MSG_WriteByte(&g_psv.signon, (int)ent->v.frame);
  	MSG_WriteWord(&g_psv.signon, ent->v.colormap);
-@@ -2451,7 +2314,7 @@
+@@ -2451,7 +2314,7 @@ void EXT_FUNC PF_StaticDecal(const float *origin, int decalIndex, int entityInde
  	MSG_WriteShort(&g_psv.signon, entityIndex);
  
  	if (entityIndex)
@@ -2871,20 +2878,21 @@ index 1c62ebc..4d8fdfb 100644
  NOXREF void Sys_ShutdownLauncherInterface();
  void Sys_InitAuthentication();
 diff --git a/rehlds/engine/world.cpp b/rehlds/engine/world.cpp
-index 8038ab7..4d735fb 100644
+index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f58269c45bb1c 100644
 --- a/rehlds/engine/world.cpp
 +++ b/rehlds/engine/world.cpp
-@@ -27,6 +27,9 @@
+@@ -27,6 +27,10 @@
  */
  
  #include "precompiled.h"
 +#include "precache.h"
 +#include "map_physics.h"
 +#include "csol_bsp_hulls.h"
++#include "scp682_collision.h"
  
  hull_t box_hull;
  hull_t beam_hull;
-@@ -214,6 +217,12 @@ hull_t *SV_HullForBsp(edict_t *ent, const vec_t *mins, const vec_t *maxs, vec_t
+@@ -214,6 +218,12 @@ hull_t *SV_HullForBsp(edict_t *ent, const vec_t *mins, const vec_t *maxs, vec_t
  		// calculate an offset value to center the origin
  		VectorSubtract(hull->clip_mins, mins, offset);
  
@@ -2897,7 +2905,7 @@ index 8038ab7..4d735fb 100644
  #ifdef REHLDS_FIXES
  		if (sv_rehlds_hull_centering.value && (mins[0] + maxs[0]) == 0.0f)
  			offset[0] = 0.0f;
-@@ -297,6 +306,7 @@ areanode_t *SV_CreateAreaNode(int depth, vec_t *mins, vec_t *maxs)
+@@ -297,6 +307,7 @@ areanode_t *SV_CreateAreaNode(int depth, vec_t *mins, vec_t *maxs)
  // called after the world model has been loaded, before linking any entities
  void SV_ClearWorld()
  {
@@ -2905,7 +2913,38 @@ index 8038ab7..4d735fb 100644
  	SV_InitBoxHull();
  
  	Q_memset(sv_areanodes, 0, sizeof(sv_areanodes));
-@@ -694,7 +704,9 @@ int SV_LinkContents(areanode_t *node, const vec_t *pos)
+@@ -365,15 +376,23 @@ void SV_TouchLinks(edict_t *ent, areanode_t *node)
+ 		// check brush triggers accuracy
+ 		if (Mod_GetType(touch->v.modelindex) == mod_brush)
+ 		{
+-			// force to select bsp-hull
+-			hull_t *hull = SV_HullForBsp(touch, ent->v.mins, ent->v.maxs, offset);
++			if (csol::reptile::Body(ent, ent->v.mins, ent->v.maxs))
++			{
++				if (!csol::reptile::Clip(touch, ent->v.origin, ent->v.mins, ent->v.maxs, ent->v.origin).startsolid)
++					continue;
++			}
++			else
++			{
++				// force to select bsp-hull
++				hull_t *hull = SV_HullForBsp(touch, ent->v.mins, ent->v.maxs, offset);
+ 
+-			// offset the test point appropriately for this hull
+-			VectorSubtract(ent->v.origin, offset, localPosition);
++				// offset the test point appropriately for this hull
++				VectorSubtract(ent->v.origin, offset, localPosition);
+ 
+-			// test hull for intersection with this model
+-			if (SV_HullPointContents(hull, hull->firstclipnode, localPosition) != CONTENTS_SOLID)
+-				continue;
++				// test hull for intersection with this model
++				if (SV_HullPointContents(hull, hull->firstclipnode, localPosition) != CONTENTS_SOLID)
++					continue;
++			}
+ 		}
+ 
+ 		gGlobalVariables.time = g_psv.time;
+@@ -694,7 +713,9 @@ int SV_LinkContents(areanode_t *node, const vec_t *pos)
  // does not check any entities at all
  int SV_PointContents(const vec_t *p)
  {
@@ -2916,7 +2955,7 @@ index 8038ab7..4d735fb 100644
  	if (cont <= CONTENTS_CURRENT_0 && cont >= CONTENTS_CURRENT_DOWN)
  	{
  		cont = CONTENTS_WATER;
-@@ -1036,7 +1048,7 @@ void SV_SingleClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mi
+@@ -1036,7 +1057,7 @@ void SV_SingleClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mi
  #ifdef REHLDS_FIXES
  	if (Mod_GetType(ent->v.modelindex) == mod_studio)
  #else
@@ -2925,7 +2964,7 @@ index 8038ab7..4d735fb 100644
  #endif // REHLDS_FIXES
  	{
  		// get the clipping hull from studio model
-@@ -1080,7 +1092,8 @@ void SV_SingleClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mi
+@@ -1080,7 +1101,8 @@ void SV_SingleClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mi
  	// trace a line through the appropriate clipping hull
  	if (numhulls == 1)
  	{
@@ -2935,7 +2974,70 @@ index 8038ab7..4d735fb 100644
  	}
  	else
  	{
-@@ -1452,8 +1465,9 @@ void SV_SingleClipMoveToPoint(const vec_t *start, const vec_t *end, trace_t *tra
+@@ -1148,6 +1170,13 @@ trace_t SV_ClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mins,
+ 	return trace;
+ }
+ 
++static trace_t SV_ClipMoverToEntity(edict_t *ent, const vec_t *start, const vec_t *mins, const vec_t *maxs, const vec_t *end, bool scp682Body)
++{
++	if (scp682Body && ent->v.solid == SOLID_BSP)
++		return csol::reptile::Clip(ent, start, mins, maxs, end);
++	return SV_ClipMoveToEntity(ent, start, mins, maxs, end);
++}
++
+ // Mins and maxs enclose the entire area swept by the move
+ void SV_ClipToLinks(areanode_t *node, moveclip_t *clip)
+ {
+@@ -1249,7 +1278,7 @@ void SV_ClipToLinks(areanode_t *node, moveclip_t *clip)
+ 		if (touch->v.flags & FL_MONSTER)
+ 			trace = SV_ClipMoveToEntity(touch, clip->start, clip->mins2, clip->maxs2, clip->end);
+ 		else
+-			trace = SV_ClipMoveToEntity(touch, clip->start, clip->mins, clip->maxs, clip->end);
++			trace = SV_ClipMoverToEntity(touch, clip->start, clip->mins, clip->maxs, clip->end, clip->scp682Body);
+ 
+ 		if (trace.allsolid || trace.startsolid || trace.fraction < clip->trace.fraction)
+ 		{
+@@ -1301,7 +1330,7 @@ void SV_ClipToWorldbrush(areanode_t *node, moveclip_t *clip)
+ 		if (clip->trace.allsolid)
+ 			return;
+ 
+-		trace_t trace = SV_ClipMoveToEntity(touch, clip->start, clip->mins, clip->maxs, clip->end);
++		trace_t trace = SV_ClipMoverToEntity(touch, clip->start, clip->mins, clip->maxs, clip->end, clip->scp682Body);
+ 		if (trace.allsolid || trace.startsolid || trace.fraction < clip->trace.fraction)
+ 		{
+ 			trace.ent = touch;
+@@ -1352,7 +1381,8 @@ trace_t SV_MoveNoEnts(const vec_t *start, vec_t *mins, vec_t *maxs, const vec_t
+ 	float trace_fraction;
+ 
+ 	Q_memset(&clip, 0, sizeof(clip));
+-	clip.trace = SV_ClipMoveToEntity(g_psv.edicts, start, mins, maxs, end);
++	clip.scp682Body = csol::reptile::Body(passedict, mins, maxs);
++	clip.trace = SV_ClipMoverToEntity(g_psv.edicts, start, mins, maxs, end, clip.scp682Body);
+ 
+ 	if (clip.trace.fraction != 0.0f)
+ 	{
+@@ -1392,13 +1422,19 @@ trace_t SV_MoveNoEnts(const vec_t *start, vec_t *mins, vec_t *maxs, const vec_t
+ // where mosnters shouldn't be considered solid objects
+ // passedict is explicitly excluded from clipping checks (normally NULL)
+ trace_t SV_Move(const vec_t *start, const vec_t *mins, const vec_t *maxs, const vec_t *end, int type, edict_t *passedict, qboolean monsterClipBrush)
++{
++	return SV_MoveShape(start, mins, maxs, end, type, passedict, monsterClipBrush, passedict);
++}
++
++trace_t SV_MoveShape(const vec_t *start, const vec_t *mins, const vec_t *maxs, const vec_t *end, int type, edict_t *passedict, qboolean monsterClipBrush, edict_t *shapeOwner)
+ {
+ 	moveclip_t clip;
+ 	vec3_t trace_endpos;
+ 	float trace_fraction;
+ 
+ 	Q_memset(&clip, 0, sizeof(clip));
+-	clip.trace = SV_ClipMoveToEntity(g_psv.edicts, start, mins, maxs, end);
++	clip.scp682Body = csol::reptile::Body(shapeOwner, mins, maxs);
++	clip.trace = SV_ClipMoverToEntity(g_psv.edicts, start, mins, maxs, end, clip.scp682Body);
+ 
+ 	if (clip.trace.fraction != 0.0f)
+ 	{
+@@ -1452,8 +1488,9 @@ void SV_SingleClipMoveToPoint(const vec_t *start, const vec_t *end, trace_t *tra
  	trace->allsolid = TRUE;
  	VectorCopy(end, trace->endpos);
  
@@ -2947,6 +3049,26 @@ index 8038ab7..4d735fb 100644
  
  	if (trace->fraction != 1.0f)
  	{
+diff --git a/rehlds/engine/world.h b/rehlds/engine/world.h
+index ac15bab81830c338188ade18638f7967009ce0bb..f05b27476753ec70e21531540f0eb4182a1d7e9e 100644
+--- a/rehlds/engine/world.h
++++ b/rehlds/engine/world.h
+@@ -58,6 +58,7 @@ typedef struct moveclip_s	// TODO: Move it to world.cpp someday
+ 	short int ignoretrans;
+ 	edict_t *passedict;
+ 	qboolean monsterClipBrush;
++	bool scp682Body;
+ } moveclip_t;
+ 
+ #define CONTENTS_NONE       0 // no custom contents specified
+@@ -110,6 +111,7 @@ void SV_ClipToWorldbrush(areanode_t *node, moveclip_t *clip);
+ void SV_MoveBounds(const vec_t *start, const vec_t *mins, const vec_t *maxs, const vec_t *end, vec_t *boxmins, vec_t *boxmaxs);
+ trace_t SV_MoveNoEnts(const vec_t *start, vec_t *mins, vec_t *maxs, const vec_t *end, int type, edict_t *passedict);
+ trace_t SV_Move(const vec_t *start, const vec_t *mins, const vec_t *maxs, const vec_t *end, int type, edict_t *passedict, qboolean monsterClipBrush);
++trace_t SV_MoveShape(const vec_t *start, const vec_t *mins, const vec_t *maxs, const vec_t *end, int type, edict_t *passedict, qboolean monsterClipBrush, edict_t *shapeOwner);
+ 
+ #ifdef REHLDS_OPT_PEDANTIC
+ trace_t SV_Move_Point(const vec_t *start, const vec_t *end, int type, edict_t *passedict);
 diff --git a/rehlds/engine/zone.cpp b/rehlds/engine/zone.cpp
 index 3a1ab65..7af1944 100644
 --- a/rehlds/engine/zone.cpp

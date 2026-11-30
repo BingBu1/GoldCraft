@@ -1436,6 +1436,7 @@
     "native/engine/GoldCraftEngine.targets",
     "native/engine/crc32_ieee.h",
     "native/engine/csol_bsp_hulls.h",
+    "native/engine/scp682_collision.h",
     "native/engine/csol_loader.cpp",
     "native/engine/csol_sequence_guard.cpp",
     "native/engine/csol_studio_resources.h",
