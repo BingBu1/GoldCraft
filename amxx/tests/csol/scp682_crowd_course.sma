@@ -7,6 +7,7 @@
 // starting arrangement while leaving the native solidity and movement intact.
 const MaxActors = 5;
 new actors[MaxActors], serials[MaxActors], count, stream, thinking, stepping;
+new cornerWalls[2], wallSerials[2];
 new Float:expires, Float:from[3], Float:hpBefore;
 new bool:damagePending, bool:reposition;
 new Float:dodgeTo[3];
@@ -38,11 +39,58 @@ bool:special(e)
     return equal(classname, "monster_scp682") || equal(classname, "monster_siren_head");
 }
 
+// Two short, fixed sides form a corner for the eastbound course. They leave
+// the foot lane clear while blocking the zombie's outward and forward steps.
+addCornerWall(slot, const Float:origin[3], const Float:mins[3], const Float:maxs[3])
+{
+    new e = engfunc(EngFunc_CreateNamedEntity, engfunc(EngFunc_AllocString, "info_target"));
+    if (!pev_valid(e)) return;
+    cornerWalls[slot] = e;
+    wallSerials[slot] = pev_serial(e);
+    set_pev(e, pev_classname, "si_pack_corner");
+    set_pev(e, pev_solid, SOLID_BBOX);
+    engfunc(EngFunc_SetSize, e, mins, maxs);
+    engfunc(EngFunc_SetOrigin, e, origin);
+    fprintf(stream, "corner,%.4f,%d,%d^n", get_gametime(), slot, e);
+}
+
+traceCorner(e, const Float:p[3], const phase[])
+{
+    // Endpoints match the four escape steps for the zombie placed to the
+    // positive-Y side of the eastbound path. These reads leave both entities in place.
+    static const Float:deltas[][2] = {{0.0,18.0}, {12.7279,12.7279}, {12.7279,-12.7279}, {18.0,0.0}};
+    new tr = create_tr2(), Float:to[3], Float:fraction;
+    to[2] = p[2];
+    for (new i = 0; i < sizeof deltas; ++i) {
+        to[0] = p[0] + deltas[i][0];
+        to[1] = p[1] + deltas[i][1];
+        engfunc(EngFunc_TraceMonsterHull, e, p, to, 0, e, tr);
+        get_tr2(tr, TR_flFraction, fraction);
+        fprintf(stream, "%s,%.4f,%d,%d,%d,%d,%d,%.4f^n", phase, get_gametime(), e, i,
+            get_tr2(tr, TR_pHit), get_tr2(tr, TR_StartSolid), get_tr2(tr, TR_AllSolid), fraction);
+    }
+    free_tr2(tr);
+}
+
 stopCourse()
 {
-    for (new i = 0; i < count; ++i)
-        if (ordinary(actors[i]) && pev_serial(actors[i]) == serials[i])
-            set_pev(actors[i], pev_nextthink, get_gametime() + 0.04);
+    for (new i = 0; i < sizeof cornerWalls; ++i) {
+        new e = cornerWalls[i];
+        if (e && pev_valid(e) && pev_serial(e) == wallSerials[i])
+            engfunc(EngFunc_RemoveEntity, e);
+        cornerWalls[i] = 0;
+    }
+    for (new i = 0; i < count; ++i) {
+        new e = actors[i];
+        if (!ordinary(e) || pev_serial(e) != serials[i]) continue;
+        if (stream) {
+            new Float:p[3];
+            pev(e, pev_origin, p);
+            fprintf(stream, "release,%.4f,%d,%.2f,%.2f,%.2f,%.1f^n",
+                get_gametime(), e, p[0], p[1], p[2], floatField(e, pev_health));
+        }
+        set_pev(e, pev_nextthink, get_gametime() + 0.04);
+    }
     count = thinking = stepping = 0;
     damagePending = reposition = false;
     if (stream) fclose(stream);
@@ -55,7 +103,7 @@ public plugin_init()
     new ip[32], map[32];
     get_cvar_string("ip", ip, charsmax(ip));
     get_mapname(map, charsmax(map));
-    if (!is_dedicated_server() || !equal(ip, "127.0.0.1") || !equal(map, "zs_trace"))
+    if (!is_dedicated_server() || !equal(ip, "127.0.0.1") || (!equal(map, "zs_trace") && !equal(map, "zs_decoy")))
         return;
     register_srvcmd("si_pack", "command");
     register_message(get_user_msgid("MPToCL"), "deathNotice");
@@ -92,19 +140,34 @@ public beforeThink(e)
     return FMRES_IGNORED;
 }
 
+recordBodyHit(hit, const shape[])
+{
+    if (!ordinary(hit)) return;
+    if (contacts < sizeof contacted) contacted[contacts++] = hit;
+    fprintf(stream, "%s,%.4f,%d,%d,%d^n", shape, get_gametime(), thinking, hit, pev_serial(hit));
+}
+
 public bodyTrace(e, const Float:start[3], const Float:end[3], ignore, skip, trace)
 {
-    if (stream && thinking && e == thinking && contacts < sizeof contacted) {
-        new hit = get_tr2(trace, TR_pHit);
-        if (hit > 0 && ordinary(hit)) contacted[contacts++] = hit;
+    if (!stream || !thinking) return FMRES_IGNORED;
+    new hit = get_tr2(trace, TR_pHit);
+    if (e == thinking) {
+        recordBodyHit(hit, "torsoHit");
+    } else if (e == skip && ordinary(e)) {
+        new Float:fraction;
+        get_tr2(trace, TR_flFraction, fraction);
+        fprintf(stream, "pushTrace,%.4f,%d,%d,%d,%d,%d,%.4f,%.2f,%.2f,%.2f,%.2f^n",
+            get_gametime(), thinking, e, hit, get_tr2(trace, TR_StartSolid),
+            get_tr2(trace, TR_AllSolid), fraction, start[0], start[1], end[0], end[1]);
     }
     return FMRES_IGNORED;
 }
 
 public footTrace(const Float:start[3], const Float:end[3], ignore, hull, skip, trace)
 {
-    if (ignore || hull != HULL_HEAD) return FMRES_IGNORED;
-    return bodyTrace(skip, start, end, ignore, skip, trace);
+    if (stream && thinking && skip == thinking && !ignore && hull == HULL_HEAD)
+        recordBodyHit(get_tr2(trace, TR_pHit), "footHit");
+    return FMRES_IGNORED;
 }
 
 public deathNotice(msg, dest, id)
@@ -124,6 +187,12 @@ public afterThink(e)
     if (!stream || !thinking || e != thinking) return FMRES_IGNORED;
     for (new i = 0; i < deaths; ++i) {
         new v = victim[i];
+        // A pooled monster can return in the same edict with the same serial.
+        // End its hold as soon as the death owner has released the collision.
+        if (pev(v, pev_deadflag) == DEAD_DEAD && pev(v, pev_solid) == SOLID_NOT) {
+            for (new j = 0; j < count; ++j)
+                if (actors[j] == v && serials[j] == pev_serial(v)) actors[j] = 0;
+        }
         fprintf(stream, "afterDeath,%.4f,%d,%d,%d,%d,%d,%d,%d,%d^n", get_gametime(), thinking, v,
             pev(v, pev_deadflag), pev(v, pev_solid), balance, cs_get_user_money(1), frags, get_user_frags(1));
     }
@@ -221,8 +290,17 @@ public command()
             pev(e, pev_origin, p);
             actors[count] = e;
             serials[count++] = pev_serial(e);
-            fprintf(stream, "hold,%.4f,%d,%.2f,%.2f,%.2f,%d^n", get_gametime(), e, p[0], p[1], p[2], !!(pev(e, pev_flags) & FL_ONGROUND));
+            fprintf(stream, "hold,%.4f,%d,%.2f,%.2f,%.2f,%d,%.1f^n", get_gametime(), e, p[0], p[1], p[2], !!(pev(e, pev_flags) & FL_ONGROUND), floatField(e, pev_health));
         }
+    }
+    if (stream && equal(op, "corner") && count == 1 && !cornerWalls[0] && !cornerWalls[1] &&
+        ordinary(actors[0]) && pev_serial(actors[0]) == serials[0]) {
+        new Float:p[3];
+        pev(actors[0], pev_origin, p);
+        traceCorner(actors[0], p, "beforeCorner");
+        addCornerWall(0, p, Float:{-40.0,17.0,-36.0}, Float:{40.0,21.0,36.0});
+        addCornerWall(1, p, Float:{17.0,1.0,-36.0}, Float:{21.0,22.0,36.0});
+        traceCorner(actors[0], p, "afterCorner");
     }
     server_print("pack=%d held=%d", !!stream, count);
     return PLUGIN_HANDLED;

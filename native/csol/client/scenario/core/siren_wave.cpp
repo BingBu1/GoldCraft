@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "siren_wave.hpp"
 #include "siren_shock.hpp"
+#include "../../command_chain.hpp"
 #include "../../runtime.hpp"
 #include "../../user_message_chain.hpp"
 #include "../../../scenario/custom/siren_wave.hpp"
@@ -32,6 +33,7 @@ struct Wave
 } cast;
 model_t* sprite{};
 pfnUserMsgHook previous{}, previousInit{};
+xcommand_t previousReconnect{};
 unsigned casts{}, frames{}, segments{}, clipped{};
 
 Point Difference(const Point& a, const Point& b)
@@ -89,6 +91,13 @@ int Init(const char* name, int size, void* data)
     return previousInit ? previousInit(name,size,data) : 1;
 }
 
+void Reconnect()
+{
+    // The old map can still be visible and its item-channel sound can still play here.
+    ResetSirenWave();
+    if (previousReconnect) previousReconnect();
+}
+
 struct Edge { Point left, right; };
 Edge Ribbon(const Horn& horn, int i, float progress, float width)
 {
@@ -142,6 +151,7 @@ void InitializeSirenWave()
     wave::LocalOutline();
     InstallChainedUserMessage(wave::Message,Receive,previous);
     InstallChainedUserMessage("InitHUD",Init,previousInit);
+    if (api->HookCmd) InstallChainedCommand("reconnect", Reconnect, previousReconnect);
 }
 
 void ResetSirenWave()

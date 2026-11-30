@@ -426,6 +426,20 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
         return;
     }
     if (!current()) return;
+    if (gait == Walk)
+    {
+        // The upright hull reaches the crowd before the feet do. Give the
+        // blocker a supported step while its own hull can still move freely.
+        TraceResult shoulder{};
+        TRACE_MONSTER_HULL(self.edict(), feet, next, dont_ignore_monsters, self.edict(), &shoulder);
+        if (!current()) return;
+        if (shoulder.pHit && shoulder.flFraction < 1.f && !shoulder.fStartSolid &&
+            shoulder.pHit->v.solid == SOLID_SLIDEBOX)
+        {
+            std::uint64_t lease{};
+            if (PushAside(call, CBaseEntity::Instance(shoulder.pHit), facing, now, &lease) || !current()) return;
+        }
+    }
     UTIL_SetOrigin(self.pev,next);
     if (!current()) return;
     const float advanced = frame_ + dt*ChaseRate*clip.fps;
