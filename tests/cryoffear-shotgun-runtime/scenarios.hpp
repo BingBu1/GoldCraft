@@ -101,14 +101,16 @@ void CheckShotgunSharedLongGuns(GlockRuntime& runtime)
     Check(gun->AddToPlayer(&player));gun->AttachToPlayer(&player);
     player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]=gun;player.m_pActiveItem=gun;
     globals.time=5000;player.pev->button=0;Check(gun->Deploy());
-    globals.time=gun->ActionState().primary+1;g43Pushes=0;gun->SecondaryAttack();
-    const auto due=shotgun.playerThink->Deadline();
-    Check(due>globals.time&&m16.playerThink->Deadline()==due&&
-        g43.playerThink->Deadline()==due&&shotgun.playerThink->SourceHostId()==ShotgunHostId);
-    Check(g43Life.BeginCommand());g43Stage.Fire(due);Check(g43Life.EndSharedCommand());
-    M16OwnerFrame m16Frame;G43OwnerFrame g43Frame;
-    Check(g43Pushes==1&&g43Ledger.amount==33&&m16.ownerFrame(m16.context,m16Frame)&&
-        g43.ownerFrame(g43.context,g43Frame)&&m16Frame.stamina==33&&g43Frame.stamina==33);
+    globals.time = gun->ActionState().primary + 1;
+    player.pev->button = IN_ATTACK2;
+    Check(runtime.BeginPreThink(player) && runtime.BeginInput(player) && runtime.AfterMovement(player));
+    const int loaded = gun->m_iClip;
+    const auto shots = guest::cof::runtimeShotgunPellets;
+    g43Pushes = 0;
+    gun->ItemPostFrame();
+    Check(gun->m_iClip == loaded - 2 && guest::cof::runtimeShotgunPellets == shots + 2);
+    Check(!shotgun.playerThink->Deadline() && !g43Pushes && g43Ledger.amount == 48);
+    Check(runtime.EndPostThink(player));
     // A later life can keep the two compatible rifles despite an incompatible
     // shotgun action provider. The previous life's shotgun lease stays retired.
     const auto staleShotgun=shotgun;

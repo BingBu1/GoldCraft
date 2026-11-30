@@ -404,7 +404,7 @@ def main():
           '870 uses exact shotgun shell and flash1 without magazine/flash2')
     events=shotgun_plan['studio5004']
     missing=[event for event in events if event.get('originalMissingLocalFile')]
-    check(len(events)==7 and len(missing)==1 and missing[0]['sequence']==6 and
+    check(len(events)==11 and len(missing)==1 and missing[0]['sequence']==6 and
           missing[0]['frame']==1 and missing[0]['localAsset'] is None and missing[0]['remoteAsset'] is None and
           missing[0]['localLogicalKey']=='weapons_new/syringe/syringe_sleeve.wav',
           '870 raw draw request remains original failed local load without replacement asset')
@@ -419,8 +419,32 @@ def main():
         check(copied.stat().st_nlink==1 and copied.stat().st_size==row['bytes'] and sha(copied)==row['sha256'],
               '870 actual independent candidate '+row['destination'])
     view=next(row for row in shotgun_plan['assets'] if row['destination']=='models/guest/cof/shotgun/v_shotgun.mdl')
-    check((output/'shotgun'/'candidate'/view['destination']).read_bytes()==Path(view['source']).read_bytes(),
-          '870 original model geometry animation and all events preserved')
+    check(sha(output/'shotgun'/'candidate'/view['destination']) != sha(Path(view['source'])) and
+          [(e['sequence'], e['frame']) for e in events if e['sequence'] >= 20] == [(20,11),(20,18),(21,11),(21,17)],
+          '870 authored hip and aimed burst sequences use their matching pump events')
+    from cryoffear_studio import Studio, transform
+    source_view = Studio.read(view['source'])
+    burst_view = Studio.read(output/'shotgun'/'candidate'/view['destination'])
+    check(burst_view.i(164) == 22 and source_view.i(164) == 20 and
+          (burst_view.bodyparts, burst_view.bones, burst_view.attachments, burst_view.textures, burst_view.skins) ==
+          (source_view.bodyparts, source_view.bones, source_view.attachments, source_view.textures, source_view.skins),
+          '870 geometry, skeleton, attachments, textures and skins survive the sequence extension')
+    old_table, new_table = source_view.i(168), burst_view.i(168)
+    check(source_view.data[old_table:old_table+20*176] == burst_view.data[new_table:new_table+20*176] and
+          all(source_view.channels(seq, frame, 0) == burst_view.channels(seq, frame, 0)
+              for seq in range(20) for frame in range(source_view.i(old_table+176*seq+56))),
+          '870 previous twenty clips keep every pose and event')
+    muzzle = burst_view.attachments[0]
+    def muzzle_at(seq, frame):
+        return transform(burst_view.sample(seq, frame, 0)[muzzle['bone']], muzzle['origin'])
+    for base, burst, label in ((1, 20, 'burst_hip'), (16, 21, 'burst_iron')):
+        row = new_table + burst*176
+        check(burst_view.string(row, 32) == label and burst_view.i(row+56) == 30 and
+              all(burst_view.channels(base, frame, 0) == burst_view.channels(burst, frame, 0)
+                  for frame in (0, 29)), label+' joins the original firing and pump poses')
+        origin, peak = muzzle_at(base, 4), muzzle_at(burst, 4)
+        check(peak[0] < origin[0]-2 and peak[2] > origin[2]+1,
+              label+' recoils back and up at the actual muzzle')
     after = {str(p): sha(p) for p in sorted(inputs)}
     check(before == after, 'all original/source/tool/consumer inputs unchanged')
     receipt = dict(success=all(p['passed'] for p in checks), revision=revision,

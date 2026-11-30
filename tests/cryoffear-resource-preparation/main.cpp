@@ -570,8 +570,9 @@ int main(int argc, char** argv)
             constexpr std::array<ResourcePath, 0> empty{};
             Inputs(argv[1], argv[2], argv[3], ShotgunCoreModels, ShotgunCoreSounds, empty, empty,
                 ShotgunCoreInventory, ShotgunCoreParticle, {});
+            fixture.files[ShotgunCoreModels[unsigned(ShotgunCoreModel::View)].host] = Read(argv[8]);
             exercise.template operator()<ShotgunCoreResources>(ShotgunCoreModels, ShotgunCoreSounds, empty, empty,
-                ShotgunCoreInventory, ShotgunCoreParticle, {}, PrepareShotgunCoreResources, 20, -3.5F, 2.75F,
+                ShotgunCoreInventory, ShotgunCoreParticle, {}, PrepareShotgunCoreResources, 22, -3.5F, 2.75F,
                 "weapon_shotgun", "\"2.75\"", "870Core");
         }
         if(argc==10 && *argv[9])
@@ -579,10 +580,11 @@ int main(int argc, char** argv)
             fixture=Fixture{};
             Inputs(argv[1],argv[2],argv[3],ShotgunModels,ShotgunSounds,ShotgunLocalWaves,ShotgunEvents,
                 ShotgunInventory,ShotgunParticle,{});
+            fixture.files[ShotgunModels[unsigned(ShotgunModel::View)].host] = Read(argv[9]);
             for(const auto& resource : ShotDecals)
                 fixture.files.emplace(resource.host,Read(std::filesystem::path(argv[1])/resource.original));
             exercise.template operator()<ShotgunResources>(ShotgunModels,ShotgunSounds,ShotgunLocalWaves,ShotgunEvents,
-                ShotgunInventory,ShotgunParticle,{},PrepareShotgunResources,20,-3.5F,2.75F,
+                ShotgunInventory,ShotgunParticle,{},PrepareShotgunResources,22,-3.5F,2.75F,
                 "weapon_shotgun","\"2.75\"","870");
         }
         if(argc>=5 && *argv[4])for(const auto& definition:guest::cof::Firearms)

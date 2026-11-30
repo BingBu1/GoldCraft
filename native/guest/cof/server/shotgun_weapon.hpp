@@ -188,6 +188,7 @@ private:
     void SetResult(ShotgunControlResult) noexcept;
     void ScheduleThink() noexcept;
     void GuardExpandedReload() noexcept;
+    void Fire(bool doubleShot) noexcept;
     ShotgunShotFrame ShotFrame(const ShotgunOwnerFrame&) const noexcept;
     ShotgunShotHost ShotHost(ActionBridge&) noexcept;
     struct InventoryState;

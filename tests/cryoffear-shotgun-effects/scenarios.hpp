@@ -46,7 +46,7 @@ void CheckShotgunEffects(GlockEffects& effects,const GlockResources& glock)
         PlayerThinkBit(PlayerThinkKind::Pushback)}));
     ShotgunWeapon gun;edict_t entity{};entity.serialnumber=104;entity.pvPrivateData=&gun;
     entity.v.pContainingEntity=&entity;gun.pev=&entity.v;gun.m_iPrimaryAmmoType=1;gun.m_iClip=5;
-    cold.sequences.present=(std::uint64_t{1}<<20)-1;cold.sequences.duration.fill(1);
+    cold.sequences.present=(std::uint64_t{1}<<22)-1;cold.sequences.duration.fill(1);
     cold.ballistics.bubbleModel=prepared.ballistics.bubbleModel;cold.pushbackReady=true;
     cold.modelsReady=cold.soundsReady=cold.aimMetadataReady=cold.inventoryReady=cold.pickupSoundReady=true;
     cold.viewModelString=prepared.viewModelString;cold.playerModelString=prepared.playerModelString;
@@ -105,7 +105,16 @@ void CheckShotgunEffects(GlockEffects& effects,const GlockResources& glock)
     shell.other=1;const auto beforeWrongShell=packets.size();
     Check(!effects.Dispatch(resources,runtimeView.binding,player,gun,shell)&&packets.size()==beforeWrongShell);
     ShotgunEvent view{ShotgunEffect::ViewAnimation};view.value=19;Check(effects.Dispatch(resources,runtimeView.binding,player,gun,view));
-    view.value=20;Check(!effects.Dispatch(resources,runtimeView.binding,player,gun,view));
+    view.value=20;Check(effects.Dispatch(resources,runtimeView.binding,player,gun,view));
+    view.value=21;Check(effects.Dispatch(resources,runtimeView.binding,player,gun,view));
+    view.value=22;Check(!effects.Dispatch(resources,runtimeView.binding,player,gun,view));
+    globals.time=gun.ActionState().primary+1;
+    player.pev->button=IN_ATTACK2;context.frame.pressed=IN_ATTACK2;
+    const auto beforeBurst=shotgunBallisticsCalls;
+    const auto animationsBefore=viewAnimations;
+    gun.ItemPostFrame();
+    Check(gun.Status()==ShotgunStatus::Applied && gun.m_iClip==2 && shotgunBallisticsCalls==beforeBurst+2);
+    Check(player.pev->weaponanim==21 && viewAnimations==animationsBefore+1 && !think.Deadline());
     ShotgunEvent state{ShotgunEffect::ShotState};state.a=3;Check(!effects.Dispatch(resources,runtimeView.binding,player,gun,state));
     state.a=5;Check(effects.Dispatch(resources,runtimeView.binding,player,gun,state));
     ShotgunEvent wrongSmoke{ShotgunEffect::Gunsmoke};wrongSmoke.enabled=true;wrongSmoke.value=19;wrongSmoke.modelString=resources.viewModelString;

@@ -133,14 +133,14 @@ struct Context
         case ShotgunFrameEvent::Reload:
         {
             if (!c.Event(7)) return false;
-            const auto r = StartShotgunReload(c.shot.action, {p, Current, Time, Control});
+            const auto r = StartShotgunReload(c.shot.action, {p, Current, Time, Control, 5});
             return r == ShotgunControlResult::Applied || r == ShotgunControlResult::Deferred || r == ShotgunControlResult::Ineligible;
         }
         case ShotgunFrameEvent::CommonFrame: return c.Event(8);
         }
         return false;
     }
-    ShotgunFrameHost FrameHost() noexcept { return {this, Current, Time, Owner, FrameEvent, Duration, Control}; }
+    ShotgunFrameHost FrameHost() noexcept { return {this, Current, Time, Owner, FrameEvent, Duration, Control, 5}; }
     ShotgunControlResult Run() noexcept
     {
         switch (operation)

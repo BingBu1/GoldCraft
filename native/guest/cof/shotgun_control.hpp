@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "shotgun_spec.hpp"
 #include <cstdint>
 
 namespace guest::cof
@@ -31,6 +32,7 @@ struct ShotgunControlHost
     bool (*current)(void*) noexcept {};
     float (*time)(void*) noexcept {};
     bool (*event)(void*, const ShotgunControlEvent&) noexcept {};
+    int capacity{ShotgunCapacity};
 };
 enum class ShotgunControlResult : unsigned char
 {
@@ -39,7 +41,7 @@ enum class ShotgunControlResult : unsigned char
 };
 
 // Matched MP1006E3E0 and1006E6F0. The insert callback belongs to the weapon;
-// ordinary reload fills five rounds. SDK skill-expanded clips need a separate
+// the host supplies its tube capacity. SDK skill-expanded clips need a separate
 // admission guard before starting an ordinary reload, without losing rounds.
 ShotgunControlResult StartShotgunReload(ShotgunActionState&, const ShotgunControlHost&) noexcept;
 void InsertShotgunShell(ShotgunActionState&) noexcept;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "guest_cof_resources.hpp"
+#include "../../../guest/cof/shotgun_spec.hpp"
 #include "guest_cof_famas_resources.hpp"
 
 #include <charconv>
@@ -578,13 +579,13 @@ ResourceResult PrepareShotgunCoreResources(const ResourceAuthority& authority, S
     constexpr std::array<ResourcePath, 0> noClientResources{};
     return PrepareResources(authority, output, ShotgunCoreModels, ShotgunCoreSounds,
         noClientResources, noClientResources, ShotgunCoreInventory, ShotgunCoreParticle,
-        {}, 20, "weapon_shotgun");
+        {}, guest::cof::ShotgunSequenceCount, "weapon_shotgun");
 }
 ResourceResult PrepareShotgunResources(const ResourceAuthority& authority, ShotgunResources& output) noexcept
 {
     return PrepareResources(authority, output, ShotgunModels, ShotgunSounds,
         ShotgunLocalWaves, ShotgunEvents, ShotgunInventory, ShotgunParticle,
-        {}, 20, "weapon_shotgun");
+        {}, guest::cof::ShotgunSequenceCount, "weapon_shotgun");
 }
 
 ResourceResult PrepareGlockResources(const ResourceAuthority& authority, GlockResources& output) noexcept

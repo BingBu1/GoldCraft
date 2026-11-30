@@ -283,6 +283,7 @@
     "tools/Inspect-CryOfFearWeapons.py",
     "tools/Prepare-CryOfFearPlayerModels.py",
     "tools/Generate-CryOfFearPlayerModel.py",
+    "tools/cryoffear_shotgun_burst.py",
     "tools/cryoffear_studio.py",
     "docs/2026-11-11_接入-CryOfFear武器-report.md",
     "tests/cryoffear-actions/README.md",

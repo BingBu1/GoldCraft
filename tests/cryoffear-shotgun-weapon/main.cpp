@@ -57,6 +57,7 @@ unsigned fidgetChance{},fidgetChoice{};
 std::vector<unsigned> fidgetOrder;
 int shotLatch{};
 int pelletTransactions{}, shellCalls{};
+std::uint32_t lastPelletSeed{};
 Vector lastShellOrigin{}, lastShellVelocity{};
 std::vector<int> reloadPhases;
 bool recording = true;
@@ -170,7 +171,7 @@ void Initialize()
     std::string error;
     const auto plan=RecommendedLongGunAnimationPlan(LongGun::Shotgun,PistolAnimationRig::Stock);
     Check(plan.has_value()&&animations.Prepare(player,model,{1,1},LongGun::Shotgun,*plan,_stricmp,error));
-    prepared={};prepared.sequences.present=(std::uint64_t{1}<<20)-1;
+    prepared={};prepared.sequences.present=(std::uint64_t{1}<<ShotgunSequenceCount)-1;
     prepared.sequences.duration.fill(1);
     prepared.ballistics={77,31};prepared.pushbackReady=true;
     prepared.aimOffset={0,-4.25F,2};prepared.aimZoom=50;prepared.viewModelString=1;
@@ -206,7 +207,8 @@ BallisticsResult FireShotgunBallistics(CBaseEntity& owner, const PistolBallistic
     const BallisticsEffects& fx, const BallisticsCall& call) noexcept
 {
     Check(&owner == &player && CheckPistolBallistics(shot, fx, call) == BallisticsStatus::Ready);
-    Check(shot.seed == frame.randomSeed && shot.damage == frame.bulletDamage);
+    Check((shot.seed == frame.randomSeed || shot.seed == frame.randomSeed + ShotgunBullet::Pellets) && shot.damage == frame.bulletDamage);
+    lastPelletSeed = shot.seed;
     Check(shot.source == Vector(2,3,4) && shot.direction == globals.v_forward);
     Check(Bits(shot.spread.x) == 0x3D8EDE55 && shot.spread.x == shot.spread.y && shot.spread.y == shot.spread.z);
     ++pelletTransactions; Event(31); return {BallisticsStatus::Fired, {}};
@@ -281,13 +283,15 @@ int main(int argc, char** argv)
     Check(weapon.Deploy());Ready(20);weapon.PrimaryAttack();Check(weapon.m_iClip==survivorClip-1);
     {
         ShotgunWeapon fresh; ItemInfo info{};
-        Check(fresh.GetItemInfo(&info) && info.iId == ShotgunHostId && info.iMaxClip == 5 && info.iMaxAmmo1 == 50 &&
+        Check(fresh.GetItemInfo(&info) && info.iId == ShotgunHostId && info.iMaxClip == 8 && info.iMaxAmmo1 == 50 &&
             info.iWeight == 20 && info.iSlot == 0 && info.iPosition == 4 && !std::strcmp(info.pszName,"weapon_cof_shotgun") &&
             !std::strcmp(info.pszAmmo1,"buckshot") && fresh.iItemSlot() == PRIMARY_WEAPON_SLOT && !fresh.IsPistol());
         Check(!fresh.ResourcesReady() && !fresh.GetItemInfo(nullptr) && !fresh.UseDecrement());
     }
     // Cold admission rejects missing effects and incomplete original sequence closure.
     Initialize(); auto bad = prepared; bad.sequences.present &= ~(std::uint64_t{1} << 18);
+    Check(weapon.Prepare(bad) == ShotgunStatus::InvalidInput);
+    bad = prepared; bad.sequences.present = (1ULL << 20) - 1;
     Check(weapon.Prepare(bad) == ShotgunStatus::InvalidInput);
     bad = prepared; bad.pushbackReady = false; Check(weapon.Prepare(bad) == ShotgunStatus::Ready);
     Initialize(); auto missing = backends; missing.preparedEffects &= ~(1u << unsigned(ShotgunEffect::ReloadStage));
@@ -339,9 +343,9 @@ int main(int argc, char** argv)
     globals.time = pumpAt; weapon.DispatchThink();
     Check(shellCalls == 1 && !weapon.m_pfnThink);
     Check(player.m_iWeaponVolume == 123 && player.m_iWeaponFlash == 456);
-    // Empty-start reload fills exactly five, one native Think transaction per shell.
+    // Empty-start reload fills exactly eight, one native Think transaction per shell.
     Prime(); weapon.m_iClip = 0; weapon.Reload(); Check(State().reloadStage == 1 && SawView(2) && !weapon.m_fInReload);
-    for (int n = 0; n != 5; ++n)
+    for (int n = 0; n != 8; ++n)
     {
         Ready(float(12+n*2)); weapon.ItemPostFrame();
         Check(State().reloadStage == 2 && weapon.m_pfnThink && SawView(3));
@@ -349,15 +353,15 @@ int main(int argc, char** argv)
         globals.time = due; weapon.DispatchThink();
         Check(weapon.m_iClip == n+1 && player.m_rgAmmo[1] == 49-n && State().reloadStage == 1 && !weapon.m_fInReload);
     }
-    Ready(24); weapon.ItemPostFrame(); Check(!State().reloadStage && !State().action && SawView(5) && reloadPhases.back() == 2);
+    Ready(28); weapon.ItemPostFrame(); Check(!State().reloadStage && !State().action && SawView(5) && reloadPhases.back() == 2);
     // Loaded natural finish differs from attack-aborted finish.
-    Prime(); weapon.m_iClip = 4; weapon.Reload(); Ready(12); weapon.ItemPostFrame();
+    Prime(); weapon.m_iClip = 7; weapon.Reload(); Ready(12); weapon.ItemPostFrame();
     globals.time = weapon.pev->nextthink; weapon.DispatchThink(); Ready(14); weapon.ItemPostFrame();
-    Check(weapon.m_iClip == 5 && SawView(4) && reloadPhases.back() == 3);
+    Check(weapon.m_iClip == 8 && SawView(4) && reloadPhases.back() == 3);
     Prime(); weapon.m_iClip = 1; weapon.Reload(); Ready(12); frame.pressed = 1; weapon.ItemPostFrame();
     Check(weapon.m_iClip == 1 && !State().reloadStage && reloadPhases.back() == 4 && SawView(4));
-    // Trusted skill grants never truncate owned ammunition or run the clip!=5 loop.
-    for (int amount : {5,6,75,512,2048})
+    // Trusted skill grants never truncate owned ammunition or run the insertion loop.
+    for (int amount : {8,9,75,512,2048})
     {
         Prime(); weapon.m_iClip = amount; const int reserve = player.m_rgAmmo[1]; weapon.Reload();
         Check(weapon.Status() == ShotgunStatus::Ineligible && weapon.m_iClip == amount && !State().reloadStage);
@@ -408,13 +412,40 @@ int main(int argc, char** argv)
     Prime(); weapon.m_iClip = 1; State().aiming = true; weapon.Reload(); Check(State().pendingReload);
     Ready(12); weapon.ItemPostFrame(); Check(!State().aiming && State().pendingReload && SawView(17));
     Ready(14); weapon.ItemPostFrame(); Check(!State().pendingReload && State().reloadStage == 1 && SawView(2));
-    // Shared player pushback survives ordinary holster, and missing stamina only refuses this action.
-    Prime(); weapon.SecondaryAttack(); Check((playerThink.Deadline() > 0) && SawView(18));
-    const auto taskDue = playerThink.Deadline(); weapon.Holster(); player.m_pActiveItem = nullptr;
-    Check(playerThink.Run(0, double(globals.time)) == PlayerThinkResult::Deferred); globals.time = taskDue;
-    Check(playerThink.Run(0, double(globals.time)) == PlayerThinkResult::Dispatched && meleeCalls > 0);
-    Prime(); frame.stamina.reset(); weapon.SecondaryAttack(); Check(weapon.Status() == ShotgunStatus::Ineligible);
-    frame.pressed = 1; weapon.PrimaryAttack(); Check(pelletTransactions == 1);
+    // Secondary is a single input edge. Both eight-pellet transactions share the original pose.
+    for (bool aiming : {false, true})
+    {
+        Prime(); weapon.m_iClip = 8; State().aiming = aiming; frame.stamina.reset();
+        events.clear(); frame.pressed = IN_ATTACK2; player.pev->button = IN_ATTACK2;
+        weapon.ItemPostFrame();
+        Check(weapon.m_iClip == 6 && pelletTransactions == 2 && lastPelletSeed == frame.randomSeed + 8);
+        Check(SawView(aiming ? 21 : 20) && !SawView(18) && !playerThink.Deadline());
+        for (auto kind : {ShotgunEffect::FireEvent, ShotgunEffect::FireSound, ShotgunEffect::ViewAnimation})
+        {
+            int count = 0;
+            for (std::size_t i = 0; i < events.size(); i += events[i + 1] + 2)
+                count += events[i] == unsigned(kind);
+            Check(count == 1);
+        }
+        frame.pressed = IN_ATTACK; weapon.PrimaryAttack();
+        Check(weapon.m_iClip == 6 && pelletTransactions == 2);
+        frame.pressed = 0; Ready(12); weapon.ItemPostFrame();
+        Check(weapon.m_iClip == 6 && pelletTransactions == 2);
+    }
+    Prime(); weapon.m_iClip = 2; frame.pressed = IN_ATTACK | IN_ATTACK2;
+    player.pev->button = frame.pressed; weapon.ItemPostFrame();
+    Check(weapon.m_iClip == 0 && pelletTransactions == 2 && SawView(20));
+    frame.pressed = 0; Ready(12); weapon.ItemPostFrame();
+    Check(State().reloadStage == 1);
+    Prime(); weapon.m_iClip = 1; frame.pressed = IN_ATTACK2; weapon.SecondaryAttack();
+    Check(weapon.m_iClip == 1 && !pelletTransactions && !SawView(20));
+    frame.pressed = IN_ATTACK | IN_ATTACK2; player.pev->button = frame.pressed; weapon.ItemPostFrame();
+    Check(weapon.m_iClip == 0 && pelletTransactions == 1 && SawView(1));
+    Prime(); weapon.m_iClip = 2; frame.infiniteAmmo = true; frame.pressed = IN_ATTACK2;
+    weapon.SecondaryAttack(); Check(weapon.m_iClip == 2 && pelletTransactions == 2);
+    Prime(); weapon.m_iClip = 2; weapon.Reload(); Ready(12);
+    frame.pressed = IN_ATTACK2; player.pev->button = IN_ATTACK2; weapon.ItemPostFrame();
+    Check(!State().reloadStage && reloadPhases.back() == 4 && !pelletTransactions);
     // Readiness, death and entity reuse cannot dispatch pending shell work.
     for (int mode = 0; mode != 3; ++mode)
     {

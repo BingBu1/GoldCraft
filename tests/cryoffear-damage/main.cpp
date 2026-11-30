@@ -219,7 +219,7 @@ int main(int argc, char** argv)
     Check(config.Parse(v6Json,error)&&config.Find(Firearm::Shotgun)&&
         *config.Find(Firearm::Shotgun)==ScenarioDamage{35,25},"Explicit nine-gun shotgun balance rejected");
     const auto* shotgun=FindFirearm(Firearm::Shotgun);
-    Check(shotgun&&shotgun->hostId==904&&shotgun->originalId==4&&shotgun->clip==5&&shotgun->reserve==50&&
+    Check(shotgun&&shotgun->hostId==904&&shotgun->originalId==4&&shotgun->clip==8&&shotgun->reserve==50&&
         shotgun->price==3000&&shotgun->ammunitionPrice==65&&shotgun->ammunitionCount==5&&
         shotgun->displayName=="客串武器·Remington 870"&&!FindPistol(904)&&!OriginalPistolId(4),
         "870 host metadata or family mismatch");

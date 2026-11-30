@@ -2,6 +2,7 @@
 #pragma once
 
 #include "scenario_damage.hpp"
+#include "shotgun_spec.hpp"
 
 #include <array>
 #include <string_view>
@@ -84,7 +85,7 @@ inline constexpr std::array<FirearmDefinition,FirearmKeys.size()> Firearms=[] {
     result[static_cast<unsigned>(Firearm::G43)]={Firearm::G43,903,26,10,100,3500,50,10,
         "weapon_cof_g43","762Nato","客串武器·G43",
         "models/guest/cof/g43/v_g43.mdl","models/guest/cof/g43/p_g43.mdl","models/guest/cof/g43/w_g43.mdl"};
-    result[static_cast<unsigned>(Firearm::Shotgun)]={Firearm::Shotgun,904,4,5,50,3000,65,5,
+    result[static_cast<unsigned>(Firearm::Shotgun)]={Firearm::Shotgun,904,4,ShotgunCapacity,50,3000,65,5,
         "weapon_cof_shotgun","buckshot","客串武器·Remington 870",
         "models/guest/cof/shotgun/v_shotgun.mdl","models/guest/cof/shotgun/p_shotgun.mdl",
         "models/guest/cof/shotgun/w_shotgun.mdl"};

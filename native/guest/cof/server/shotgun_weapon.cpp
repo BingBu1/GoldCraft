@@ -202,7 +202,7 @@ ShotgunStatus ShotgunWeapon::Prepare(const ShotgunPrepared& p) noexcept
     if (!Finite(p.aimOffset) || p.aimZoom < 0 || p.aimZoom > 255 ||
         p.hostSlot != ShotgunHudSlot || p.hostPosition != ShotgunHudPosition)
         return status_ = ShotgunStatus::InvalidInput;
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < ShotgunSequenceCount; ++i)
         if (!(p.sequences.present & (std::uint64_t{1} << i)) ||
             !std::isfinite(p.sequences.duration[i]) || p.sequences.duration[i] < 0)
             return status_ = ShotgunStatus::InvalidInput;
@@ -264,7 +264,7 @@ void ShotgunWeapon::Spawn()
     modelRebind_.reset(); shot_ = {}; spread_ = {}; transitions_ = {};
     actionDeadline_ = wearDeadline_ = taskDeadline_ = 0;
     reserveHud_ = wearMaximum_ = wear_ = 0; task_ = WeaponTask::None;
-    m_iDefaultAmmo = 5; m_iSecondaryAmmoType = -1; m_iClip = 0;
+    m_iDefaultAmmo = ShotgunCapacity; m_iSecondaryAmmoType = -1; m_iClip = 0;
     m_fInReload = m_fFireOnEmpty = 0;
     bound_ = selected_ = worldUse_ = false;
     if (!pev) return;
@@ -276,7 +276,7 @@ void ShotgunWeapon::Spawn()
     if (!std::isfinite(pev->health) || pev->health >= 2147483648.F)
     { status_ = ShotgunStatus::InvalidInput; return; }
     m_iId = ShotgunHostId; m_pPlayer = nullptr; m_iPrimaryAmmoType = 0;
-    m_iDefaultAmmo = pev->health > 0 ? static_cast<int>(pev->health) : 5;
+    m_iDefaultAmmo = pev->health > 0 ? static_cast<int>(pev->health) : ShotgunCapacity;
     m_iClip = pev->health == -2 ? -666 : 0; pev->renderfx = 99;
     SET_MODEL(edict(), STRING(prepared_.worldModelString));
     if (!WorldCurrent(l)) return;
@@ -294,7 +294,7 @@ int ShotgunWeapon::GetItemInfo(ItemInfo* info)
 {
     if (!info) return 0;
     *info = {}; info->pszName = "weapon_cof_shotgun"; info->pszAmmo1 = Ammunition;
-    info->iMaxAmmo1 = 50; info->iMaxAmmo2 = -1; info->iMaxClip = 5;
+    info->iMaxAmmo1 = 50; info->iMaxAmmo2 = -1; info->iMaxClip = ShotgunCapacity;
     info->iId = m_iId = ShotgunHostId; info->iSlot = ShotgunHudSlot;
     info->iPosition = ShotgunHudPosition; info->iWeight = 20; return 1;
 }
@@ -425,7 +425,7 @@ int ShotgunWeapon::ExtractAmmo(CBasePlayerWeapon* weapon)
     int amount = m_iDefaultAmmo;
     if (target->m_iClip == 0)
     {
-        const int ready = amount < 5 ? amount : 5;
+        const int ready = std::min(amount, ShotgunCapacity);
         target->m_iClip = ready;
         amount -= ready;
     }
@@ -670,7 +670,7 @@ void ShotgunWeapon::Reload()
 {
     ShotgunOwnerFrame frame{}; if (!Check(frame)) return;
     GuardExpandedReload();
-    if (shot_.action.clip >= 5) { status_ = ShotgunStatus::Ineligible; return; }
+    if (shot_.action.clip >= ShotgunCapacity) { status_ = ShotgunStatus::Ineligible; return; }
     ActionBridge bridge{this, lease_}; bridge.lease.active = true;
     const auto result = StartShotgunReload(shot_.action, ControlHost(bridge));
     if (!Current(&bridge.lease)) return;
@@ -678,19 +678,13 @@ void ShotgunWeapon::Reload()
 }
 void ShotgunWeapon::SecondaryAttack()
 {
-    ShotgunOwnerFrame frame{}; if (!Check(frame)) return;
-    if (!prepared_.pushbackReady || !backends_.playerThink || !frame.stamina)
-    { status_ = ShotgunStatus::Ineligible; return; }
-    ActionBridge bridge{this, lease_}; bridge.lease.active = true;
-    const auto result = StartShotgunPushback(shot_.action, *frame.stamina, ControlHost(bridge));
-    if (!Current(&bridge.lease)) return;
-    WriteAmmo(); MirrorTimers(true); SetResult(result);
+    Fire(true);
 }
 
 bool ShotgunWeapon::CurrentDuration(float& duration) noexcept
 {
     const int sequence = m_pPlayer->pev->weaponanim;
-    if (sequence >= 20) { duration = 0; return true; }
+    if (sequence >= ShotgunSequenceCount) { duration = 0; return true; }
     if (sequence < 0 || !(prepared_.sequences.present & (std::uint64_t{1} << sequence))) return false;
     duration = prepared_.sequences.duration[sequence];
     return true;
@@ -739,7 +733,7 @@ ShotgunShotFrame ShotgunWeapon::ShotFrame(const ShotgunOwnerFrame& owner) const 
     ShotgunShotFrame f{}; f.damage = float(owner.bulletDamage);
     f.waterLevel = m_pPlayer->pev->waterlevel; f.shellModel = prepared_.shellModel;
     f.viewModel = prepared_.viewModelString; f.eventOwner2814 = owner.eventOwner2814;
-    f.randomSeed = owner.randomSeed; f.attackPressed = (owner.pressed & 1U) != 0; f.infiniteAmmo = owner.infiniteAmmo;
+    f.randomSeed = owner.randomSeed; f.infiniteAmmo = owner.infiniteAmmo;
     f.weaponOrigin = v(pev->origin); f.weaponViewOffset = v(pev->view_ofs); f.weaponVelocityY = pev->velocity.y;
     f.ownerOrigin = v(m_pPlayer->pev->origin); f.viewAngles = v(m_pPlayer->pev->v_angle);
     f.initialBasis = {v(gpGlobals->v_forward), v(gpGlobals->v_right), v(gpGlobals->v_up)};
@@ -810,9 +804,15 @@ ShotgunShotHost ShotgunWeapon::ShotHost(ActionBridge& bridge) noexcept
             PistolBallistics shot{v(bullet.source), v(bullet.direction), v(bullet.spread), gpGlobals->v_right, gpGlobals->v_up,
                 bullet.seed, bullet.damage, b.item->shot_.action.aiming,
                 PistolPlayerHits::OriginalCooperativeSkipPlayers, f.sourceMode};
-            const auto result = FireShotgunBallistics(*b.item->m_pPlayer, shot, b.item->prepared_.ballistics, {Current, &b.lease});
-            if (!Current(&b.lease)) return false;
-            b.item->ReadAmmo(); return result.status == BallisticsStatus::Fired;
+            // Both shells use the same pose and different runs of eight pellet seeds.
+            for (unsigned shell = 0; shell < bullet.shells; ++shell)
+            {
+                const auto result = FireShotgunBallistics(*b.item->m_pPlayer, shot, b.item->prepared_.ballistics, {Current, &b.lease});
+                if (!Current(&b.lease) || result.status != BallisticsStatus::Fired) return false;
+                shot.seed += ShotgunBullet::Pellets;
+            }
+            b.item->ReadAmmo();
+            return true;
         },
         [](void* p, ShotgunVector& out) noexcept
         {
@@ -828,6 +828,11 @@ ShotgunShotHost ShotgunWeapon::ShotHost(ActionBridge& bridge) noexcept
 }
 void ShotgunWeapon::PrimaryAttack()
 {
+    Fire(false);
+}
+
+void ShotgunWeapon::Fire(bool doubleShot) noexcept
+{
     ShotgunOwnerFrame owner{}; if (!Check(owner)) return;
     ActionBridge bridge{this, lease_}; bridge.lease.active = true;
     PistolBallistics check{{}, {1,0,0}, {}, {0,1,0}, {0,0,1}, owner.randomSeed, owner.bulletDamage,
@@ -837,8 +842,12 @@ void ShotgunWeapon::PrimaryAttack()
     { status_ = ShotgunStatus::MissingBackend; return; }
     auto request = ShotFrame(owner); request.weaponEntity = g_engfuncs.pfnIndexOfEdict(edict());
     if (!Current(&bridge.lease)) return;
-    const auto result = ShotgunPrimaryAttack(shot_, request, ShotHost(bridge));
+    request.doubleShot = doubleShot;
+    request.attackPressed = (owner.pressed & (doubleShot ? IN_ATTACK2 : IN_ATTACK)) != 0;
+    const auto result = FireShotgun(shot_, request, ShotHost(bridge));
     if (!Current(&bridge.lease)) return;
+    if (result == ShotgunShotResult::Fired && doubleShot)
+        shot_.action.secondary = shot_.action.primary;
     WriteAmmo(); MirrorTimers(true);
     status_ = result == ShotgunShotResult::Fired || result == ShotgunShotResult::Empty ? ShotgunStatus::Applied :
         result == ShotgunShotResult::Ineligible ? ShotgunStatus::Ineligible :
@@ -859,9 +868,9 @@ void ShotgunWeapon::AdvanceOwnerFrame() noexcept
 void ShotgunWeapon::GuardExpandedReload() noexcept
 {
     auto& a = shot_.action;
-    if (!a.reloadStage || (a.clip < 5 && a.reserve > 0)) return;
-    // Host-only skill grants must not enter the original clip!=5 insert loop.
-    if (a.clip > 5 || a.reserve <= 0) a.reloadAbort = 1;
+    if (!a.reloadStage || (a.clip < ShotgunCapacity && a.reserve > 0)) return;
+    // Host-only skill grants must not enter the ordinary shell insertion loop.
+    if (a.clip > ShotgunCapacity || a.reserve <= 0) a.reloadAbort = 1;
 }
 bool ShotgunWeapon::Fidget() noexcept
 {
@@ -914,7 +923,11 @@ bool ShotgunWeapon::CommonFrame() noexcept
             if (!b.item.backends_.ownerFrame(b.item.backends_.context, owner) || !Current(&b.lease)) return false;
             b.item.ReadAmmo(); b.Refresh();
             output = {static_cast<std::uint32_t>(b.item.m_pPlayer->pev->button), owner.activityBlock,
-                b.item.m_pPlayer->pev->movetype}; return true;
+                b.item.m_pPlayer->pev->movetype};
+            // A held secondary trigger must not block auto-reload or the last single shot.
+            if (!(owner.pressed & IN_ATTACK2) || (b.input.clip == 1 && (owner.pressed & IN_ATTACK)))
+                output.buttons &= ~static_cast<std::uint32_t>(IN_ATTACK2);
+            return true;
         },
         [](void* p, M16InputEvent event) noexcept
         {
@@ -955,7 +968,10 @@ void ShotgunWeapon::ItemPostFrame()
             if (!b.item->backends_.ownerFrame(b.item->backends_.context, f) || !Current(&b.lease)) return false;
             b.item->ReadAmmo(); b.item->GuardExpandedReload();
             const auto& v = b.item->m_pPlayer->pev->velocity;
-            out = {v.x, v.y, f.pendingGateTime, f.originalFlags, f.pressed, f.condition3AA, f.pendingGate}; return true;
+            out = {v.x, v.y, f.pendingGateTime, f.originalFlags, f.pressed, f.condition3AA, f.pendingGate};
+            if ((f.pressed & IN_ATTACK2) && b.item->shot_.action.clip >= 2)
+                out.pressed |= IN_ATTACK;
+            return true;
         },
         [](void* p, ShotgunFrameEvent event, int sequence) noexcept
         {
@@ -998,7 +1014,7 @@ void ShotgunWeapon::DispatchThink()
     if (task == WeaponTask::Insert)
     {
         auto& a = shot_.action;
-        if (a.clip >= 5 || a.reserve <= 0) { a.reloadStage = 1; a.reloadAbort = 1; }
+        if (a.clip >= ShotgunCapacity || a.reserve <= 0) { a.reloadStage = 1; a.reloadAbort = 1; }
         else InsertShotgunShell(a);
         WriteAmmo(); status_ = ShotgunStatus::Applied;
     }

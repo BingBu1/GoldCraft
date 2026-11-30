@@ -130,21 +130,21 @@ std::vector<Word> Words(const std::string& text)
 }
 void Safety()
 {
-    auto c=Initial();CHECK(ShotgunPrimaryAttack(c.state,c.frame,{})==ShotgunShotResult::MissingHost);
-    CHECK(ShotgunPrimaryAttack(c.state,c.frame,Host(c))==ShotgunShotResult::Fired);
+    auto c=Initial();CHECK(FireShotgun(c.state,c.frame,{})==ShotgunShotResult::MissingHost);
+    CHECK(FireShotgun(c.state,c.frame,Host(c))==ShotgunShotResult::Fired);
     const unsigned calls=c.calls;
     for(unsigned i=1;i<=calls;++i)
     {
-        c=Initial();c.cancelAt=i;CHECK(ShotgunPrimaryAttack(c.state,c.frame,Host(c))==ShotgunShotResult::Cancelled);
+        c=Initial();c.cancelAt=i;CHECK(FireShotgun(c.state,c.frame,Host(c))==ShotgunShotResult::Cancelled);
         CHECK(c.calls==i&&c.state.action.primary==0);
-        c=Initial();c.failAt=i;CHECK(ShotgunPrimaryAttack(c.state,c.frame,Host(c))==ShotgunShotResult::ConsumerRejected);
+        c=Initial();c.failAt=i;CHECK(FireShotgun(c.state,c.frame,Host(c))==ShotgunShotResult::ConsumerRejected);
         CHECK(c.calls==i&&c.state.action.primary==0);
     }
     c=Initial();c.frame.damage=std::numeric_limits<float>::quiet_NaN();
-    CHECK(ShotgunPrimaryAttack(c.state,c.frame,Host(c))==ShotgunShotResult::InvalidInput&&!c.calls);
-    c=Initial();c.current=false;CHECK(ShotgunPrimaryAttack(c.state,c.frame,Host(c))==ShotgunShotResult::Cancelled&&!c.calls);
+    CHECK(FireShotgun(c.state,c.frame,Host(c))==ShotgunShotResult::InvalidInput&&!c.calls);
+    c=Initial();c.current=false;CHECK(FireShotgun(c.state,c.frame,Host(c))==ShotgunShotResult::Cancelled&&!c.calls);
     c=Initial();c.record=false;const auto state=c.state;const auto before=allocations;
-    for(unsigned i=0;i<10000;++i){c.state=state;c.calls=0;CHECK(ShotgunPrimaryAttack(c.state,c.frame,Host(c))==ShotgunShotResult::Fired);}
+    for(unsigned i=0;i<10000;++i){c.state=state;c.calls=0;CHECK(FireShotgun(c.state,c.frame,Host(c))==ShotgunShotResult::Fired);}
     CHECK(allocations==before);
 }
 }
@@ -166,7 +166,7 @@ int main(int argc,char** argv)
         c.recoil=int(row[18]);f.eventOwner2814=int(row[19]);f.randomSeed=row[20];c.mutation=row[21];c.delta=Float(row[22]);
         c.state.pumpDeadline=Float(row[23]);c.state.pumpPending=row[24]!=0;
         for(auto* v:{&f.initialBasis.forward,&f.initialBasis.right,&f.initialBasis.up})for(auto& value:*v)value*=Float(row[25]);
-        const auto result=row[0]?ShotgunPumpShell(f,Host(c)):ShotgunPrimaryAttack(c.state,f,Host(c));
+        const auto result=row[0]?ShotgunPumpShell(f,Host(c)):FireShotgun(c.state,f,Host(c));
         CHECK(result==ShotgunShotResult::Fired||result==ShotgunShotResult::Empty||result==ShotgunShotResult::Ineligible);
         const auto snapshot=c.Snapshot();std::vector<Word> actual(snapshot.begin(),snapshot.end());
         actual.insert(actual.end(),c.events.begin(),c.events.end());const auto wanted=Words(answer);

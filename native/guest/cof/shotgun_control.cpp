@@ -39,7 +39,7 @@ ShotgunControlResult StartShotgunReload(ShotgunActionState& state, const Shotgun
     const auto ready = call.Ready();
     if (ready != ShotgunControlResult::Applied) return ready;
     if (!std::isfinite(call.Time()) || !std::isfinite(state.primary)) return ShotgunControlResult::InvalidInput;
-    if (state.reserve <= 0 || state.clip == 5) return ShotgunControlResult::Ineligible;
+    if (state.reserve <= 0 || state.clip == host.capacity) return ShotgunControlResult::Ineligible;
     // Original sets this even when a later action/timer/aim gate rejects reload.
     if (!state.clip) state.emptyStart = 1;
     if (state.action == 1 || state.action > 2 || state.special || state.primary > call.Time() || state.pendingReload)
@@ -96,7 +96,7 @@ ShotgunControlResult AdvanceShotgunReload(ShotgunActionState& state, const Shotg
     const float now = call.Time();
     if (!std::isfinite(now) || !std::isfinite(state.idle)) return ShotgunControlResult::InvalidInput;
     if (!(now > state.idle) || !state.reloadStage) return ShotgunControlResult::Deferred;
-    if (!state.reloadAbort && state.clip != 5 && state.reserve) return StartShotgunReload(state, host);
+    if (!state.reloadAbort && state.clip != host.capacity && state.reserve) return StartShotgunReload(state, host);
     if (state.emptyStart)
     {
         if (!call.Emit(ShotgunControlEventKind::ViewAnimation, 5)) return call.result;

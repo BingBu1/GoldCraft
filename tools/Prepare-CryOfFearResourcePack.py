@@ -11,6 +11,10 @@ import struct
 import sys
 import tempfile
 
+# Other workspace tools also load this hyphenated CLI by filename.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cryoffear_shotgun_burst import author as author_shotgun_burst
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build'
 HEADER = ROOT / 'native/guest/cof/resource_catalog.hpp'
@@ -2298,6 +2302,13 @@ def plan(args):
             originalBytesPreserved=True)
         if source_name.endswith('.mdl'):
             events = model_events(data, source_name == 'models/w_9mmclip.mdl')
+            if family == 'Shotgun' and pin['host'] == 'models/guest/cof/shotgun/v_shotgun.mdl':
+                authored = author_shotgun_burst(data)
+                row.update(sourceKind='scenario-870-burst', originalBytesPreserved=False,
+                           originalInput=dict(source=str(source), bytes=len(data), sha256=pin['sha256'],
+                                              sourceIdentity=identity),
+                           bytes=len(authored), sha256=digest(authored))
+                events = model_events(authored)
             if source_name == f'models/weapons/{family.lower()}/v_{family.lower()}.mdl':
                 studio = [event for event in events if event['event'] == 5004]
             elif any(event['event'] == 5004 for event in events):
@@ -2351,9 +2362,11 @@ def plan(args):
     shotgun_events=[(1,11,'weapons/shotgun/pump_back.wav'),(1,18,'weapons/shotgun/pump_forward.wav'),
         (3,3,'weapons/shotgun/insert.wav'),(5,0,'weapons/shotgun/pump_seq.wav'),
         (6,1,'weapons/syringe/syringe_sleeve.wav'),(16,11,'weapons/shotgun/pump_back.wav'),
-        (16,17,'weapons/shotgun/pump_forward.wav')]
+        (16,17,'weapons/shotgun/pump_forward.wav'),
+        (20,11,'weapons/shotgun/pump_back.wav'),(20,18,'weapons/shotgun/pump_forward.wav'),
+        (21,11,'weapons/shotgun/pump_back.wav'),(21,17,'weapons/shotgun/pump_forward.wav')]
     if family=='Shotgun' and [(e['sequence'],e['frame'],e['options']) for e in studio]!=shotgun_events:
-        raise ValueError('Original shotgun Studio5004 events differ')
+        raise ValueError('870 Studio5004 events differ')
     if family == 'Famas':
         expected_famas = [(5, 17, 'famas_magout'), (5, 58, 'famas_magin'), (6, 17, 'famas_magout'),
             (6, 58, 'famas_magin'), (6, 86, 'famas_cock'), (7, 12, 'm16_switch')]
@@ -2428,7 +2441,13 @@ def write_candidate(value):
         copied = []
         for row in value['assets']:
             source = no_links(Path(row['source']))
-            data, identity = checked_bytes(source, row)
+            if row['sourceKind'] == 'scenario-870-burst':
+                raw, identity = checked_bytes(source, row['originalInput'])
+                data = author_shotgun_burst(raw)
+                if len(data) != row['bytes'] or digest(data) != row['sha256']:
+                    raise ValueError('870 animation differs from the reviewed plan')
+            else:
+                data, identity = checked_bytes(source, row)
             if identity != row['sourceIdentity']:
                 raise ValueError('Source changed since dry-run')
             destination = temporary / safe_relative(row['destination'])
@@ -2443,7 +2462,8 @@ def write_candidate(value):
         atomic_file(temporary/'manifest.json', json_bytes(manifest))
         # A final source identity/hash gate catches mutation after an early copy.
         for row in value['assets']:
-            _, identity = checked_bytes(no_links(Path(row['source'])), row)
+            source_pin = row['originalInput'] if row['sourceKind'] == 'scenario-870-burst' else row
+            _, identity = checked_bytes(no_links(Path(row['source'])), source_pin)
             if identity != row['sourceIdentity']:
                 raise ValueError('Source changed before publication')
             if 'originalInput' in row:

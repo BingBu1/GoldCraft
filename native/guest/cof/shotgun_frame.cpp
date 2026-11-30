@@ -78,13 +78,13 @@ ShotgunControlResult AdvanceShotgunDerivedFrame(ShotgunShotState& shot, float& d
     }
     if (time() > state.idle && state.reloadStage)
     {
-        if (!state.reloadAbort && state.clip != 5 && state.reserve)
+        if (!state.reloadAbort && state.clip != host.capacity && state.reserve)
         {
             if (!emit(ShotgunFrameEvent::Reload)) return result;
         }
         else
         {
-            const ShotgunControlHost controls{host.context, host.current, host.time, host.control};
+            const ShotgunControlHost controls{host.context, host.current, host.time, host.control, host.capacity};
             const auto finished = AdvanceShotgunReload(state, controls);
             if (finished != ShotgunControlResult::Applied) return finished;
         }

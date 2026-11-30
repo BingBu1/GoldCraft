@@ -19,7 +19,7 @@ using FactoryColdHost=ShotgunColdHost;
 constexpr auto InstallFactory=InstallShotgunFactory;
 constexpr auto ResetFactory=ResetShotgunFactory;
 constexpr auto CreateFactory=CreateShotgun;
-constexpr int FactoryHostId=904, FactoryDefaultAmmo=5;
+constexpr int FactoryHostId=904, FactoryDefaultAmmo=8;
 constexpr const char* FactoryName="Shotgun";
 
 std::vector<void*> allocatedInstances;

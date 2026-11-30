@@ -70,7 +70,7 @@ struct Context
         }
         return true;
     }
-    ShotgunControlHost Host() noexcept { return {this, Current, Time, Event}; }
+    ShotgunControlHost Host() noexcept { return {this, Current, Time, Event, 5}; }
     ShotgunControlResult Run() noexcept
     {
         switch (operation)

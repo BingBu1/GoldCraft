@@ -36,7 +36,7 @@ struct Call
 };
 }
 
-ShotgunShotResult ShotgunPrimaryAttack(ShotgunShotState& state, const ShotgunShotFrame& f,
+ShotgunShotResult FireShotgun(ShotgunShotState& state, const ShotgunShotFrame& f,
     const ShotgunShotHost& host) noexcept
 {
     if (!host.current || !host.time || !host.effect || !host.makeVectors || !host.gunPosition ||
@@ -48,7 +48,7 @@ ShotgunShotResult ShotgunPrimaryAttack(ShotgunShotState& state, const ShotgunSho
     const float now = call.Time();
     if (!std::isfinite(now) || !std::isfinite(action.primary) || !std::isfinite(state.emptyDeadline))
         return ShotgunShotResult::InvalidInput;
-    if (action.primary > now || !f.attackPressed || action.action || action.special)
+    if (action.primary > now || (f.doubleShot && action.secondary > now) || !f.attackPressed || action.action || action.special)
         return ShotgunShotResult::Ineligible;
     const auto click = [&]() noexcept
     {
@@ -62,6 +62,8 @@ ShotgunShotResult ShotgunPrimaryAttack(ShotgunShotState& state, const ShotgunSho
     if (action.clip <= 0)
         return !state.shotGate && !action.clip ? click() : ShotgunShotResult::Ineligible;
     if (state.shotGate) return ShotgunShotResult::Ineligible;
+    const int shells = f.doubleShot ? 2 : 1;
+    if (action.clip < shells) return click();
     if (!std::isfinite(f.damage) || f.damage < -2147483648.F || f.damage >= 2147483648.F ||
         !Finite(f.viewAngles) || !Finite(f.ownerOrigin)) return ShotgunShotResult::InvalidInput;
     state.weaponVolume = 1000;
@@ -71,7 +73,7 @@ ShotgunShotResult ShotgunPrimaryAttack(ShotgunShotState& state, const ShotgunSho
     ShotgunShotEvent smoke{ShotgunShotEffect::Gunsmoke};
     smoke.value = f.weaponEntity; smoke.other = f.viewModel; smoke.a = 1;
     if (!call.Emit(smoke)) return call.result;
-    if (!f.infiniteAmmo) --action.clip;
+    if (!f.infiniteAmmo) action.clip -= shells;
     ShotgunBasis basis{};
     if (!call.Run([&]() noexcept { return host.makeVectors(host.context, f.viewAngles, basis); })) return call.result;
     ShotgunVector gun{};
@@ -84,13 +86,15 @@ ShotgunShotResult ShotgunPrimaryAttack(ShotgunShotState& state, const ShotgunSho
     ShotgunShotEvent shake{ShotgunShotEffect::Shake};
     shake.a = 7; shake.b = .35F; shake.c = .15F; shake.value = 2;
     if (!call.Emit(shake)) return call.result;
-    ShotgunShotEvent view{ShotgunShotEffect::ViewAnimation}; view.value = action.aiming ? 16 : 1;
+    ShotgunShotEvent view{ShotgunShotEffect::ViewAnimation};
+    view.value = f.doubleShot ? (action.aiming ? ShotgunAimedBurst : ShotgunHipBurst) : (action.aiming ? 16 : 1);
     if (!call.Emit(view)) return call.result;
     ShotgunVector position{};
     if (!call.Run([&]() noexcept { return host.soundPosition(host.context, position); })) return call.result;
     if (!call.Run([&]() noexcept { return host.sound(host.context, position); })) return call.result;
     if (!call.Emit({ShotgunShotEffect::MuzzleFlash})) return call.result;
     ShotgunBullet bullet{};
+    bullet.shells = shells;
     if (!call.Run([&]() noexcept { return host.gunPosition(host.context, bullet.source); })) return call.result;
     if (!call.Run([&]() noexcept { return host.autoAim(host.context,
         std::bit_cast<float>(std::uint32_t{0x3DB27EB6}), bullet.direction); })) return call.result;

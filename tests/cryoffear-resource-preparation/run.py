@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 SDK = ROOT / 'external/ReGameDLL_CS/regamedll'
@@ -277,6 +278,14 @@ def main():
     compiler_before = sha(compiler)
     env = os.environ | json.loads(args.environment.read_text('utf-8-sig'))
     output.mkdir(parents=True)
+    if args.include_shotgun_core or args.include_shotgun:
+        sys.path.insert(0, str(ROOT/'tools'))
+        from cryoffear_shotgun_burst import author
+        source = args.original/'models/weapons/shotgun/v_shotgun.mdl'
+        view = output/'v_shotgun.mdl'
+        view.write_bytes(author(source.read_bytes()))
+        inputs.update((source.resolve(), view, ROOT/'tools/cryoffear_shotgun_burst.py',
+                       ROOT/'tools/cryoffear_studio.py', ROOT/'tools/csol_sequence_rebind.py'))
     temp = output/'temp'
     temp.mkdir()
     env.update(TEMP=str(temp), TMP=str(temp))
@@ -320,10 +329,10 @@ def main():
             extra.append('g43')
         if args.include_shotgun_core:
             while len(extra)<4:extra.append('')
-            extra.append('shotgun-core')
+            extra.append(str(view))
         if args.include_shotgun:
             while len(extra)<5:extra.append('')
-            extra.append('shotgun')
+            extra.append(str(view))
         test = subprocess.run([str(exe), str(args.original.resolve()), str(args.clip.resolve()),
                                str(args.clip_texture.resolve()), *extra],
                               cwd=output, capture_output=True, text=True, timeout=30)

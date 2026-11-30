@@ -23,6 +23,7 @@ struct ShotgunShotFrame
     bool attackPressed{}, infiniteAmmo{};
     ShotgunVector weaponOrigin{}, weaponViewOffset{}, ownerOrigin{}, viewAngles{};
     ShotgunBasis initialBasis;
+    bool doubleShot{};
 };
 enum class ShotgunShotEffect : unsigned char
 {
@@ -41,7 +42,8 @@ struct ShotgunBullet
     ShotgunVector source{}, direction{}, spread{};
     int damage{};
     std::uint32_t seed{};
-    // Fixed by original1006DF20; the actual ballistics consumer must execute
+    unsigned shells{1};
+    // Fixed by original1006DF20 per shell; the actual ballistics consumer must execute
     // one eight-pellet transaction, not eight independent single-shot calls.
     static constexpr unsigned Pellets = 8;
     static constexpr float Distance = 2048.F;
@@ -66,9 +68,10 @@ enum class ShotgunShotResult : unsigned char
     Fired, Empty, Ineligible, MissingHost, InvalidInput, ConsumerRejected, Cancelled
 };
 
-// Complete ordinary Primary1006DF20. Pump scheduling belongs to the weapon;
+// Single and paired shells share the original Primary1006DF20 presentation.
+// Pump scheduling belongs to the weapon;
 // the later shell callback reads the then-current basis and weapon geometry.
-ShotgunShotResult ShotgunPrimaryAttack(ShotgunShotState&, const ShotgunShotFrame&,
+ShotgunShotResult FireShotgun(ShotgunShotState&, const ShotgunShotFrame&,
     const ShotgunShotHost&) noexcept;
 ShotgunShotResult ShotgunPumpShell(const ShotgunShotFrame&, const ShotgunShotHost&) noexcept;
 }
