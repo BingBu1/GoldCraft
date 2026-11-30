@@ -95,9 +95,35 @@ struct BodyBox
     }
 };
 
-inline bool PhysicalSpace(const ModelData& model, const BodyBox& box, const Vector& delta,
-                          const edict_t* skip, bool includeActors)
+// Exact contact for the axis-aligned foot hull used by Terrain::Duck when
+// a player-only clip brush masks the engine trace. absmin/absmax include a
+// link margin, so use the entity's actual mins and maxs for the narrow phase.
+inline float FootContact(const BodyBox& feet, const Vector& delta, const entvars_t& v)
 {
+    float enter = 0, leave = 1;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const float low = v.origin[axis] + v.mins[axis] - feet.corner[axis] - feet.edges[axis][axis];
+        const float high = v.origin[axis] + v.maxs[axis] - feet.corner[axis];
+        if (delta[axis] == 0)
+        {
+            if (low >= 0 || high <= 0) return 1;
+            continue;
+        }
+        const float a = low / delta[axis], b = high / delta[axis];
+        enter = std::max(enter,std::min(a,b));
+        leave = std::min(leave,std::max(a,b));
+        if (enter >= leave) return 1;
+    }
+    return enter;
+}
+
+inline bool PhysicalSpace(const ModelData& model, const BodyBox& box, const Vector& delta,
+                          const edict_t* skip, bool includeActors, int* footBlocker = nullptr)
+{
+    if (footBlocker) *footBlocker = 0;
+    int nearestActor = 0;
+    float firstContact = 1;
     const auto scene = CSOL_ScenarioBrushScene(*model.collision);
     if (!scene.world || !scene.entities || box.SweptInto(*scene.world, delta)) return false;
     Vector low = box.corner, high = low;
@@ -122,7 +148,14 @@ inline bool PhysicalSpace(const ModelData& model, const BodyBox& box, const Vect
             high.x <= v.absmin.x || high.y <= v.absmin.y || high.z <= v.absmin.z) continue;
         if (v.solid != SOLID_BSP)
         {
-            if (v.solid == SOLID_BBOX || v.solid == SOLID_SLIDEBOX) return false;
+            if (v.solid != SOLID_BBOX && v.solid != SOLID_SLIDEBOX) continue;
+            if (!footBlocker) return false;
+            const float entry = FootContact(box,delta,v);
+            if (entry < firstContact)
+            {
+                firstContact = entry;
+                nearestActor = i;
+            }
             continue;
         }
         const auto* hull = CSOL_ScenarioSolidHull(*model.collision, v.modelindex);
@@ -142,6 +175,7 @@ inline bool PhysicalSpace(const ModelData& model, const BodyBox& box, const Vect
         }
         if (local.SweptInto(*hull, movement)) return false;
     }
-    return true;
+    if (footBlocker) *footBlocker = nearestActor;
+    return !nearestActor;
 }
 }

@@ -306,8 +306,9 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     const Pose gait = pose_;
     const Vector feet = self.pev->origin;
     const Vector goal = target.pev->origin + Vector(0,0,target.pev->mins.z);
+    const int life = target.m_iNumSpawns;
     const auto current = [&] { return call.Current() && pose_ == gait &&
-        target_.Get<CBasePlayer>() == &target && Survivor(&target); };
+        target_.Get<CBasePlayer>() == &target && Survivor(&target) && target.m_iNumSpawns == life; };
     const auto& world = nav.World();
     Terrain terrain{call,self.edict(),model_};
     const auto& clip = model_.clips[gait];
@@ -327,6 +328,16 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     {
         const auto origin = feet + Vector(0,0,inStompRange ? 48.f : wave::SourceHeight);
         direct = Visible(call,self,target,origin,target.Center());
+        if (!current()) return;
+        if (direct)
+        {
+            const float gap = std::remainder(bearing-self.pev->angles.y,360.f);
+            if (std::abs(gap) <= (inStompRange ? 48.f : 55.f))
+            {
+                if (!inStompRange)
+                {
+                    nextShock_ = now + RANDOM_FLOAT(14,20);
+                    if (current()) Begin(self,Shockwave,now);
                     return;
                 }
                 const bool canGrab = model_.palmCount && now >= nextGrab_ && CanGrasp(target);
@@ -345,16 +356,6 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
                 {
                     Begin(self,Stomp,now);
                     return;
-        if (!current()) return;
-        if (direct)
-        {
-            const float gap = std::remainder(bearing-self.pev->angles.y,360.f);
-            if (std::abs(gap) <= (inStompRange ? 48.f : 55.f))
-            {
-                if (!inStompRange)
-                {
-                    nextShock_ = now + RANDOM_FLOAT(14,20);
-                    if (current()) Begin(self,Shockwave,now);
                 }
             }
         }
@@ -397,7 +398,21 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     Resize(self, gait == Walk ? 1.f : 0.f);
     if (!current() || std::abs(gap) > 40) return;
     Vector next = feet + facing*(dt*ChaseRate*clip.travel*clip.fps/clip.last);
-    if (!terrain.Footing(next,facing) || !terrain.Step(feet,next))
+    edict_t* contact{};
+    const auto step = [&] { return terrain.Step(feet,next,&contact); };
+    bool clear = terrain.Footing(next,facing) && current() && step();
+    if (!current()) return;
+    if (!clear && contact)
+    {
+        if (gait == Walk && !terrain.Standing(next,facing))
+        {
+            if (current()) Begin(self,Sit,now);
+            return;
+        }
+        clear = ClearBodyBlocker(call, contact, facing, now, current, step);
+        if (!current()) return;
+    }
+    if (!clear)
     {
         if (!current()) return;
         if (gait == Crouch && terrain.Standing(feet,facing) && current())

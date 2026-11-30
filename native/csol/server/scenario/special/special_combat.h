@@ -19,7 +19,22 @@ public:
     BOOL TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvars_t* actor, float amount, int bits) final;
     void Killed(CCSOLScenarioMonster& monster, entvars_t* actor, int gib) final;
 protected:
-    bool PushAside(CSOLMonsterSpawnCall& call, CBaseEntity* obstacle, const Vector& direction, float now);
+    bool PushAside(CSOLMonsterSpawnCall& call, CBaseEntity* obstacle, const Vector& direction, float now,
+                   std::uint64_t* attemptedLease = nullptr);
+    bool CrushBodyBlocker(CSOLMonsterSpawnCall& call, edict_t* contact, std::uint64_t lease);
+    template<class Current, class Sweep>
+    bool ClearBodyBlocker(CSOLMonsterSpawnCall& call, edict_t*& contact, const Vector& direction,
+                          float now, const Current& current, const Sweep& sweep)
+    {
+        const EHANDLE blocker(contact);
+        std::uint64_t lease{};
+        PushAside(call, blocker.Get<CBaseEntity>(), direction, now, &lease);
+        if (!current() || !lease) return false;
+        if (sweep()) return true;
+        if (!current() || !contact || contact != blocker.Get() || !CrushBodyBlocker(call, contact, lease))
+            return false;
+        return current() && sweep();
+    }
     virtual void BeforeHit(CCSOLScenarioMonster&, float) {}
     virtual void Injured(CCSOLScenarioMonster&, CBasePlayer*, float now, float dealt) = 0;
     virtual void Die(CCSOLScenarioMonster&, const std::shared_ptr<CCSOLScenarioRuntime>&,

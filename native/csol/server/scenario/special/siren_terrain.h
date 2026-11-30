@@ -26,24 +26,32 @@ template<class Guard> struct Terrain
     edict_t* skip;
     const ModelData& model;
 
-    bool Duck(const Vector& a, const Vector& b, bool actors = true) const
+    bool Duck(const Vector& a, const Vector& b, bool actors = true, edict_t** blocker = nullptr) const
     {
+        if (blocker) *blocker = nullptr;
         TraceResult tr{};
         UTIL_TraceHull(a + Vector(0,0,18), b + Vector(0,0,18),
                        actors ? dont_ignore_monsters : ignore_monsters, head_hull, skip, &tr);
         if (!guard.Current()) return false;
         if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1) return true;
-        if (tr.pHit && tr.pHit->v.solid != SOLID_BSP) return false;
+        if (tr.pHit && tr.pHit->v.solid != SOLID_BSP)
+        {
+            if (blocker) *blocker = tr.pHit;
+            return false;
+        }
         const BodyBox feet{a - Vector(16,16,0), {Vector(32,0,0),Vector(0,32,0),Vector(0,0,36)}};
-        return PhysicalSpace(model, feet, b-a, skip, actors);
+        int actor = 0;
+        const bool clear = PhysicalSpace(model, feet, b-a, skip, actors, blocker ? &actor : nullptr);
+        if (actor && guard.Current()) *blocker = INDEXENT(actor);
+        return clear;
     }
 
-    bool Step(const Vector& a, const Vector& b) const
+    bool Step(const Vector& a, const Vector& b, edict_t** blocker = nullptr) const
     {
-        if (std::abs(b.z - a.z) < .1f) return Duck(a,b);
+        if (std::abs(b.z - a.z) < .1f) return Duck(a,b,true,blocker);
         Vector corner = b.z > a.z ? a : b;
         corner.z = std::max(a.z, b.z);
-        return Duck(a,corner) && Duck(corner,b);
+        return Duck(a,corner,true,blocker) && Duck(corner,b,true,blocker);
     }
 
     bool Footing(Vector& at, const Vector& f) const

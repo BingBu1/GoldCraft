@@ -60,6 +60,7 @@ const csol::scenario::MonsterType ReptileType{.id = -682, .appearance = "scp682"
 constexpr csol::scenario::MonsterAppearance ReptileHull{.name = "scp682", .model = Model,
     .mins = {-38,-18,0}, .maxs = {34,18,56}, .centroidZ = 28, .eyesZ = 37};
 constexpr float ThinkInterval = 0.075f;
+constexpr float BiteLunge = 32.f; // One standing player's width of physical forward travel.
 
 template<class T> const T* Table(const byte* bytes, int size, int offset, int count)
 {
@@ -246,7 +247,10 @@ private:
     void Animate(CCSOLScenarioMonster& monster, Pose pose, float now);
     bool Advance(CSOLMonsterSpawnCall& call, float now);
     void Bite(CSOLMonsterSpawnCall& call);
-    bool CanBite(CSOLMonsterSpawnCall& call, CBasePlayer& target, Pose pose) const;
+    std::optional<float> BiteTravel(CSOLMonsterSpawnCall& call, CBasePlayer& target, Pose pose, float reach) const;
+    bool GroundStepClear(CSOLMonsterSpawnCall& call, const Vector& forward, float stride) const;
+    float WalkSupported(CSOLMonsterSpawnCall& call, const Vector& direction, float length) const;
+    void AdvanceLunge(CSOLMonsterSpawnCall& call, float progress);
     float MakeTurningRoom(CSOLMonsterSpawnCall& call, const Vector& lo, const Vector& hi, float stride);
     void Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt);
     void Die(CCSOLScenarioMonster& monster, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
@@ -271,6 +275,7 @@ private:
     CCSOLMonsterPathFollower path_;
     EHANDLE target_, biterTarget_;
     int biteLife_{};
+    float lungeDistance_{}, lungeMoved_{};
     csol::scenario::custom::MonsterPhaseRegeneration regen_;
     Pose pose_{Idle};
     int cue_{};
@@ -403,6 +408,7 @@ namespace
 void ReptileBehavior::Animate(CCSOLScenarioMonster& monster, Pose pose, float now)
 {
     pose_ = pose;
+    lungeDistance_ = lungeMoved_ = 0;
     cue_ = 0;
     frame_ = 0;
     rate_ = 1;
@@ -426,6 +432,11 @@ bool ReptileBehavior::Advance(CSOLMonsterSpawnCall& call, float now)
     const auto pose = pose_;
     const auto& clip = assets.clips[pose];
     float next = frame_ + std::max(0.0f, now - sample_) * clip.fps * rate_;
+    if (lungeDistance_ > lungeMoved_ && (pose == Right || pose == Left))
+    {
+        AdvanceLunge(call, clip.biteFrame > 0 ? std::min(1.f, next / clip.biteFrame) : 1.f);
+        if (!(monster = call.Current()) || pose_ != pose) return false;
+    }
     const bool loop = pose == Run || pose == Idle;
     // A stalled server resumes the current gait cycle without replaying
     // footsteps for every skipped cycle. A one-shot attack still crosses its cue.
@@ -457,40 +468,120 @@ void ReptileBehavior::Bite(CSOLMonsterSpawnCall& call)
     auto* monster = call.Current();
     auto* target = biterTarget_.Get<CBasePlayer>();
     if (monster && Survivor(target) && target->m_iNumSpawns == biteLife_ &&
-        CanBite(call, *target, pose_))
+        BiteTravel(call, *target, pose_, 0.f))
         target->TakeDamage(monster->pev, monster->pev, ReptileType.attackDamage, DMG_SLASH);
 }
 
-bool ReptileBehavior::CanBite(CSOLMonsterSpawnCall& call, CBasePlayer& target, Pose pose) const
+// Earliest reachable tooth along this attack's forward motion. Contact lies
+// inside both the survivor hull and the actual swept tooth segment.
+std::optional<float> ToothContact(const Jaw& jaw, const Vector& forward, const Vector& lo,
+                                  const Vector& hi, float reach, Vector& contact)
 {
-    auto* monster = call.Current();
-    if (!monster || (pose != Right && pose != Left)) return false;
-    const auto& jaw = assets.jaws[pose - Right];
-    const float yaw = monster->pev->angles.y * (3.14159265f / 180), c = std::cos(yaw), s = std::sin(yaw);
-    const Vector feet = monster->pev->origin;
-    const auto rotate = [&](const Vector& p) { return Vector(c*p.x-s*p.y, s*p.x+c*p.y, p.z); };
-    const Vector center = target.pev->origin - feet;
-    const Vector lo = center + target.pev->mins, hi = center + target.pev->maxs;
-    const Vector jawCenter = rotate(jaw.center);
+    const auto rotate = [&](const Vector& p) {
+        return Vector(forward.x*p.x-forward.y*p.y, forward.y*p.x+forward.x*p.y, p.z);
+    };
+    const Vector center = rotate(jaw.center), advance = forward * reach;
     for (int axis = 0; axis < 3; ++axis)
-        if (jawCenter[axis]+jaw.radius < lo[axis] || jawCenter[axis]-jaw.radius > hi[axis]) return false;
+        if (center[axis]+jaw.radius+std::max(advance[axis],0.f) < lo[axis] ||
+            center[axis]-jaw.radius+std::min(advance[axis],0.f) > hi[axis]) return {};
 
-    Vector contact;
-    bool touches{};
+    const Vector inverse(std::abs(forward.x) > 1e-6f ? 1.f/forward.x : 0.f,
+                         std::abs(forward.y) > 1e-6f ? 1.f/forward.y : 0.f, 0);
+    std::optional<float> best;
     for (const auto& tooth : jaw.teeth)
     {
         if (tooth.z < lo.z || tooth.z > hi.z) continue;
         const Vector p = rotate(tooth);
-        if (p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y) continue;
-        contact = feet + p;
-        touches = true;
-        break;
+        if (p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y)
+        {
+            contact = p;
+            return 0.f;
+        }
+        if (!reach) continue;
+        float enter = 0, leave = reach;
+        for (int axis = 0; axis < 2; ++axis)
+        {
+            if (!inverse[axis])
+            {
+                if (p[axis] < lo[axis] || p[axis] > hi[axis]) { leave = -1.f; break; }
+                continue;
+            }
+            const float a = (lo[axis]-p[axis])*inverse[axis], b = (hi[axis]-p[axis])*inverse[axis];
+            enter = std::max(enter, std::min(a,b));
+            leave = std::min(leave, std::max(a,b));
+        }
+        if (enter > leave) continue;
+        // Aim a little inside the hull to absorb float rounding during WALK_MOVE.
+        const float travel = std::min(enter + 2.f, (enter + leave)*.5f);
+        if (!best || travel < *best)
+        {
+            best = travel;
+            contact = p + forward * travel;
+        }
     }
-    if (!touches) return false;
+    return best;
+}
+
+bool ReptileBehavior::GroundStepClear(CSOLMonsterSpawnCall& call, const Vector& forward, float stride) const
+{
+    auto* self = call.Current();
+    if (!self || pose_ == Death || !(self->pev->flags & FL_ONGROUND)) return false;
+    const Vector at = self->pev->origin, end = at + forward * stride, lift(0,0,StepHeight);
+    TraceResult tr{};
+    TRACE_MONSTER_HULL(self->edict(), at, end, dont_ignore_monsters, self->edict(), &tr);
+    if (!call.Current() || pose_ == Death || tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.f) return false;
+    TRACE_MONSTER_HULL(self->edict(), end + lift, end - lift, dont_ignore_monsters, self->edict(), &tr);
+    return call.Current() && pose_ != Death && WalkableLanding(tr);
+}
+
+float ReptileBehavior::WalkSupported(CSOLMonsterSpawnCall& call, const Vector& direction, float length) const
+{
+    if (!GroundStepClear(call, direction, length)) return 0;
+    auto* self = call.Current();
+    if (!self || pose_ == Death) return 0;
+    const Vector start = self->pev->origin;
+    WALK_MOVE(self->edict(), UTIL_VecToYaw(direction), length, WALKMOVE_NORMAL);
+    if (!call.Current() || pose_ == Death) return 0;
+    return std::max(0.f, DotProduct(self->pev->origin - start, direction));
+}
+
+void ReptileBehavior::AdvanceLunge(CSOLMonsterSpawnCall& call, float progress)
+{
+    auto* self = call.Current();
+    if (!self) return;
+    const float yaw = self->pev->angles.y, radians = yaw * (3.14159265f/180);
+    const Vector forward(std::cos(radians), std::sin(radians), 0);
+    const float planned = lungeDistance_ * progress;
+    // Even a delayed Think crosses at most two supported steps before the bite cue.
+    for (int step = 0; step < 2 && planned > lungeMoved_; ++step)
+    {
+        const float stride = std::min(StepHeight, planned - lungeMoved_);
+        const float moved = WalkSupported(call,forward,stride);
+        if (!call.Current() || pose_ == Death) return;
+        lungeMoved_ += std::clamp(moved,0.f,stride);
+        if (moved + .01f < stride) { lungeDistance_ = lungeMoved_; return; }
+        if (planned - lungeMoved_ < .01f) { lungeMoved_ = planned; return; }
+    }
+}
+
+std::optional<float> ReptileBehavior::BiteTravel(CSOLMonsterSpawnCall& call, CBasePlayer& target,
+                                                 Pose pose, float reach) const
+{
+    auto* monster = call.Current();
+    if (!monster || (pose != Right && pose != Left)) return {};
+    const auto& jaw = assets.jaws[pose - Right];
+    const float yaw = monster->pev->angles.y * (3.14159265f / 180);
+    const Vector forward(std::cos(yaw), std::sin(yaw), 0);
+    const Vector feet = monster->pev->origin, center = target.pev->origin - feet;
+    Vector contact;
+    const auto travel = ToothContact(jaw, forward, center+target.pev->mins, center+target.pev->maxs, reach, contact);
+    if (!travel) return {};
+    contact += feet;
     const int life = target.m_iNumSpawns;
     const EHANDLE victim(&target);
     const Vector torso = feet + Vector(0,0,30);
-    const Vector mouth = feet + rotate(jaw.mouth);
+    const Vector mouth = feet + forward * *travel + Vector(forward.x*jaw.mouth.x-forward.y*jaw.mouth.y,
+        forward.y*jaw.mouth.x+forward.x*jaw.mouth.y, jaw.mouth.z);
     // A jaw can extend past a fence. Check both sides of the jaw and any
     // intervening solid against the same contact selected for this attack.
     for (const Vector& start : {torso, mouth})
@@ -498,10 +589,11 @@ bool ReptileBehavior::CanBite(CSOLMonsterSpawnCall& call, CBasePlayer& target, P
         TraceResult tr{};
         UTIL_TraceLine(start, contact, dont_ignore_monsters, dont_ignore_glass, monster->edict(), &tr);
         if (!call.Current() || pose_ == Death || victim.Get<CBasePlayer>() != &target ||
-            !Survivor(&target) || target.m_iNumSpawns != life) return false;
-        if ((tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1) && tr.pHit != target.edict()) return false;
+            !Survivor(&target) || target.m_iNumSpawns != life) return {};
+        if ((tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1) && tr.pHit != target.edict()) return {};
     }
-    return true;
+    if (*travel > 0 && !GroundStepClear(call,forward,*travel)) return {};
+    return travel;
 }
 
 void ReptileBehavior::Heal(CCSOLScenarioMonster& monster, float now)
@@ -708,17 +800,18 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     const Pose preferred = std::abs(rightError) <= std::abs(leftError) ? Right : Left;
     const auto& jaw = assets.jaws[preferred - Right];
     bool local = false;
-    if ((!door_ || door_->waypoint == 2) && distance < jaw.center.Length2D() + jaw.radius + 52 &&
+    if ((!door_ || door_->waypoint == 2) && distance < jaw.center.Length2D() + jaw.radius + 52 + BiteLunge &&
         std::abs(separation.z) < 62)
     {
         for (Pose side : {preferred, preferred == Right ? Left : Right})
         {
-            if (CanBite(call, *target, side))
+            if (const auto travel = BiteTravel(call, *target, side, BiteLunge))
             {
                 if (!current()) return;
                 biterTarget_ = target;
                 biteLife_ = target->m_iNumSpawns;
                 Animate(*monster, side, now);
+                lungeDistance_ = *travel;
                 return;
             }
             if (!current()) return;
@@ -798,28 +891,35 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         Vector lo, hi;
         Hull(facing, lo, hi);
         const auto oldLo = monster->pev->mins, oldHi = monster->pev->maxs;
-        UTIL_SetSize(monster->pev, lo, hi);
-        if (!call.Current() || pose_ == Death) return;
-        TraceResult tr{};
-        TRACE_MONSTER_HULL(monster->edict(), feet, feet, dont_ignore_monsters, monster->edict(), &tr);
-        if (!call.Current() || pose_ == Death) return;
-        if (tr.fStartSolid || tr.fAllSolid)
-        {
-            EHANDLE contact;
-            if (tr.pHit && tr.pHit->v.solid != SOLID_BSP) contact.Set(tr.pHit);
-            UTIL_SetSize(monster->pev, oldLo, oldHi);
-            if (!current()) return;
-            if (auto* other = contact.Get<CBaseEntity>())
+        // Always restore the original hull on a blocked turn before asking a
+        // neighbor to yield. A successful push can free the turn this think.
+        const auto fit = [&](TraceResult& tr) {
+            UTIL_SetSize(monster->pev, lo, hi);
+            if (!call.Current() || pose_ == Death) return false;
+            TRACE_MONSTER_HULL(monster->edict(), feet, feet, dont_ignore_monsters, monster->edict(), &tr);
+            if (!call.Current() || pose_ == Death) return false;
+            if (!tr.fStartSolid && !tr.fAllSolid)
             {
-                const float radians = facing * (3.14159265f / 180);
-                if (PushAside(call, other, Vector(std::cos(radians), std::sin(radians), 0), now))
-                {
-                    if (current()) idle();
-                    return;
-                }
-                if (!current()) return;
+                monster->pev->angles.y = facing;
+                return true;
             }
-            if (now >= nextTurnStep_ && !local && dt > 0)
+            UTIL_SetSize(monster->pev, oldLo, oldHi);
+            return false;
+        };
+        TraceResult tr{};
+        bool fits = fit(tr);
+        if (!current()) return;
+        const bool actorInTurn = !fits && tr.pHit && tr.pHit->v.solid != SOLID_BSP;
+        if (actorInTurn)
+        {
+            const float radians = facing * (3.14159265f / 180);
+            fits = ClearBodyBlocker(call, tr.pHit, Vector(std::cos(radians),std::sin(radians),0), now,
+                                    current, [&] { return fit(tr); });
+            if (!current()) return;
+        }
+        if (!fits)
+        {
+            if (now >= nextTurnStep_ && (!local || actorInTurn) && dt > 0)
             {
                 nextTurnStep_ = now + .4f;
                 const float stride = std::min(StepHeight, speed_ * dt);
@@ -835,7 +935,6 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             idle();
             return;
         }
-        monster->pev->angles.y = facing;
     }
     if (!current()) return;
     if (speed_ < 1 || dt <= 0 || std::abs(std::remainder(heading-facing,360.f)) > (local || bypass ? 12 : 45))
@@ -856,20 +955,34 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     TraceResult tr{};
     bool clear = sweep(feet, end, tr);
     if (!current()) return;
-    EHANDLE touchedDoor;
-    if (!clear && !door_ && IsDoorBrush(tr.pHit)) touchedDoor.Set(tr.pHit);
-    const bool brush = !tr.pHit || tr.pHit->v.solid == SOLID_BSP;
-    if (!clear && !brush && !retreat)
+    if (!clear && tr.pHit && tr.pHit->v.solid != SOLID_BSP)
     {
-        // A shoulder can touch an ordinary monster outside the forward attack ray.
-        // Sweep again next think so the reptile can use the space it cleared.
-        if (PushAside(call, CBaseEntity::Instance(tr.pHit), direction, now))
+        clear = ClearBodyBlocker(call, tr.pHit, retreat ? -direction : direction, now,
+                                 current, [&] { return sweep(feet, end, tr); });
+        if (!current()) return;
+        if (!clear && tr.pHit && tr.pHit->v.solid != SOLID_BSP)
         {
-            if (current()) idle();
-            return;
+            // A living actor may be boxed against other solids or a drop.
+            // Try moving this body around the cluster on supported ground.
+            Vector side(-direction.y, direction.x, 0);
+            if (DotProduct(feet - tr.pHit->v.origin, side) < 0) side = -side;
+            for (const Vector& flank : {side, -side})
+            {
+                const float moved = WalkSupported(call, flank, std::min(StepHeight, std::abs(stride)));
+                if (!current()) return;
+                if (moved > .25f)
+                {
+                    if (pose_ != Run) Animate(*monster, Run, now);
+                    rate_ = monster->pev->framerate = std::clamp(moved/(dt*185.f), .35f, 1.35f);
+                    return;
+                }
+            }
         }
         if (!current()) return;
     }
+    EHANDLE touchedDoor;
+    if (!clear && !door_ && IsDoorBrush(tr.pHit)) touchedDoor.Set(tr.pHit);
+    const bool brush = !tr.pHit || tr.pHit->v.solid == SOLID_BSP;
     if (!clear && brush)
     {
         const Vector lift(0,0,StepHeight);
