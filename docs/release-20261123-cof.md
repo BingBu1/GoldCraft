@@ -21,6 +21,8 @@
 
 ## R4 之后已登记的服务端修复
 
+下一累计更新的客户端已合入噬魂 SKULL-1 左右键动画修复及全武器共享熟练度，取用 CSOLSupport.dll `544520b7` 和匹配的 PDB。 [噬魂动画修复](2026-11-04_修复-SKULL命中与客户端表现-report.md#2026-11-30-噬魂开火被旧动画打断)
+
 下一次累计更新合入全武器共享熟练度。服务器需合入共享计数的 mp.dll、匹配符号及 M 管理员插件，AMXX 模块使用兼容的 1.10 接口。原冰桑启动器分发配套 CSOLSupport.dll 和符号。候选清单核对了现服基线及文件摘要，已有专服设置继续由服主配置提供。 [共享规则](CSOL_CUSTOM_SCENARIO_GOAL.md#武器熟练度)
 
 下一累计包需同时收录玩家 M 菜单、独立的 `scenario_difficulty_vote.amxx` 和 `plugins-scenario-difficulty-vote.ini`，沿用服主的插件主清单。下批选票使用 1.1.0，维持当前难度胜出时继续当前波次。配套 mp.dll 允许玩家在地图任意位置使用 M 菜单补弹或购买永夜照明装备。两项都在服务端生效。 [难度投票](../amxx/scenario/README.md#玩家难度投票)

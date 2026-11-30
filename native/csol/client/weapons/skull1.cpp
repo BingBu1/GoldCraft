@@ -170,7 +170,7 @@ void MuzzleSmoke(float* origin,const float* forward,const float* velocity)
         ++muzzleSmokes;
     }
 }
-void PlayFire(event_args_t* args,bool rapid,int animation=-1)
+void PlayFire(event_args_t* args,bool rapid)
 {
     if(!args || args->entindex<1 || args->entindex>32 || !engine.pEventAPI || !engine.pfnAngleVectors)
     {++rejected;return;}
@@ -189,8 +189,8 @@ void PlayFire(event_args_t* args,bool rapid,int animation=-1)
     {
         auto* model=engine.GetViewModel?engine.GetViewModel():nullptr;
         if(model)model->curstate.effects|=EF_MUZZLEFLASH;
-        if(engine.pfnWeaponAnim)engine.pfnWeaponAnim(animation>=0?animation:
-            (rapid?skull1::RapidShoot1:skull1::Shoot1)+Random(0,1),model?model->curstate.body:0);
+        const int baseSequence=rapid ? skull1::RapidShoot1 : skull1::Shoot1;
+        if(engine.pfnWeaponAnim)engine.pfnWeaponAnim(baseSequence+Random(0,1),model?model->curstate.body:0);
         if(model)MuzzleSmoke(model->attachment[0],forward,args->velocity);
         shot=true;
     }
@@ -278,7 +278,6 @@ bool PredictSkull1(local_state_t* from,local_state_t* to,usercmd_t* command,int 
                 if(weapon.m_iClip>0)
                 {
                     --weapon.m_iClip;fired=true;
-                    animation=(rapid?skull1::RapidShoot1:skull1::Shoot1)+(SharedSpread(seed+4)>=0?1:0);
                     weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=skull1::Parameters(rapid).interval;
                     weapon.m_flTimeWeaponIdle=skull1::FireIdle;
                 }
@@ -298,13 +297,24 @@ bool PredictSkull1(local_state_t* from,local_state_t* to,usercmd_t* command,int 
     if(runFunctions && alive)
     {
         auto* model=engine.GetViewModel?engine.GetViewModel():nullptr;const int sequence=to->client.weaponanim;
-        // Original 025D9A4A also reconciles an already-reloading state.
-        // Compare the last presented output, not just this command's events.
-        const bool reconcile=animation>=0 || sequence!=presentedAnimation;
-        if(!fired && sequence>=skull1::Idle && sequence<=skull1::Draw && engine.pfnWeaponAnim &&
-            (reconcile || !presented || presentedModel!=source.viewmodel))
+        // Fire is an event-only view animation. The server's persistent sequence
+        // can still be Reload after the cylinder is full, or Draw between shots.
+        const bool newModel=!presented || presentedModel!=source.viewmodel;
+        const bool activeReload=sequence==skull1::Reload && weapon.m_fInReload;
+        const bool changed=sequence!=presentedAnimation;
+        const bool passivePose=sequence==skull1::Draw || sequence==skull1::Idle || sequence==skull1::IdleEmpty;
+        const bool syncReload=activeReload && (newModel || changed);
+        // A silent prediction can already have started the longer idle cycle.
+        const bool idleCycle=sequence==skull1::Idle && weapon.m_flTimeWeaponIdle>skull1::FireIdle;
+        const bool syncPose=passivePose && (newModel || (changed && (!predict || idleCycle)));
+        if(fired || (sequence==skull1::Reload && !activeReload))
+            presentedAnimation=-1;
+        else if(animation>=0 || syncReload || syncPose)
+        {
             ReconcileWeaponAnimation(source.m_iId,source.viewmodel,sequence,model?model->curstate.body:0,animation>=0);
-        presented=true;presentedModel=source.viewmodel;presentedAnimation=sequence;
+            presentedAnimation=sequence;
+        }
+        presented=true;presentedModel=source.viewmodel;
         const auto* local=engine.GetLocalPlayer?engine.GetLocalPlayer():nullptr;
         if(fired && local)
         {
@@ -314,7 +324,7 @@ bool PredictSkull1(local_state_t* from,local_state_t* to,usercmd_t* command,int 
             args.iparam1=int(source.punchangle[0]*100);args.iparam2=int(source.punchangle[1]*100);
             args.fparam1=(SharedSpread(seed)+SharedSpread(seed+1))*spread;
             args.fparam2=(SharedSpread(seed+2)+SharedSpread(seed+3))*spread;
-            PlayFire(&args,rapid,animation);
+            PlayFire(&args,rapid);
         }
         if(empty && emptySoundReady && local && engine.pEventAPI && engine.pEventAPI->EV_PlaySound)
         {

@@ -10,12 +10,15 @@
 
 namespace prediction_test {
 unsigned checks{}, failures{}, animationCalls{}, soundCalls{}, angleCalls{}, crtCalls{};
-int lastAnimation{-1};
+int lastAnimation{-1}, shotVariant{};
+unsigned variantDraws{};
 float clWeapons{1};
 std::array<int,6> randomValues{};
 std::array<float,3> lastAngles{};
 cl_entity_t view{}, player{};
 event_api_t events{};
+using ShotHandler=void(*)(event_args_t*);
+ShotHandler primaryEvent{}, rapidEvent{};
 void Check(bool value,const char* description)
 {
     ++checks;
@@ -30,6 +33,10 @@ cl_exportfuncs_t downstream{};
 WeaponDefinition definition{skull1::Id,1,1,32,-1,skull1::Reserve,-1,skull1::Clip,0,skull1::Classname};
 const WeaponDefinition* FindWeaponDefinition(int id){return id==skull1::Id?&definition:nullptr;}
 bool WeaponPresentationAllowed(int id){return id==skull1::Id;}
+void ReconcileWeaponAnimation(int,int,int sequence,int body,bool)
+{
+    engine.pfnWeaponAnim(sequence,body);
+}
 void InitializeGunSmoke(){}
 bool GunSmokeEnabled(){return false;}
 WeaponModuleRegistration::WeaponModuleRegistration(const WeaponModule&) noexcept {}
@@ -56,8 +63,15 @@ void Setup()
         ++angleCalls;std::copy_n(angles,3,lastAngles.begin());std::fill_n(forward,3,0);std::fill_n(right,3,0);std::fill_n(up,3,0);
         forward[0]=1;right[1]=-1;up[2]=1;
     };
-    engine.pfnRandomLong=[](int low,int){return low;};
+    engine.pfnRandomLong=[](int low,int high){
+        if(low==0 && high==1){++variantDraws;return shotVariant;}
+        return low;
+    };
     engine.pfnRandomFloat=[](float low,float high){return (low+high)*.5f;};
+    engine.pfnHookEvent=[](const char* name, ShotHandler handler){
+        if(!std::strcmp(name,skull1::Event))primaryEvent=handler;
+        if(!std::strcmp(name,skull1::RapidEvent))rapidEvent=handler;
+    };
     engine.pEventAPI=&events;
     events.EV_IsLocal=[](int index){return int(index==0);};
     events.EV_PlaySound=[](int,float*,int,const char*,float,float,int,int){++soundCalls;};
@@ -68,6 +82,7 @@ void Setup()
         to->client.punchangle[0]=71;to->client.punchangle[1]=72;to->client.punchangle[2]=73;
         to->client.weaponanim=99;to->client.viewmodel=99;
     };
+    InitializeSkull1();
 }
 
 local_state_t State(int clip=7,int reserve=35)
@@ -148,6 +163,116 @@ void OriginalRecoil(const std::filesystem::path& path)
     Check(rows==300,"all original recoil movement/count/clamp contexts exercised");
 }
 
+void FireAnimationSnapshots()
+{
+    for(int button : {IN_ATTACK, IN_ATTACK2}) for(int variant : {0, 1})
+    {
+        const int expected=(button==IN_ATTACK ? skull1::Shoot1 : skull1::RapidShoot1)+variant;
+        shotVariant=variant;
+        for(int previous : {skull1::Idle, skull1::Draw, skull1::Reload})
+        {
+            ResetSkull1();
+            auto state=State();
+            // The server keeps its previous SendWeaponAnim after event-only shots,
+            // including reload 6 after the cylinder has already been filled.
+            state.client.weaponanim=previous;
+            auto before=animationCalls;
+            const auto draws=variantDraws;
+            crtCalls=0;
+            auto shot=Predict(state,button);
+            Check(animationCalls==before+1 && lastAnimation==expected,"one matching fire sequence per shot");
+            Check(variantDraws==draws+1,"fire variant comes from the event RNG exactly once");
+            Check(shot.client.weaponanim==previous,"shot preserves authoritative persistent sequence");
+            const auto played=animationCalls;
+            crtCalls=0;
+            Predict(state,button,0);
+            Check(animationCalls==played && variantDraws==draws+1,"prediction replay cannot choose or restart a shot");
+            for(int corrected : {previous, int(skull1::Reload), int(skull1::Idle)})
+            {
+                shot.client.weaponanim=corrected;
+                shot=Predict(shot,button);
+                Check(animationCalls==played && lastAnimation==expected,"cooldown snapshot leaves the displayed shot running");
+                Check(shot.weapondata[0].m_iClip==6 && !shot.weapondata[0].m_fInReload,"cooldown retains the loaded cylinder");
+            }
+            shot.client.weaponanim=skull1::Reload;
+            shot.weapondata[0].m_fInReload=1;
+            shot.client.m_flNextAttack=1;
+            shot=Predict(shot,0);
+            Check(animationCalls==played+1 && lastAnimation==skull1::Reload,"an actual server reload plays even after stale reload 6");
+            Predict(shot,0);
+            Check(animationCalls==played+1,"the same active reload continues without a restart");
+        }
+    }
+
+    ResetSkull1();
+    auto idle=Predict(State(),IN_ATTACK);
+    idle.weapondata[0].m_flTimeWeaponIdle=-.001f;
+    const auto fired=animationCalls;
+    idle=Predict(idle,0,0);
+    Check(animationCalls==fired && idle.client.weaponanim==skull1::Idle,"silent command advances the real idle state");
+    idle=Predict(idle,0);
+    Predict(idle,0);
+    Check(animationCalls==fired+1 && lastAnimation==skull1::Idle,"replay-started idle is presented once");
+
+    ResetSkull1();
+    auto burst=State();
+    const auto start=animationCalls;
+    for(int i=0;i<skull1::Clip;++i)
+    {
+        shotVariant=i%2;
+        crtCalls=0;
+        burst=Predict(burst,IN_ATTACK2);
+        Check(lastAnimation==skull1::RapidShoot1+shotVariant && animationCalls==start+i+1,
+            "each rapid bullet starts its own sequence");
+        while(burst.weapondata[0].m_flNextSecondaryAttack>0)
+        {
+            burst.client.weaponanim=skull1::Reload;
+            burst=Predict(burst,IN_ATTACK2);
+        }
+        Check(animationCalls==start+i+1,"no restarts between rapid bullets");
+    }
+    Check(burst.weapondata[0].m_iClip==0,"seven rapid shots empty the cylinder");
+    burst=Predict(burst,0);
+    Check(burst.weapondata[0].m_fInReload && lastAnimation==skull1::Reload,"empty cylinder still reloads after release");
+    shotVariant=0;
+}
+
+void NetworkShotAnimation()
+{
+    clWeapons=0;
+    Check(primaryEvent && rapidEvent,"both firing events are registered");
+    for(int rapid : {0,1})
+    {
+        ResetSkull1();
+        const auto event=rapid ? rapidEvent : primaryEvent;
+        const int first=rapid ? skull1::RapidShoot1 : skull1::Shoot1;
+        auto state=State();
+        state.client.weaponanim=skull1::Reload;
+        Predict(state,0);
+        event_args_t args{};
+        for(shotVariant=0;shotVariant<=1;++shotVariant)
+        {
+            const auto before=animationCalls;
+            args.entindex=2;
+            event(&args);
+            Check(animationCalls==before,"remote fire keeps the local viewmodel");
+            args.entindex=1;
+            event(&args);
+            Check(animationCalls==before+1 && lastAnimation==first+shotVariant,"local network event plays its mode and variant");
+            Predict(state,0);
+            Check(animationCalls==before+1,"a completed reload snapshot does not replace network fire");
+        }
+        state.weapondata[0].m_fInReload=1;
+        state.client.m_flNextAttack=1;
+        const auto before=animationCalls;
+        Predict(state,0);
+        Predict(state,0);
+        Check(animationCalls==before+1 && lastAnimation==skull1::Reload,"a new authoritative reload plays once with prediction off");
+    }
+    clWeapons=1;
+    shotVariant=0;
+}
+
 void ReloadPresentation()
 {
     randomValues={7,3,123,32765,0,1};ResetSkull1();crtCalls=0;
@@ -178,7 +303,8 @@ int wmain(int argc,wchar_t** argv)
 {
     if(argc!=2)return 2;
     prediction_test::Setup();prediction_test::PrimaryAndLocks();
-    prediction_test::OriginalRecoil(argv[1]);prediction_test::ReloadPresentation();
+    prediction_test::OriginalRecoil(argv[1]);prediction_test::FireAnimationSnapshots();
+    prediction_test::NetworkShotAnimation();prediction_test::ReloadPresentation();
     std::cout<<"SKULL1 prediction: "<<prediction_test::checks<<" checks, "<<prediction_test::failures<<" failures\n";
     return prediction_test::failures?1:0;
 }
