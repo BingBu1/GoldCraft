@@ -19,12 +19,14 @@ public:
     BOOL TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvars_t* actor, float amount, int bits) final;
     void Killed(CCSOLScenarioMonster& monster, entvars_t* actor, int gib) final;
 protected:
+    bool PushAside(CSOLMonsterSpawnCall& call, CBaseEntity* obstacle, const Vector& direction, float now);
     virtual void BeforeHit(CCSOLScenarioMonster&, float) {}
     virtual void Injured(CCSOLScenarioMonster&, CBasePlayer*, float now, float dealt) = 0;
     virtual void Die(CCSOLScenarioMonster&, const std::shared_ptr<CCSOLScenarioRuntime>&,
         const CSOLMonsterDeathArguments&) = 0;
     std::weak_ptr<CCSOLScenarioRuntime> runtime_;
 private:
+    float nextPush_{};
     bool lethalCommitted_{};
 };
 }

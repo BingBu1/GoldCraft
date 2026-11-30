@@ -47,6 +47,44 @@ void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
         ALERT(at_console, "[Special Infected] Could not create the kill reward box.\n");
 }
 
+bool Combat::PushAside(CSOLMonsterSpawnCall& call, CBaseEntity* obstacle, const Vector& direction, float now)
+{
+    auto* other = dynamic_cast<CCSOLScenarioMonster*>(obstacle);
+    auto* self = call.Current();
+    if (!self || self->pev->deadflag != DEAD_NO || !other) return false;
+    auto* pool = self->Pool();
+    if (other->Pool() != pool || other->Slot() >= pool->Capacity ||
+        !pool->Borrowed(*other) || !other->Type() || !CSOL_AppliesOrdinaryMonsterPhaseRules(*other->Type()) ||
+        other->pev->deadflag != DEAD_NO || !(other->pev->flags & FL_ONGROUND)) return false;
+    if (now < nextPush_) return true;
+    nextPush_ = now + .25f;
+    const EHANDLE neighbor(other);
+    const auto lease = pool->Lease(*other);
+    Vector side(-direction.y,direction.x,0);
+    if (DotProduct(other->pev->origin-self->pev->origin, side) < 0) side = -side;
+    const Vector start = other->pev->origin;
+    for (int sign : {1,-1})
+    {
+        const Vector push = side * float(sign);
+        const Vector end = start + push * 18.f;
+        TraceResult trace{};
+        TRACE_MONSTER_HULL(other->edict(), start, end, dont_ignore_monsters, other->edict(), &trace);
+        const auto current = [&] { return call.Current() == self && self->pev->deadflag == DEAD_NO &&
+            neighbor.Get<CBaseEntity>() == other && pool->Lease(*other) == lease && pool->Borrowed(*other) &&
+            other->pev->deadflag == DEAD_NO; };
+        if (!current()) return false;
+        if (trace.fStartSolid || trace.fAllSolid || trace.flFraction < 1) continue;
+        const Vector foot = end + Vector(0,0,other->pev->mins.z);
+        UTIL_TraceLine(foot+Vector(0,0,4),foot-Vector(0,0,StepHeight),ignore_monsters,
+                       other->edict(),&trace);
+        if (!current()) return false;
+        if (trace.fStartSolid || trace.fAllSolid || trace.flFraction >= 1 || trace.vecPlaneNormal.z < .7f) continue;
+        WALK_MOVE(other->edict(), UTIL_VecToYaw(push), 18, WALKMOVE_NORMAL);
+        if (!current() || (other->pev->origin-start).Length2D() > 1.f) return true;
+    }
+    return false;
+}
+
 BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvars_t* actor,
     float amount, int bits)
 {

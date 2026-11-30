@@ -229,6 +229,12 @@ bool IsDoorBrush(edict_t* hit)
         (FClassnameIs(hit, "func_door") || FClassnameIs(hit, "func_door_rotating"));
 }
 
+bool WalkableLanding(const TraceResult& tr)
+{
+    return !tr.fStartSolid && !tr.fAllSolid && tr.flFraction < 1 &&
+        tr.vecPlaneNormal.z > .7f && (!tr.pHit || tr.pHit->v.solid == SOLID_BSP);
+}
+
 class ReptileBehavior final : public csol::special::Combat
 {
 public:
@@ -241,6 +247,7 @@ private:
     bool Advance(CSOLMonsterSpawnCall& call, float now);
     void Bite(CSOLMonsterSpawnCall& call);
     bool CanBite(CSOLMonsterSpawnCall& call, CBasePlayer& target, Pose pose) const;
+    float MakeTurningRoom(CSOLMonsterSpawnCall& call, const Vector& lo, const Vector& hi, float stride);
     void Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt);
     void Die(CCSOLScenarioMonster& monster, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
         const CSOLMonsterDeathArguments& arguments) override;
@@ -270,7 +277,7 @@ private:
     float frame_{}, sample_{}, rate_{1}, nextTarget_{}, nextRoute_{}, speed_{}, lastHit_{}, removeAt_{};
     float burstStart_{}, burst_{}, suppressUntil_{};
     Vector routeGoal_{}, via_{};
-    float retryAt_{}, viaUntil_{}, forgetEdges_{};
+    float retryAt_{}, viaUntil_{}, forgetEdges_{}, nextTurnStep_{};
     std::array<CSOLNavBlockedEdge, 4> blocked_{};
     size_t blockedCount_{}, nextEdge_{};
 };
@@ -607,6 +614,44 @@ bool ReptileBehavior::DoorChanged(CSOLMonsterSpawnCall& call, const CCSOLScenari
     return true;
 }
 
+float ReptileBehavior::MakeTurningRoom(CSOLMonsterSpawnCall& call, const Vector& lo, const Vector& hi, float stride)
+{
+    auto* self = call.Current();
+    if (!self || stride < 1 || !(self->pev->flags & FL_ONGROUND)) return 0;
+    const auto current = [&] { return call.Current() == self && pose_ != Death; };
+    const Vector feet = self->pev->origin, oldLo = self->pev->mins, oldHi = self->pev->maxs;
+    const float radians = self->pev->angles.y * (3.14159265f / 180);
+    const Vector forward(std::cos(radians), std::sin(radians), 0);
+    const Vector side(-forward.y, forward.x, 0);
+    const Vector lift(0, 0, StepHeight);
+    for (const Vector& direction : {-forward, side, -side})
+    {
+        const Vector end = feet + direction * stride;
+        TraceResult tr{};
+        TRACE_MONSTER_HULL(self->edict(), feet, end, dont_ignore_monsters, self->edict(), &tr);
+        if (!current()) return 0;
+        if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1) continue;
+        TRACE_MONSTER_HULL(self->edict(), end + lift, end - lift, dont_ignore_monsters, self->edict(), &tr);
+        if (!current()) return 0;
+        if (!WalkableLanding(tr)) continue;
+
+        const Vector landing = tr.vecEndPos;
+        UTIL_SetSize(self->pev, lo, hi);
+        if (!current()) return 0;
+        TRACE_MONSTER_HULL(self->edict(), landing, landing, dont_ignore_monsters, self->edict(), &tr);
+        if (!current()) return 0;
+        UTIL_SetSize(self->pev, oldLo, oldHi);
+        if (!current()) return 0;
+        if (tr.fStartSolid || tr.fAllSolid) continue;
+
+        WALK_MOVE(self->edict(), UTIL_VecToYaw(direction), stride, WALKMOVE_NORMAL);
+        if (!current()) return 0;
+        const float travelled = DotProduct(self->pev->origin - feet, direction);
+        if (travelled > .25f) return travelled;
+    }
+    return 0;
+}
+
 void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt)
 {
     auto* monster = call.Current();
@@ -739,6 +784,13 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         if ((waypoint-feet).Length2D() < 2) { idle(); return; }
         heading = UTIL_VecToYaw(waypoint-feet);
     }
+    const auto runtime = runtime_.lock();
+    const float unslowed = runtime && runtime->players ? runtime->players->SirenReference(*target, now) : 0.f;
+    const float reference = std::max(0.f, unslowed > 0 ? unslowed : target->pev->maxspeed);
+    const float factor = .72f + .13f * std::clamp((distance - 250.f) / 350.f, 0.f, 1.f);
+    const float ceiling = std::max(0.f, reference - 30.f);
+    const float desired = std::min(ceiling, reference * factor);
+    speed_ = std::min(ceiling, speed_ + std::clamp(desired-speed_, -300.f*dt, 300.f*dt));
     const float turn = std::clamp(std::remainder(heading-yaw,360.f), -150.f*dt, 150.f*dt);
     const float facing = std::remainder(yaw+turn,360.f);
     if (std::abs(turn) > .01f)
@@ -753,20 +805,39 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         if (!call.Current() || pose_ == Death) return;
         if (tr.fStartSolid || tr.fAllSolid)
         {
+            EHANDLE contact;
+            if (tr.pHit && tr.pHit->v.solid != SOLID_BSP) contact.Set(tr.pHit);
             UTIL_SetSize(monster->pev, oldLo, oldHi);
-            if (call.Current() && pose_ != Death) idle();
+            if (!current()) return;
+            if (auto* other = contact.Get<CBaseEntity>())
+            {
+                const float radians = facing * (3.14159265f / 180);
+                if (PushAside(call, other, Vector(std::cos(radians), std::sin(radians), 0), now))
+                {
+                    if (current()) idle();
+                    return;
+                }
+                if (!current()) return;
+            }
+            if (now >= nextTurnStep_ && !local && dt > 0)
+            {
+                nextTurnStep_ = now + .4f;
+                const float stride = std::min(StepHeight, speed_ * dt);
+                const float travelled = MakeTurningRoom(call, lo, hi, stride);
+                if (!current()) return;
+                if (travelled > 0)
+                {
+                    if (pose_ != Run) Animate(*monster, Run, now);
+                    rate_ = monster->pev->framerate = std::clamp(travelled / (dt * 185.f), .35f, 1.35f);
+                    return;
+                }
+            }
+            idle();
             return;
         }
         monster->pev->angles.y = facing;
     }
     if (!current()) return;
-    const auto runtime = runtime_.lock();
-    const float unslowed = runtime && runtime->players ? runtime->players->SirenReference(*target, now) : 0.f;
-    const float reference = std::max(0.f, unslowed > 0 ? unslowed : target->pev->maxspeed);
-    const float factor = .72f + .13f * std::clamp((distance - 250.f) / 350.f, 0.f, 1.f);
-    const float ceiling = std::max(0.f, reference - 30.f);
-    const float desired = std::min(ceiling, reference * factor);
-    speed_ = std::min(ceiling, speed_ + std::clamp(desired-speed_, -300.f*dt, 300.f*dt));
     if (speed_ < 1 || dt <= 0 || std::abs(std::remainder(heading-facing,360.f)) > (local || bypass ? 12 : 45))
     { idle(); return; }
     const float a = facing * (3.14159265f / 180);
@@ -788,11 +859,30 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     EHANDLE touchedDoor;
     if (!clear && !door_ && IsDoorBrush(tr.pHit)) touchedDoor.Set(tr.pHit);
     const bool brush = !tr.pHit || tr.pHit->v.solid == SOLID_BSP;
+    if (!clear && !brush && !retreat)
+    {
+        // A shoulder can touch an ordinary monster outside the forward attack ray.
+        // Sweep again next think so the reptile can use the space it cleared.
+        if (PushAside(call, CBaseEntity::Instance(tr.pHit), direction, now))
+        {
+            if (current()) idle();
+            return;
+        }
+        if (!current()) return;
+    }
     if (!clear && brush)
     {
         const Vector lift(0,0,StepHeight);
         clear = sweep(feet, feet+lift, tr) && sweep(feet+lift, end+lift, tr);
         if (!current()) return;
+        if (clear)
+        {
+            // Trace the landing as well as the rise. A steep brush bevel can
+            // clear the raised sweep but leave no room for the next turn.
+            TRACE_MONSTER_HULL(monster->edict(), end+lift, end-lift, dont_ignore_monsters, monster->edict(), &tr);
+            if (!current()) return;
+            clear = WalkableLanding(tr);
+        }
     }
     if (clear && (monster->pev->flags & FL_ONGROUND))
     {
