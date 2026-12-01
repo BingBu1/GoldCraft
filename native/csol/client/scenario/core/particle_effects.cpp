@@ -7,6 +7,7 @@
 #include "../../../scenario/bosses/teddy_blackhole_smoke.hpp"
 #include "../../../scenario/bosses/teddy_sliding.hpp"
 #include "../../../scenario/bosses/teddy_meteor.hpp"
+#include "../../../weapons/balrog3_particle.hpp"
 #include "../../../scenario/core/emitter_runtime.hpp"
 #include "../../../scenario/core/particle_runtime.hpp"
 #include "../../../scenario/core/particle_visibility.hpp"
@@ -27,9 +28,11 @@ namespace spark = teddy_sparks;
 namespace smoke = teddy_blackhole_smoke;
 namespace sliding = teddy_sliding;
 namespace meteor = teddy_meteor;
-using EmitterData = std::variant<spark::Emitter, smoke::Emitter, sliding::Emitter, meteor::Emitter>;
+namespace bcs = balrog3_particles;
+using EmitterData = std::variant<spark::Emitter, smoke::Emitter, sliding::Emitter, meteor::Emitter, bcs::Emitter>;
 struct SlidingParticle { spark::Particle value; };
-using ParticleData = std::variant<std::monostate, spark::Particle, smoke::Particle, SlidingParticle, meteor::Particle>;
+struct BcsParticle { bcs::Particle value; };
+using ParticleData = std::variant<std::monostate, spark::Particle, smoke::Particle, SlidingParticle, meteor::Particle, BcsParticle>;
 struct Slot
 {
     ParticleData particle;
@@ -78,7 +81,7 @@ float hudTime{};
 bool busy{};
 std::uint64_t epoch{}, received{}, emitted{}, invalid{}, exhausted{}, draws{}, smokeMessages{}, smokeEmitted{};
 std::uint64_t slidingEmitted{}, ownerMismatches{};
-std::uint64_t meteorEmitted{}, emitterStops{};
+std::uint64_t meteorEmitted{}, emitterStops{}, balrog3Emitted{};
 struct Operation { Operation() { busy = true; } ~Operation() { busy = false; } };
 struct Cancelled {};
 void CheckGeneration(std::uint64_t generation)
@@ -132,6 +135,7 @@ const spark::Particle* SparkValue(const Slot& slot)
 {
     if (const auto* p = std::get_if<spark::Particle>(&slot.particle)) return p;
     if (const auto* p = std::get_if<meteor::Particle>(&slot.particle)) return &p->value;
+    if (const auto* p = std::get_if<BcsParticle>(&slot.particle)) return &p->value;
     const auto* p = std::get_if<SlidingParticle>(&slot.particle);
     return p ? &p->value : nullptr;
 }
@@ -151,16 +155,19 @@ struct AddHost
     bool isSmoke{};
     bool isSliding{};
     bool isMeteor{};
+    bool isBcs{};
     int LoadSprite(const Record& record)
     {
         isSmoke = std::holds_alternative<smoke::Emitter>(record.payload);
         isSliding = std::holds_alternative<sliding::Emitter>(record.payload);
         isMeteor = std::holds_alternative<meteor::Emitter>(record.payload);
+        isBcs = std::holds_alternative<bcs::Emitter>(record.payload);
         // Original companions are bundled and prepared at VidInit. Prepare at
         // accepted Add in this FastDL host, after assets can have arrived. No
         // frame/draw loading or missing-model substitution is introduced.
         if(isMeteor)PrepareBurnSprites(generation);
-        const auto path = isSmoke ? smoke::Sprite.data() :
+        const auto path = isBcs ? bcs::Sprites[std::get<bcs::Emitter>(record.payload).sprite].data() :
+            isSmoke ? smoke::Sprite.data() :
             isSliding ? sliding::Sprite.data() :
             isMeteor ? meteor::Sprites[0].data() :
             spark::Sprites[std::get<spark::Emitter>(record.payload).sprite].data();
@@ -172,7 +179,8 @@ struct AddHost
         if (generation != epoch || !model || model->type != mod_sprite || model->numframes < 1 ||
             model->numframes > static_cast<int>(spark::FrameCapacity)) return nullptr;
         // The fixed smoke consumer was proved against its twelve-frame resource.
-        return (isSmoke && model->numframes != smoke::Particle::Frames) ||
+        return (isBcs && model->numframes != bcs::Frames) ||
+            (isSmoke && model->numframes != smoke::Particle::Frames) ||
             (isMeteor && model->numframes != 1) ||
             (isSliding && model->numframes != 15) ? nullptr : model;
     }
@@ -206,21 +214,25 @@ int Receive(const char* name, int size, void* data)
         return 1;
     }
     const auto burn=meteor::Read(bytes);
+    const auto bcsSprite = bcs::Identify(bytes);
+    const auto impact = bcsSprite ? bcs::Read(bytes) : std::optional<bcs::Emitter>{};
     const bool isSliding = bytes.size() > sliding::Sprite.size() && bytes[sliding::Sprite.size()] == 0 &&
         std::string_view(reinterpret_cast<const char*>(bytes.data()), sliding::Sprite.size()) == sliding::Sprite;
-    if (!spark::Identify(bytes) && !isSliding && !burn) return previous ? previous(name, size, data) : 1;
+    if (!spark::Identify(bytes) && !isSliding && !burn && !bcsSprite) return previous ? previous(name, size, data) : 1;
     const auto event = spark::Read(bytes);
     const auto slide = isSliding ? sliding::Read(bytes) : std::optional<sliding::Emitter>{};
-    if ((!event && !slide && !burn) || busy || !engine.pfnSPR_Load || !engine.GetSpritePointer ||
+    if ((!event && !slide && !burn && !impact) || busy || !engine.pfnSPR_Load || !engine.GetSpritePointer ||
         ((isSliding || burn) && (!parseCount || !engine.GetEntityByIndex)) ||
+        (impact && !engine.pfnRandomFloat) ||
         (burn && (!engine.pfnRandomLong || !engine.pfnRandomFloat))) { ++invalid; return 1; }
     Operation operation;
     SynchronizeSession();
     Record record;
-    record.total = burn ? -1 : 3;
+    record.total = burn ? -1 : impact ? 1 : 3;
     record.burst = 1;
-    record.interval = burn ? .01f : isSliding ? .1f : event->interval;
-    if (burn) {record.payload=*burn;record.tag=meteor::Group;}
+    record.interval = burn || impact ? .01f : isSliding ? .1f : event->interval;
+    if (impact) record.payload = *impact;
+    else if (burn) {record.payload=*burn;record.tag=meteor::Group;}
     else if (slide) record.payload = *slide;
     else record.payload = *event;
     try { AddRecord(record); }
@@ -306,6 +318,14 @@ struct EmitHost
         const model_t* model=record.model;
         if (const auto* event = std::get_if<spark::Emitter>(&record.payload))
             particle = spark::Spawn(*event, now, random);
+        else if (const auto* event = std::get_if<bcs::Emitter>(&record.payload))
+        {
+            nextPvs = Time();
+            CheckGeneration(generation);
+            const float born = Time();
+            CheckGeneration(generation);
+            particle = BcsParticle{bcs::Spawn(*event, now, born, random)};
+        }
         else if (const auto* event = std::get_if<sliding::Emitter>(&record.payload))
         {
             nextPvs = Time();
@@ -331,6 +351,7 @@ struct EmitHost
         smokeEmitted += std::holds_alternative<smoke::Particle>(particle);
         slidingEmitted += std::holds_alternative<SlidingParticle>(particle);
         meteorEmitted += std::holds_alternative<meteor::Particle>(particle);
+        balrog3Emitted += std::holds_alternative<BcsParticle>(particle);
         return true;
     }
 };
@@ -430,6 +451,13 @@ struct ParticleHost
             angleVectors(view);
             slot.angles = {view[0], view[1], p->roll};
         }
+        else if (auto* p = std::get_if<BcsParticle>(&slot.particle))
+        {
+            bcs::Tick(p->value, snapshot, particlePool.PreviousTime(), particlePool.Gravity(), slot.model->numframes);
+            const particles::Vec3 view{camera()[0], camera()[1], camera()[2]};
+            angleVectors(view);
+            slot.angles = {view[0], view[1], p->value.roll};
+        }
         else if (auto* p = std::get_if<SlidingParticle>(&slot.particle))
         {
             sliding::Tick(p->value, snapshot, particlePool.PreviousTime(), particlePool.Gravity(),
@@ -479,7 +507,7 @@ struct ParticleHost
             color = {sparkParticle->color[0] / 255.f, sparkParticle->color[1] / 255.f,
                 sparkParticle->color[2] / 255.f, sparkParticle->alpha / 255.f};
             frame = sparkParticle->frame;
-            mode = kRenderTransAdd;
+            mode = std::holds_alternative<BcsParticle>(slot.particle) ? bcs::RenderMode : kRenderTransAdd;
         }
         else
         {
@@ -608,5 +636,6 @@ void ParticleEffectsDiagnostics(std::ostream& out)
         << " blackholeMessages=" << smokeMessages << " blackholeEmitted=" << smokeEmitted << '\n';
     out << "particles slidingEmitted=" << slidingEmitted << " ownerMismatches=" << ownerMismatches << '\n';
     out << "particles meteorEmitted=" << meteorEmitted << " stops=" << emitterStops << '\n';
+    out << "particles balrog3Emitted=" << balrog3Emitted << '\n';
 }
 }
