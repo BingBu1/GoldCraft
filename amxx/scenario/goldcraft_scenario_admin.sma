@@ -24,7 +24,9 @@ new const g_BlindBoxNames[][] = { "CoF 武器补给", "CS1.6 武器补给", "CSO
 new const g_BlindBoxPriceCvars[][] = {
     "csol_custom_blind_box_price_1", "csol_custom_blind_box_price_2", "csol_custom_blind_box_price_3"
 };
+const CustomItemsPerPage = 5;
 new g_Menu[33];
+new bool:g_ShowingSettings[33];
 new g_MenuMap[33];
 new g_MenuUserid[33];
 new g_MenuRevision[33];
@@ -266,6 +268,7 @@ CloseFinishMenu(id)
 {
     ClearCustomInput(id);
     new menu = g_Menu[id];
+    g_ShowingSettings[id] = false;
     g_Menu[id] = -1;
     // Destroy may synchronously cancel a displayed menu. Drop ownership first
     // so that its handler cannot destroy this same menu a second time.
@@ -843,7 +846,7 @@ CustomExplain(id, const key[], const comment[])
     }
 }
 
-ShowCustomSettings(id)
+ShowCustomSettings(id, page = 0)
 {
     if (!Administrator(id)) return;
     ClearCustomInput(id);
@@ -890,10 +893,11 @@ ShowCustomSettings(id)
         return;
     }
     menu_setprop(menu, MPROP_EXITNAME, "返回管理");
-    menu_setprop(menu, MPROP_PERPAGE, 5);
+    menu_setprop(menu, MPROP_PERPAGE, CustomItemsPerPage);
     menu_setprop(menu, MPROP_BACKNAME, "上一页");
     menu_setprop(menu, MPROP_NEXTNAME, "下一页");
-    menu_display(id, menu);
+    g_ShowingSettings[id] = true;
+    menu_display(id, menu, page);
 }
 
 public CustomSettingsHandler(id, menu, item)
@@ -956,6 +960,7 @@ ShowCustomEntry(id, index, expectedRevision)
 public CustomEntryHandler(id, menu, item)
 {
     if (id < 1 || id > 32 || g_Menu[id] != menu) return PLUGIN_HANDLED;
+    g_ShowingSettings[id] = false;
     new userid = g_MenuUserid[id], revision = g_MenuRevision[id];
     new number[12], access, callback;
     new bool:hasItem = item >= 0 && menu_item_getinfo(menu, item, access, number, charsmax(number), _, _, callback);
@@ -1066,7 +1071,7 @@ SubmitCustomEdit(id, userid, revision, index, Float:value)
         CustomInfo(currentRevision, count, busy, status, error, charsmax(error));
         client_print(id, print_chat, "[大灾变] 更改未提交（%d）：%s", result, error);
     }
-    if (Administrator(id, userid)) ShowCustomSettings(id);
+    if (Administrator(id, userid)) ShowCustomSettings(id, index / CustomItemsPerPage);
 }
 
 public PollCustomSave(task)
@@ -1098,10 +1103,18 @@ public PollCustomSave(task)
     new key[64], comment[512], type, nextMap, available, Float:value, Float:minimum, Float:maximum;
     if (result == CSOL_CUSTOM_SAVED && revision == expectedRevision + 1 && index >= 0 && index < count &&
         csol_custom_read(index, key, charsmax(key), comment, charsmax(comment), type, value, minimum, maximum, nextMap, available) &&
-        available && value == expectedValue && Administrator(id, userid))
+        (available || (type == CSOL_CUSTOM_BOOLEAN && expectedValue == 0.0)) &&
+        value == expectedValue && Administrator(id, userid))
     {
         client_print(id, print_chat, "[大灾变] %s 已永久保存到JSON，修订 %d。%s", key, revision,
             nextMap ? "下次本图会话生效。" : "配套消费者将应用该值。");
     }
     else client_print(id, print_chat, "[大灾变] 未确认本次更改已保存，请刷新设置核实：%s", error);
+
+    // The visible list may still contain the labels from before this save.
+    new oldMenu, displayedMenu, page;
+    if (g_ShowingSettings[id] && g_MenuRevision[id] == expectedRevision &&
+        (g_BallotState < 0 || !get_xvar_num(g_BallotState)) &&
+        player_menu_info(id, oldMenu, displayedMenu, page) && displayedMenu == g_Menu[id])
+        ShowCustomSettings(id, page);
 }

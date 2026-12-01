@@ -584,10 +584,10 @@ index b1b0ac08e2d84f2d15d420b4dec859ed34e78ad7..9de3b4159d49f4e248b962f67645faf4
      const bool returnedDeath = allowReturnedDeath && monster.pev->deadflag == DEAD_DEAD &&
          (monster.pev->effects & EF_NODRAW) != 0 && m_pool.Lease(monster) != 0;
 diff --git a/native/csol/server/scenario/monsters/scenario_monster_follow.cpp b/native/csol/server/scenario/monsters/scenario_monster_follow.cpp
-index 149244ce734beb487b24b2712c23df0a3d16e28f..79c7f57b757cce805d81f109a1771d304a9aee60 100644
+index 149244ce734beb487b24b2712c23df0a3d16e28f..acf216ec83925b138b077b995025d848dcb6be82 100644
 --- a/native/csol/server/scenario/monsters/scenario_monster_follow.cpp
 +++ b/native/csol/server/scenario/monsters/scenario_monster_follow.cpp
-@@ -176,13 +176,14 @@ bool CCSOLMonsterPathFollower::UpdateStuck(const Vector& centroid, bool usingLad
+@@ -176,13 +176,14 @@
  
  bool CCSOLMonsterPathFollower::Build(CSOLMonsterSpawnCall& call,
      const CCSOLScenarioNavWorld& world, const Vector& feet, const Vector& goal,
@@ -604,10 +604,12 @@ index 149244ce734beb487b24b2712c23df0a3d16e28f..79c7f57b757cce805d81f109a1771d30
      // Nested callbacks can replace this route without replacing the entity.
      if (revision != m_revision || generation != world.Generation() || !Active(call))
      {
-@@ -199,6 +200,21 @@ bool CCSOLMonsterPathFollower::Build(CSOLMonsterSpawnCall& call,
+@@ -197,6 +198,21 @@
+     m_route = candidate;
+     m_owner.emplace(call);
      return true;
- }
- 
++}
++
 +bool CCSOLMonsterPathFollower::NextGroundPortal(const CCSOLScenarioNavWorld& world, const CNavArea* here,
 +    CSOLNavBlockedEdge& edge, Vector& point) const
 +{
@@ -621,16 +623,57 @@ index 149244ce734beb487b24b2712c23df0a3d16e28f..79c7f57b757cce805d81f109a1771d30
 +        return true;
 +    }
 +    return false;
+ }
+ 
+ int CCSOLMonsterPathFollower::FindClosest(Query& q, Vector& close) const
+@@ -378,7 +394,15 @@
+     const CCSOLScenarioNavWorld& world, const csol::scenario::MonsterAppearance& appearance,
+     const CSOLMonsterFollowInput& input)
+ {
++    return Update(call, world, appearance, input, nullptr);
 +}
 +
- int CCSOLMonsterPathFollower::FindClosest(Query& q, Vector& close) const
- {
-     float closest = 1.0e10f;
++CSOLMonsterFollowStep CCSOLMonsterPathFollower::Update(CSOLMonsterSpawnCall& call,
++    const CCSOLScenarioNavWorld& world, const csol::scenario::MonsterAppearance& appearance,
++    const CSOLMonsterFollowInput& input, CSOLNavBlockedEdge* failedCrossing)
++{
+     using Result = CSOLMonsterFollowResult;
++    if (failedCrossing) *failedCrossing = {};
+     CSOLMonsterFollowStep step;
+     step.revision = m_revision;
+     step.segment = m_segment;
+@@ -448,13 +472,22 @@
+     if (!UpdateStuck(q.centroid, input.usingLadder, gpGlobals->time))
+     { step.result = Result::Failed; return step; }
+     const float stuckTime = m_stuck ? (m_stuckStart > 0 ? gpGlobals->time - m_stuckStart : 99999.9f) : 0;
+-    if (stuckTime > 2.0f)
+-    { step.result = Result::Stuck; Reset(); return step; }
+-    if (step.goal.z - q.feet.z > JumpCrouchHeight && Square2(q.feet - step.goal) < 5625.0f)
++    if (stuckTime > 2.0f) step.result = Result::Stuck;
++    else if (step.goal.z - q.feet.z > JumpCrouchHeight && Square2(q.feet - step.goal) < 5625.0f)
+     {
+         const int nextBehind = behind + 1;
+         if (behind < 0 || nextBehind >= m_route.count || m_route.segments[nextBehind].pos.z - q.feet.z > JumpCrouchHeight)
+-        { step.result = Result::FellOff; Reset(); return step; }
++            step.result = Result::FellOff;
++    }
++    if (step.result == Result::Stuck || step.result == Result::FellOff)
++    {
++        if (failedCrossing)
++        {
++            Vector portal;
++            NextGroundPortal(world, world.AreaAt(q.feet + Vector(0,0,4)), *failedCrossing, portal);
++        }
++        Reset();
++        return step;
+     }
+     q.input.crouching = step.crouch;
+     if (input.avoidObstacles && !step.approachingJump && !input.jumping && m_segment < m_route.count - 1)
 diff --git a/native/csol/server/scenario/monsters/scenario_monster_follow.h b/native/csol/server/scenario/monsters/scenario_monster_follow.h
-index b6d168b40536dd052b5010b0e16a3f838e7b8b01..9485e6637d00e54a4d4b32d25129dba67e00cdfd 100644
+index 990171f3ecde32dd094a02f5568be86f95e371fe..239089ea4c2248d1fda6b38a4900125d9a5b9883 100644
 --- a/native/csol/server/scenario/monsters/scenario_monster_follow.h
 +++ b/native/csol/server/scenario/monsters/scenario_monster_follow.h
-@@ -61,7 +61,10 @@ public:
+@@ -61,11 +61,17 @@
      void ResetStuck();
      bool Build(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world,
          const Vector& feet, const Vector& goal, bool climber,
@@ -642,6 +685,13 @@ index b6d168b40536dd052b5010b0e16a3f838e7b8b01..9485e6637d00e54a4d4b32d25129dba6
      CSOLMonsterFollowStep Update(CSOLMonsterSpawnCall& call,
          const CCSOLScenarioNavWorld& world,
          const csol::scenario::MonsterAppearance& appearance,
+         const CSOLMonsterFollowInput& input);
++    CSOLMonsterFollowStep Update(CSOLMonsterSpawnCall& call,
++        const CCSOLScenarioNavWorld& world, const csol::scenario::MonsterAppearance& appearance,
++        const CSOLMonsterFollowInput& input, CSOLNavBlockedEdge* failedCrossing);
+     // Concrete ordinary consumer: applies pose, ladder state/vertical speed,
+     // and TrackPath acceleration. The caller subsequently applies friction,
+     // state effects and neighboring-monster forces to the planar accumulator.
 diff --git a/native/csol/server/scenario/monsters/scenario_monster_pool.cpp b/native/csol/server/scenario/monsters/scenario_monster_pool.cpp
 index 75b3594fd87acb7f1ebd2334b777ff05466e77d7..4933742314dd7e2bb3dae62483187388d0f388f3 100644
 --- a/native/csol/server/scenario/monsters/scenario_monster_pool.cpp

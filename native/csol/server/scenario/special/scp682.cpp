@@ -250,6 +250,9 @@ private:
     std::optional<float> BiteTravel(CSOLMonsterSpawnCall& call, CBasePlayer& target, Pose pose, float reach) const;
     bool GroundStepClear(CSOLMonsterSpawnCall& call, const Vector& forward, float stride) const;
     float WalkSupported(CSOLMonsterSpawnCall& call, const Vector& direction, float length) const;
+    bool RecoverySiteFits(CSOLMonsterSpawnCall&, const Vector& from, Vector& to) const override;
+    float RecoveryWalk(CSOLMonsterSpawnCall& call, const Vector& direction, float stride) override
+    { return WalkSupported(call, direction, stride); }
     void AdvanceLunge(CSOLMonsterSpawnCall& call, float progress);
     float MakeTurningRoom(CSOLMonsterSpawnCall& call, const Vector& lo, const Vector& hi, float stride);
     void Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt);
@@ -273,7 +276,7 @@ private:
     std::span<const CSOLNavBlockedEdge> Exclusions(std::array<CSOLNavBlockedEdge,4>& scratch) const;
 
     CCSOLMonsterPathFollower path_;
-    EHANDLE target_, biterTarget_;
+    EHANDLE biterTarget_;
     int biteLife_{};
     float lungeDistance_{}, lungeMoved_{};
     csol::scenario::custom::MonsterPhaseRegeneration regen_;
@@ -421,6 +424,7 @@ void ReptileBehavior::Animate(CCSOLScenarioMonster& monster, Pose pose, float no
 void ReptileBehavior::Start(CCSOLScenarioMonster& monster, float now)
 {
     Animate(monster, Idle, now);
+    recovery_.Placed(monster.pev->origin);
     sample_ = lastHit_ = now;
     regen_.Reset(now);
 }
@@ -466,6 +470,7 @@ bool ReptileBehavior::Advance(CSOLMonsterSpawnCall& call, float now)
 void ReptileBehavior::Bite(CSOLMonsterSpawnCall& call)
 {
     auto* monster = call.Current();
+    if (wallSwing_) { StrikeWall(call, ReptileType.attackDamage); return; }
     auto* target = biterTarget_.Get<CBasePlayer>();
     if (monster && Survivor(target) && target->m_iNumSpawns == biteLife_ &&
         BiteTravel(call, *target, pose_, 0.f))
@@ -532,6 +537,32 @@ bool ReptileBehavior::GroundStepClear(CSOLMonsterSpawnCall& call, const Vector& 
     if (!call.Current() || pose_ == Death || tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.f) return false;
     TRACE_MONSTER_HULL(self->edict(), end + lift, end - lift, dont_ignore_monsters, self->edict(), &tr);
     return call.Current() && pose_ != Death && WalkableLanding(tr);
+}
+
+bool ReptileBehavior::RecoverySiteFits(CSOLMonsterSpawnCall& call, const Vector& from, Vector& to) const
+{
+    auto* self = call.Current();
+    if (!self || !(self->pev->flags & FL_ONGROUND) || pose_ == Death) return false;
+    const auto lo = self->pev->mins, hi = self->pev->maxs;
+    const Vector lift(0,0,StepHeight);
+    TraceResult tr{};
+    TRACE_MONSTER_HULL(self->edict(), to + lift, to - lift, dont_ignore_monsters, self->edict(), &tr);
+    if (call.Current() != self || pose_ == Death || !WalkableLanding(tr)) return false;
+    to.z = tr.vecEndPos.z;
+    const Vector corner = to.z > from.z ? Vector(from.x,from.y,to.z) : Vector(to.x,to.y,from.z);
+    const auto sweep = [&](const Vector& a, const Vector& b) {
+        TRACE_MONSTER_HULL(self->edict(), a, b, dont_ignore_monsters, self->edict(), &tr);
+        return call.Current() == self && pose_ != Death && !tr.fStartSolid && !tr.fAllSolid && tr.flFraction == 1;
+    };
+    if (!sweep(from,corner) || !sweep(corner,to)) return false;
+    for (const Vector& offset : {Vector(0,0,0),Vector(lo.x,lo.y,0),Vector(lo.x,hi.y,0),
+                                 Vector(hi.x,lo.y,0),Vector(hi.x,hi.y,0)})
+    {
+        const Vector p = to + offset;
+        UTIL_TraceLine(p + Vector(0,0,2), p - lift, dont_ignore_monsters, self->edict(), &tr);
+        if (call.Current() != self || pose_ == Death || !WalkableLanding(tr)) return false;
+    }
+    return true;
 }
 
 float ReptileBehavior::WalkSupported(CSOLMonsterSpawnCall& call, const Vector& direction, float length) const
@@ -749,37 +780,32 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     auto* monster = call.Current();
     if (!monster) return;
     auto* target = target_.Get<CBasePlayer>();
+    if (!Survivor(target) || target->m_iNumSpawns != targetLife_) target = nullptr;
     std::array<CSOLNavBlockedEdge,4> scratch;
-    const bool reassess = now >= nextTarget_;
-    if (reassess || !Survivor(target))
+    if (blockedCount_ && now >= forgetEdges_)
     {
-        // Hysteresis keeps two equidistant players from flipping the facing every tick.
-        CBasePlayer* choice = Survivor(target) ? target : nullptr;
-        float best = choice ? (choice->pev->origin-monster->pev->origin).LengthSquared() * .70f :
-            std::numeric_limits<float>::max();
-        if (now >= nextTarget_ || choice)
-        {
-            const auto access = monster->Pool()->EntityAccess();
-            for (int i=1; i<=gpGlobals->maxClients; ++i)
-            {
-                auto* p = dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(i, access));
-                if (!call.Current() || pose_ == Death) return;
-                if (!Survivor(p)) continue;
-                const float distance = (p->pev->origin-monster->pev->origin).LengthSquared();
-                if (distance < best) { best = distance; choice = p; }
-            }
-            nextTarget_ = now + .45f;
-        }
-        if (choice != target)
+        blockedCount_ = nextEdge_ = 0;
+        // A failed detour may have excluded every exit except the closed door.
+        // Search again once the temporary obstructions expire.
+        if (door_) door_->waiting = false;
+    }
+    const bool reassess = now >= nextTarget_;
+    if (reassess)
+    {
+        nextTarget_ = now + .45f;
+        auto* choice = SelectTarget(call, nav.World(), Exclusions(scratch), now);
+        if (!call.Current() || pose_ == Death) return;
+        if (choice != target_.Get<CBasePlayer>() || (choice && choice->m_iNumSpawns != targetLife_))
         {
             door_.reset();
             path_.Reset();
             nextRoute_ = now;
             speed_ = viaUntil_ = retryAt_ = 0;
-            blockedCount_ = nextEdge_ = 0;
+            recovery_.Resume();
+            target_ = choice;
+            targetLife_ = choice ? choice->m_iNumSpawns : 0;
         }
         target = choice;
-        target_ = target;
     }
     monster->pev->velocity.x = monster->pev->velocity.y = 0;
     const auto idle = [&] { if (pose_ != Idle) Animate(*monster, Idle, now); };
@@ -789,7 +815,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     const float yaw = monster->pev->angles.y;
     const float targetYaw = UTIL_VecToYaw(separation);
     const auto current = [&] { return call.Current() && pose_ != Death &&
-        target_.Get<CBasePlayer>() == target && Survivor(target); };
+        target_.Get<CBasePlayer>() == target && Survivor(target) && target->m_iNumSpawns == targetLife_; };
     const Vector feet = monster->pev->origin;
     const Vector goal = target->pev->origin + Vector(0,0,target->pev->mins.z);
     const auto& world = nav.World();
@@ -810,6 +836,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
                 if (!current()) return;
                 biterTarget_ = target;
                 biteLife_ = target->m_iNumSpawns;
+                recovery_.Resume();
                 Animate(*monster, side, now);
                 lungeDistance_ = *travel;
                 return;
@@ -834,6 +861,28 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         }
         if (!current()) return;
     }
+    if (recovery_.Active() && !local && (monster->pev->flags & FL_ONGROUND))
+    {
+        bool relocated{};
+        const float stride = std::min(StepHeight, std::max(0.f,target->pev->maxspeed - 30.f) * .72f * dt);
+        const bool moved = RecoverPursuit(call,world,Exclusions(scratch),*target,now,stride,
+                                          assets.radius,assets.top,relocated);
+        if (!current()) return;
+        if (moved)
+        {
+            path_.Reset();
+            nextRoute_ = now;
+            viaUntil_ = retryAt_ = 0;
+            if (relocated) { door_.reset(); idle(); }
+            else if (dt > 0)
+            {
+                if (pose_ != Run) Animate(*monster,Run,now);
+                const float travelled = (monster->pev->origin - feet).Length2D();
+                rate_ = monster->pev->framerate = std::clamp(travelled / (dt * 185.f), .35f, 1.35f);
+            }
+            return;
+        }
+    }
     if (now < retryAt_ && (goal-routeGoal_).LengthSquared() < 48*48) { idle(); return; }
     const bool retreat = local && distance < jaw.center.Length2D() - 4;
     float heading = targetYaw - jaw.heading;
@@ -849,7 +898,6 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     }
     else if (!local)
     {
-        if (now >= forgetEdges_) blockedCount_ = nextEdge_ = 0;
         const bool movedGoal = (goal-routeGoal_).LengthSquared() >= 36*36;
         if (door_ && door_->waiting && !movedGoal) { idle(); return; }
         if (now >= nextRoute_ && (!path_.HasRoute() || movedGoal))
@@ -869,9 +917,24 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         input.running = true;
         // The generic human-width feelers can alternate left/right as this
         // long body turns in place. Check its actual hull and portal below.
-        const auto step = path_.Update(call, world, ReptileHull, input);
+        CSOLNavBlockedEdge failedEdge{};
+        const auto step = path_.Update(call, world, ReptileHull, input, &failedEdge);
         if (!current()) return;
-        if (step.result != CSOLMonsterFollowResult::Moving) { idle(); return; }
+        if (step.result != CSOLMonsterFollowResult::Moving)
+        {
+            if (step.result != CSOLMonsterFollowResult::Cancelled &&
+                (step.result != CSOLMonsterFollowResult::Arrived || distance > 145))
+                recovery_.Blocked(feet,now);
+            if (failedEdge.from != failedEdge.to)
+            {
+                csol::special::RememberBlockedEdge(blocked_, blockedCount_, nextEdge_, failedEdge);
+                forgetEdges_ = now + 6.f;
+                viaUntil_ = 0;
+                nextRoute_ = now;
+            }
+            idle();
+            return;
+        }
         if ((via_-feet).Length2D() < 16) viaUntil_ = 0;
         const Vector waypoint = now < viaUntil_ ? via_ : step.goal;
         if ((waypoint-feet).Length2D() < 2) { idle(); return; }
@@ -932,6 +995,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
                     return;
                 }
             }
+            if (!local) recovery_.Blocked(feet,now);
             idle();
             return;
         }
@@ -1004,6 +1068,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         const float travelled = DotProduct(monster->pev->origin-feet, direction) * (retreat ? -1.f : 1.f);
         if (travelled > .25f)
         {
+            recovery_.Walked(monster->pev->origin);
             if (pose_ != Run) Animate(*monster, Run, now);
             rate_ = monster->pev->framerate = std::clamp(travelled/(dt*185.f), .35f, 1.35f);
             return;
@@ -1013,6 +1078,19 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     if (!(monster->pev->flags & FL_ONGROUND)) return;
     routeGoal_ = goal;
     retryAt_ = now + .4f;
+    if (!retreat && brush)
+    {
+        const auto obstacle = Encounter(call, direction, 72.f, now);
+        if (!current()) return;
+        if (obstacle == Obstacle::Wall)
+        {
+            recovery_.Resume();
+            biterTarget_ = nullptr;
+            Animate(*monster, preferred, now);
+            return;
+        }
+        if (obstacle == Obstacle::Crowd) return;
+    }
     if (auto* hit = touchedDoor.Get(); !door_ && IsDoorBrush(hit))
     {
         // The body can clip a door edge while the route's centre ray misses.
@@ -1043,7 +1121,8 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         path_.Reset();
         return;
     }
-    if (local || !brush) return;
+    if (local) return;
+    recovery_.Blocked(feet,now);
     // When the look-ahead cuts a corner, try its actual NAV portal first.
     // A physically closed crossing gets a bounded, per-creature exclusion.
     auto* here = world.AreaAt(feet + Vector(0,0,2));
@@ -1063,10 +1142,8 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             return;
         }
         if (!current()) return;
-        blocked_[nextEdge_] = edge;
-        nextEdge_ = (nextEdge_+1) % blocked_.size();
-        blockedCount_ = std::min(blockedCount_+1, blocked_.size());
-        forgetEdges_ = now + 6;
+        csol::special::RememberBlockedEdge(blocked_, blockedCount_, nextEdge_, edge);
+        forgetEdges_ = now + (brush ? 6.f : 1.5f);
     }
     viaUntil_ = 0;
     nextRoute_ = retryAt_;

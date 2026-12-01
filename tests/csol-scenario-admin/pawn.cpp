@@ -22,6 +22,7 @@ cell Write(AMX* amx,cell value,const std::string& text,int max){auto* p=Addr(amx
 struct Menu{std::string title,handler;std::vector<std::pair<std::string,std::string>> items;bool destroyed{};int perPage{7},exitMode{};};
 struct Context{
     int mode{2},flags{AdminCfg},active{2},pending{4},maximum{6},map{98},nextMenu{1},shown{-1},requests{},writes{},destroys{};
+    int menuPage{};
     bool connected{true},available{true},replayPending{};
     int joining{},replayRequests{},replays{}; // Matched ReAPI JoinState: JOINED = 0.
     std::vector<int> replayMaps;
@@ -61,7 +62,22 @@ cell AMX_NATIVE_CALL SetCvar(AMX* amx,cell* p){context->cvars.at(p[1])=Read(amx,
 cell AMX_NATIVE_CALL MapName(AMX* amx,cell* p){return Write(amx,p[1],"zs_deadend",p[2]);}
 cell AMX_NATIVE_CALL MenuCreate(AMX* amx,cell* p){auto& c=*context;const int id=c.nextMenu++;c.menus[id]={Read(amx,p[1]),Read(amx,p[2]),{},false};return id;}
 cell AMX_NATIVE_CALL MenuAdd(AMX* amx,cell* p){auto& menu=context->menus.at(p[1]);Check(!menu.destroyed,"add item to live menu");menu.items.emplace_back(Read(amx,p[2]),Read(amx,p[3]));return 1;}
-cell AMX_NATIVE_CALL MenuDisplay(AMX*,cell* p){Check(!context->menus.at(p[2]).destroyed,"display live menu");context->shown=p[2];return 1;}
+cell AMX_NATIVE_CALL MenuDisplay(AMX*,cell* p)
+{
+    Check(!context->menus.at(p[2]).destroyed,"display live menu");
+    context->shown = p[2];
+    context->menuPage = p[3];
+    return 1;
+}
+cell AMX_NATIVE_CALL PlayerMenuInfo(AMX* amx,cell* p)
+{
+    const int menu = context->shown;
+    const bool visible = menu >= 0 && !context->menus.at(menu).destroyed;
+    *Addr(amx,p[2]) = 0;
+    *Addr(amx,p[3]) = visible ? menu : -1;
+    *Addr(amx,p[4]) = context->menuPage;
+    return visible;
+}
 cell AMX_NATIVE_CALL MenuDestroy(AMX*,cell* p){auto& menu=context->menus.at(p[1]);Check(!menu.destroyed,"destroy menu exactly once");menu.destroyed=true;++context->destroys;auto callback=context->onDestroy;if(callback)callback();return 1;}
 cell AMX_NATIVE_CALL MenuProperty(AMX* amx,cell* p){auto& menu=context->menus.at(p[1]);Check(!menu.destroyed,"set property on live menu");if(p[2]==1)menu.perPage=*Addr(amx,p[3]);if(p[2]==6)menu.exitMode=*Addr(amx,p[3]);return 1;}
 cell AMX_NATIVE_CALL MenuInfo(AMX* amx,cell* p){auto& menu=context->menus.at(p[1]);Check(!menu.destroyed,"read item before menu destruction");if(p[2]<0||p[2]>=static_cast<int>(menu.items.size()))return 0;*Addr(amx,p[3])=0;Write(amx,p[4],menu.items[p[2]].second,p[5]);*Addr(amx,p[8])=-1;return 1;}
@@ -75,7 +91,7 @@ const AMX_NATIVE_INFO natives[]{
     {"csol_scenario_admin_api_version",One},{"csol_game_mode_api_version",One},{"csol_game_mode_current",Mode},
     {"set_fail_state",Reject},{"strlen",Length},{"copy",Copy},{"equal",Equal},{"formatex",Format},
     {"get_pcvar_string",GetCvar},{"set_pcvar_string",SetCvar},{"get_mapname",MapName},{"is_map_valid",One},
-    {"menu_create",MenuCreate},{"menu_additem",MenuAdd},{"menu_display",MenuDisplay},{"menu_destroy",MenuDestroy},
+    {"menu_create",MenuCreate},{"menu_additem",MenuAdd},{"menu_display",MenuDisplay},{"player_menu_info",PlayerMenuInfo},{"menu_destroy",MenuDestroy},
     {"menu_setprop",MenuProperty},{"menu_item_getinfo",MenuInfo},{"is_user_connected",Connected},{"get_user_userid",One},
     {"csol_scenario_difficulty_info",Info},{"csol_scenario_difficulty_request",Request},
     {"csol_scenario_replay_api_version",One},{"csol_scenario_replay",Replay},{"get_member",Member},{"get_member_s",Member},

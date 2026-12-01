@@ -19,6 +19,8 @@ inline Vector FromLocal(const Vector& feet, const Vector& facing, const Vector& 
                          local.x * facing.y + local.y * facing.x, local.z);
 }
 
+enum class Clearance { Open, LowCeiling, SideBlocked };
+
 // Foot placement and terrain belong to the same live map/monster lease.
 template<class Guard> struct Terrain
 {
@@ -74,17 +76,37 @@ template<class Guard> struct Terrain
         return true;
     }
 
-    bool Standing(const Vector& at, const Vector& f, float travel = 0) const
+    BodyBox UprightBox(const Vector& at, const Vector& f, float top, float travel) const
     {
-        // The walking body's footprint is the model hull. The walk sequence
-        // supplies the head height. Steps and floor support are checked at the feet.
         const auto& lo = model.hullMin;
         const auto& hi = model.hullMax;
         constexpr float stepHeight = 18;
         const Vector side(-f.y, f.x, 0);
-        const BodyBox body{FromLocal(at,f,{lo.x,lo.y,stepHeight}),
-            {f*(hi.x-lo.x+travel),side*(hi.y-lo.y),Vector(0,0,model.standMax.z-stepHeight)}};
-        return guard.Current() && PhysicalSpace(model, body, g_vecZero, skip, false);
+        return {FromLocal(at,f,{lo.x,lo.y,stepHeight}),
+            {f*(hi.x-lo.x+travel),side*(hi.y-lo.y),Vector(0,0,top-stepHeight)}};
+    }
+
+    bool Standing(const Vector& at, const Vector& f, float travel = 0) const
+    {
+        return guard.Current() && PhysicalSpace(model, UprightBox(at,f,model.standMax.z,travel),
+                                                g_vecZero, skip, false);
+    }
+
+    Clearance Passage(const Vector& at, const Vector& facing) const
+    {
+        if (Standing(at,facing)) return Clearance::Open;
+        if (!guard.Current()) return Clearance::SideBlocked;
+        if (PhysicalSpace(model,UprightBox(at,facing,36,0),g_vecZero,skip,false))
+            return Clearance::LowCeiling;
+
+        // A beam can span a narrow passage between two walls. Check above
+        // the actual low hull before treating the side contact as a detour.
+        const BodyBox low{at + Vector(-16,-16,18), {Vector(32,0,0),Vector(0,32,0),Vector(0,0,18)}};
+        if (!PhysicalSpace(model,low,g_vecZero,skip,false)) return Clearance::SideBlocked;
+        BodyBox overhead = low;
+        overhead.corner.z += 18;
+        overhead.edges[2].z = model.standMax.z-36;
+        return PhysicalSpace(model,overhead,g_vecZero,skip,false) ? Clearance::SideBlocked : Clearance::LowCeiling;
     }
 };
 }

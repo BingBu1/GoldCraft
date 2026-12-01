@@ -458,6 +458,29 @@ void Cases()
         v.Poll();Check(!v.NoticeContains("已永久保存"),"busy poll remains queued");v.s.Finish(true);v.Poll();
         Check(v.NoticeContains("已永久保存")&&v.s.revision==6&&v.s.fields[0].value==0,"matching committed revision/value finally reports permanent saved");
         v.Choose(0);v.s.Finish(true);v.Poll();Check(v.s.fields[0].value==1&&v.s.edits==2,"boolean can be re-enabled after saved disable");}
+    {
+        VM v;
+        v.s.fields.resize(7, v.s.fields[0]);
+        v.Choose(6);
+        const int queued = v.s.shown;
+        Check(v.s.menuPage == 1, "a queued edit stays on the selected settings page");
+        v.s.Finish(true);
+        v.Poll();
+        Check(v.s.shown != queued && v.s.menuPage == 1 &&
+            v.s.menus.at(v.s.shown).items[6].first.find("[关闭]") != std::string::npos,
+            "after saving the visible page shows the committed value on the same page");
+        v.Call("CustomSettingsHandler", {1,v.s.shown,6});
+        Check(v.s.edits == 2 && v.s.expectedRevision == 6 && v.s.editValue == 1,
+            "the next click on the refreshed page can enable the same feature");
+    }
+    {
+        VM v;
+        v.Choose(0);
+        const int management = v.Management();
+        v.s.Finish(true);
+        v.Poll();
+        Check(v.s.shown == management, "finishing a save leaves the administrator's new menu open");
+    }
     {VM v;v.Choose(0);v.s.Finish(false);v.Poll();Check(!v.NoticeContains("已永久保存")&&v.s.revision==5&&v.s.fields[0].value==1,
         "disk failure retains old state and cannot claim permanent success");}
     {VM v;v.s.immediateSaved=true;v.Choose(0);Check(!v.NoticeContains("已永久保存"),"direct saved return still waits for matching revision verification");

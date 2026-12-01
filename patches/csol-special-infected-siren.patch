@@ -373,3 +373,129 @@ index efaee8c5e65c0d1048574d5046f071f44bddad7a..534fc854b9694db2adf3444c74d4e5a3
        <PrecompiledHeader>NotUsing</PrecompiledHeader>
        <LanguageStandard>stdcpp20</LanguageStandard>
        <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
+diff --git a/native/csol/server/custom/gameplay_settings.cpp b/native/csol/server/custom/gameplay_settings.cpp
+index f9c57f52c484a9025cf9fc0f473f9bd026faf7d1..187de8bf887ac31abe398409731e3157f411d3c1 100644
+--- a/native/csol/server/custom/gameplay_settings.cpp
++++ b/native/csol/server/custom/gameplay_settings.cpp
+@@ -2,6 +2,7 @@
+ #include "precompiled.h"
+ #include "gameplay_settings.h"
+ #include "../scenario/special/scp682.h"
++#include "../scenario/special/siren_head.h"
+ #include "settings_store.hpp"
+ #include "body_stains.h"
+ #include "../buy_menu.h"
+@@ -35,7 +36,8 @@
+ std::string failure;
+ bool Available(custom::Feature feature)
+ {
+-    if (feature == custom::Feature::SpecialInfected) return CSOL_Scp682Ready();
++    if (feature == custom::Feature::SpecialInfected)
++        return CSOL_Scp682Ready() || CSOL_SirenHeadReady();
+     if (feature == custom::Feature::Blood) return CSOL_BodyStainDeltaReady();
+     // Consumers register their capability as they are integrated. Publishing
+     // a configuration flag alone cannot claim an unimplemented gameplay path.
+diff --git a/tests/csol-gameplay-settings-server/main.cpp b/tests/csol-gameplay-settings-server/main.cpp
+index b73a41e9b20dbe07f150f959ea70e127e6c4fa49..1064ba3130a102c02cda6faf656743b38f6f1b56 100644
+--- a/tests/csol-gameplay-settings-server/main.cpp
++++ b/tests/csol-gameplay-settings-server/main.cpp
+@@ -5,6 +5,8 @@
+ #include "../../native/csol/server/buy_menu.h"
+ #include "../../native/csol/server/custom/gameplay_settings.h"
+ #include "../../native/csol/server/custom/body_stains.h"
++#include "../../native/csol/server/scenario/special/scp682.h"
++#include "../../native/csol/server/scenario/special/siren_head.h"
+ #include "../../native/csol/scenario/monsters/monster_types.hpp"
+ #include "goldcraft/csol_gameplay_settings_api.hpp"
+ 
+@@ -31,6 +33,7 @@
+ namespace fs = std::filesystem;
+ int checks{}, failures{}, mode{2}, registrations{}, sets{}, userQueries{}, callbackQueries{};
+ bool timeReady{true}; // Explicit current-map resource/engine readiness boundary.
++bool scp682Ready{true}, sirenReady{true};
+ bool stainDeltaReady{}, stainsActive{};
+ float stainRadius{};
+ DWORD ownerThread{};
+@@ -176,6 +179,43 @@
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+     }
+     throw std::runtime_error("actual store worker did not complete within bounded fixture wait");
++}
++void SpecialSpawn()
++{
++    Init();
++    constexpr auto feature = custom::Feature::SpecialInfected;
++    constexpr int id = static_cast<int>(feature);
++    csol::GameplaySetting entry{};
++    Require(service->Read(id, entry) && entry.available && !entry.nextMap &&
++        entry.value == 0 && !Disk()->Enabled(feature) && !CSOL_CustomFeatureEnabled(feature),
++        "automatic spawns default off even with both species ready");
++
++    scp682Ready = false;
++    Check(service->Read(id, entry) && entry.available, "the menu offers automatic spawns with only Siren Head ready");
++    const auto before = Status();
++    Require(service->Edit(1, 71, before.revision, id, 1) == csol::GameplayEditResult::Queued,
++        "Siren Head alone allows the administrator to enable automatic spawns");
++    Wait(before.revision, true);
++    Check(Disk()->Enabled(feature) && CSOL_CustomFeatureEnabled(feature),
++        "the saved switch enables the director with only Siren Head ready");
++
++    sirenReady = false;
++    Check(service->Read(id, entry) && !entry.available && entry.value == 1 &&
++        !CSOL_CustomFeatureEnabled(feature), "missing both species suspends spawning and retains the saved switch");
++    const auto saved = Status();
++    Check(service->Edit(1, 71, saved.revision, id, 1) == csol::GameplayEditResult::Unavailable,
++        "the menu rejects activation with neither species ready");
++    scp682Ready = true;
++    Check(service->Read(id, entry) && entry.available && CSOL_CustomFeatureEnabled(feature),
++        "the saved switch resumes with only SCP-682 ready");
++    sirenReady = true;
++    Check(CSOL_CustomFeatureEnabled(feature), "both ready species share the enabled switch");
++    scp682Ready = false;
++    sirenReady = false;
++    Require(service->Edit(1, 71, saved.revision, id, 0) == csol::GameplayEditResult::Queued,
++        "the administrator can switch off automatic spawns while both species are unavailable");
++    Wait(saved.revision, true);
++    Check(!Disk()->Enabled(feature) && !CSOL_CustomFeatureEnabled(feature), "the disabled switch is saved");
+ }
+ void Negative()
+ {
+@@ -465,6 +505,8 @@
+ }
+ }
+ int CSOL_LockedGameMode() { return test::mode; }
++bool CSOL_Scp682Ready() { return test::scp682Ready; }
++bool CSOL_SirenHeadReady() { return test::sirenReady; }
+ bool CSOL_ScenarioTimeCycleReady() { return test::timeReady; }
+ bool CSOL_BodyStainDeltaReady() noexcept { return test::stainDeltaReady; }
+ void CSOL_SetBodyStainPolicy(bool enabled, float radius) noexcept
+@@ -493,6 +535,7 @@
+         const std::string group = argv[1]; test::root = std::filesystem::absolute(argv[2]);
+         test::Prepare(group == "reader");
+         if (group == "writer") test::Writer();
++        else if (group == "special-spawn") test::SpecialSpawn();
+         else if (group == "reader") test::Reader();
+         else if (group == "failure") test::Failure();
+         else if (group == "invalid") test::InvalidStartup();
+diff --git a/tests/csol-gameplay-settings-server/run.py b/tests/csol-gameplay-settings-server/run.py
+index f3b93c6d29a596322d46e219ef0e5f645312fe95..e3e16187e4eec496c1aaba7c53a5bfd13402e316 100644
+--- a/tests/csol-gameplay-settings-server/run.py
++++ b/tests/csol-gameplay-settings-server/run.py
+@@ -96,7 +96,7 @@
+                 if str(sdk.checked(header.strip())).casefold() not in inputs:
+                     raise ValueError('Unrecorded actual compiler input: ' + header)
+             step['dependencies'] = headers
+-        elif name in ('writer', 'reader', 'failure', 'invalid', 'no-engine') and not done.returncode:
++        elif name in ('writer', 'reader', 'failure', 'invalid', 'no-engine', 'special-spawn') and not done.returncode:
+             summaries = re.findall(r'^pid=(\d+) checks=(\d+) failures=(\d+)\s*$', text, re.M)
+             if len(summaries) != 1 or int(summaries[0][1]) <= 0 or int(summaries[0][2]):
+                 raise ValueError('Missing nonempty adapter integration summary: ' + name)
+@@ -115,7 +115,7 @@
+         run('link-probe', [linker, '/subsystem:console', '/machine:x86', '/threads:1', '/opt:lldltojobs=1',
+                           '/out:' + str(executable), *objects, *libraries])
+         data = out / 'data'; data.mkdir()
+-        for group, name in [('writer', 'normal'), ('reader', 'normal'), ('failure', 'failure'), ('invalid', 'invalid'), ('no-engine', 'no-engine')]:
++        for group, name in [('writer', 'normal'), ('reader', 'normal'), ('failure', 'failure'), ('invalid', 'invalid'), ('no-engine', 'no-engine'), ('special-spawn', 'special-spawn')]:
+             run(group, [executable, group, data / name], out)
+         receipt['executable'] = sdk.identity(executable)
+         receipt['success'] = True
