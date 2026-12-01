@@ -62,6 +62,46 @@ struct Balrog1State
     void ShotCompleted() noexcept { bcs = false; }
 };
 
+// MP10FF7D27..10FF7DBC selects scenario before the zombie predicate
+// 10623020. This is the original SharedData service mode, not the host
+// csol_game_mode cvar or map subtype.
+constexpr DamageMode Balrog3DamageMode(int originalServiceMode) noexcept
+{
+    switch (originalServiceMode)
+    {
+    case 15: case 17: case 48: case 59: return DamageMode::Scenario;
+    default: break;
+    }
+    constexpr std::uint64_t zombieModes = [] {
+        std::uint64_t mask{};
+        for (unsigned mode : {8u,9u,14u,58u,54u,11u,13u,20u,24u,29u,32u,
+            35u,36u,41u,43u,44u,45u,46u,47u,51u,55u,60u,56u,30u,57u})
+            mask |= std::uint64_t{1} << mode;
+        return mask;
+    }();
+    return static_cast<unsigned>(originalServiceMode) < 64u &&
+        ((zombieModes >> static_cast<unsigned>(originalServiceMode)) & 1u) != 0 ?
+        DamageMode::Zombie : DamageMode::Normal;
+}
+
+// MP12278834 -> HW37AA8090 -> SharedData vC4 at37AA3EC0.
+// MP GameRules v120 is a separate interface and is not this predicate.
+constexpr bool Balrog3AllowsSameTeam(int originalServiceMode, bool sharedOverride) noexcept
+{
+    return originalServiceMode == 6 || originalServiceMode == 7 ||
+        originalServiceMode == 42 || sharedOverride;
+}
+
+// MP10FF7EB5..10FF7EFB: the team check applies to every trace target.
+// The rules callback must return AL==1, while target vBC accepts any
+// nonzero EAX. The original fragment has no alive/health check.
+constexpr bool Balrog3BcsTarget(bool sameTeam, std::uint8_t sameTeamRuleResult,
+    int targetPlayerResult, int targetClass) noexcept
+{
+    return (!sameTeam || sameTeamRuleResult == 1) &&
+        (targetPlayerResult != 0 || targetClass == 17);
+}
+
 struct Balrog3Trigger
 {
     bool fire{}, bcs{};
@@ -69,9 +109,10 @@ struct Balrog3Trigger
 };
 
 // MP10FF41D7..10FF4229 chooses one of the two original property getters.
-// Keep the raw branch inputs explicit. player+0x192D is the moving-shot
-// snapshot; +0x2EB0 is an event-4 deadline. Neither host/prediction mapping is
-// integrated, so callers must not substitute grounded/crouched guesses.
+// Keep the raw branch inputs explicit. Spawn copies settings+0x21D to
+// player+0x192D and sends MPToCL28 when set; +0x2EB0 is an event-4
+// deadline. Client026171F0 reads the corresponding +0xED1/+0x244C fields.
+// Host synchronization is not integrated; do not substitute motion guesses.
 // spread[0] is SpreadJump and spread[3] is
 // SpreadStand from the constructor/getter evidence.
 inline float Balrog3PrimarySpread(const BaseProperties& properties, bool bcs,
