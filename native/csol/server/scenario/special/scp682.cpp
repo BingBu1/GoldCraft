@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scp682.h"
+#include "scp682_regeneration.h"
 #include "special_combat.h"
 #include "../core/scenario_player_runtime.h"
 #include "../core/game_rules_gate.h"
@@ -279,11 +280,10 @@ private:
     EHANDLE biterTarget_;
     int biteLife_{};
     float lungeDistance_{}, lungeMoved_{};
-    csol::scenario::custom::MonsterPhaseRegeneration regen_;
+    csol::special::Scp682Regeneration regen_;
     Pose pose_{Idle};
     int cue_{};
-    float frame_{}, sample_{}, rate_{1}, nextTarget_{}, nextRoute_{}, speed_{}, lastHit_{}, removeAt_{};
-    float burstStart_{}, burst_{}, suppressUntil_{};
+    float frame_{}, sample_{}, rate_{1}, nextTarget_{}, nextRoute_{}, speed_{}, removeAt_{};
     Vector routeGoal_{}, via_{};
     float retryAt_{}, viaUntil_{}, forgetEdges_{}, nextTurnStep_{};
     std::array<CSOLNavBlockedEdge, 4> blocked_{};
@@ -425,7 +425,7 @@ void ReptileBehavior::Start(CCSOLScenarioMonster& monster, float now)
 {
     Animate(monster, Idle, now);
     recovery_.Placed(monster.pev->origin);
-    sample_ = lastHit_ = now;
+    sample_ = now;
     regen_.Reset(now);
 }
 
@@ -629,20 +629,7 @@ std::optional<float> ReptileBehavior::BiteTravel(CSOLMonsterSpawnCall& call, CBa
 
 void ReptileBehavior::Heal(CCSOLScenarioMonster& monster, float now)
 {
-    // Integrate on either side of the grace period and suppression boundary,
-    // including frames that straddle both, without losing fractional HP.
-    const float graceEnd = lastHit_ + 4.0f;
-    auto healUntil = [&](float end, float at)
-    {
-        const float factor = (at >= graceEnd ? 2.5f : 1.f) * (at < suppressUntil_ ? .5f : 1.f);
-        csol::scenario::custom::MonsterPhaseBuff buff;
-        buff.regenerationPerSecond = monster.pev->max_health * .02f * factor;
-        regen_.Tick(end, buff, true, monster.pev->health, monster.pev->max_health);
-    };
-    float from = sample_;
-    for (const float boundary : {std::min(graceEnd, suppressUntil_), std::max(graceEnd, suppressUntil_)})
-        if (boundary > from && boundary < now) { healUntil(boundary, from); from = boundary; }
-    healUntil(now, from);
+    regen_.Advance(now, monster.pev->health, monster.pev->max_health);
 }
 
 std::span<const CSOLNavBlockedEdge> ReptileBehavior::Exclusions(std::array<CSOLNavBlockedEdge,4>& scratch) const
@@ -1178,14 +1165,7 @@ void ReptileBehavior::Think(CCSOLScenarioMonster& monster)
 
 void ReptileBehavior::Injured(CCSOLScenarioMonster& monster, CBasePlayer*, float now, float dealt)
 {
-    lastHit_ = now;
-    if (now-burstStart_ >= 2) { burstStart_ = now; burst_ = 0; }
-    burst_ += dealt;
-    if (burst_ >= monster.pev->max_health * .10f)
-    {
-        suppressUntil_ = now + 2.5f;
-        burst_ = 0;
-    }
+    regen_.RecordDamage(now, dealt, monster.pev->max_health);
 }
 
 void ReptileBehavior::Die(CCSOLScenarioMonster& monster, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
