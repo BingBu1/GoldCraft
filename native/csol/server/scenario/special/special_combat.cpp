@@ -13,19 +13,16 @@
 
 namespace csol::special
 {
-namespace
-{
-bool RewardRecipient(const CBasePlayer* player)
+bool JoinedHuman(const CBasePlayer* player)
 {
     return player && player->m_iTeam == CT && player->m_iJoiningState == JOINED &&
         !player->has_disconnected && (player->pev->flags & FL_CLIENT) &&
         !(player->pev->flags & (FL_SPECTATOR | FL_PROXY | FL_KILLME | FL_DORMANT | FL_FAKECLIENT));
 }
-}
 
 bool Survivor(const CBasePlayer* player)
 {
-    return RewardRecipient(player) && player->pev->deadflag == DEAD_NO && player->pev->health > 0;
+    return JoinedHuman(player) && player->pev->deadflag == DEAD_NO && player->pev->health > 0;
 }
 
 bool Playable(const std::shared_ptr<CCSOLScenarioRuntime>& runtime)
@@ -39,7 +36,7 @@ bool Playable(const std::shared_ptr<CCSOLScenarioRuntime>& runtime)
 void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
 {
     const auto* victim = call.Current();
-    if (!victim || !RewardRecipient(dynamic_cast<CBasePlayer*>(call.Attacker()))) return;
+    if (!victim || !JoinedHuman(dynamic_cast<CBasePlayer*>(call.Attacker()))) return;
     const auto gameplay = runtime.gameplay;
     const auto drops = runtime.drops;
     csol::scenario::ConfigError error;

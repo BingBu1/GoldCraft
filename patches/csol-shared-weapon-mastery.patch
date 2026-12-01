@@ -303,7 +303,7 @@ index 86f0b2e21e0ad2567c5131c28d59f6066840d0a1..3ed7fd65d81cddc92a3b67f88497fbc0
      auto* ordinary = dynamic_cast<CCSOLOrdinaryMonsterBehavior*>(behavior.get());
      struct NumberOwner
 diff --git a/native/csol/server/scenario/special/special_combat.cpp b/native/csol/server/scenario/special/special_combat.cpp
-index de4b205a4314474b0c10298cbc574a81ee6d5fff..369c6cfbeec373731557968042c6adca0c78bdf0 100644
+index 3890edd9b6ad5e7443325f0eb72eee7fb5d4b530..0f98a57b8d8e679abca4d147303b77eb2e9de4dd 100644
 --- a/native/csol/server/scenario/special/special_combat.cpp
 +++ b/native/csol/server/scenario/special/special_combat.cpp
 @@ -1,6 +1,7 @@
@@ -314,7 +314,7 @@ index de4b205a4314474b0c10298cbc574a81ee6d5fff..369c6cfbeec373731557968042c6adca
  #include "../core/scenario_gameplay.h"
  #include "../core/scenario_drops.h"
  #include "../core/scenario_breakable.h"
-@@ -48,6 +49,15 @@ void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
+@@ -45,6 +46,15 @@ void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
          ALERT(at_console, "[Special Infected] Kill money: %s\n", error.message.c_str());
      if (call.Current() && drops && !drops->DropSpecialCoins(call) && call.Current())
          ALERT(at_console, "[Special Infected] Could not create the kill reward box.\n");
@@ -322,7 +322,7 @@ index de4b205a4314474b0c10298cbc574a81ee6d5fff..369c6cfbeec373731557968042c6adca
 +    const auto credit = call.MasteryCredit();
 +    if (!credit || !call.Current()) return;
 +    auto* player = dynamic_cast<CBasePlayer*>(call.Attacker());
-+    if (!RewardRecipient(player)) return;
++    if (!JoinedHuman(player)) return;
 +    const auto current = CSOL_MasteryPlayerCredit(runtime, *player, credit.weapon);
 +    if (current.registration != credit.registration || current.playerSlot != credit.playerSlot) return;
 +    if (auto* mastery = runtime.session->Mastery())
@@ -330,7 +330,7 @@ index de4b205a4314474b0c10298cbc574a81ee6d5fff..369c6cfbeec373731557968042c6adca
  }
  
  
-@@ -301,6 +311,7 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
+@@ -538,6 +548,7 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
      death.action = hit.ActionCredit();
      if (player && Survivor(player)) RecordDamage(*player, attackerSlot, now, dealt);
      const bool lethal = monster.pev->health <= 0;

@@ -15,6 +15,7 @@ class CSOLMonsterDeathCall;
 namespace csol::special
 {
 bool Playable(const std::shared_ptr<CCSOLScenarioRuntime>& runtime);
+bool JoinedHuman(const CBasePlayer* player);
 bool Survivor(const CBasePlayer* player);
 void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call);
 

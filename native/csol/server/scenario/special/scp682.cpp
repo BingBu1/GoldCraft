@@ -395,7 +395,7 @@ void CSOLScp682::Spawn()
     {
         auto* player = dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(i, access));
         if (!call.Current()) return;
-        if (Survivor(player)) ++humans;
+        if (csol::special::JoinedHuman(player)) ++humans;
     }
     const int difficulty = std::clamp(int(session->Difficulty().SelectedRow()), 1, 7);
     pev->health = pev->max_health = ReptileType.health * (1 + .25f * std::max(0, humans - 1) + .10f * (difficulty - 1));
