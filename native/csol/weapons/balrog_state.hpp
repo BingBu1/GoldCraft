@@ -8,6 +8,15 @@
 
 namespace csol::balrog
 {
+// Exact original primary branch inputs. The two source-player fields remain
+// explicit, independently of the host's ground flags or camera FOV.
+struct FirearmPrimaryInput
+{
+    float accuracy{}, fov{90.f}, speed{};
+    bool field2eb0GreaterThanGlobal{}, byte192dNonzero{}, grounded{}, ducking{};
+};
+struct FirearmPrimaryParameters { float spread{}, interval{}; };
+
 // Original x86 INC/IMUL wrap, followed by signed CVTDQ2PS. Keep these
 // operations defined in C++ even after very long uninterrupted firing.
 constexpr std::int32_t NextShot(std::int32_t shots) noexcept

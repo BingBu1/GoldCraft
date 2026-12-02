@@ -9,7 +9,7 @@
 namespace csol::balrog3_particles
 {
 using teddy_sparks::Vec3;
-using teddy_sparks::Particle;
+struct Particle : teddy_sparks::Particle { float initialSize{10.f}; };
 inline constexpr std::array<std::string_view, 2> Sprites{
     "sprites/balrog5stack.spr", "sprites/balrog5stack_blue.spr"};
 inline constexpr int Frames = 4, Fps = 10, RenderMode = 5;
@@ -17,6 +17,7 @@ struct Emitter
 {
     Vec3 origin{}, velocity{};
     std::uint8_t sprite{};
+    float size{10.f};
 };
 
 inline std::optional<std::uint8_t> Identify(std::span<const std::uint8_t> bytes)
@@ -49,7 +50,11 @@ inline std::optional<Emitter> Read(std::span<const std::uint8_t> bytes)
         integer() != 0x30u) return {};
     for (unsigned expected : {0u, 10u, 5u, 230u, 255u, 210u, 210u})
         if (byte() != expected) return {};
-    for (std::uint32_t expected : {0u, 0x41200000u, 0u, 0x40b00000u, 0x40400000u, 0u, 0u})
+    if (integer() != 0u) return {};
+    const auto size = integer();
+    if (size != 0x41200000u && size != 0x41e00000u) return {};
+    event.size = std::bit_cast<float>(size);
+    for (std::uint32_t expected : {0u, 0x40b00000u, 0x40400000u, 0u, 0u})
         if (integer() != expected) return {};
     return at == bytes.size() ? std::optional{event} : std::nullopt;
 }
@@ -66,7 +71,7 @@ Particle Spawn(const Emitter& event, float emitterTime, float born, Random& rand
     random(1.f, 1.5f);
     particle.born = born;
     particle.die = emitterTime + .4f;
-    particle.size = 10.f;
+    particle.initialSize = particle.size = event.size;
     particle.growth = 3.f;
     particle.alpha = 230.f;
     particle.rotationVelocity = 0.f;
@@ -88,7 +93,7 @@ inline bool Tick(Particle& particle, float now, float previousTime, float gravit
     const float animation = age * static_cast<float>(Fps) + 0.f;
     if (!std::isfinite(animation) || animation >= 2147483648.f) return false;
     particle.frame = static_cast<int>(animation) % frames;
-    particle.size = 10.f + age * (particle.growth * 30.f);
+    particle.size = particle.initialSize + age * (particle.growth * 30.f);
     if (particle.size < .0001f) particle.die = now;
     particle.alpha = 230.f - (5.5f * 30.f) * age;
     if (particle.alpha < 1.f) particle.die = now;
