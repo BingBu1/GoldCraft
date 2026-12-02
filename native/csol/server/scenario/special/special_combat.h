@@ -19,6 +19,9 @@ bool JoinedHuman(const CBasePlayer* player);
 bool Survivor(const CBasePlayer* player);
 void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call);
 
+inline constexpr std::size_t MaxRecentBlockedEdges = 4;
+using PursuitExclusions = std::array<CSOLNavBlockedEdge, MaxRecentBlockedEdges + 1>;
+
 template<std::size_t Size>
 void RememberBlockedEdge(std::array<CSOLNavBlockedEdge, Size>& edges, std::size_t& count,
                          std::size_t& next, const CSOLNavBlockedEdge& edge)
@@ -91,7 +94,7 @@ private:
     };
     std::array<Threat, 32> threats_{};
     std::array<GroundLink, 32> links_{};
-    std::array<CSOLNavBlockedEdge, 4> previousEdges_{};
+    PursuitExclusions previousEdges_{};
     std::size_t previousCount_{}, nextLink_{}, firstSlot_{};
     std::uint64_t navGeneration_{};
     void RecordDamage(CBasePlayer& player, int slot, float now, float dealt);

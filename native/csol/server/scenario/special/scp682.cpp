@@ -292,7 +292,8 @@ private:
     void FindDoorBypass(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world, const entvars_t& door,
                         const Vector& feet, Doorway& passage) const;
     bool DoorChanged(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world, const Vector& feet);
-    std::span<const CSOLNavBlockedEdge> Exclusions(std::array<CSOLNavBlockedEdge,4>& scratch) const;
+    bool FindGoalDoor(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world, const Vector& goal);
+    std::span<const CSOLNavBlockedEdge> Exclusions(csol::special::PursuitExclusions& scratch) const;
 
     CCSOLMonsterPathFollower path_;
     EHANDLE biterTarget_;
@@ -304,7 +305,7 @@ private:
     float frame_{}, sample_{}, rate_{1}, nextTarget_{}, nextRoute_{}, speed_{}, removeAt_{};
     Vector routeGoal_{}, via_{};
     float retryAt_{}, viaUntil_{}, forgetEdges_{}, nextTurnStep_{};
-    std::array<CSOLNavBlockedEdge, 4> blocked_{};
+    std::array<CSOLNavBlockedEdge, csol::special::MaxRecentBlockedEdges> blocked_{};
     size_t blockedCount_{}, nextEdge_{};
 };
 }
@@ -644,14 +645,13 @@ std::optional<float> ReptileBehavior::BiteTravel(CSOLMonsterSpawnCall& call, CBa
     return travel;
 }
 
-std::span<const CSOLNavBlockedEdge> ReptileBehavior::Exclusions(std::array<CSOLNavBlockedEdge,4>& scratch) const
+std::span<const CSOLNavBlockedEdge> ReptileBehavior::Exclusions(csol::special::PursuitExclusions& scratch) const
 {
     if (!door_) return {blocked_.data(), blockedCount_};
-    // Give the observed door one of the same four slots used by target selection.
-    const size_t count = std::min(blockedCount_, scratch.size() - 1);
-    std::copy_n(blocked_.begin(), count, scratch.begin());
-    scratch[count] = door_->edge;
-    return {scratch.data(), count + 1};
+    // A closed door persists independently of the four recent failed crossings.
+    std::copy_n(blocked_.begin(), blockedCount_, scratch.begin());
+    scratch[blockedCount_] = door_->edge;
+    return {scratch.data(), blockedCount_ + 1};
 }
 
 void ReptileBehavior::FindDoorBypass(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world,
@@ -734,6 +734,57 @@ bool ReptileBehavior::DoorChanged(CSOLMonsterSpawnCall& call, const CCSOLScenari
     }
     else door_.reset();
     return true;
+}
+
+// When a local obstruction forces a new route, its far end can still use a
+// closed door by the player. Inspect that end before walking the same loop.
+bool ReptileBehavior::FindGoalDoor(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world,
+                                  const Vector& goal)
+{
+    const auto segments = path_.Segments(world);
+    if (!path_.ReachesGoal() || segments.size() < 3) return false;
+    auto* self = call.Current();
+    auto* target = target_.Get<CBasePlayer>();
+    if (!self || !Survivor(target) || std::abs(self->pev->origin.z - goal.z) > StepHeight) return false;
+    const int life = targetLife_;
+    const auto revision = path_.Revision(), generation = world.Generation();
+    const auto current = [&] {
+        return call.Current() == self && pose_ != Death && path_.Revision() == revision &&
+               world.Generation() == generation && target_.Get<CBasePlayer>() == target &&
+               Survivor(target) && target->m_iNumSpawns == life;
+    };
+    constexpr float reach = -ReptileHull.mins[0];
+    // The final segment repeats the goal area. Limit work to its nearby
+    // approach on this floor. Local corner bypasses use the normal movement probe.
+    const int end = static_cast<int>(segments.size()) - 2;
+    for (int i = end; i >= std::max(1, end - 7); --i)
+    {
+        const auto& node = segments[i];
+        if ((node.pos - goal).LengthSquared() > 300.f * 300.f) break;
+        if (node.how > GO_WEST || node.area == segments[i - 1].area) continue;
+        if ((node.pos - self->pev->origin).Length2D() <= 300.f) continue;
+        Vector2D direction;
+        DirectionToVector2D(static_cast<NavDirType>(node.how), &direction);
+        const Vector ahead(direction.x,direction.y,0);
+        Doorway passage{};
+        passage.edge = {segments[i - 1].area->GetID(),node.area->GetID()};
+        passage.start = node.pos + Vector(0,0,ReptileHull.centroidZ) - ahead * 5.f;
+        passage.end = passage.start + ahead * (reach + 5.f);
+        TraceResult trace{};
+        UTIL_TraceLine(passage.start, passage.end, ignore_monsters, dont_ignore_glass, self->edict(), &trace);
+        if (!current()) return false;
+        if (!IsDoorBrush(trace.pHit)) continue;
+        csol::special::PursuitExclusions scratch;
+        std::copy_n(blocked_.begin(), blockedCount_, scratch.begin());
+        scratch[blockedCount_] = passage.edge;
+        CNavArea* closest{};
+        if (CSOL_FindScenarioRoute(segments.front().area, segments.back().area, goal, false, {}, closest,
+                                   false, std::span(scratch).first(blockedCount_ + 1)) != CSOLNavSearchResult::Reached)
+            return false;
+        door_ = passage;
+        return true;
+    }
+    return false;
 }
 
 // The top of a fixed-height step can be inside a low ceiling. If the sweep
@@ -897,7 +948,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     if (!monster) return;
     auto* target = target_.Get<CBasePlayer>();
     if (!Survivor(target) || target->m_iNumSpawns != targetLife_) target = nullptr;
-    std::array<CSOLNavBlockedEdge,4> scratch;
+    csol::special::PursuitExclusions scratch;
     if (blockedCount_ && now >= forgetEdges_)
     {
         blockedCount_ = nextEdge_ = 0;
@@ -989,7 +1040,13 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             path_.Reset();
             nextRoute_ = now;
             viaUntil_ = retryAt_ = 0;
-            if (relocated) { door_.reset(); idle(); }
+            if (relocated)
+            {
+                // The recorded brush is still on this map. Recheck its actual
+                // crossing on the usual cadence, starting from the new feet.
+                if (door_) { door_->waypoint = 2; door_->waiting = false; }
+                idle();
+            }
             else if (dt > 0)
             {
                 if (pose_ != Run) Animate(*monster,Run,now);
@@ -1022,6 +1079,14 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             routeGoal_ = goal;
             nextRoute_ = now + .65f;
             path_.Build(call, world, feet, goal, false, {}, false, Exclusions(scratch));
+            if (!current()) return;
+            if (!door_ && recovery_.Active() && FindGoalDoor(call, world, goal))
+            {
+                path_.Reset();
+                viaUntil_ = retryAt_ = 0;
+                nextRoute_ = now;
+                return;
+            }
             if (!current()) return;
             if (door_)
             {
