@@ -9,6 +9,7 @@
     "amxx/tests/csol/scp682_crowd_course.sma",
     "amxx/tests/csol/special_obstacle_course.sma",
     "amxx/tests/csol/special_route_input.sma",
+    "amxx/tests/csol/siren_sprint_course.sma",
     "patches/csol-special-infected-scp682.patch",
     "amxx/scenario/scenario_difficulty_vote.sma",
     "amxx/scenario/include/csol_difficulty_ballot.inc",
