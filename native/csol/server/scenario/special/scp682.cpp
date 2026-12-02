@@ -27,7 +27,8 @@ constexpr char Model[] = "models/scp682/scp682.mdl";
 enum Pose { Run, Idle, Right, Left, Death, PoseCount };
 constexpr std::array Labels{"SCP_862_Run", "SCP_862_Idle", "SCP_862_Attack_Right",
     "SCP_862_Attack_Left", "SCP_862_Death"};
-constexpr std::array Sounds{"scp682/run_near.wav", "scp682/run_far.wav", "scp682/breath.wav",
+constexpr char BreathSound[] = "scp682/breath.wav";
+constexpr std::array Sounds{"scp682/run_near.wav", "scp682/run_far.wav", BreathSound,
     "scp682/attack_r.wav", "scp682/bite_r.wav", "scp682/attack_l.wav", "scp682/bite_l.wav",
     "scp682/death.wav", "scp682/fall.wav", "scp682/settle.wav"};
 struct Cue { int frame{}, sound{}, channel{}; };
@@ -274,8 +275,10 @@ private:
     void Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt);
     void Die(CCSOLScenarioMonster& monster, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
         const CSOLMonsterDeathArguments& arguments) override;
-    void BeforeHit(CCSOLScenarioMonster& monster, float now) override { Heal(monster, now); }
-    void Heal(CCSOLScenarioMonster& monster, float now);
+    void BeforeHit(CCSOLScenarioMonster& monster, float now) override
+    {
+        regen_.Advance(now, monster.pev->health, monster.pev->max_health);
+    }
 
     struct Doorway
     {
@@ -639,11 +642,6 @@ std::optional<float> ReptileBehavior::BiteTravel(CSOLMonsterSpawnCall& call, CBa
     }
     if (*travel > 0 && !GroundStepClear(call,forward,*travel)) return {};
     return travel;
-}
-
-void ReptileBehavior::Heal(CCSOLScenarioMonster& monster, float now)
-{
-    regen_.Advance(now, monster.pev->health, monster.pev->max_health);
 }
 
 std::span<const CSOLNavBlockedEdge> ReptileBehavior::Exclusions(std::array<CSOLNavBlockedEdge,4>& scratch) const
@@ -1384,7 +1382,11 @@ void ReptileBehavior::Think(CCSOLScenarioMonster& monster)
     }
     if (pose_ == Death && now >= removeAt_) { monster.Pool()->Free(monster); return; }
     if (!Advance(call, now)) return;
-    if (pose_ != Death) Heal(monster, now);
+    if (pose_ != Death && regen_.Advance(now, monster.pev->health, monster.pev->max_health))
+    {
+        EMIT_SOUND_DYN(monster.edict(), CHAN_ITEM, BreathSound, .5f, ATTN_NORM, 0, 80);
+        if (!call.Current() || pose_ == Death) return;
+    }
     sample_ = now;
     if (pose_ == Death || pose_ == Left || pose_ == Right) return;
     const auto nav = session->ScenarioNavigation();

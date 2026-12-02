@@ -18,10 +18,12 @@ public:
         ClearHits();
         sampledAt_ = lastDamageAt_ = now;
         suppressedUntil_ = now;
+        fastCuePending_ = false;
         regeneration_.Reset(now);
     }
 
-    void Advance(float now, float& health, float maximum)
+    // Returns true once per injury when the fast portion actually restores health.
+    bool Advance(float now, float& health, float maximum)
     {
         // Suppression expires 2.5 s after a hit. Combat recovery expires 4 s after
         // the most recent hit, so the two boundaries always occur in this order.
@@ -35,7 +37,11 @@ public:
         };
         healTo(std::min(now, suppressedUntil_), .5f);
         healTo(std::min(now, lastDamageAt_ + 4.f), 1.f);
+        const float beforeFast = health;
         healTo(now, 2.5f);
+        const bool started = fastCuePending_ && health > beforeFast;
+        if (started || health <= 0 || health >= maximum) fastCuePending_ = false;
+        return started;
     }
 
     void RecordDamage(float now, float dealt, float maximum)
@@ -44,6 +50,7 @@ public:
         // Keep committed hits ordered and never backdate a change of healing rate.
         now = std::max({now, sampledAt_, lastDamageAt_});
         lastDamageAt_ = now;
+        fastCuePending_ = true;
         while (first_ < hits_.size() && now - hits_[first_].time >= 2.f)
             total_ -= hits_[first_++].damage;
 
@@ -79,6 +86,7 @@ private:
     std::vector<Hit> hits_;
     std::size_t first_{};
     double total_{};
+    bool fastCuePending_{};
     float sampledAt_{}, lastDamageAt_{}, suppressedUntil_{};
 };
 }

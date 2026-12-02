@@ -7,6 +7,7 @@
     "patches/csol-special-infected-cash-cap.patch",
     "docs/2026-11-29_验收-SCP682寻路与扑咬.md",
     "amxx/tests/csol/scp682_crowd_course.sma",
+    "amxx/tests/csol/scp682_recovery_sound.sma",
     "amxx/tests/csol/special_obstacle_course.sma",
     "amxx/tests/csol/special_route_input.sma",
     "amxx/tests/csol/siren_sprint_course.sma",

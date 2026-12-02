@@ -16,6 +16,11 @@ struct Fight
         regen.RecordDamage(now, damage, maximum);
     }
 
+    bool Advance(float now)
+    {
+        return regen.Advance(now, health, maximum);
+    }
+
     float Gain(float now)
     {
         const float before = health;
@@ -98,6 +103,34 @@ int main()
     late.Hit(102, 1000);
     late.Hit(101.75f, 1000);
     Expect("older callback cannot shorten an active interval", late.Gain(104.5f), 250);
+
+    Fight cue;
+    Expect("fresh entity has no fast recovery cue", cue.Advance(105), false);
+    cue.Hit(106, 2000);
+    Expect("suppression is silent", cue.Advance(108.5f), false);
+    Expect("normal recovery is silent at the four-second boundary", cue.Advance(110), false);
+    Expect("first actual fast gain signals once", cue.Advance(110.075f), true);
+    Expect("same think cannot replay a cue", cue.Advance(110.075f), false);
+    Expect("ongoing fast recovery is silent", cue.Advance(110.25f), false);
+    cue.Hit(111, 1000);
+    Expect("new injury restarts the waiting period", cue.Advance(114.99f), false);
+    Expect("a new fast recovery can signal", cue.Advance(115.2f), true);
+    cue.Hit(116, 1500);
+    cue.regen.Reset(117);
+    Expect("new life discards a pending cue", cue.Advance(123), false);
+
+    Fight slight;
+    slight.health = slight.maximum;
+    slight.Hit(100, 100);
+    Expect("ordinary healing fills a small injury before a delayed think", slight.Advance(106), false);
+    slight.Hit(107, 2000);
+    slight.health = 0;
+    Expect("dead entity cannot signal", slight.Advance(113), false);
+    Fight delayed;
+    delayed.health = delayed.maximum;
+    delayed.Hit(100, 1100);
+    Expect("late think finishing with fast healing still signals once", delayed.Advance(115), true);
+    Expect("full health after the cue stays silent", delayed.Advance(120), false);
 
     Fight limits;
     limits.health = limits.maximum - 10;
