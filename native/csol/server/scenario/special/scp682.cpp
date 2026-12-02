@@ -61,6 +61,7 @@ const csol::scenario::MonsterType ReptileType{.id = -682, .appearance = "scp682"
 constexpr csol::scenario::MonsterAppearance ReptileHull{.name = "scp682", .model = Model,
     .mins = {-38,-18,0}, .maxs = {34,18,56}, .centroidZ = 28, .eyesZ = 37};
 constexpr float ThinkInterval = 0.075f;
+constexpr float PlaneContactTolerance = 2.f / 32.f; // GoldSrc biases each contact by 1/32.
 constexpr float BiteLunge = 32.f; // One standing player's width of physical forward travel.
 
 template<class T> const T* Table(const byte* bytes, int size, int offset, int count)
@@ -255,7 +256,12 @@ private:
     float RecoveryWalk(CSOLMonsterSpawnCall& call, const Vector& direction, float stride) override
     { return WalkSupported(call, direction, stride); }
     void AdvanceLunge(CSOLMonsterSpawnCall& call, float progress);
-    float MakeTurningRoom(CSOLMonsterSpawnCall& call, const Vector& lo, const Vector& hi, float stride);
+    bool TraceLanding(CSOLMonsterSpawnCall& call, const Vector& high, const Vector& low, TraceResult& tr,
+                      IGNORE_MONSTERS actors = dont_ignore_monsters) const;
+    bool SettleSlopeTurn(CSOLMonsterSpawnCall& call, float facing, const Vector& oldLo, const Vector& oldHi);
+    bool SlopeTurnFooting(CSOLMonsterSpawnCall& call, const TraceResult& landing,
+                          const Vector& lo, const Vector& hi) const;
+    float MakeTurningRoom(CSOLMonsterSpawnCall& call, float facing, const Vector& lo, const Vector& hi, float stride);
     void Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt);
     void Die(CCSOLScenarioMonster& monster, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
         const CSOLMonsterDeathArguments& arguments) override;
@@ -724,7 +730,105 @@ bool ReptileBehavior::DoorChanged(CSOLMonsterSpawnCall& call, const CCSOLScenari
     return true;
 }
 
-float ReptileBehavior::MakeTurningRoom(CSOLMonsterSpawnCall& call, const Vector& lo, const Vector& hi, float stride)
+// The top of a fixed-height step can be inside a low ceiling. If the sweep
+// comes out into a corridor and hits its floor, recheck from that contact.
+bool ReptileBehavior::TraceLanding(CSOLMonsterSpawnCall& call, const Vector& high, const Vector& low,
+                                   TraceResult& tr, IGNORE_MONSTERS actors) const
+{
+    auto* self = call.Current();
+    if (!self || pose_ == Death) return false;
+    TRACE_MONSTER_HULL(self->edict(), high, low, actors, self->edict(), &tr);
+    if (call.Current() != self || pose_ == Death) return false;
+    if (tr.fStartSolid && tr.flFraction < 1.f && tr.vecPlaneNormal.z > .7f &&
+        (!tr.pHit || tr.pHit->v.solid == SOLID_BSP))
+    {
+        const Vector contact = tr.vecEndPos;
+        const auto* brush = tr.pHit;
+        if (tr.fAllSolid)
+        {
+            const Vector feet = self->pev->origin;
+            if (contact.z >= feet.z) return false;
+            TRACE_MONSTER_HULL(self->edict(), feet, contact, actors, self->edict(), &tr);
+            if (call.Current() != self || pose_ == Death || tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.f)
+                return false;
+        }
+        TRACE_MONSTER_HULL(self->edict(), contact, low, actors, self->edict(), &tr);
+        if (call.Current() != self || pose_ == Death || tr.pHit != brush ||
+            std::abs(tr.vecEndPos.z - contact.z) > PlaneContactTolerance / .7f) return false;
+    }
+    return WalkableLanding(tr);
+}
+
+// Rotating a long body on a slope can put the uphill corner just inside the ground.
+bool ReptileBehavior::SettleSlopeTurn(CSOLMonsterSpawnCall& call, float facing, const Vector& oldLo, const Vector& oldHi)
+{
+    auto* self = call.Current();
+    if (!self || !(self->pev->flags & FL_ONGROUND) || (self->pev->flags & FL_PARTIALGROUND))
+        return false;
+    const auto alive = [&] { return call.Current() == self && pose_ != Death; };
+    const Vector feet = self->pev->origin;
+    TraceResult ground{};
+    if (!TraceLanding(call, feet + Vector(0,0,StepHeight), feet, ground) ||
+        ground.vecEndPos.z <= feet.z)
+        return false;
+
+    // The current body must be able to rise before the new one can settle.
+    const Vector lo = self->pev->mins, hi = self->pev->maxs;
+    UTIL_SetSize(self->pev, oldLo, oldHi);
+    if (!alive()) return false;
+    if (ground.vecPlaneNormal.z >= 1.f)
+    {
+        // At a crest the extended uphill corner can touch the level landing.
+        // Bound the lift by how far that corner moved along the supporting slope.
+        TraceResult slope{};
+        if (!TraceLanding(call, feet, feet - Vector(0,0,StepHeight), slope) ||
+            slope.pHit != ground.pHit || slope.vecPlaneNormal.z >= 1.f) return false;
+
+        const Vector& normal = slope.vecPlaneNormal;
+        const float dx = normal.x < 0 ? hi.x - oldHi.x : lo.x - oldLo.x;
+        const float dy = normal.y < 0 ? hi.y - oldHi.y : lo.y - oldLo.y;
+        const float dz = ground.vecEndPos.z - slope.vecEndPos.z;
+        if (normal.x * dx + normal.y * dy + normal.z * dz > PlaneContactTolerance) return false;
+    }
+    TraceResult rise{};
+    TRACE_MONSTER_HULL(self->edict(), feet, ground.vecEndPos, dont_ignore_monsters, self->edict(), &rise);
+    if (!alive() || rise.fStartSolid || rise.fAllSolid || rise.flFraction < 1.f) return false;
+    UTIL_SetSize(self->pev, lo, hi);
+    return alive() && WALK_MOVE(self->edict(), facing, 0, WALKMOVE_NORMAL);
+}
+
+bool ReptileBehavior::SlopeTurnFooting(CSOLMonsterSpawnCall& call, const TraceResult& landing,
+                                       const Vector& lo, const Vector& hi) const
+{
+    auto* self = call.Current();
+    if (!self || pose_ == Death || landing.vecPlaneNormal.z >= 1.f) return false;
+    const Vector feet = landing.vecEndPos;
+    TraceResult rotated{};
+    if (!TraceLanding(call, feet + Vector(0,0,StepHeight), feet, rotated) ||
+        rotated.pHit != landing.pHit || rotated.vecEndPos.z <= feet.z) return false;
+    const Vector normal = rotated.vecPlaneNormal;
+    if (normal.z >= 1.f) return false;
+
+    // The hull touches a slope at its uphill corner. Check the other feet at
+    // their heights on that plane before taking a sidestep along a ledge.
+    const float uphillX = normal.x < 0.f ? hi.x : lo.x;
+    const float uphillY = normal.y < 0.f ? hi.y : lo.y;
+    for (float x : {lo.x, hi.x})
+        for (float y : {lo.y, hi.y})
+        {
+            const float drop = (normal.x * (x - uphillX) + normal.y * (y - uphillY)) / normal.z;
+            const Vector point = rotated.vecEndPos + Vector(x, y, -drop);
+            TraceResult support{};
+            UTIL_TraceLine(point + Vector(0,0,2), point - Vector(0,0,StepHeight),
+                           dont_ignore_monsters, self->edict(), &support);
+            if (call.Current() != self || pose_ == Death || !WalkableLanding(support) ||
+                support.pHit != rotated.pHit ||
+                std::abs(normal.z * (support.vecEndPos.z - point.z)) > PlaneContactTolerance) return false;
+        }
+    return true;
+}
+
+float ReptileBehavior::MakeTurningRoom(CSOLMonsterSpawnCall& call, float facing, const Vector& lo, const Vector& hi, float stride)
 {
     auto* self = call.Current();
     if (!self || stride < 1 || !(self->pev->flags & FL_ONGROUND)) return 0;
@@ -745,19 +849,36 @@ float ReptileBehavior::MakeTurningRoom(CSOLMonsterSpawnCall& call, const Vector&
         if (!current()) return 0;
         if (!WalkableLanding(tr)) continue;
 
-        const Vector landing = tr.vecEndPos;
+        const TraceResult landing = tr;
         UTIL_SetSize(self->pev, lo, hi);
         if (!current()) return 0;
-        TRACE_MONSTER_HULL(self->edict(), landing, landing, dont_ignore_monsters, self->edict(), &tr);
+        TRACE_MONSTER_HULL(self->edict(), landing.vecEndPos, landing.vecEndPos, dont_ignore_monsters, self->edict(), &tr);
+        if (!current()) return 0;
+        const bool needsLift = tr.fStartSolid || tr.fAllSolid;
+        const bool fits = !needsLift || ((!tr.pHit || tr.pHit->v.solid == SOLID_BSP) &&
+                                        SlopeTurnFooting(call, landing, lo, hi));
         if (!current()) return 0;
         UTIL_SetSize(self->pev, oldLo, oldHi);
         if (!current()) return 0;
-        if (tr.fStartSolid || tr.fAllSolid) continue;
+        if (!fits) continue;
 
         WALK_MOVE(self->edict(), UTIL_VecToYaw(direction), stride, WALKMOVE_NORMAL);
         if (!current()) return 0;
         const float travelled = DotProduct(self->pev->origin - feet, direction);
-        if (travelled > .25f) return travelled;
+        if (travelled <= .25f) continue;
+        // Check the position actually delivered by WALK_MOVE after any touches.
+        // Complete the turn while there is room, before following the next goal.
+        const Vector arrived = self->pev->origin;
+        UTIL_SetSize(self->pev, lo, hi);
+        if (!current()) return 0;
+        TRACE_MONSTER_HULL(self->edict(), arrived, arrived, dont_ignore_monsters, self->edict(), &tr);
+        if (!current()) return 0;
+        const bool turned = (!tr.fStartSolid && !tr.fAllSolid) ||
+            (needsLift && (!tr.pHit || tr.pHit->v.solid == SOLID_BSP) && SettleSlopeTurn(call, facing, oldLo, oldHi));
+        if (!current()) return 0;
+        if (turned) self->pev->angles.y = facing;
+        else UTIL_SetSize(self->pev, oldLo, oldHi);
+        return travelled;
     }
     return 0;
 }
@@ -973,7 +1094,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             {
                 nextTurnStep_ = now + .4f;
                 const float stride = std::min(StepHeight, speed_ * dt);
-                const float travelled = MakeTurningRoom(call, lo, hi, stride);
+                const float travelled = MakeTurningRoom(call, facing, lo, hi, stride);
                 if (!current()) return;
                 if (travelled > 0)
                 {
