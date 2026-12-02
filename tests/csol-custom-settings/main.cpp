@@ -182,8 +182,8 @@ void GroupedVersion2()
     document.Parse(text.data(), text.size());
     Require(!document.HasParseError() && document.IsObject(), "generated single JSON is valid UTF8 JSON");
     Require(document.MemberCount() == 2 && document.HasMember("version") && document["version"].IsInt() &&
-        document["version"].GetInt() == 3 && document.HasMember("features") && document["features"].IsObject(),
-        "canonical file has only version3 and grouped features root");
+        document["version"].GetInt() == 4 && document.HasMember("features") && document["features"].IsObject(),
+        "canonical file has only version4 and grouped features root");
     const auto restored = Read(text);
     Check(document["features"].MemberCount() == FeatureCount, "single generated file includes every feature once");
     for (const auto& feature : Features())
@@ -229,7 +229,7 @@ void GroupedVersion2()
     Reject(R"({"version":2,"version":2,"features":{}})", "grouped duplicate version rejected");
     Reject(R"({"version":2,"features":{},"features":{}})", "grouped duplicate features root rejected");
     Reject(R"({"version":2.0,"features":{}})", "grouped version must be integer2");
-    Reject(R"({"version":4,"features":{}})", "future unsupported format rejected");
+    Reject(R"({"version":5,"features":{}})", "future unsupported format rejected");
     Reject(Grouped(R"("unknown":{"enabled":false,"comment":"x","values":{}})"), "unknown grouped feature rejected");
     Reject(Grouped(R"("kick":{"enabled":true,"comment":"x","values":{}},"kick":{"enabled":false,"comment":"y","values":{}})"), "duplicate grouped feature rejected");
     Reject(Grouped(R"("kick":true)"), "flat feature boolean rejected in version2");
@@ -258,8 +258,43 @@ void GroupedVersion2()
     Reject(Grouped(R"("cof_sprint":{"enabled":false,"comment":"x","values":{"sprint_maximum":{"value":100,"comment":false}}})"), "grouped nonstring numeric explanation rejected");
     Reject(Grouped(R"("time_cycle":{"enabled":false,"comment":"x","values":{"midday_seconds":{"value":0,"comment":"a"}}})"), "grouped range validation remains strict");
 }
+void CheckCsolPoolUpgrade()
+{
+    const auto defaults = Read(Document());
+    const auto pool = defaults->Pool(BlindBox::Csol);
+    Require(pool.size() == 23, "all ten Balrog rewards join the original thirteen");
+    for (const std::size_t oldSize : {13u, 15u})
+    {
+        Draft draft;
+        Error error;
+        Require(draft.SetPool(BlindBox::Csol, pool.first(oldSize), error) &&
+            draft.SetComment(BlindBox::Csol, "服主说明", error), "prepare a previous stock lineup");
+        SnapshotPtr configured;
+        Require(draft.Finish(configured, error), "persist an explicitly chosen lineup");
+        auto current = Serialize(*configured);
+        Check(Read(current)->Pool(BlindBox::Csol).size() == oldSize, "new documents keep the explicit old lineup");
+        const auto version = current.find("\"version\": 4");
+        Require(version != std::string::npos, "locate the serialized schema version");
+        current[version + std::string_view("\"version\": ").size()] = '3';
+        const auto upgraded = Read(current);
+        Check(upgraded->Pool(BlindBox::Csol).size() == pool.size() &&
+            upgraded->Comment(BlindBox::Csol) == "服主说明", "migrate factory entries and keep the owner's comment");
+        const auto weight = current.find("\"weight\": 1", current.find("\"weapon\": \"skull2\""));
+        Require(weight != std::string::npos, "locate an original CSOL reward weight");
+        for (const char edited : {'0', '7'})
+        {
+            current[weight + std::string_view("\"weight\": ").size()] = edited;
+            const auto custom = Read(current);
+            Check(custom->Pool(BlindBox::Csol).size() == oldSize &&
+                custom->Pool(BlindBox::Csol)[2].weight == unsigned(edited - '0'),
+                "disabled and reweighted legacy lineups stay explicit");
+        }
+    }
+}
+
 void BlindBoxPools()
 {
+    CheckCsolPoolUpgrade();
     const auto groupedPools = [](std::string_view pools) {
         return Grouped(std::string(R"("blind_box":{"enabled":true,"comment":"盲盒","values":{},"pools":)") +
             std::string(pools) + '}');

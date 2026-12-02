@@ -24,7 +24,8 @@ constexpr std::string_view CofDefaults[]{"cof_glock", "cof_p345", "cof_revolver"
 constexpr std::string_view CsDefaults[]{"p228", "elites", "fn57", "usp", "glock", "deagle", "xm1014", "m3",
     "mac10", "ump45", "mp5", "tmp", "p90", "scout", "aug", "sg550", "galil", "famas", "awp", "m4a1", "g3sg1", "sg552", "ak47", "m249", "knife"};
 constexpr std::string_view CsolDefaults[]{"tknifeex2", "skull1", "skull2", "skull3", "skull5", "balrog11", "k3", "m249ex",
-    "cannon", "beamgun", "beamgunle", "dragonsword", "skullaxe"};
+    "cannon", "beamgun", "beamgunle", "dragonsword", "skullaxe", "balrog3", "balrog3b",
+    "balrog1", "balrog1b", "balrog5", "balrog5b", "balrog7", "balrog7b", "balrog9", "balrog9b"};
 constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::Kick, "kick", "csol_custom_kick", "F范围踢击开关；关闭不删除配置，可再次开启。", true, Scope::Immediate},
     {Feature::TimeCycle, "time_cycle", "csol_custom_time_cycle", "即时开关时间阶段；开启从正午开始，关闭恢复地图环境；配套资源须已预载。", false, Scope::Immediate},
@@ -225,7 +226,18 @@ bool ReadEntries(const rapidjson::Value& object, Draft& draft, bool comments, Er
     }
     return true;
 }
-bool ReadPools(const rapidjson::Value& object, Draft& draft, Error& error)
+// Earlier releases serialized their whole default pool into gameplay.json.
+bool IsFormerCsolPool(std::span<const BlindBoxEntry> entries)
+{
+    constexpr std::size_t originalPool = 13, withBalrog3 = 15;
+    if (entries.size() != originalPool && entries.size() != withBalrog3) return false;
+    return std::equal(entries.begin(), entries.end(), std::begin(CsolDefaults),
+        [](const BlindBoxEntry& entry, std::string_view alias) {
+            return entry.weapon == alias && entry.weight == 1;
+        });
+}
+
+bool ReadPools(const rapidjson::Value& object, int format, Draft& draft, Error& error)
 {
     if (!object.IsObject()) return Fail(error, "pools", "expected an object");
     std::array<bool, BlindBoxCount> seen{};
@@ -252,12 +264,13 @@ bool ReadPools(const rapidjson::Value& object, Draft& draft, Error& error)
                 return Fail(error, key, "weapon requires a catalog alias and weight requires a nonnegative integer");
             entries.push_back({std::string(entry["weapon"].GetString(), entry["weapon"].GetStringLength()), entry["weight"].GetUint()});
         }
-        if (!draft.SetPool(*box, entries, error) ||
-            !draft.SetComment(*box, {pool["comment"].GetString(), pool["comment"].GetStringLength()}, error)) return false;
+        const bool useNewDefaults = format < 4 && *box == BlindBox::Csol && IsFormerCsolPool(entries);
+        if (!useNewDefaults && !draft.SetPool(*box, entries, error)) return false;
+        if (!draft.SetComment(*box, {pool["comment"].GetString(), pool["comment"].GetStringLength()}, error)) return false;
     }
     return true;
 }
-bool ReadGrouped(const rapidjson::Value& object, Draft& draft, Error& error)
+bool ReadGrouped(const rapidjson::Value& object, int format, Draft& draft, Error& error)
 {
     if (!object.IsObject()) return Fail(error, "features", "expected an object");
     std::array<bool, FeatureCount> seen{};
@@ -333,7 +346,7 @@ bool ReadGrouped(const rapidjson::Value& object, Draft& draft, Error& error)
             }
             if (!draft.SetComment(*setting, {leaf["comment"].GetString(), leaf["comment"].GetStringLength()}, error)) return false;
         }
-        if (pools && !ReadPools(group["pools"], draft, error)) return false;
+        if (pools && !ReadPools(group["pools"], format, draft, error)) return false;
     }
     return true;
 }
@@ -489,8 +502,8 @@ bool Parse(std::string_view json, SnapshotPtr& output, Error& error)
     if (!document.IsObject()) return Fail(error, "root", "expected an object");
     const auto version = document.FindMember("version");
     if (version == document.MemberEnd() || !version->value.IsInt() ||
-        version->value.GetInt() < 1 || version->value.GetInt() > 3)
-        return Fail(error, "version", "version must be integer1, 2 or3");
+        version->value.GetInt() < 1 || version->value.GetInt() > 4)
+        return Fail(error, "version", "version must be an integer from 1 to 4");
     const auto format = version->value.GetInt();
     Draft draft;
     // Parse partial old documents against their original numeric defaults.
@@ -506,9 +519,9 @@ bool Parse(std::string_view json, SnapshotPtr& output, Error& error)
             !ReadEntries<false>(document["comments"]["values"], draft, true, error)) return false;
     }
     else if (!Fields(document, std::array<std::string_view, 2>{"version", "features"}, "root", error) ||
-        !ReadGrouped(document["features"], draft, error)) return false;
+        !ReadGrouped(document["features"], format, draft, error)) return false;
 
-    if (format == 3) return draft.Finish(output, error);
+    if (format >= 3) return draft.Finish(output, error);
     SnapshotPtr legacy;
     if (!draft.Finish(legacy, error)) return false;
     if (legacy->Integer(Setting::BlindBoxPrice1) == 3000 &&
@@ -522,7 +535,7 @@ std::string Serialize(const Snapshot& snapshot)
     rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
     const auto key = [&](std::string_view text) { writer.Key(text.data(), static_cast<rapidjson::SizeType>(text.size())); };
     const auto text = [&](std::string_view value) { writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size())); };
-    writer.StartObject(); key("version"); writer.Int(3);
+    writer.StartObject(); key("version"); writer.Int(4);
     key("features"); writer.StartObject();
     for (const auto& feature : FeatureRows)
     {
