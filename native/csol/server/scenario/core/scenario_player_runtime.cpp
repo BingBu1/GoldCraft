@@ -20,6 +20,7 @@
 #include "../../weapons/wpn_skull5.h"
 #include "../../weapons/wpn_skull3.h"
 #include "../../weapons/wpn_balrog11.h"
+#include "../../weapons/wpn_balrog3.h"
 #include "../../../scenario/monsters/monster_appearances.hpp"
 #include "../../../scenario/core/player_protection.hpp"
 #include "../../../scenario/core/scenario_abilities.hpp"
@@ -2205,7 +2206,7 @@ bool CCSOLScenarioPlayerRuntime::ReadEntitySource(CBaseEntity& entity, int& valu
             CSOL_CannonEmptyMonsterKillCallbacks(*weapon) || CSOL_BeamEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_TKnifeEmptyMonsterKillCallbacks(*weapon) || CSOL_K3EmptyMonsterKillCallbacks(*weapon) ||
             CSOL_MeleeEmptyMonsterKillCallbacks(*weapon) ||
-            CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) ||
+            CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) || CSOL_IsBalrog3(*weapon) ||
             CSOL_Skull1EmptyMonsterKillCallbacks(*weapon) || CSOL_IsSkull2(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsSkull5(*weapon))
         { value = weapon->m_iId; return true; }
         // Other weapon implementations have no verified kill callbacks.
@@ -3356,7 +3357,7 @@ bool CCSOLScenarioPlayerRuntime::NotifyMonsterKill(CSOLMonsterDeathCall& call,
         if (CSOL_NativeWeaponMonsterCallbacks(*weapon) || CSOL_CannonEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_BeamEmptyMonsterKillCallbacks(*weapon) || CSOL_TKnifeEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_K3EmptyMonsterKillCallbacks(*weapon) || CSOL_MeleeEmptyMonsterKillCallbacks(*weapon) ||
-            CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) ||
+            CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) || CSOL_IsBalrog3(*weapon) ||
             CSOL_Skull1EmptyMonsterKillCallbacks(*weapon) || CSOL_IsSkull2(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsSkull5(*weapon)) return true;
         error.message = active ? "scenario active weapon kill callback is unsupported" :
             "scenario source weapon kill callback is unsupported";

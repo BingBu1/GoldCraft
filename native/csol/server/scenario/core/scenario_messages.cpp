@@ -21,6 +21,7 @@
 #include <array>
 #include <cmath>
 #include <charconv>
+#include <initializer_list>
 
 namespace
 {
@@ -29,11 +30,80 @@ namespace
 bool g_scenarioMessageOpen{};
 std::array<int, 2> g_gibSplashDecals{-1, -1};
 void WriteRawFloat(float value) { WRITE_LONG(std::bit_cast<std::int32_t>(value)); }
+bool FiniteAll(std::initializer_list<float> values)
+{
+    for (const float value : values) if (!std::isfinite(value)) return false;
+    return true;
+}
 struct ScenarioMessageScope
 {
     ScenarioMessageScope() { g_scenarioMessageOpen = true; }
     ~ScenarioMessageScope() { g_scenarioMessageOpen = false; }
 };
+}
+
+bool CCSOLScenarioMessages::SendTempEmit(const TempEmit& e) const
+{
+    if (g_scenarioMessageOpen || !m_tempEmitMessageId || !e.sprite || e.owner < 0 || e.owner > 0x7fff ||
+        !FiniteAll({e.interval, e.life, e.alpha, e.red, e.green, e.blue, e.offset[0], e.offset[1], e.offset[2],
+            e.velocity[0], e.velocity[1], e.velocity[2], e.spread, e.size, e.gravity, e.fade, e.growth}) ||
+        std::fabs(e.alpha) >= 2147483648.0f || std::fabs(e.red) >= 2147483648.0f ||
+        std::fabs(e.green) >= 2147483648.0f || std::fabs(e.blue) >= 2147483648.0f ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte ||
+        !g_engfuncs.pfnWriteShort || !g_engfuncs.pfnWriteLong || !g_engfuncs.pfnWriteCoord ||
+        !g_engfuncs.pfnWriteString) return false;
+    const int id = m_tempEmitMessageId;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_BROADCAST, id);
+    WRITE_STRING(e.sprite);
+    WRITE_SHORT(e.owner);
+    for (const float value : e.offset) WRITE_COORD(value);
+    for (const float value : e.velocity) WRITE_COORD(value);
+    WRITE_SHORT(e.count);
+    WriteRawFloat(e.interval);
+    WriteRawFloat(e.life);
+    WRITE_LONG(e.attached ? (e.flags | 0x800) : e.flags);
+    if (e.attached) WRITE_BYTE(e.attachment);
+    if (e.flags & 0x400) { WRITE_SHORT(e.group); WRITE_BYTE(1); }
+    WRITE_BYTE(e.byte8);
+    WRITE_BYTE(e.byte9);
+    WRITE_BYTE(e.byte10);
+    WRITE_BYTE(static_cast<int>(e.alpha));                                   // cvttss2si
+    WRITE_BYTE(static_cast<std::uint8_t>(static_cast<std::int32_t>(e.red)));  // cvttss2si + movzx al
+    WRITE_BYTE(static_cast<std::uint8_t>(static_cast<std::int32_t>(e.green)));
+    WRITE_BYTE(static_cast<std::uint8_t>(static_cast<std::int32_t>(e.blue)));
+    WriteRawFloat(e.spread);
+    WriteRawFloat(e.size);
+    WriteRawFloat(e.gravity);
+    WriteRawFloat(e.fade);
+    WriteRawFloat(e.growth);
+    WriteRawFloat(e.attached ? 0.0f : e.tail[0]);
+    WriteRawFloat(e.attached ? 0.0f : e.tail[1]);
+    MESSAGE_END();
+    return true;
+}
+
+bool CCSOLScenarioMessages::SendBalrog1PoisonAttachment(edict_t* recipient, int monsterIndex,
+    const std::array<float,3>& localOffset, float duration, std::uint32_t tag) const
+{
+    if (g_scenarioMessageOpen || !m_messageId || !recipient || recipient->free ||
+        monsterIndex <= 0 || monsterIndex > 0x7fff || !std::isfinite(duration) ||
+        duration < 0.f || duration >= 3276.8f ||
+        !std::all_of(localOffset.begin(), localOffset.end(), [](float v) { return std::isfinite(v); }) ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd ||
+        !g_engfuncs.pfnWriteByte || !g_engfuncs.pfnWriteShort || !g_engfuncs.pfnWriteCoord) return false;
+    const int id = m_messageId;
+    // Original MULSS then CVTTSS2SI before WRITE_SHORT. The tag is a
+    // sequence shared by all recipients, independently of model allocation.
+    const int tenths = static_cast<int>(duration * 10.f);
+    const auto serial = std::bit_cast<std::int16_t>(static_cast<std::uint16_t>(tag));
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ONE, id, nullptr, recipient);
+    WRITE_BYTE(42); WRITE_SHORT(monsterIndex); WRITE_SHORT(34);
+    WRITE_COORD(localOffset[0]); WRITE_COORD(localOffset[1]); WRITE_COORD(localOffset[2]);
+    WRITE_SHORT(tenths); WRITE_SHORT(serial);
+    MESSAGE_END();
+    return true;
 }
 
 bool CCSOLScenarioMessages::Register()
@@ -50,6 +120,7 @@ bool CCSOLScenarioMessages::Register()
     m_respawnTextMessageId = 0;
     m_respawnHintMessageId = 0;
     m_valueSyncMessageId = 0;
+    m_tempEmitMessageId = 0;
     if (!g_engfuncs.pfnRegUserMsg) return false;
     const int id = REG_USER_MSG("MPToCL", -1);
     // GoldSrc transmits a user-message number as a byte. A failed registration
@@ -79,6 +150,9 @@ bool CCSOLScenarioMessages::Register()
     if (respawnHint < 64 || respawnHint > 255) return false;
     const int valueSync = REG_USER_MSG("ValueSync", -1);
     if (valueSync < 64 || valueSync > 255) return false;
+    // Same name as the elite visual registration; the engine returns one id.
+    const int tempEmit = REG_USER_MSG("TempEmit", -1);
+    if (tempEmit < 64 || tempEmit > 255) return false;
     m_messageId = id;
     m_upgradeMessageId = upgrades;
     m_statusMessageId = status;
@@ -91,6 +165,7 @@ bool CCSOLScenarioMessages::Register()
     m_respawnTextMessageId = respawnText;
     m_respawnHintMessageId = respawnHint;
     m_valueSyncMessageId = valueSync;
+    m_tempEmitMessageId = tempEmit;
     // The engine has already loaded its base decal catalog at startup.
     g_gibSplashDecals = g_engfuncs.pfnDecalIndex
         ? std::array{DECAL_INDEX("{bigblood1"), DECAL_INDEX("{bigblood2")}

@@ -8,6 +8,7 @@
 #include "texture_model.hpp"
 #include "weapons/weapon_resources.hpp"
 #include "weapons/melee_resources.hpp"
+#include "weapons/balrog3_resources.hpp"
 #include "studio_sound.hpp"
 #include "../guest/cof/resource_catalog.hpp"
 #include "material_source.hpp"
@@ -84,6 +85,8 @@ WeaponDependencyPlan WeaponPresentationDependencies(const std::string& model,con
         if(Lower(name)=="models/v_skull3.mdl")for(const auto* file:Skull3Resources)add(file);
         if(Lower(name)=="models/v_skull5.mdl")for(const auto* file:Skull5Resources)add(file);
         if(Lower(name)=="models/v_balrog11.mdl")for(const auto* file:Balrog11Resources)add(file);
+        if(Lower(name)=="models/v_balrog3.mdl" || Lower(name)=="models/v_balrog3b.mdl")
+            for(const auto* file:Balrog3Resources)add(file);
         if(Lower(name)=="models/v_dragonsword.mdl" || Lower(name)=="models/v_skullaxe.mdl")
         {
             const bool dragon=Lower(name)=="models/v_dragonsword.mdl";

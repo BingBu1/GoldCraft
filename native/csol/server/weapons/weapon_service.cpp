@@ -12,12 +12,21 @@
 #include "wpn_skull3.h"
 #include "wpn_skull5.h"
 #include "wpn_balrog11.h"
+#include "wpn_balrog3.h"
+#include "wpn_balrog5.h"
+#include "wpn_balrog7.h"
+#include "wpn_balrog1.h"
+#include "wpn_balrog9.h"
+#include "../../weapons/balrog1_state.hpp"
+#include "../../weapons/balrog5_state.hpp"
+#include "../../weapons/balrog7_state.hpp"
 #include "../../weapons/m249ex.hpp"
 #include "../../weapons/skull1.hpp"
 #include "../../weapons/skull2.hpp"
 #include "../../weapons/skull3.hpp"
 #include "../../weapons/skull5.hpp"
 #include "../../weapons/balrog11.hpp"
+#include "../../weapons/balrog_guns.hpp"
 #include "melee_purchase.h"
 #include "primary_purchase.h"
 #include "guest_cof_host.hpp"
@@ -71,6 +80,8 @@ const char* WeaponName(int id)
 {
     if(const auto* extra=guest::cof::arsenal::Find(id))return extra->classname;
     if(const auto* guest=::guest::cof::FindFirearm(id))return guest->classname.data();
+    if(const auto* id9=csol::balrog::knife9::Find(id))return id9->classname.data();
+    if(const auto* id1=csol::balrog::gun1::Find(id))return id1->classname.data();
     switch (id) {
     case WEAPON_KNIFE: return "weapon_knife";
     case CSOL_WEAPON_TKNIFEEX2: return "weapon_tknifeex2";
@@ -84,6 +95,10 @@ const char* WeaponName(int id)
     case csol::skull3::Id: return csol::skull3::Classname;
     case csol::skull5::Id: return csol::skull5::Classname;
     case csol::balrog11::Id: return csol::balrog11::Classname;
+    case csol::balrog::gun3::Id: return csol::balrog::gun3::Classname;
+    case csol::balrog::gun3::BId: return csol::balrog::gun3::BClassname;
+    case csol::balrog::gun5::Id: case csol::balrog::gun5::BId: return csol::balrog::gun5::Find(id)->classname.data();
+    case csol::balrog::gun7::Id: case csol::balrog::gun7::BId: return csol::balrog::gun7::Find(id)->classname.data();
     case csol::melee::DragonSwordId: return csol::melee::DragonSwordResources.classname;
     case csol::melee::SkullAxeId: return csol::melee::SkullAxeResources.classname;
     default: return nullptr;
@@ -423,7 +438,11 @@ public:
             (!csol::skull3::IsWeapon(weapon) || CSOL_Skull3Ready()) &&
             (weapon != csol::skull5::Id || CSOL_Skull5Ready()) &&
             (weapon != csol::balrog11::Id || CSOL_Balrog11Ready()) &&
-            (!csol::melee::IsWeapon(weapon) || CSOL_MeleeReady(weapon));
+            ((weapon != csol::balrog::gun3::Id && weapon != csol::balrog::gun3::BId) || CSOL_Balrog3Ready()) &&
+            (!csol::balrog::gun5::Find(weapon) || CSOL_Balrog5Ready()) &&
+            (!csol::balrog::gun7::Find(weapon) || CSOL_Balrog7Ready()) &&
+            (!csol::melee::IsInventoryWeapon(weapon) || CSOL_MeleeReady(weapon)) &&
+            (!csol::balrog::gun1::Find(weapon) || CSOL_Balrog1Ready());
     }
     int Buy(int index, int weapon) override
     {
@@ -438,8 +457,12 @@ public:
         if(const auto* item=guest::cof::arsenal::Find(weapon))
             return item->Melee() ? CSOL_DeliverMeleeWeapon(*player,weapon) : CSOL_GiveCofArsenalGun(*player,weapon);
         if(guest::cof::FindFirearm(weapon))return CSOL_DeliverGuestCof(*player,weapon);
-        if(weapon==WEAPON_KNIFE || csol::melee::IsWeapon(weapon)) return CSOL_DeliverMeleeWeapon(*player,weapon);
-        if(weapon==csol::m249ex::Id || weapon==csol::balrog11::Id || weapon==csol::skull1::Id || weapon==csol::skull2::Id || weapon==csol::skull3::Id || weapon==csol::skull5::Id)
+        if(weapon==csol::balrog::gun3::Id || weapon==csol::balrog::gun3::BId ||
+            csol::balrog::gun5::Find(weapon) || csol::balrog::gun7::Find(weapon))
+            return CSOL_DeliverSkullBalrog(*player,weapon);
+        if(csol::balrog::gun1::Find(weapon))return CSOL_DeliverBalrog1(*player,weapon);
+        if (weapon==WEAPON_KNIFE || csol::melee::IsInventoryWeapon(weapon)) return CSOL_DeliverMeleeWeapon(*player,weapon);
+        if(weapon==csol::balrog::gun3::Id || weapon==csol::balrog::gun3::BId || weapon==csol::m249ex::Id || weapon==csol::balrog11::Id || weapon==csol::skull1::Id || weapon==csol::skull2::Id || weapon==csol::skull3::Id || weapon==csol::skull5::Id)
             return CSOL_DeliverSkullBalrog(*player,weapon);
         if(scenario && weapon==CSOL_WEAPON_K3) return DeliverScenarioK3(*player);
         const char* name = WeaponName(weapon);
@@ -595,7 +618,7 @@ bool CSOL_RestoreScenarioWeapon(CBasePlayer* player, int weapon)
     auto* gun = dynamic_cast<CBasePlayerWeapon*>(item.Get<CBaseEntity>());
     if (spawned < 0 || !gun || (gun->pev->flags & FL_KILLME) || gun->m_iId != weapon) return failed();
     if (weapon == CSOL_WEAPON_K3 && !CSOL_ScenarioSetK3Identity(*gun)) return failed();
-    if ((weapon == WEAPON_KNIFE || csol::melee::IsWeapon(weapon)) &&
+    if ((weapon == WEAPON_KNIFE || csol::melee::IsInventoryWeapon(weapon)) &&
         !CSOL_ScenarioSetMeleeIdentity(*gun)) return failed();
     if (!current() || item.Get<CBaseEntity>() != gun) return failed();
     DispatchTouch(item.Get(), owner.Get());

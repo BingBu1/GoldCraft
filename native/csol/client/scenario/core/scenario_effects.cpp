@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../runtime.hpp"
+#include "../../resource_refresh.hpp"
 #include "../../user_message_chain.hpp"
 #include "scenario_effects.hpp"
 #include "body_stains.hpp"
+#include "../../weapons/balrog1_attachment.hpp"
 #include "../monsters/monster_impact.hpp"
 #include "../../cso_tent.hpp"
 #include "../bosses/oberon_hint.hpp"
@@ -199,6 +201,7 @@ void Heal(int ownerIndex, int type)
 int Receive(const char* name, int size, void* data)
 {
     SynchronizeSession();
+    if (ConsumeBalrog1Attachment(size, data)) return 1;
     if (!data || size <= 0) return previousMP ? previousMP(name, size, data) : 1;
     if (ConsumeOberonHint(size, data)) return 1;
     if (ConsumeWallUpgradeHint(size, data)) return 1;
@@ -341,6 +344,7 @@ int ReceiveFrozenSmoke(const char* name, int size, void* data)
 }
 void InitializeScenarioEffects()
 {
+    PrepareBalrog1Attachments();
     InitializeFrozenDeath();
     Install(csol::frozen_smoke::SmokeMessage, ReceiveFrozenSmoke, previousFrozenSmoke);
     Install("MPToCL", Receive, previousMP);
@@ -362,6 +366,7 @@ void ScenarioEffectsFrame()
 void ResetScenarioEffects()
 {
     ++effectEpoch;
+    ResetBalrog1Attachments();
     ResetFrozenDeath();
     ResetFrozenSmoke();
     ResetOberonHints();
@@ -416,6 +421,16 @@ void DrawScenarioEffects(float time, int intermission)
         engine.pfnSPR_DrawAdditive(frame, x, y, nullptr);
         strength = std::max(0.0f, strength - static_cast<float>(delta * 2.0));
     }
+}
+void InvalidateScenarioEffectResources()
+{
+    ++effectEpoch;painSprite=painResolution=0;
+    ResetBalrog1Attachments();
+    for(auto& effect:attached){
+        if(Owns(effect)){effect.entity->die=-1;effect.entity->flags|=FTENT_NOMODEL;}
+        effect={};
+    }
+    ResetFrozenDeath();ResetFrozenSmoke();ResetOberonHints();ResetWallUpgradeHints();
 }
 void ShutdownScenarioEffects()
 {

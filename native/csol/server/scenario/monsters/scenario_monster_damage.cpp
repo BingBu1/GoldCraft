@@ -23,6 +23,11 @@
 #include "../../weapons/wpn_skull5.h"
 #include "../../weapons/wpn_skull3.h"
 #include "../../weapons/wpn_balrog11.h"
+#include "../../weapons/wpn_balrog3.h"
+#include "../../weapons/wpn_balrog5.h"
+#include "../../weapons/wpn_balrog7.h"
+#include "../../weapons/wpn_balrog1.h"
+#include "../../weapons/wpn_balrog9.h"
 
 #include <cmath>
 #include <algorithm>
@@ -137,7 +142,7 @@ bool ApplyOrdinaryKnockback(CSOLMonsterDamageCall& call, const EHANDLE& attribut
     if (CSOL_MeleeEmptyMonsterKillCallbacks(*weapon)) return true;
     // CM249EX/CBalrog11/CSkull5 point at 105FFBE0; match their compiled types.
     if (CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) ||
-        CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsSkull5(*weapon)) return true;
+        CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) || CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsSkull5(*weapon)) return true;
     std::array<float,5> knockback{1100,500,700,400,.9f};
     // SKULL-1 v22C is true and overrides vD4 with scenario-specific force.
     // Its v230 remains false; that independent predicate is handled below.
@@ -720,7 +725,9 @@ bool CSOL_ApplyMonsterMeleeImpulse(CSOLMonsterDamageCall& call,
             { error.message="authored guest scenario melee contract is invalid";return false; }
             return true;
         }
-        if (weapon->m_iId != WEAPON_KNIFE)
+        // The bridge owns a distinct inventory ID, but this exact restored
+        // class still has the original CKnife ID29 pre-death dispatch.
+        if (weapon->m_iId != WEAPON_KNIFE && !CSOL_IsBalrog9(*weapon))
         {
             if (auto* provider = dynamic_cast<CSOLWeaponMonsterMelee*>(weapon))
             {
@@ -748,7 +755,8 @@ bool CSOL_ApplyMonsterMeleeImpulse(CSOLMonsterDamageCall& call,
                     CSOL_BeamEmptyMonsterKillCallbacks(*weapon) || CSOL_TKnifeEmptyMonsterKillCallbacks(*weapon) ||
                     CSOL_K3EmptyMonsterKillCallbacks(*weapon) || CSOL_MeleeEmptyMonsterKillCallbacks(*weapon) ||
                     CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) ||
-                    CSOL_Skull1EmptyMonsterKillCallbacks(*weapon) || CSOL_IsSkull2(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsSkull5(*weapon))
+                    CSOL_Skull1EmptyMonsterKillCallbacks(*weapon) || CSOL_IsSkull2(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsSkull5(*weapon) ||
+                    CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon))
                     // CK3 v230 and both knife helpers have a verified zero result.
                     return true;
                 error.message = "scenario weapon melee-type predicate is not implemented";
@@ -765,6 +773,12 @@ bool CSOL_ApplyMonsterMeleeImpulse(CSOLMonsterDamageCall& call,
             if (!current()) return call.Cancel();
             if (parametersOwner.Get<CBaseEntity>() != weapon || !Live(parametersOwner)) return call.Cancel();
             if (accepted != 1) return true;
+        }
+        else if (CSOL_IsBalrog9(*weapon))
+        {
+            if (state->profile.weaponEffectsBlocked21F2 ||
+                !CSOL_Balrog9MonsterMeleeParameters(*weapon, parameters)) return true;
+            if (!current() || parametersOwner.Get<CBaseEntity>() != weapon || !Live(parametersOwner)) return call.Cancel();
         }
         else if (typeid(*weapon) == typeid(CKnife) && !state->profile.weaponEffectsBlocked21F2)
         {

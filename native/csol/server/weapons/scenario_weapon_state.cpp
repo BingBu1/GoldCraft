@@ -1029,7 +1029,7 @@ bool CCSOLScenarioWeaponState::SetItemIdentity(CBasePlayerWeapon& weapon, std::i
     {
         // Original item.csv retains knifeType in InGameId: 4016/4010.
         // The native knife's default selection (4000) remains a separate case.
-        const int inGame = meleeItem == csol::melee::DragonSwordItemId ? 4016 : 4010;
+        const int inGame = csol::melee::SelectionInGameId(meleeItem);
         if (item != meleeItem || found->second.category != 11 || found->second.inGame != inGame) return false;
     }
     else if (weapon.m_iId == WEAPON_KNIFE || weapon.m_iId == WEAPON_HEGRENADE)
@@ -1101,7 +1101,7 @@ bool CCSOLScenarioWeaponState::RefreshMeleeSelection(CBasePlayer& player,
     const auto* selection = FindSelection(player, generation);
     if (!selection || weapon.m_pPlayer != &player || weapon.pev->owner != player.edict()) return false;
     const auto catalog = m_catalog.find(item);
-    const auto inGame = item == 161 ? 4000 : item == csol::melee::DragonSwordItemId ? 4016 : 4010;
+    const auto inGame = csol::melee::SelectionInGameId(item);
     if (catalog == m_catalog.end() || !catalog->second.equipment ||
         catalog->second.category != 11 || catalog->second.inGame != inGame) return false;
 
@@ -1147,9 +1147,7 @@ bool CCSOLScenarioWeaponState::RefreshMeleePaint(CBasePlayer& player,
         weapon.m_pPlayer != &player || weapon.pev->owner != player.edict()) return false;
     const auto* selection = FindSelection(player, generation);
     const auto catalog = m_catalog.find(selectedItem);
-    const int inGame = selectedItem == 161 ? 4000 :
-        selectedItem == csol::melee::DragonSwordItemId ? 4016 :
-        selectedItem == csol::melee::SkullAxeItemId ? 4010 : 0;
+    const int inGame = csol::melee::SelectionInGameId(selectedItem);
     if (!selection || !inGame || catalog == m_catalog.end() || !catalog->second.equipment ||
         catalog->second.category != 11 || catalog->second.inGame != inGame) return false;
     auto* state = Edit(weapon);
@@ -1219,7 +1217,7 @@ bool CCSOLScenarioWeaponState::Item(CBasePlayer& attacker, int source, std::int3
     // Bridge knives keep distinct inventory IDs. Their original item identity
     // is assigned to the actual instance before Touch, not guessed from a
     // numeric range or the player's default native-knife selection.
-    if (csol::melee::IsWeapon(source))
+    if (csol::melee::IsInventoryWeapon(source))
     {
         const auto* weapon = CarriedSource(attacker, source);
         if (!weapon) return true;

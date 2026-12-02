@@ -4,6 +4,7 @@
 #include "precompiled.h"
 #include "../custom/body_stains.h"
 #include "skull3_ballistics.h"
+#include "balrog_ballistics.h"
 #include "../scenario/core/game_rules_gate.h"
 #include "../scenario/core/scenario_runtime.h"
 #include "../scenario/core/scenario_session.h"
@@ -12,8 +13,10 @@
 bool EXT_FUNC IsPenetrableEntity_default(Vector& source, Vector& end,
     entvars_t* attacker, edict_t* hit);
 
-Vector CSOL_Fire45ACPAZ(CBasePlayer& player, const Vector& initialSource, const Vector& forward,
-    float spread, float distance, int penetration, int damage, float rangeModifier, unsigned seed)
+namespace {
+Vector FireOriginalBullet(CBasePlayer& player, const Vector& initialSource, const Vector& forward,
+    float spread, float distance, int penetration, int damage, float rangeModifier, unsigned seed,
+    csol::balrog::Penetration parameters)
 {
     // 1141E98C: the original changes excessive absolute spread to positive 1.2.
     if (std::abs(spread) > 1.2f) spread = 1.2f;
@@ -44,8 +47,8 @@ Vector CSOL_Fire45ACPAZ(CBasePlayer& player, const Vector& initialSource, const 
     const CSOLBodyStainShot stainShot(&player, initialSource);
     Vector source = initialSource;
     const int initialPenetration = penetration;
-    int power = 35;
-    float penetrationDistance = 4000.f;
+    int power = parameters.power;
+    float penetrationDistance = parameters.distance;
     float materialDamage = .5f;
 
     while (penetration > 0)
@@ -115,4 +118,20 @@ Vector CSOL_Fire45ACPAZ(CBasePlayer& player, const Vector& initialSource, const 
         if (!current()) return result;
     }
     return result;
+}
+}
+
+Vector CSOL_Fire45ACPAZ(CBasePlayer& player, const Vector& source, const Vector& forward,
+    float spread, float distance, int penetration, int damage, float rangeModifier, unsigned seed)
+{
+    return FireOriginalBullet(player, source, forward, spread, distance, penetration,
+        damage, rangeModifier, seed, {35, 4000.f});
+}
+
+Vector CSOL_FireBalrogBullet(CBasePlayer& player, const Vector& source, const Vector& forward,
+    float spread, float distance, int penetration, int damage, float rangeModifier,
+    unsigned seed, csol::balrog::Bullet bullet)
+{
+    return FireOriginalBullet(player, source, forward, spread, distance, penetration,
+        damage, rangeModifier, seed, csol::balrog::BulletPenetration(bullet));
 }

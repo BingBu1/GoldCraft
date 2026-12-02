@@ -17,6 +17,15 @@
 #include "wpn_skull3.h"
 #include "wpn_skull5.h"
 #include "wpn_balrog11.h"
+#include "wpn_balrog3.h"
+#include "wpn_balrog5.h"
+#include "wpn_balrog7.h"
+#include "wpn_balrog1.h"
+#include "wpn_balrog9.h"
+#include "../../weapons/balrog1_state.hpp"
+#include "../../weapons/balrog5_state.hpp"
+#include "../../weapons/balrog7_state.hpp"
+#include "../../weapons/balrog_guns.hpp"
 #include "../../weapons/m249ex.hpp"
 #include "../../weapons/skull1.hpp"
 #include "../../weapons/skull2.hpp"
@@ -649,6 +658,7 @@ bool CSOL_IsWeapon(const CBasePlayerWeapon* weapon)
 {
     if (!weapon) return false;
     if (CSOL_CofArsenalWorldModel(weapon) || CSOL_LightEquipmentWorldModel(weapon) || CSOL_IsGuestCof(*weapon)) return true;
+    if (CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog9(*weapon)) return true;
     const char* name = STRING(weapon->pev->classname);
     return (weapon->m_iId == CSOL_WEAPON_TKNIFEEX2 && !Q_strcmp(name, "weapon_tknifeex2")) ||
         (weapon->m_iId == CSOL_WEAPON_BEAMGUN && !Q_strcmp(name, "weapon_beamgun")) ||
@@ -661,6 +671,7 @@ bool CSOL_IsWeapon(const CBasePlayerWeapon* weapon)
         CSOL_IsSkull3(*weapon) ||
         (CSOL_IsSkull5(*weapon) && !Q_strcmp(name, csol::skull5::Classname)) ||
         (CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) && !Q_strcmp(name, csol::balrog11::Classname)) ||
+        CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) ||
         (csol::melee::IsWeapon(weapon->m_iId) &&
             !Q_strcmp(name, csol::melee::Resource(csol::melee::WeaponVariant(weapon->m_iId)).classname));
 }
@@ -671,12 +682,21 @@ const char* CSOL_WorldModel(const CBasePlayerItem* item)
     if (const char* model = CSOL_LightEquipmentWorldModel(item)) return model;
     if (item) if (const char* model = CSOL_GuestCofWorldModel(*item)) return model;
     if (const auto* weapon = dynamic_cast<const CBasePlayerWeapon*>(item)) {
+        if (CSOL_IsBalrog9(*weapon)) return csol::balrog::knife9::WorldModel.data();
+        if (CSOL_IsBalrog1(*weapon)) return csol::balrog::gun1::Find(weapon->m_iId)->worldModel.data();
         if (CSOL_M249EXEmptyMonsterKillCallbacks(*weapon)) return csol::m249ex::WorldModel;
         if (CSOL_Skull1EmptyMonsterKillCallbacks(*weapon)) return csol::skull1::WorldModel;
         if (CSOL_IsSkull2(*weapon)) return csol::skull2::WorldModel;
         if (CSOL_IsSkull3(*weapon)) return csol::skull3::WorldModel;
         if (CSOL_IsSkull5(*weapon)) return csol::skull5::WorldModel;
         if (CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon)) return csol::balrog11::WorldModel;
+        if (CSOL_IsBalrog5(*weapon)) return csol::balrog::gun5::Find(weapon->m_iId)->worldModel.data();
+        if (CSOL_IsBalrog7(*weapon)) return csol::balrog::gun7::Find(weapon->m_iId)->worldModel.data();
+        if (CSOL_IsBalrog3(*weapon))
+        {
+            const auto* identity = csol::balrog::gun3::Find(weapon->m_iId);
+            return identity ? identity->worldModel.data() : nullptr;
+        }
     }
     if (item && csol::melee::IsWeapon(item->m_iId)) {
         const auto& resource = csol::melee::Resource(csol::melee::WeaponVariant(item->m_iId));
@@ -717,6 +737,10 @@ void CSOL_PrecacheWeapons()
         CSOL_PrecacheSkull3();
         CSOL_PrecacheSkull5();
         CSOL_PrecacheBalrog11();
+        CSOL_PrecacheBalrog1();
+        CSOL_PrecacheBalrog3();
+        CSOL_PrecacheBalrog5();
+        CSOL_PrecacheBalrog7();
         for (const auto& card : csol::BalrogHudCards)
         {
             if (!CSOL_WeaponSlot(card.classname)) continue;

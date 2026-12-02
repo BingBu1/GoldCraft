@@ -6,6 +6,12 @@
 #include "weapons.h"
 #include "wpn_beamgun.h"
 #include "wpn_balrog11.h"
+#include "wpn_balrog3.h"
+#include "wpn_balrog5.h"
+#include "wpn_balrog7.h"
+#include "../../weapons/balrog5_state.hpp"
+#include "../../weapons/balrog7_state.hpp"
+#include "../../weapons/balrog_guns.hpp"
 #include "wpn_skull3.h"
 #include "../../weapons/m249ex.hpp"
 #include "../../weapons/skull1.hpp"
@@ -91,6 +97,11 @@ void CSOL_RememberWeaponSlotPosition(CBasePlayerItem& item)
     byte position{};
     if (CSOL_IsSkull3(*weapon))
         position = csol::skull3::Position(weapon->m_iId == csol::skull3::DualId);
+    else if (CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon))
+    {
+        const auto* info = CSOL_ItemInfo(weapon->m_iId);
+        if (info) position = static_cast<byte>(info->iPosition);
+    }
     else
     {
         // Original HW records, verified in CATALOG-05 / POSITION-07. The host
@@ -111,6 +122,8 @@ void CSOL_RememberWeaponSlotPosition(CBasePlayerItem& item)
             {csol::k3::Id, csol::k3::Classname}, {csol::cannon::Id, "weapon_cannon"},
             {csol::skull5::Id, csol::skull5::Classname},
             {csol::balrog11::Id, csol::balrog11::Classname},
+            {csol::balrog::gun3::Id, csol::balrog::gun3::Classname},
+            {csol::balrog::gun3::BId, csol::balrog::gun3::BClassname},
             // HW 37A4F2D0 -> 37A90D70 -> MP item slot/position getters.
             {csol::BeamgunId, "weapon_beamgun"}, {csol::BeamgunLEId, "weapon_beamgunle"}
         };
@@ -272,6 +285,9 @@ bool CSOL_AmmoPurchase(int id,int& price,int& count)
     if (csol::skull3::IsWeapon(id)) { price=csol::skull3::AmmoCost;count=csol::skull3::AmmoBuyAmount;return true; }
     if (id == csol::skull5::Id) { price=csol::skull5::AmmoCost;count=csol::skull5::AmmoBuyAmount;return true; }
     if (id == csol::balrog11::Id) { price=csol::balrog11::AmmoCost;count=csol::balrog11::AmmoBuyAmount;return true; }
+    if (id == csol::balrog::gun3::Id || id == csol::balrog::gun3::BId) { price=20;count=30;return true; }
+    if (csol::balrog::gun5::Find(id)) { price=csol::balrog::gun5::AmmoCost;count=csol::balrog::gun5::AmmoBuyAmount;return true; }
+    if (csol::balrog::gun7::Find(id)) { price=csol::balrog::gun7::AmmoCost;count=csol::balrog::gun7::AmmoBuyAmount;return true; }
     // Original HW ammo record 11: 556NatoBox, cost 60, box of 30.
     if (id == csol::k3::Id) { price=60;count=30;return true; }
     if (id == 144) { price=180;count=1;return true; }

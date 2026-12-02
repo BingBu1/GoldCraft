@@ -6,6 +6,7 @@
 #include "../../../guest/cof/arsenal.hpp"
 #include "knife_selection.h"
 #include "wpn_melee.h"
+#include "wpn_balrog9.h"
 #include "weapons.h"
 #include "weapon_slots.h"
 #include "weapon_service.h"
@@ -146,6 +147,8 @@ struct Timers {
     float nextThink;
     CSOLMeleePurchaseState melee{};
     bool customMelee;
+    CSOLBalrog9PurchaseState balrog9{};
+    bool customBalrog9;
     explicit Timers(CBasePlayerWeapon& weapon) : handle(&weapon),
         primary(weapon.m_flNextPrimaryAttack), secondary(weapon.m_flNextSecondaryAttack),
         idle(weapon.m_flTimeWeaponIdle), lastFire(weapon.m_flLastFireTime),
@@ -154,7 +157,8 @@ struct Timers {
         shots(weapon.m_iShotsFired), inReload(weapon.m_fInReload),
         specialReload(weapon.m_fInSpecialReload), delay(weapon.m_bDelayFire),
         think(weapon.m_pfnThink), nextThink(weapon.pev->nextthink),
-        customMelee(CSOL_SaveMeleePurchaseState(weapon, melee)) {}
+        customMelee(CSOL_SaveMeleePurchaseState(weapon, melee)),
+        customBalrog9(CSOL_SaveBalrog9Purchase(weapon, balrog9)) {}
     void Restore(CBasePlayer& player) const
     {
         auto* weapon = dynamic_cast<CBasePlayerWeapon*>(handle.Get<CBaseEntity>());
@@ -166,6 +170,7 @@ struct Timers {
         weapon->m_flAccuracy = accuracy; weapon->m_flNextReload = nextReload;
         weapon->m_iShotsFired = shots; weapon->m_fInReload = inReload;
         weapon->m_fInSpecialReload = specialReload; weapon->m_bDelayFire = delay;
+        if (customBalrog9) CSOL_RestoreBalrog9Purchase(*weapon, balrog9);
         if (customMelee && CSOL_RestoreMeleePurchaseState(*weapon, melee)) {
             weapon->m_pfnThink = think;
             weapon->pev->nextthink = nextThink;
@@ -201,7 +206,7 @@ bool CSOL_DeliverMeleeWeapon(CBasePlayer& buyer, int weaponId)
     const auto* extra=guest::cof::arsenal::Find(weaponId);
     const bool guestKnife=extra && extra->Melee();
     const auto* info = CSOL_ItemInfo(weaponId);
-    if (!sdk.Current() || !gpGlobals || (!nativeKnife && !guestKnife && !csol::melee::IsWeapon(weaponId)) ||
+    if (!sdk.Current() || !gpGlobals || (!nativeKnife && !guestKnife && !csol::melee::IsInventoryWeapon(weaponId)) ||
         !CSOL_WeaponsReady() || !info || !info->pszName ||
         (guestKnife ? !CSOL_CofArsenalReady(buyer,weaponId) : !nativeKnife && !CSOL_MeleeReady(weaponId)) || !CSOL_CanUseExtendedWeapons(&buyer)) return false;
     const PurchaseGuard guard(buyer.entindex());
@@ -369,7 +374,8 @@ bool CSOL_DeliverMeleeWeapon(CBasePlayer& buyer, int weaponId)
         CSOL_UpdateWeaponInventory(&buyer);
         return false;
     };
-    const char* classname = nativeKnife ? "weapon_knife" : guestKnife ? extra->classname :
+    const auto* balrog9 = csol::balrog::knife9::Find(weaponId);
+    const char* classname = nativeKnife ? "weapon_knife" : guestKnife ? extra->classname : balrog9 ? balrog9->classname.data() :
         csol::melee::Resource(csol::melee::WeaponVariant(weaponId)).classname;
     const auto name = ALLOC_STRING(classname);
     if (!current()) return false;

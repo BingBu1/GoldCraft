@@ -66,6 +66,8 @@
 #include <bit>
 
 CCSOLScenarioRuntime::CCSOLScenarioRuntime() : session(std::make_shared<CCSOLScenarioSession>()) {}
+CCSOLScenarioRuntime::CCSOLScenarioRuntime(csol::scenario::RulesProfile profile)
+    : session(std::make_shared<CCSOLScenarioSession>()), m_rulesProfile(profile) {}
 
 void CCSOLScenarioRuntime::SetArchiveRoot(std::string directory)
 {
@@ -268,7 +270,8 @@ class CCSOLScenarioRules final : public CHalfLifeMultiplay, public csol::scenari
 {
 public:
     enum class Phase { Loading, Selecting, Waiting, Starting, Playing, Advancing, Completing, Failed, Complete, FreePlay };
-    CCSOLScenarioRules()
+    explicit CCSOLScenarioRules(csol::scenario::RulesProfile profile)
+        : m_runtime(std::make_shared<CCSOLScenarioRuntime>(profile))
     {
         m_bGameOver = false;
         m_bGameStarted = false;
@@ -2391,7 +2394,7 @@ private:
         if (!OwnsRules()) return;
         CSOL_RejectGameRules(error.detail.message.c_str());
     }
-    std::shared_ptr<CCSOLScenarioRuntime> m_runtime{std::make_shared<CCSOLScenarioRuntime>()};
+    std::shared_ptr<CCSOLScenarioRuntime> m_runtime;
     std::weak_ptr<csol::scenario::TriggerWaveEvents> m_boundWaveEvents;
     std::weak_ptr<CCSOLScenarioGameplay> m_boundGameplay;
     Phase m_phase{Phase::Loading};
@@ -2677,7 +2680,9 @@ CGameRules* CSOL_CreateGameRules()
     if (CSOL_RulesRejected()) return new CCSOLRejectedRules;
     if (mode == 2)
     {
-        auto* rules = new CCSOLScenarioRules;
+        // Explicit host mode2 -> ordinary Ver2 selection, established by
+        // MP11434C23. No catalog subtype or unprepared mode supplies this value.
+        auto* rules = new CCSOLScenarioRules(csol::scenario::RulesProfile::StandardVer2);
         auto record = std::make_shared<CSOLScenarioRulesRecord>();
         record->rules = rules;
         record->runtime = rules->Runtime();
@@ -3436,7 +3441,8 @@ void CSOL_ScenarioRefreshMeleePaint(CBasePlayer& player,int selectedWeapon)
     if (!state || !weapons || !weapon) return;
     const int item = selectedWeapon == WEAPON_KNIFE ? 161 :
         selectedWeapon == csol::melee::DragonSwordId ? csol::melee::DragonSwordItemId :
-        selectedWeapon == csol::melee::SkullAxeId ? csol::melee::SkullAxeItemId : 0;
+        selectedWeapon == csol::melee::SkullAxeId ? csol::melee::SkullAxeItemId :
+        csol::balrog::knife9::Find(selectedWeapon) ? csol::balrog::knife9::Find(selectedWeapon)->itemId : 0;
     if (item && scope.Current()) weapons->RefreshMeleePaint(player, state->generation, *weapon, item);
 }
 

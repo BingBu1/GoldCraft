@@ -13,6 +13,12 @@
 #include "../paired_inventory.h"
 #include "wpn_skull5.h"
 #include "wpn_balrog11.h"
+#include "wpn_balrog1.h"
+#include "wpn_balrog3.h"
+#include "wpn_balrog5.h"
+#include "wpn_balrog7.h"
+#include "../../weapons/balrog5_state.hpp"
+#include "../../weapons/balrog7_state.hpp"
 #include "../scenario/core/game_rules_gate.h"
 #include "../scenario/core/scenario_player_runtime.h"
 #include "../../weapons/m249ex.hpp"
@@ -21,6 +27,7 @@
 #include "../../weapons/skull3.hpp"
 #include "../../weapons/skull5.hpp"
 #include "../../weapons/balrog11.hpp"
+#include "../../weapons/balrog_guns.hpp"
 #include <climits>
 #include <vector>
 #include <optional>
@@ -52,6 +59,10 @@ bool Linked(const CSOLScenarioSdkScope& sdk, const CBaseEntity* wanted)
 }
 bool Identity(const CBasePlayerWeapon& weapon,int id)
 {
+    if (csol::balrog::gun5::Find(id)) return CSOL_Balrog5ItemId(weapon)==id;
+    if (csol::balrog::gun7::Find(id)) return CSOL_Balrog7ItemId(weapon)==id;
+    if (id==csol::balrog::gun3::Id || id==csol::balrog::gun3::BId)
+        return CSOL_IsBalrog3(weapon) && CSOL_Balrog3ItemId(weapon)==id;
     return id==csol::skull1::Id ? CSOL_Skull1EmptyMonsterKillCallbacks(weapon) &&
         FClassnameIs(weapon.pev,csol::skull1::Classname) :
         id==csol::skull2::Id ? CSOL_IsSkull2(weapon) && FClassnameIs(weapon.pev,csol::skull2::Classname) :
@@ -64,6 +75,10 @@ bool Identity(const CBasePlayerWeapon& weapon,int id)
 }
 bool Deployed(const CBasePlayerWeapon& weapon,int id)
 {
+    if (csol::balrog::gun5::Find(id)) return CSOL_Balrog5DeploymentComplete(weapon);
+    if (csol::balrog::gun7::Find(id)) return CSOL_Balrog7DeploymentComplete(weapon);
+    if (id==csol::balrog::gun3::Id || id==csol::balrog::gun3::BId)
+        return CSOL_Balrog3DeploymentComplete(weapon);
     return id==csol::skull1::Id ? CSOL_Skull1DeploymentComplete(weapon) :
         id==csol::skull2::Id ? CSOL_Skull2DeploymentComplete(weapon) :
         csol::skull3::IsWeapon(id) ? CSOL_Skull3DeploymentComplete(weapon) :
@@ -150,7 +165,7 @@ bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* 
 {
     CSOLScenarioSdkScope sdk;
     if(!sdk.Current() || !gpGlobals ||
-        (!adapter && weaponId!=csol::m249ex::Id && weaponId!=csol::balrog11::Id && weaponId!=csol::skull1::Id &&
+        (!adapter && !csol::balrog::gun5::Find(weaponId) && !csol::balrog::gun7::Find(weaponId) && weaponId!=csol::balrog::gun3::Id && weaponId!=csol::balrog::gun3::BId && weaponId!=csol::m249ex::Id && weaponId!=csol::balrog11::Id && weaponId!=csol::skull1::Id &&
          weaponId!=csol::skull2::Id && weaponId!=csol::skull3::Id && weaponId!=csol::skull5::Id))return false;
     const int slot=adapter?adapter->slot:
         weaponId==csol::skull1::Id||weaponId==csol::skull2::Id?PISTOL_SLOT:PRIMARY_WEAPON_SLOT;
@@ -169,8 +184,10 @@ bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* 
     const auto current=[&]() {
         return samePlayer() && buyer.IsAlive() && !buyer.HasShield() && CSOL_WeaponsReady() &&
             CSOL_CanUseExtendedWeapons(&buyer) &&
-            (adapter?adapter->ready(buyer,weaponId):weaponId==csol::skull1::Id?CSOL_Skull1Ready():weaponId==csol::skull2::Id?CSOL_Skull2Ready():
+            (adapter?adapter->ready(buyer,weaponId):csol::balrog::gun5::Find(weaponId)?CSOL_Balrog5Ready():
+             csol::balrog::gun7::Find(weaponId)?CSOL_Balrog7Ready():weaponId==csol::skull1::Id?CSOL_Skull1Ready():weaponId==csol::skull2::Id?CSOL_Skull2Ready():
              weaponId==csol::skull3::Id?CSOL_Skull3Ready():weaponId==csol::skull5::Id?CSOL_Skull5Ready():
+             weaponId==csol::balrog::gun3::Id||weaponId==csol::balrog::gun3::BId?CSOL_Balrog3Ready():
              weaponId==csol::m249ex::Id?CSOL_M249EXReady():CSOL_Balrog11Ready()) &&
             (sdk.Scenario()?players->Active() && players->Find(playerHandle)==state &&
                 state->generation==generation && buyer.m_iTeam==CT && CSOL_ScenarioCanBuy():CSOL_ZombieHuman(&buyer)) && samePlayer();
@@ -223,7 +240,12 @@ bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* 
         return entity && !(entity->pev->flags&FL_KILLME)?entity:nullptr;
     };
     struct Fresh { int id; const char* classname; EHANDLE handle; CBaseEntity* object{}; };
-    const char* classname=adapter?adapter->classname:weaponId==csol::skull1::Id?csol::skull1::Classname:
+    const char* classname=adapter?adapter->classname:
+        csol::balrog::gun5::Find(weaponId)?csol::balrog::gun5::Find(weaponId)->classname.data():
+        csol::balrog::gun7::Find(weaponId)?csol::balrog::gun7::Find(weaponId)->classname.data():
+        weaponId==csol::balrog::gun3::Id?csol::balrog::gun3::Classname:
+        weaponId==csol::balrog::gun3::BId?csol::balrog::gun3::BClassname:
+        weaponId==csol::skull1::Id?csol::skull1::Classname:
         weaponId==csol::skull2::Id?csol::skull2::Classname:weaponId==csol::skull3::Id?csol::skull3::Classname:
         weaponId==csol::skull5::Id?csol::skull5::Classname:
         weaponId==csol::m249ex::Id?csol::m249ex::Classname:csol::balrog11::Classname;
@@ -444,8 +466,15 @@ bool DeliverBlindBoxGun(CBasePlayer& buyer, int id, int slot, const PairPurchase
     if (!info || !info->pszName || info->iSlot + 1 != slot || !CSOL_CanDeliverScenarioWeapon(&buyer, id))
         return false;
     if (id == csol::skull1::Id || id == csol::skull2::Id || id == csol::skull3::Id ||
-        id == csol::skull5::Id || id == csol::balrog11::Id || id == csol::m249ex::Id)
+        id == csol::skull5::Id || id == csol::balrog11::Id || id == csol::m249ex::Id ||
+        id == csol::balrog::gun3::Id || id == csol::balrog::gun3::BId ||
+        csol::balrog::gun5::Find(id) || csol::balrog::gun7::Find(id))
         return DeliverGun(buyer, id, nullptr, &pair);
+    if (slot == PISTOL_SLOT)
+    {
+        const auto pistol = CSOL_Balrog1PurchaseAdapter(id);
+        if (pistol.classname) return DeliverGun(buyer, id, &pistol, &pair);
+    }
     const CSOLGunPurchaseAdapter adapter{id, slot, info->pszName,
         [](CBasePlayer& player, int weapon) noexcept { return CSOL_CanDeliverScenarioWeapon(&player, weapon); },
         BlindBoxIdentity, BlindBoxDeployment};

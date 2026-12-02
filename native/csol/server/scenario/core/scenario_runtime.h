@@ -7,6 +7,7 @@
 #include <optional>
 #include <chrono>
 #include <string>
+#include "../../../scenario/core/rules_profile.hpp"
 
 class CCSOLScenarioSession;
 class CCSOLScenarioPlayerRuntime;
@@ -55,6 +56,9 @@ class CCSOLScenarioRuntime final
 {
 public:
     CCSOLScenarioRuntime();
+    explicit CCSOLScenarioRuntime(csol::scenario::RulesProfile profile);
+    // An unattached runtime has no chosen rules; it cannot silently become15.
+    std::optional<csol::scenario::RulesProfile> RuleProfile() const { return m_rulesProfile; }
     void RequestClose();
     bool TryFinalize();
     bool ReadyForArchive() const;
@@ -101,6 +105,7 @@ public:
     bool monsterLogicStopped{};
 
 private:
+    const std::optional<csol::scenario::RulesProfile> m_rulesProfile;
     friend class CSOLScenarioSdkScope;
     std::size_t m_operations{};
     std::uint64_t m_generation{1};

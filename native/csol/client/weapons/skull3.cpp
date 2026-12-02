@@ -2,6 +2,11 @@
 #include "skull3.hpp"
 #include "weapon_module.hpp"
 #include "weapon_inventory.hpp"
+#include "original_gun_effects.hpp"
+#include "../../weapons/balrog5_state.hpp"
+#include "../../weapons/balrog1_state.hpp"
+#include "../../weapons/balrog7_state.hpp"
+#include "../../weapons/balrog_guns.hpp"
 #include "../scenario/core/human_kick.hpp"
 #include "../shared_random.hpp"
 #include "gun_smoke.hpp"
@@ -155,7 +160,8 @@ void WallImpact(pmtrace_t& trace,const physent_t& entity,char material,bool stre
     float origin[3];for(int i=0;i<3;++i)origin[i]=trace.endpos[i]+trace.plane.normal[i]*5;
     WallSmoke(origin,trace.plane.normal,scale,color);++impacts;
 }
-void Bullet(const event_args_t& args,bool local,const float* forward,const float* right,const float* up)
+void Bullet(const event_args_t& args,bool local,const float* forward,const float* right,const float* up,
+    int power=70,float penetrationDistance=4000.f,int remaining=2,float traceDistance=8192.f)
 {
     auto* ev=engine.pEventAPI;
     if(!ev->EV_SetUpPlayerPrediction || !ev->EV_PushPMStates || !ev->EV_PopPMStates ||
@@ -165,7 +171,7 @@ void Bullet(const event_args_t& args,bool local,const float* forward,const float
     float start[3],direction[3];
     for(int i=0;i<3;++i){start[i]=args.origin[i]+height[i];direction[i]=forward[i]+args.fparam1*right[i]+args.fparam2*up[i];}
     ev->EV_SetUpPlayerPrediction(0,1);ev->EV_PushPMStates();ev->EV_SetSolidPlayers(args.entindex-1);ev->EV_SetTraceHull(2);
-    float distance=8192;int power=70,remaining=2;
+    float distance=traceDistance;
     while(remaining>0)
     {
         float end[3];for(int i=0;i<3;++i)end[i]=start[i]+direction[i]*distance;
@@ -173,7 +179,7 @@ void Bullet(const event_args_t& args,bool local,const float* forward,const float
         const float travelled=trace.fraction*distance;
         // 02569FCF tests zero travel; it does not discard fraction1 here.
         if(travelled==0)break;
-        remaining=travelled>4000?0:remaining-1;
+        remaining=travelled>penetrationDistance?0:remaining-1;
         const auto* entity=ev->EV_GetPhysent(trace.ent);
         // Monster damage and blood use authoritative CsoMonFX. Original
         // model+1F8 classifications have no host ABI counterpart: do not
@@ -224,11 +230,12 @@ void MuzzleSmoke(float* origin,const float* forward,const float* velocity,bool d
     ++muzzleSmokes;
 }
 void EjectShell(const event_args_t& args,bool local,bool dual,bool left,const float* forward,
-    const float* right,const float* up,float yaw,int modelIndex)
+    const float* right,const float* up,float yaw,int modelIndex,int balrogFamily=0)
 {
     auto* ev=engine.pEventAPI;auto* fx=engine.pEfxAPI;
     const bool rightHand=engine.pfnGetCvarFloat && engine.pfnGetCvarFloat("cl_righthand")!=0;
-    const float side=local?(dual?10.f:rightHand?11.f:-11.f):4.f;
+    const float side=local?(balrogFamily==1?(rightHand?16.f:-16.f):balrogFamily==5?(rightHand?-10.f:10.f):
+        balrogFamily==7?(rightHand?13.f:-13.f):dual?10.f:rightHand?11.f:-11.f):4.f;
     const float r=Random(50.f,90.f)*(side>0?-1.f:1.f);
     const float u=Random(75.f,175.f),f=Random(25.f,150.f);
     float height[]{0,0,args.ducking==1?12.f:28.f};
@@ -237,36 +244,40 @@ void EjectShell(const event_args_t& args,bool local,bool dual,bool left,const fl
     for(int i=0;i<3;++i)
     {
         const float halfVelocity=args.velocity[i]*.5f;
-        velocity[i]=halfVelocity+right[i]*r+up[i]*u+forward[i]*f;
+        velocity[i]=(balrogFamily==7?halfVelocity-right[i]*r:halfVelocity+right[i]*r)+up[i]*u+forward[i]*f;
         origin[i]=args.origin[i]+height[i]+halfVelocity/5.f+
-            up[i]*(local?(dual?-8.f:-10.f):-12.f)+
-            forward[i]*(local?(dual?20.f:34.f):20.f)+right[i]*side;
+            up[i]*(local?(balrogFamily==7?-10.f:dual?-8.f:-10.f):-12.f)+
+            forward[i]*(local?(balrogFamily==1?35.f:dual?20.f:34.f):20.f)+right[i]*side;
     }
     if(local)
     {
-        velocity[2]-=dual?75.f:50.f;
+        if(balrogFamily==7)for(float& value:velocity)value*=1.2f;
+        if(balrogFamily==1)for(float& value:velocity)value*=.75f;
+        if(balrogFamily==1)velocity[2]+=25.f;else velocity[2]-=dual?75.f:50.f;
         if(const auto* model=engine.GetViewModel?engine.GetViewModel():nullptr)
-            std::copy_n(model->attachment[dual&&!left?2:0],3,origin);
+            std::copy_n(model->attachment[balrogFamily?1:dual&&!left?2:0],3,origin);
     }
     if(fx && fx->R_TempModel && modelIndex>0)
         if(auto* temp=fx->R_TempModel(origin,velocity,angles,2.f,modelIndex,1))
         {
-            for(float& value:temp->entity.baseline.angles)value*=dual?9:13;
+            for(float& value:temp->entity.baseline.angles)value*=balrogFamily==1?5:balrogFamily==7?10:dual?9:13;
             temp->entity.baseline.body=0;++shells;
         }
 }
 
-void PlayFire(event_args_t* args,bool dual,bool left=false)
+bool PlayFire(event_args_t* args,bool dual,bool left=false,bool balrog3=false)
 {
     if(!args || args->entindex<1 || args->entindex>32 || !engine.pEventAPI || !engine.pfnAngleVectors)
-    {++rejected;return;}
+    {++rejected;return false;}
     for(int i=0;i<3;++i)
         if(!std::isfinite(args->origin[i]) || !std::isfinite(args->angles[i]) || !std::isfinite(args->velocity[i]))
-        {++rejected;return;}
-    if(!std::isfinite(args->fparam1) || !std::isfinite(args->fparam2)){++rejected;return;}
+        {++rejected;return false;}
+    if(!std::isfinite(args->fparam1) || !std::isfinite(args->fparam2)){++rejected;return false;}
     auto* ev=engine.pEventAPI;
     const bool local=ev->EV_IsLocal && ev->EV_IsLocal(args->entindex-1);
-    const bool localView=local && WeaponPresentationAllowed(dual?skull3::DualId:skull3::Id);
+    const int presentationId = balrog3 ? CurrentExtendedWeapon().id : dual ? skull3::DualId : skull3::Id;
+    const bool localView=local && (!balrog3 || balrog::gun3::Find(presentationId)) &&
+        WeaponPresentationAllowed(presentationId);
     float angles[3],forward[3],right[3],up[3];std::copy_n(args->angles,3,angles);
     // Original first converts the integer to float, then divides in double.
     angles[0]=float(double(angles[0])+double(float(args->iparam1))/100.);
@@ -277,24 +288,137 @@ void PlayFire(event_args_t* args,bool dual,bool left=false)
     {
         auto* model=engine.GetViewModel?engine.GetViewModel():nullptr;
         if(model)model->curstate.effects|=EF_MUZZLEFLASH;
-        // Original right event tests >1 although Fire supplies only 0/1.
-        const int animation=!dual?3+Random(0,2):left?
-            (args->bparam1?10:8+Random(0,1)):(args->bparam1>1?11+Random(0,1):13);
+        // User-requested deviation (2026-11-06): original right event
+        // 25B70C5 tests bparam1>1 although Fire (MP 111B03ED, client
+        // 2791782) supplies only 0/1, so every right shot played
+        // shoot_rightlast. Mirror the left branch: last only when bparam1.
+        const int animation=balrog3?3+(args->bparam1!=0):!dual?3+Random(0,2):left?
+            (args->bparam1?10:8+Random(0,1)):(args->bparam1?13:11+Random(0,1));
         if(engine.pfnWeaponAnim)engine.pfnWeaponAnim(animation,2);
         if(model)MuzzleSmoke(model->attachment[0],forward,args->velocity,dual);
-        shot=true;
+        if(!balrog3)shot=true;
     }
     EjectShell(*args,localView,dual,left,forward,right,up,angles[1],shell);
     if(ev->EV_PlaySound)ev->EV_PlaySound(args->entindex,args->origin,CHAN_WEAPON,
+        balrog3?(args->bparam1?"weapons/balrig3-2.wav":"weapons/balrig3-1.wav"):
         "weapons/skull3-1.wav",1,dual?.4f:.64f,0,94+Random(0,15));
-    Bullet(*args,local,forward,right,up);
+    // Client025696BB doubles the power selected for bullet1. The original
+    // event0257A162 supplies two visual traces, independently of MP's one.
+    if(balrog3)Bullet(*args,local,forward,right,up,42,800.f,2);
+    else Bullet(*args,local,forward,right,up);
     if(local)++localEffects;else ++remoteEffects;
     ++effects;
+    return localView;
+}
+// Original events0257A1C0/0257A620 share the already restored engine
+// helpers, with independent shell, sound, animation and bullet parameters.
+bool PlayBalrogRifleEvent(event_args_t* args,int family)
+{
+    if(!args || args->entindex<1 || args->entindex>32 || !engine.pEventAPI || !engine.pfnAngleVectors)
+    {++rejected;return false;}
+    for(int i=0;i<3;++i)
+        if(!std::isfinite(args->origin[i]) || !std::isfinite(args->angles[i]) || !std::isfinite(args->velocity[i]))
+        {++rejected;return false;}
+    if(!std::isfinite(args->fparam1) || !std::isfinite(args->fparam2)){++rejected;return false;}
+    auto* ev=engine.pEventAPI;
+    const bool local=ev->EV_IsLocal && ev->EV_IsLocal(args->entindex-1);
+    const int id=CurrentExtendedWeapon().id;
+    const bool correct=family==5?balrog::gun5::Find(id)!=nullptr:balrog::gun7::Find(id)!=nullptr;
+    const bool localView=local && correct && WeaponPresentationAllowed(id);
+    float angles[3],forward[3],right[3],up[3];std::copy_n(args->angles,3,angles);
+    angles[0]=float(double(angles[0])+double(float(args->iparam1))/100.);
+    angles[1]=float(double(angles[1])+double(float(args->iparam2))/100.);
+    engine.pfnAngleVectors(angles,forward,right,up);
+    const int shell=ev->EV_FindModelIndex?ev->EV_FindModelIndex("models/rshell.mdl"):0;
+    if(local)
+    {
+        const int animation=args->bparam1?3:1+Random(0,1);
+        if(localView)
+        {
+            auto* model=engine.GetViewModel?engine.GetViewModel():nullptr;
+            if(model)model->curstate.effects|=EF_MUZZLEFLASH;
+            if(engine.pfnWeaponAnim)engine.pfnWeaponAnim(animation,2);
+            if(model)MuzzleSmoke(model->attachment[0],forward,args->velocity,true);
+        }
+    }
+    const auto sound=[&] {
+        const char* path;
+        float attenuation;
+        if(family==7){path=args->bparam1?"weapons/balrog7-2.wav":"weapons/balrog7-1.wav";attenuation=.52f;}
+        else if(args->bparam1){path="weapons/balrog5-3.wav";attenuation=.52f;}
+        else{path=Random(0,1)?"weapons/balrog5-1.wav":"weapons/balrog5-2.wav";attenuation=.4f;}
+        const int pitch=94+Random(0,15);
+        if(ev->EV_PlaySound)ev->EV_PlaySound(args->entindex,args->origin,CHAN_WEAPON,path,1,attenuation,0,pitch);
+    };
+    // Unlike5, event7 emits its sound before either shell callback.
+    if(family==7)sound();
+    EjectShell(*args,localView,true,false,forward,right,up,angles[1],shell,family);
+    if(family==5)sound();
+    Bullet(*args,local,forward,right,up,family==5?90:70,family==5?8000.f:4000.f,family==5?2:5);
+    if(local)++localEffects;else ++remoteEffects;
+    ++effects;
+    return localView;
+}
+// Client025794F0, with the three02567EF0 smoke calls retained separately.
+void Balrog1MuzzleSmoke(float* origin,const float* forward,const float* velocity)
+{
+    auto* fx=engine.pEfxAPI;auto* ev=engine.pEventAPI;
+    if(!fx||!fx->R_DefaultSprite||!ev->EV_FindModelIndex||!GunSmokeEnabled())return;
+    constexpr const char* pistol[]{"sprites/pistol_smoke2.spr","sprites/pistol_smoke1.spr"};
+    constexpr const char* wall[]{"sprites/wall_puff1.spr","sprites/wall_puff2.spr","sprites/wall_puff3.spr","sprites/wall_puff4.spr"};
+    constexpr float sizes[]{.25f,.3f,.2f};constexpr byte colors[]{10,15,25};constexpr int speeds[]{0,25,50};
+    for(unsigned i=0;i<3;++i)
+    {
+        const int index=ev->EV_FindModelIndex(i?wall[Random(0,3)]:pistol[Random(0,1)]);if(index<=0)continue;
+        auto* temp=fx->R_DefaultSprite(origin,index,35);if(!temp)continue;
+        temp->flags|=FTENT_CLIENTCUSTOM|FTENT_PERSIST|FTENT_COLLIDEWORLD;
+        temp->entity.curstate.scale=float(double(sizes[i])+Random(0.f,sizes[i]*.5f));
+        temp->entity.curstate.rendermode=kRenderTransAdd;temp->entity.curstate.renderamt=150;temp->entity.curstate.renderfx=kRenderFxFadeSlow;
+        temp->entity.curstate.rendercolor={colors[i],colors[i],colors[i]};temp->callback=UpdateSmoke;temp->hitcallback=HitSmoke;
+        const float speed=float(speeds[i]+(speeds[i]?Random(0,5):0));
+        if(!std::equal(origin,origin+3,forward))
+            for(int n=0;n<3;++n)temp->entity.baseline.origin[n]=float(double(forward[n]*speed)+double(velocity[n])*(n==2?.5:.9));
+        ++muzzleSmokes;
+    }
+}
+bool PlayBalrogPistolEvent(event_args_t* args)
+{
+    if(!args||args->entindex<1||args->entindex>32||!engine.pEventAPI||!engine.pfnAngleVectors)
+    {++rejected;return false;}
+    for(int i=0;i<3;++i)
+        if(!std::isfinite(args->origin[i])||!std::isfinite(args->angles[i])||!std::isfinite(args->velocity[i]))
+        {++rejected;return false;}
+    if(!std::isfinite(args->fparam1)||!std::isfinite(args->fparam2)){++rejected;return false;}
+    auto* ev=engine.pEventAPI;const bool local=ev->EV_IsLocal&&ev->EV_IsLocal(args->entindex-1);
+    const int id=CurrentExtendedWeapon().id;
+    const bool localView=local&&balrog::gun1::Find(id)&&WeaponPresentationAllowed(id);
+    float angles[3],forward[3],right[3],up[3];std::copy_n(args->angles,3,angles);
+    angles[0]=float(double(angles[0])+double(float(args->iparam1))/100.);
+    angles[1]=float(double(angles[1])+double(float(args->iparam2))/100.);
+    engine.pfnAngleVectors(angles,forward,right,up);
+    const int shell=ev->EV_FindModelIndex?ev->EV_FindModelIndex("models/pshell.mdl"):0;
+    if(localView)
+    {
+        auto* vm=engine.GetViewModel?engine.GetViewModel():nullptr;
+        if(vm)vm->curstate.effects|=EF_MUZZLEFLASH;
+        if(engine.pfnWeaponAnim)engine.pfnWeaponAnim(args->bparam1?3:2,2);
+        if(vm)Balrog1MuzzleSmoke(vm->attachment[0],forward,args->velocity);
+    }
+    EjectShell(*args,localView,false,false,forward,right,up,angles[1],shell,1);
+    if(ev->EV_PlaySound)ev->EV_PlaySound(args->entindex,args->origin,CHAN_WEAPON,
+        args->bparam1?"weapons/balrog1-2.wav":"weapons/balrog1-1.wav",1,.6f,0,94+Random(0,15));
+    Bullet(*args,local,forward,right,up,60,1000.f,2,4096.f);
+    if(local)++localEffects;else ++remoteEffects;++effects;return localView;
 }
 void FireEvent(event_args_t* args){PlayFire(args,false);}
 void FireLeftEvent(event_args_t* args){PlayFire(args,true,true);}
 void FireRightEvent(event_args_t* args){PlayFire(args,true,false);}
 }
+
+bool PlayBalrog1FireEvent(event_args_t* args){return PlayBalrogPistolEvent(args);}
+bool PlayBalrog3FireEvent(event_args_t* args){return PlayFire(args,false,false,true);}
+bool PlayBalrog5FireEvent(event_args_t* args){return PlayBalrogRifleEvent(args,5);}
+bool PlayBalrog7FireEvent(event_args_t* args){return PlayBalrogRifleEvent(args,7);}
 
 void InitializeSkull3()
 {

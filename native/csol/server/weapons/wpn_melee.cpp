@@ -3,6 +3,7 @@
 #include "../custom/body_stains.h"
 #include "weapons.h"
 #include "wpn_melee.h"
+#include "wpn_balrog9.h"
 #include "melee_trace.h"
 #include "weapon_slots.h"
 #include "weapon_service.h"
@@ -155,6 +156,7 @@ bool CSOL_MeleeEmptyMonsterKillCallbacks(const CBasePlayerWeapon& weapon)
 int CSOL_MeleeItemIdentity(const CBasePlayerWeapon& weapon)
 {
     using namespace csol::melee;
+    if (const int item = CSOL_Balrog9ItemId(weapon)) return item;
     // Original CKnife1192FA9C v1E4/v1E8=10611B90 (ret8). The additional
     // monster impulse helper v44=10D1BE10 returns AL0 for both knife types.
     if (typeid(weapon) == typeid(CDragonSword) && weapon.m_iId == DragonSwordId &&
@@ -165,18 +167,19 @@ int CSOL_MeleeItemIdentity(const CBasePlayerWeapon& weapon)
 }
 bool CSOL_MeleeDeploymentComplete(const CBasePlayerWeapon& weapon)
 {
+    if (CSOL_IsBalrog9(weapon)) return CSOL_Balrog9DeploymentComplete(weapon);
     return CSOL_MeleeItemIdentity(weapon) != 0 &&
         static_cast<const CCSOLMelee&>(weapon).DeploymentComplete();
 }
 bool CSOL_SaveMeleePurchaseState(const CBasePlayerWeapon& weapon, CSOLMeleePurchaseState& state)
 {
-    if (!CSOL_MeleeItemIdentity(weapon)) return false;
+    if (CSOL_IsBalrog9(weapon) || !CSOL_MeleeItemIdentity(weapon)) return false;
     state = static_cast<const CCSOLMelee&>(weapon).PurchaseState();
     return true;
 }
 bool CSOL_RestoreMeleePurchaseState(CBasePlayerWeapon& weapon, const CSOLMeleePurchaseState& state)
 {
-    if (!CSOL_MeleeItemIdentity(weapon)) return false;
+    if (CSOL_IsBalrog9(weapon) || !CSOL_MeleeItemIdentity(weapon)) return false;
     static_cast<CCSOLMelee&>(weapon).RestorePurchaseState(state);
     return true;
 }
@@ -431,6 +434,7 @@ void CSOL_InitMeleeWeapons()
 void CSOL_PrecacheMeleeWeapons()
 {
     using namespace csol::melee;
+    CSOL_PrecacheBalrog9();
     completionSerials = {};
     if (!completionMessage) completionMessage = REG_USER_MSG(EffectMessage, EffectBytes);
     for (auto variant : {Variant::DragonSword, Variant::SkullAxe}) {
@@ -443,12 +447,14 @@ void CSOL_PrecacheMeleeWeapons()
 }
 bool CSOL_MeleeReady(int id)
 {
+    if (csol::balrog::knife9::Find(id)) return CSOL_Balrog9Ready(id);
     if (!csol::melee::IsWeapon(id)) return false;
     const auto& config = Config(csol::melee::WeaponVariant(id));
     return config.loaded && config.precached;
 }
 void CSOL_PackMeleeWeapon(const CBasePlayerWeapon* weapon, weapon_data_s* data)
 {
+    if (weapon && data && CSOL_IsBalrog9(*weapon)) { CSOL_PackBalrog9Weapon(weapon, data); return; }
     if (weapon && data && CSOL_MeleeEmptyMonsterKillCallbacks(*weapon))
         static_cast<const CCSOLMelee*>(weapon)->Pack(*data);
 }

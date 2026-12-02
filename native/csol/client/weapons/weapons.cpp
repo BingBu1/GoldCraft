@@ -3,6 +3,8 @@
 #include "../../weapons/weapon_hud_paths.hpp"
 #include "weapons.hpp"
 #include "weapon_module.hpp"
+#include "../../weapons/balrog1_clock.hpp"
+#include "../../weapons/balrog1_state.hpp"
 #include "../user_message_chain.hpp"
 #include "weapon_inventory.hpp"
 #include "../scenario/core/human_kick.hpp"
@@ -821,7 +823,7 @@ void WeaponDiagnostics(std::ostream& out)
     for(const auto* module:WeaponModules())if(module->diagnostics)module->diagnostics(out);
 }
 
-void WeaponPostRunCmd(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctions,double time,unsigned int seed)
+static void PredictWeapons(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctions,double time,unsigned int seed)
 {
     ++postRunCalls;
     sourceWeaponId=from->client.m_iId;
@@ -931,6 +933,23 @@ void WeaponPostRunCmd(local_state_t* from,local_state_t* to,usercmd_t* cmd,int r
         predictedTotal=std::max(0,weapon.m_iClip)+std::max(0,int(to->client.vuser4[1]));
     }
 }
+void WeaponPostRunCmd(local_state_t* from, local_state_t* to, usercmd_t* cmd,
+    int runFunctions, double time, unsigned int seed)
+{
+    PredictWeapons(from, to, cmd, runFunctions, time, seed);
+
+    // Stock prediction can carry the previous command's weapon slots across
+    // a selection. Only the equipped, registered pistol owns this clock.
+    auto& clock = to->weapondata[balrog::gun1::clock::Slot];
+    const auto* pistol = balrog::gun1::Find(clock.iuser1);
+    if (!pistol || clock.m_iId != 0) return;
+    if (to->client.m_iId == pistol->id && to->weapondata[ActiveWeaponSlot].m_iId == pistol->id)
+        return;
+    const auto* definition = FindWeaponDefinition(pistol->id);
+    if (definition && definition->name == pistol->classname)
+        clock = {};
+}
+
 void ReceiveExtendedWeaponDefinition(const WeaponDefinition& definition)
 {
     if(definition.id==KnifeId)

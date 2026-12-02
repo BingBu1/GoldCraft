@@ -16,6 +16,8 @@ inline std::string WeaponHudList(std::string_view classname)
         return "sprites/csol/" + std::string(classname) + "_v1.txt";
     if (classname == "weapon_skull5") return "sprites/csol/weapon_skull5_v1.txt";
     if (classname == "weapon_balrog11") return "sprites/csol/weapon_balrog11_v3.txt";
+    if (classname == "weapon_balrog3" || classname == "weapon_balrog3b")
+        return "sprites/csol/weapon_balrog3_v1.txt";
     if (classname == "weapon_beamgun" || classname == "weapon_beamgunle")
         return "sprites/csol/" + std::string(classname) + "_v2.txt";
     if (classname == "weapon_k3" || classname == "weapon_m249ex")

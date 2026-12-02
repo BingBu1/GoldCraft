@@ -46,6 +46,10 @@ int main(int argc,char** argv){
     Check(!expected[id],"each weapon ID has one descriptor");expected[id]=descriptor;}
   }
   for(unsigned id=0;id<1024;++id)Check(Read<const WeaponModule*>(registry+id*4)==expected[id],"full DLL by-ID table exact and unused cells empty");
+  // Each selectable Balrog variant must register its own host ID on every DLL load.
+  constexpr int balrogIds[]{191, 244, 195, 245, 177, 243, 172, 242, 1020, 1021};
+  for (const int id : balrogIds)
+   Check(expected[id] != nullptr, "selectable Balrog has a linked weapon descriptor");
   unsigned guestCrosshairs{};
   for(const auto& firearm:guest::cof::Firearms){
    const auto* descriptor=expected[firearm.hostId];

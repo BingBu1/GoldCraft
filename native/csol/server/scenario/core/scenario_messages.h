@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string_view>
@@ -111,6 +112,11 @@ public:
     // Original 0x61 attachment removal, broadcast on MPToCL. Model indices
     // and built-in effect IDs use distinct trailing flags (0 and 1).
     bool SendMonsterEffectRemoval(int monsterIndex, int effectId, bool builtIn) const;
+    // MP1141D580 / client02811829: original type34 poison attachment.
+    // Caller owns local-space rotation, valid-recipient traversal and one
+    // shared attachment tag for the whole broadcast operation.
+    bool SendBalrog1PoisonAttachment(edict_s* recipient, int monsterIndex,
+        const std::array<float,3>& localOffset, float duration, std::uint32_t tag) const;
     bool SendUpgradeTotal(edict_s* recipient, int level, bool increased) const;
     bool SendUpgradeExperience(edict_s* recipient, int percent) const;
     bool SendUpgradeStat(edict_s* recipient, unsigned stat, int level, int cap) const;
@@ -148,6 +154,27 @@ public:
     bool SendMonsterZombieBomb(const float* origin) const;
     // Original CTentacle effect writers; the owner selects recipients and RNG.
     bool SendBloodScreen(edict_s* recipient) const;
+    // MP 11493000: MSG_BROADCAST TempEmit attached-emitter block, written in
+    // the original field order (string, owner, 6 coords, count, 2 floats,
+    // flags|0x800, attachment byte, [group short + byte 1 when flags&0x400],
+    // 3 bytes, alpha + RGB bytes, 5 floats, 2 zero floats).
+    struct TempEmit
+    {
+        const char* sprite{};
+        int owner{}, attachment{}, count{};
+        float interval{}, life{};
+        std::int32_t flags{};
+        int byte8{}, byte9{}, byte10{};
+        float alpha{}, red{}, green{}, blue{};
+        std::array<float, 3> offset{}, velocity{};
+        float spread{}, size{}, gravity{}, fade{}, growth{};
+        int group{};
+        // false selects MP 11493570 (entity emitter): flags without |0x800,
+        // no attachment byte, and the two trailing floats from tail.
+        bool attached{true};
+        std::array<float, 2> tail{};
+    };
+    bool SendTempEmit(const TempEmit& emitter) const;
     bool SendTeddyTentacleShake(edict_s* recipient) const;
     bool SendZombieGibs(const Vector& origin, CSOLZombieGibModels models, int count,
         const CSOLMonsterEffectGuard& guard) const;
@@ -203,5 +230,6 @@ private:
     int m_respawnTextMessageId{};
     int m_respawnHintMessageId{};
     int m_valueSyncMessageId{};
+    int m_tempEmitMessageId{};
     mutable std::uint32_t m_visualWarnings{};
 };
