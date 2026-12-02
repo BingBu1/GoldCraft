@@ -92,9 +92,10 @@ inline void GroundFixtureResources(std::map<std::string,std::string>& files)
     const auto* appearance=csol::scenario::FindMonsterAppearance("bearboss");
     Require(appearance!=nullptr,"actual Teddy appearance is known");
     files[std::string(appearance->model)]="fixture";
-    if(const auto* image=csol::boss_health::LeftImage(appearance->index))files[image]="fixture";
+    files["resource/helperHud/bosshp_bg_left_bearboss.tga"]="fixture";
     for(const auto* path:CSOLTeddyGroundModels)files[path]="fixture";
-    for(const auto* path:CSOLTeddyMeteorEntityModels)files[path]="fixture";
+    for (const auto* path : {"models/supplybox3.mdl", "models/supplybox_xmas.mdl", "models/ef_fireball.mdl"})
+        files[path]="fixture";
     for(const auto* path:CSOLTeddyWeaponRewardModels)files[path]="fixture";
     for(const auto* path:CSOLTeddySpawnSprites)files[path]="fixture";
     files[CSOLTeddySlidingSprite]="fixture";
@@ -103,7 +104,7 @@ inline void GroundFixtureResources(std::map<std::string,std::string>& files)
     files[CSOLTeddyTentacleModels[3]]="fixture";
     for(const auto* sound:CSOLTentacleSounds)files[std::string("sound/")+sound]="fixture";
     files[std::string("sound/")+CSOLTeddyGroundSound]="fixture";
-    files[std::string("sound/")+CSOLTeddyGiftFireworkSound]="fixture";
+    files["sound/weapons/firecracker_explode.wav"]="fixture";
     // Actual service assembly accepts supported map identities only. Use an
     // authored zs_deadend/98 component map; no production gate is bypassed.
     auto authored=std::move(files);files.clear();
@@ -134,7 +135,7 @@ inline void BlackholeFixtureResources(std::map<std::string,std::string>& files)
     Require(appearance!=nullptr,"actual Oberon appearance is known");
     files[std::string(appearance->model)]="fixture";
     files[std::string("sound/")+std::string(appearance->deathSound)]="fixture";
-    if(const auto* image=csol::boss_health::LeftImage(appearance->index))files[image]="fixture";
+    files["resource/helperHud/bosshp_bg_left_oberon.tga"]="fixture";
     for(const auto* path:{CSOLOberonBlackHoleModel,CSOLOberonKnifeEffectModel,csol::oberon_hint::Sprite})files[path]="fixture";
     for(const auto* path:CSOLOberonBlackHoleDependencies)files[path]="fixture";
     for(const auto* path:CSOLOberonAttackModels)files[path]="fixture";
