@@ -2,12 +2,14 @@
 #pragma once
 #include <string>
 #include <string_view>
+#include "balrog_hud_resources.hpp"
 
 namespace csol {
 // GoldSrc keeps previously downloaded files. Revision the list as well as
 // its atlas so an existing client cannot retain the old ammo sprite path.
 inline std::string WeaponHudList(std::string_view classname)
 {
+    if (const auto* card = BalrogHudForWeapon(classname)) return card->list;
     if (classname == "weapon_skull1") return "sprites/csol/weapon_skull1_v1.txt";
     if (classname == "weapon_skull2") return "sprites/csol/weapon_skull2_v1.txt";
     if (classname == "weapon_skull3" || classname == "weapon_skull3d")

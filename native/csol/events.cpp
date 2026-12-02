@@ -5,7 +5,13 @@
 #include <cctype>
 #include <stdexcept>
 namespace csol {
-std::string SpriteEvent::ResourceName() const { return "sprites/muzzleflash" + std::to_string(Resource) + ".spr"; }
+std::string StudioFlashResource(std::string_view model, int index)
+{
+    if (index == 3 && (model == "models/v_balrog7.mdl" || model == "models/v_balrog7b.mdl"))
+        return Balrog7MuzzleFlash;
+    return "sprites/muzzleflash" + std::to_string(index) + ".spr";
+}
+std::string SpriteEvent::ResourceName() const { return StudioFlashResource({}, Resource); }
 double SpriteEvent::Duration(int frames) const { return Animate && !Loop && Life >= 998 ? frames / FPS : Life; }
 std::optional<SpriteEvent> ParseSpriteEvent(int id, std::string_view options)
 {

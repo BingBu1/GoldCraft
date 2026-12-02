@@ -5,6 +5,7 @@
 #include "guest_cof_light_equipment.hpp"
 #include "guest_cof_arsenal.hpp"
 #include "weapons.h"
+#include "weapon_slots.h"
 #include "weapon_damage_runtime.h"
 #include "wpn_beamgun.h"
 #include "wpn_cannon.h"
@@ -22,6 +23,8 @@
 #include "../../weapons/skull3.hpp"
 #include "../../weapons/skull5.hpp"
 #include "../../weapons/balrog11.hpp"
+#include "../../weapons/balrog_hud_resources.hpp"
+#include "../../events.hpp"
 #include "../../weapons/melee_identity.hpp"
 #include "../../weapons/melee_resources.hpp"
 #include "../characters.h"
@@ -714,6 +717,15 @@ void CSOL_PrecacheWeapons()
         CSOL_PrecacheSkull3();
         CSOL_PrecacheSkull5();
         CSOL_PrecacheBalrog11();
+        for (const auto& card : csol::BalrogHudCards)
+        {
+            if (!CSOL_WeaponSlot(card.classname)) continue;
+            PRECACHE_GENERIC(card.list);
+            PRECACHE_GENERIC(card.atlas);
+            if (card.ammoAtlas) PRECACHE_GENERIC(card.ammoAtlas);
+        }
+        if (CSOL_WeaponSlot("weapon_balrog7")) PRECACHE_GENERIC(csol::Balrog7MuzzleFlash);
+        if (CSOL_WeaponSlot("weapon_balrog1")) PRECACHE_MODEL(const_cast<char*>(csol::Balrog1AttachmentSprite));
         CSOL_PrecacheGuestCof();
         CSOL_PrecacheLightEquipment();
         CSOL_PrecacheCofArsenal();

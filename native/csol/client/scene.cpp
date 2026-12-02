@@ -1046,7 +1046,7 @@ void StudioEvent(const mstudioevent_t* event,const cl_entity_t* entity)
         {if(downstream.HUD_StudioEvent)downstream.HUD_StudioEvent(event,entity);return;}
         if(effects.size()>=256)return;
         const auto& rule=*parsed;const auto& state=it->second;if(rule.Attachment>=state.attachments.size() || rule.Follow>=int(state.attachments.size()))return;
-        auto* sprite=LoadEngineModel(rule.ResourceName().c_str());if(!sprite || sprite->type!=mod_sprite || sprite->numframes<1)return;
+        auto* sprite=LoadEngineModel(StudioFlashResource(state.asset->name, rule.Resource).c_str());if(!sprite || sprite->type!=mod_sprite || sprite->numframes<1)return;
         Effect e;e.owner=owner;e.ownerModel=owner->model;e.sprite=sprite;e.rule=rule;e.sequence=owner->curstate.sequence;e.birth=state.time;e.position=state.attachments[rule.Attachment];
         if(rule.RandomFrame)e.first=engine.pfnRandomLong(0,sprite->numframes-1);
         if(rule.Rotation==1 || rule.Rotation==2)e.angle=engine.pfnRandomLong(0,rule.Rotation==1?20:359)*3.14159265f/180;

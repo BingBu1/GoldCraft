@@ -6,6 +6,8 @@
 #include "k3_resources.hpp"
 #include "cannon_resources.hpp"
 #include "melee_hud_resources.hpp"
+#include "balrog_hud_resources.hpp"
+#include "../events.hpp"
 #include "skull_balrog_resources.hpp"
 #include "skull1_resources.hpp"
 #include "skull2_resources.hpp"
@@ -27,6 +29,9 @@ inline constexpr std::array TKnifeEx2Resources{
 // Keep CSO's ammo and number atlases out of the stock CS namespace.
 inline std::string_view WeaponResourceSource(std::string_view path)
 {
+    if (path == Balrog7MuzzleFlash) return "sprites/muzzleflash3.spr";
+    for (const auto& card : BalrogHudCards)
+        if (path == card.atlas) return card.originalAtlas;
     if(const auto source=MeleeResourceSource(path);source!=path)return source;
     if(const auto source=Skull1ResourceSource(path);source!=path)return source;
     if(const auto source=Skull2ResourceSource(path);source!=path)return source;
@@ -48,6 +53,8 @@ inline constexpr std::string_view TKnifeEx2HUD =
     "3\nweapon 640 csol/640hud97 0 0 170 45\nweapon_s 640 csol/640hud97 0 45 170 45\nammo 640 csol/640hud12 49 231 24 24\n";
 inline std::string_view GeneratedWeaponResource(std::string_view path)
 {
+    for (const auto& card : BalrogHudCards)
+        if (path == card.list) return card.rows;
     if(const auto content=GeneratedMeleeResource(path);!content.empty())return content;
     if(const auto content=GeneratedSkullBalrogResource(path);!content.empty())return content;
     if(path=="sprites/csol/weapon_k3_v2.txt")return K3HUD;

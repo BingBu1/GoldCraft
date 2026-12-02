@@ -62,6 +62,19 @@ WeaponDependencyPlan WeaponPresentationDependencies(const std::string& model,con
     while(!queue.empty())
     {
         const auto name=queue.back();queue.pop_back();if(!visited.insert(name).second)continue;
+        constexpr std::string_view viewPrefix = "models/v_";
+        const std::string_view modelPath(name);
+        if (modelPath.starts_with("models/v_balrog") && modelPath.ends_with(".mdl"))
+        {
+            const auto stem = modelPath.substr(viewPrefix.size(), modelPath.size() - viewPrefix.size() - 4);
+            if (const auto* card = FindBalrogHudCard(stem))
+            {
+                add(card->list);
+                add(card->atlas);
+                if (card->ammoAtlas) add(card->ammoAtlas);
+                if (std::string_view(card->classname) == "weapon_balrog1") add(Balrog1AttachmentSprite);
+            }
+        }
         if(Lower(name)=="models/v_tknifeex2.mdl")for(const auto* file:TKnifeEx2Resources)add(file);
         if(Lower(name)=="models/v_k3.mdl")for(const auto* file:K3Resources)add(file);
         if(Lower(name)=="models/v_cannon.mdl")for(const auto* file:CannonResources)add(file);
@@ -175,7 +188,13 @@ WeaponDependencyPlan WeaponPresentationDependencies(const std::string& model,con
             {
                 const auto event=Record(bytes,events,e,count,76);const auto options=Name(bytes,event+12,64);const int id=Word(bytes,event+4);
                 if(id>=5000 && id<=5639 && options.starts_with('#'))
-                {if(const auto rule=ParseSpriteEvent(id,options)){add(rule->ResourceName());if(rule->Alternate)add("sprites/muzzleflash"+std::to_string(rule->Alternate)+".spr");}}
+                {
+                    if (const auto rule = ParseSpriteEvent(id, options))
+                    {
+                        add(StudioFlashResource(name, rule->Resource));
+                        if (rule->Alternate) add(StudioFlashResource(name, rule->Alternate));
+                    }
+                }
                 else if(id==5008)
                 {
                     // Original client 02A419D6..02A41A97: numeric world

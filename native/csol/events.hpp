@@ -19,5 +19,8 @@ struct SpriteEvent
 	std::string ResourceName() const;
 	double Duration(int frames) const;
 };
+// CSOL and stock CS provide distinct sprites for muzzle flash 3.
+inline constexpr char Balrog7MuzzleFlash[] = "sprites/csol/balrog7/muzzleflash3.spr";
+std::string StudioFlashResource(std::string_view model, int index);
 std::optional<SpriteEvent> ParseSpriteEvent(int id, std::string_view options);
 }
