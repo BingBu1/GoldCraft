@@ -1983,6 +1983,7 @@
     "tools/Deploy-NadeModes.py",
     "tools/Deploy-OptimizedNative.ps1",
     "tools/Deploy-SandboxEngine.py",
+    "tools/csol-balrog-family/deploy.py",
     "tools/Deploy-ZombiePlague.py",
     "tools/Exercise-AMXXModernization.py",
     "tools/Exercise-AnimatedAtlas.py",
