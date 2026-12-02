@@ -235,6 +235,7 @@ void OriginalOracle()
     }
 }
 }
+#ifndef CSOL_BALROG_PARTICLE_NO_MAIN
 int main(int argc, char** argv)
 {
     std::cout << std::setprecision(9);
@@ -247,3 +248,4 @@ int main(int argc, char** argv)
     }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
+#endif
