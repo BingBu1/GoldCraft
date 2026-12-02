@@ -998,12 +998,13 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     if (door_ && door_->waypoint < 2 && (door_->around[door_->waypoint] - feet).Length2D() < 4)
         ++door_->waypoint;
     const bool bypass = !local && door_ && door_->waypoint < 2;
+    Vector waypointDelta{};
     float waypointDistance{};
     if (bypass)
     {
-        const Vector delta = door_->around[door_->waypoint] - feet;
-        waypointDistance = delta.Length2D();
-        heading = UTIL_VecToYaw(delta);
+        waypointDelta = door_->around[door_->waypoint] - feet;
+        waypointDistance = waypointDelta.Length2D();
+        heading = UTIL_VecToYaw(waypointDelta);
     }
     else if (!local)
     {
@@ -1045,9 +1046,10 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             return;
         }
         if ((via_-feet).Length2D() < 16) viaUntil_ = 0;
-        const Vector waypoint = now < viaUntil_ ? via_ : step.goal;
-        if ((waypoint-feet).Length2D() < 2) { idle(); return; }
-        heading = UTIL_VecToYaw(waypoint-feet);
+        waypointDelta = (now < viaUntil_ ? via_ : step.goal) - feet;
+        waypointDistance = waypointDelta.Length2D();
+        if (waypointDistance < 2) { idle(); return; }
+        heading = UTIL_VecToYaw(waypointDelta);
     }
     const auto runtime = runtime_.lock();
     const float unslowed = runtime && runtime->players ? runtime->players->SirenReference(*target, now) : 0.f;
@@ -1056,6 +1058,19 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     const float ceiling = std::max(0.f, reference - 30.f);
     const float desired = std::min(ceiling, reference * factor);
     speed_ = std::min(ceiling, speed_ + std::clamp(desired-speed_, -300.f*dt, 300.f*dt));
+    const auto sweep = [&](const Vector& start, const Vector& dest, TraceResult& tr)
+    {
+        TRACE_MONSTER_HULL(monster->edict(), start, dest, dont_ignore_monsters, monster->edict(), &tr);
+        return current() && !tr.fStartSolid && !tr.fAllSolid && tr.flFraction == 1;
+    };
+    const auto supportedStep = [&](const Vector& destination, TraceResult& landing)
+    {
+        const Vector lift(0,0,StepHeight);
+        if (!TraceLanding(call, destination + lift, destination - lift, landing) || !current()) return false;
+        const Vector rise(0,0,std::max(0.f,landing.vecEndPos.z - feet.z));
+        TraceResult space{};
+        return sweep(feet, feet + rise, space) && sweep(feet + rise, destination + rise, space);
+    };
     const float turn = std::clamp(std::remainder(heading-yaw,360.f), -150.f*dt, 150.f*dt);
     const float facing = std::remainder(yaw+turn,360.f);
     if (std::abs(turn) > .01f)
@@ -1102,8 +1117,29 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             {
                 nextTurnStep_ = now + .4f;
                 const float stride = std::min(StepHeight, speed_ * dt);
-                const float travelled = MakeTurningRoom(call, facing, lo, hi, stride);
+                float travelled = MakeTurningRoom(call, facing, lo, hi, stride);
                 if (!current()) return;
+                if (travelled == 0 && stride >= 1 && !local && !bypass && !actorInTurn &&
+                    (monster->pev->flags & (FL_ONGROUND | FL_PARTIALGROUND)) == FL_ONGROUND)
+                {
+                    // A long body can straddle a ramp and a landing. Move toward
+                    // the portal in the current hull, then turn at the actual arrival.
+                    TraceResult ground{};
+                    if (TraceLanding(call, feet, feet - Vector(0,0,StepHeight), ground) &&
+                        current() && ground.vecPlaneNormal.z < 1.f)
+                    {
+                        const float radians = heading * (3.14159265f / 180);
+                        const Vector along(std::cos(radians), std::sin(radians), 0);
+                        const float length = std::min(stride, waypointDistance);
+                        if (supportedStep(feet + along * length, ground))
+                        {
+                            WALK_MOVE(monster->edict(), heading, length, WALKMOVE_NORMAL);
+                            if (!current()) return;
+                            travelled = (monster->pev->origin - feet).Length2D();
+                        }
+                    }
+                    if (!current()) return;
+                }
                 if (travelled > 0)
                 {
                     if (pose_ != Run) Animate(*monster, Run, now);
@@ -1127,11 +1163,6 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     if (stride < .25f) { idle(); return; }
     if (retreat) stride = -stride;
     const Vector end = feet + stride * direction;
-    const auto sweep = [&](const Vector& start, const Vector& dest, TraceResult& tr)
-    {
-        TRACE_MONSTER_HULL(monster->edict(), start, dest, dont_ignore_monsters, monster->edict(), &tr);
-        return current() && !tr.fStartSolid && !tr.fAllSolid && tr.flFraction == 1;
-    };
     TraceResult tr{};
     bool clear = sweep(feet, end, tr);
     if (!current()) return;
@@ -1163,14 +1194,6 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     EHANDLE touchedDoor;
     if (!clear && !door_ && IsDoorBrush(tr.pHit)) touchedDoor.Set(tr.pHit);
     const bool brush = !tr.pHit || tr.pHit->v.solid == SOLID_BSP;
-    const auto supportedStep = [&](const Vector& destination, TraceResult& landing)
-    {
-        const Vector lift(0,0,StepHeight);
-        if (!TraceLanding(call, destination + lift, destination - lift, landing) || !current()) return false;
-        const Vector rise(0,0,std::max(0.f,landing.vecEndPos.z - feet.z));
-        TraceResult space{};
-        return sweep(feet, feet + rise, space) && sweep(feet + rise, destination + rise, space);
-    };
     bool onSlope = false;
     if (!clear && brush)
     {
@@ -1189,15 +1212,21 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             monster->pev->origin == feet)
         {
             const Vector side(-direction.y, direction.x, 0);
-            for (float sign : {-1.f, 1.f})
+            // A shallow approach can leave both forward diagonals over the lip.
+            constexpr float diagonal = .70710678f;
+            constexpr float alternatives[][3] = {
+                {diagonal, -diagonal, -45.f}, {diagonal, diagonal, 45.f},
+                {0.f, -1.f, -90.f}, {0.f, 1.f, 90.f}
+            };
+            for (const auto& [ahead, across, angle] : alternatives)
             {
-                const Vector diagonal = (direction + side * sign) * .70710678f;
-                if (!supportedStep(feet + diagonal * stride, tr))
+                const Vector stepDirection = direction * ahead + side * across;
+                if (!supportedStep(feet + stepDirection * stride, tr))
                 {
                     if (!current()) return;
                     continue;
                 }
-                WALK_MOVE(monster->edict(), facing + sign * 45.f, stride, WALKMOVE_NORMAL);
+                WALK_MOVE(monster->edict(), facing + angle, stride, WALKMOVE_NORMAL);
                 if (!current()) return;
                 if (monster->pev->origin != feet)
                 {
