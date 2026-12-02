@@ -541,8 +541,7 @@ bool ReptileBehavior::GroundStepClear(CSOLMonsterSpawnCall& call, const Vector& 
     TraceResult tr{};
     TRACE_MONSTER_HULL(self->edict(), at, end, dont_ignore_monsters, self->edict(), &tr);
     if (!call.Current() || pose_ == Death || tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.f) return false;
-    TRACE_MONSTER_HULL(self->edict(), end + lift, end - lift, dont_ignore_monsters, self->edict(), &tr);
-    return call.Current() && pose_ != Death && WalkableLanding(tr);
+    return TraceLanding(call, end + lift, end - lift, tr);
 }
 
 bool ReptileBehavior::RecoverySiteFits(CSOLMonsterSpawnCall& call, const Vector& from, Vector& to) const
@@ -845,9 +844,11 @@ float ReptileBehavior::MakeTurningRoom(CSOLMonsterSpawnCall& call, float facing,
         TRACE_MONSTER_HULL(self->edict(), feet, end, dont_ignore_monsters, self->edict(), &tr);
         if (!current()) return 0;
         if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1) continue;
-        TRACE_MONSTER_HULL(self->edict(), end + lift, end - lift, dont_ignore_monsters, self->edict(), &tr);
-        if (!current()) return 0;
-        if (!WalkableLanding(tr)) continue;
+        if (!TraceLanding(call, end + lift, end - lift, tr))
+        {
+            if (!current()) return 0;
+            continue;
+        }
 
         const TraceResult landing = tr;
         UTIL_SetSize(self->pev, lo, hi);
@@ -1069,7 +1070,11 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             if (!call.Current() || pose_ == Death) return false;
             TRACE_MONSTER_HULL(monster->edict(), feet, feet, dont_ignore_monsters, monster->edict(), &tr);
             if (!call.Current() || pose_ == Death) return false;
-            if (!tr.fStartSolid && !tr.fAllSolid)
+            bool clear = !tr.fStartSolid && !tr.fAllSolid;
+            if (!clear && (!tr.pHit || tr.pHit->v.solid == SOLID_BSP))
+                clear = SettleSlopeTurn(call, facing, oldLo, oldHi);
+            if (!call.Current() || pose_ == Death) return false;
+            if (clear)
             {
                 monster->pev->angles.y = facing;
                 return true;
@@ -1088,6 +1093,9 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
                                     current, [&] { return fit(tr); });
             if (!current()) return;
         }
+        // A settled turn has already relinked and can have touched a trigger.
+        // Recompute the next translation from its actual feet on the next think.
+        if (fits && monster->pev->origin != feet) { idle(); return; }
         if (!fits)
         {
             if (now >= nextTurnStep_ && (!local || actorInTurn) && dt > 0)
@@ -1155,25 +1163,49 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     EHANDLE touchedDoor;
     if (!clear && !door_ && IsDoorBrush(tr.pHit)) touchedDoor.Set(tr.pHit);
     const bool brush = !tr.pHit || tr.pHit->v.solid == SOLID_BSP;
-    if (!clear && brush)
+    const auto supportedStep = [&](const Vector& destination, TraceResult& landing)
     {
         const Vector lift(0,0,StepHeight);
-        clear = sweep(feet, feet+lift, tr) && sweep(feet+lift, end+lift, tr);
+        if (!TraceLanding(call, destination + lift, destination - lift, landing) || !current()) return false;
+        const Vector rise(0,0,std::max(0.f,landing.vecEndPos.z - feet.z));
+        TraceResult space{};
+        return sweep(feet, feet + rise, space) && sweep(feet + rise, destination + rise, space);
+    };
+    bool onSlope = false;
+    if (!clear && brush)
+    {
+        clear = supportedStep(end, tr);
         if (!current()) return;
-        if (clear)
-        {
-            // Trace the landing as well as the rise. A steep brush bevel can
-            // clear the raised sweep but leave no room for the next turn.
-            TRACE_MONSTER_HULL(monster->edict(), end+lift, end-lift, dont_ignore_monsters, monster->edict(), &tr);
-            if (!current()) return;
-            clear = WalkableLanding(tr);
-        }
+        onSlope = clear && tr.vecPlaneNormal.z < 1.f;
     }
     if (clear && (monster->pev->flags & FL_ONGROUND))
     {
         WALK_MOVE(monster->edict(), facing, stride, WALKMOVE_NORMAL);
         if (!current()) return;
-        const float travelled = DotProduct(monster->pev->origin-feet, direction) * (retreat ? -1.f : 1.f);
+        float travelled = DotProduct(monster->pev->origin - feet, direction) * (retreat ? -1.f : 1.f);
+        // A long torso can overhang a ramp edge even with clear space ahead.
+        // Use the width of this crossing before excluding its whole NAV edge.
+        if (onSlope && !local && !bypass && !(monster->pev->flags & FL_PARTIALGROUND) &&
+            monster->pev->origin == feet)
+        {
+            const Vector side(-direction.y, direction.x, 0);
+            for (float sign : {-1.f, 1.f})
+            {
+                const Vector diagonal = (direction + side * sign) * .70710678f;
+                if (!supportedStep(feet + diagonal * stride, tr))
+                {
+                    if (!current()) return;
+                    continue;
+                }
+                WALK_MOVE(monster->edict(), facing + sign * 45.f, stride, WALKMOVE_NORMAL);
+                if (!current()) return;
+                if (monster->pev->origin != feet)
+                {
+                    travelled = (monster->pev->origin - feet).Length2D();
+                    break;
+                }
+            }
+        }
         if (travelled > .25f)
         {
             recovery_.Walked(monster->pev->origin);
