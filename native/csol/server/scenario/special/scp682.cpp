@@ -6,6 +6,7 @@
 #include "../core/scenario_player_runtime.h"
 #include "../core/game_rules_gate.h"
 #include "../core/scenario_drops.h"
+#include "../core/scenario_breakable.h"
 #include "../core/scenario_entity_lookup.h"
 #include "../core/scenario_gameplay.h"
 #include "../core/scenario_runtime.h"
@@ -230,6 +231,14 @@ bool IsDoorBrush(edict_t* hit)
 {
     return hit && !hit->free && hit->v.solid == SOLID_BSP &&
         (FClassnameIs(hit, "func_door") || FClassnameIs(hit, "func_door_rotating"));
+}
+
+bool IsMonsterTouchBarrier(edict_t* hit)
+{
+    if (!hit || hit->free || hit->v.solid != SOLID_BSP || (hit->v.flags & FL_KILLME) ||
+        !FClassnameIs(hit, "zbsbreak")) return false;
+    auto* wall = CBaseEntity::Instance(hit);
+    return wall && wall->m_pfnTouch == static_cast<CBaseEntity::touchfn_t>(&CCSOLScenarioBreakable::MonsterTouch);
 }
 
 bool WalkableLanding(const TraceResult& tr)
@@ -1191,6 +1200,23 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         }
         if (!current()) return;
     }
+    const bool openApproach = clear;
+    EHANDLE touchBarrier;
+    if (!clear && stride > 0 && tr.flFraction < 1 && !tr.fStartSolid && !tr.fAllSolid &&
+        !(monster->pev->flags & FL_PARTIALGROUND) && IsMonsterTouchBarrier(tr.pHit))
+    {
+        // Commit only the supported part of this body sweep. The navigation
+        // look-ahead can see an obstacle before the monster actually reaches it.
+        const EHANDLE hit(tr.pHit);
+        TraceResult landing{};
+        if (supportedStep(tr.vecEndPos, landing) && landing.pHit != tr.pHit && hit.Get() == tr.pHit)
+        {
+            touchBarrier = hit;
+            stride *= tr.flFraction;
+            clear = true;
+        }
+        if (!current()) return;
+    }
     EHANDLE touchedDoor;
     if (!clear && !door_ && IsDoorBrush(tr.pHit)) touchedDoor.Set(tr.pHit);
     const bool brush = !tr.pHit || tr.pHit->v.solid == SOLID_BSP;
@@ -1203,13 +1229,32 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     }
     if (clear && (monster->pev->flags & FL_ONGROUND))
     {
-        WALK_MOVE(monster->edict(), facing, stride, WALKMOVE_NORMAL);
+        const bool walked = WALK_MOVE(monster->edict(), facing, stride, WALKMOVE_NORMAL) != 0;
         if (!current()) return;
+        if (auto* wall = touchBarrier.Get(); walked && wall && IsMonsterTouchBarrier(wall) &&
+            (monster->pev->flags & (FL_ONGROUND | FL_PARTIALGROUND)) == FL_ONGROUND)
+        {
+            const Vector arrived = monster->pev->origin;
+            // GoldSrc leaves a 1/32-unit gap at a contact plane. Only this
+            // same brush at the actual landing can run the map's Touch chain.
+            TraceResult contact{};
+            TRACE_MONSTER_HULL(monster->edict(), arrived, arrived - tr.vecPlaneNormal * PlaneContactTolerance,
+                               dont_ignore_monsters, monster->edict(), &contact);
+            if (!current()) return;
+            if (contact.pHit == wall && touchBarrier.Get() == wall && contact.flFraction < 1 &&
+                !contact.fStartSolid && !contact.fAllSolid && IsMonsterTouchBarrier(wall))
+            {
+                DispatchTouch(wall, monster->edict());
+                if (!current()) return;
+                recovery_.Resume();
+                return;
+            }
+        }
         float travelled = DotProduct(monster->pev->origin - feet, direction) * (retreat ? -1.f : 1.f);
-        // A long torso can overhang a ramp edge even with clear space ahead.
-        // Use the width of this crossing before excluding its whole NAV edge.
-        if (onSlope && !local && !bypass && !(monster->pev->flags & FL_PARTIALGROUND) &&
-            monster->pev->origin == feet)
+        // A clear sweep can still end with one foot over the edge of a level walkway.
+        // Try the supported width of the crossing before excluding its NAV connection.
+        if ((onSlope || (openApproach && !walked)) && !local && !bypass &&
+            !(monster->pev->flags & FL_PARTIALGROUND) && monster->pev->origin == feet)
         {
             const Vector side(-direction.y, direction.x, 0);
             // A shallow approach can leave both forward diagonals over the lip.
@@ -1220,6 +1265,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             };
             for (const auto& [ahead, across, angle] : alternatives)
             {
+                if (!onSlope && ahead == 0.f) break;
                 const Vector stepDirection = direction * ahead + side * across;
                 if (!supportedStep(feet + stepDirection * stride, tr))
                 {
