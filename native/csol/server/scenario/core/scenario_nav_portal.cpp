@@ -15,8 +15,8 @@ float ClampExtent(float value, float low, float high)
 }
 }
 
-bool CSOL_ComputeScenarioPortal(const CNavArea& from, const CNavArea& to,
-    int direction, Vector& output)
+bool CSOL_ScenarioPortalRange(const CNavArea& from, const CNavArea& to,
+    int direction, CSOLScenarioPortalRange& range)
 {
     if (direction < NORTH || direction > WEST) return false;
     const auto& fromExtent = *from.GetExtent();
@@ -45,12 +45,26 @@ bool CSOL_ComputeScenarioPortal(const CNavArea& from, const CNavArea& to,
         !std::isfinite(end) || !std::isfinite(span))
         return false;
 
-    const float fraction = static_cast<float>(std::rand() % 10) / 9.0f;
+    range = {alongX, edge, start, span};
+    return true;
+}
+
+void CSOLScenarioPortalRange::Point(int index, Vector& output) const
+{
+    const float fraction = static_cast<float>(index) / 9.0f;
     const float offset = fraction * span;
     const float position = start + offset;
     // A narrow or disjoint portal may reverse the internal range. The original
     // does not clamp it again or add IsEdge margins to the random selection.
     if (alongX) { output.x = position; output.y = edge; }
     else { output.x = edge; output.y = position; }
+}
+
+bool CSOL_ComputeScenarioPortal(const CNavArea& from, const CNavArea& to,
+    int direction, Vector& output)
+{
+    CSOLScenarioPortalRange range;
+    if (!CSOL_ScenarioPortalRange(from, to, direction, range)) return false;
+    range.Point(std::rand() % 10, output);
     return true;
 }

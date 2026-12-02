@@ -441,11 +441,48 @@ index 6b7fbce183c038a08ded0098a98b70ad4635ca41..c3518d882ed1c6bb88eeff038247d648
      std::optional<std::size_t> m_ordinaryWaveLimit;
      bool m_ordinaryWaveLimitRead{};
 diff --git a/native/csol/server/scenario/core/scenario_nav_path.cpp b/native/csol/server/scenario/core/scenario_nav_path.cpp
-index ca0a3404fcf7dc7246ff60e9e60adac6f2e3e976..4fbbf8cc83233977c83fc8c0e97f7a99ab2ebcc6 100644
+index ca0a3404fcf7dc7246ff60e9e60adac6f2e3e976..2cc1d16ed8e2c57944ac4ba633f6bf447853d2f5 100644
 --- a/native/csol/server/scenario/core/scenario_nav_path.cpp
 +++ b/native/csol/server/scenario/core/scenario_nav_path.cpp
-@@ -103,7 +103,8 @@ bool CSOL_ComputeScenarioPathPositions(std::span<CNavPath::PathSegment, 256> pat
+@@ -5,6 +5,7 @@
+ #include "precompiled.h"
+ #include "scenario_nav_path.h"
+ #include "scenario_nav_portal.h"
++#include "../special/walking_portal.h"
+ #include "scenario_nav_world.h"
+ #include "scenario_performance.h"
  
+@@ -18,7 +19,7 @@ bool Finite(const Vector& value)
+ }
+ }
+ 
+-bool CSOL_ComputeScenarioPathPositions(std::span<CNavPath::PathSegment, 256> path, int& count)
++static bool ComputePathPositions(std::span<CNavPath::PathSegment, 256> path, int& count, bool walking)
+ {
+     const auto fail = [&count]() { count = 0; return false; };
+     if (count < 1 || count > 255) return fail();
+@@ -38,7 +39,11 @@ bool CSOL_ComputeScenarioPathPositions(std::span<CNavPath::PathSegment, 256> pat
+         if (to.how <= GO_WEST)
+         {
+             to.ladder = nullptr;
+-            if (!CSOL_ComputeScenarioPortal(*from.area, *to.area, to.how, to.pos)) return fail();
++            if (walking && csol::special::JumpPortal(*from.area, *to.area))
++            {
++                if (!csol::special::WalkingPortal(*from.area, *to.area, to.how, to.pos)) return fail();
++            }
++            else if (!CSOL_ComputeScenarioPortal(*from.area, *to.area, to.how, to.pos)) return fail();
+             AddDirectionVector(&to.pos, static_cast<NavDirType>(to.how), 5.0f);
+             to.pos.z = from.area->GetZ(&to.pos);
+             if (!Finite(to.pos)) return fail();
+@@ -101,9 +106,15 @@ bool CSOL_ComputeScenarioPathPositions(std::span<CNavPath::PathSegment, 256> pat
+     return true;
+ }
+ 
++bool CSOL_ComputeScenarioPathPositions(std::span<CNavPath::PathSegment, 256> path, int& count)
++{
++    return ComputePathPositions(path, count, false);
++}
++
  bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWorld& world,
      const Vector& start, const Vector& goal, bool climber,
 -    std::span<const CNavLadder* const> climberLadders)
@@ -454,7 +491,7 @@ index ca0a3404fcf7dc7246ff60e9e60adac6f2e3e976..4fbbf8cc83233977c83fc8c0e97f7a99
  {
      csol::scenario::perf::Scope performance(csol::scenario::perf::Timer::Route);
      route.Invalidate();
-@@ -149,8 +150,13 @@ bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWor
+@@ -149,8 +160,13 @@ bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWor
      }
      if (!Finite(endpoint)) return fail();
      CNavArea* closest{};
@@ -469,6 +506,15 @@ index ca0a3404fcf7dc7246ff60e9e60adac6f2e3e976..4fbbf8cc83233977c83fc8c0e97f7a99
  
      // Keep the last 255 areas nearest the effective goal when the corridor is
      // longer. The original caps count before walking backwards into storage;
+@@ -165,7 +181,7 @@ bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWor
+         segment.area = area;
+         segment.how = area->GetParentHow();
+     }
+-    if (!CSOL_ComputeScenarioPathPositions(route.segments, route.count)) return fail();
++    if (!ComputePathPositions(route.segments, route.count, !allowLadders)) return fail();
+     route.segments[route.count++] = {closest, NUM_TRAVERSE_TYPES, endpoint, nullptr};
+     return true;
+ }
 diff --git a/native/csol/server/scenario/core/scenario_nav_path.h b/native/csol/server/scenario/core/scenario_nav_path.h
 index b2fd5d5ac72c89a1ed8750ac95c603c1e7067d9a..6924d3bfb0fb7ae55e8f4fde8700dc0765d83990 100644
 --- a/native/csol/server/scenario/core/scenario_nav_path.h
@@ -481,10 +527,18 @@ index b2fd5d5ac72c89a1ed8750ac95c603c1e7067d9a..6924d3bfb0fb7ae55e8f4fde8700dc07
 +    std::span<const CNavLadder* const> climberLadders, bool allowLadders = true,
 +    std::span<const CSOLNavBlockedEdge> blocked = {});
 diff --git a/native/csol/server/scenario/core/scenario_nav_search.cpp b/native/csol/server/scenario/core/scenario_nav_search.cpp
-index 624a8c45106e4413c5bc411b85125e492de4dc86..a889cb665c93e805f0d1acf8d8b1b252f6e585dd 100644
+index 624a8c45106e4413c5bc411b85125e492de4dc86..a685cb8a6f173b2671c27d2461b31aa3b092468e 100644
 --- a/native/csol/server/scenario/core/scenario_nav_search.cpp
 +++ b/native/csol/server/scenario/core/scenario_nav_search.cpp
-@@ -34,7 +34,8 @@ float Remaining(const CNavArea& area, const Vector& destination)
+@@ -4,6 +4,7 @@
+ // climber ladder restrictions replace the ordinary CS navigation policy.
+ #include "precompiled.h"
+ #include "scenario_nav_search.h"
++#include "../special/walking_portal.h"
+ #include "scenario_performance.h"
+ 
+ #include <algorithm>
+@@ -34,7 +35,8 @@ float Remaining(const CNavArea& area, const Vector& destination)
  
  CSOLNavSearchResult CSOL_FindScenarioRoute(CNavArea* start, CNavArea* goal,
      const Vector& destination, bool climber,
@@ -494,16 +548,21 @@ index 624a8c45106e4413c5bc411b85125e492de4dc86..a889cb665c93e805f0d1acf8d8b1b252
  {
      using namespace csol::scenario::perf;
      Scope performance(Timer::Search);
-@@ -77,6 +78,8 @@ CSOLNavSearchResult CSOL_FindScenarioRoute(CNavArea* start, CNavArea* goal,
+@@ -77,6 +79,13 @@ CSOLNavSearchResult CSOL_FindScenarioRoute(CNavArea* start, CNavArea* goal,
          {
              Add(Counter::SearchEdges);
              if (!valid || !next || next == area) return;
 +            for (const auto& edge : blocked)
 +                if (edge.from == area->GetID() && edge.to == next->GetID()) return;
++            if (!allowLadders && csol::special::JumpPortal(*area, *next))
++            {
++                Vector crossing;
++                if (!csol::special::WalkingPortal(*area, *next, how, crossing)) return;
++            }
              if (!Finite(*next->GetCenter())) { valid = false; return; }
              // MP 109347DB: squared centre distance, including ladder edges.
              // The heuristic below is linear distance. Do not replace this
-@@ -105,6 +108,11 @@ CSOLNavSearchResult CSOL_FindScenarioRoute(CNavArea* start, CNavArea* goal,
+@@ -105,6 +114,11 @@ CSOLNavSearchResult CSOL_FindScenarioRoute(CNavArea* start, CNavArea* goal,
              for (const auto& connection : *area->GetAdjacentList(static_cast<NavDirType>(direction)))
                  visit(connection.area, static_cast<NavTraverseType>(direction));
  
