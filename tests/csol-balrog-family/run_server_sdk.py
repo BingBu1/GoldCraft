@@ -19,6 +19,11 @@ def main():
     ap.add_argument('--tlog', type=Path, help='MSBuild clang-cl command log from the server build')
     ap.add_argument('--sdk-adapter', type=Path, help='Directory containing generated server SDK test headers')
     a=ap.parse_args();out=a.output.resolve();base=a.baseline.resolve()
+    fixture = a.source.resolve()
+    balrog_fixture = fixture.is_relative_to(ROOT / 'tests/csol-balrog-family')
+    chainsaw_fixture = fixture.is_relative_to(ROOT / 'tests/csol-chainsaw') and fixture.suffix == '.cpp'
+    if not (balrog_fixture or chainsaw_fixture):
+        ap.error('--source must be a Balrog fixture or a .cpp fixture under tests/csol-chainsaw')
     assert out.is_relative_to(ROOT/'build');out.mkdir(parents=True,exist_ok=True)
     previous=json.loads(a.reuse_from.read_text('utf8')) if a.reuse_from else {}
     baseline=json.loads((base/'objects.json').read_text('utf8'))
@@ -39,7 +44,6 @@ def main():
     flags=[x for x in windows_arguments('unused '+entries[i+1])[1:]if not x.lower().endswith(('.cpp','.pch'))and not x.lower().startswith(('/fo','/fd','/yu','/yc','/fph:'))]
     adapter = a.sdk_adapter.resolve() if a.sdk_adapter else ROOT / 'build/custom-monster-buffs-20261120/sdk-adapter'
     flags += ['/Y-', '/I' + str(adapter)]
-    fixture=a.source.resolve();assert fixture.is_relative_to(ROOT/'tests/csol-balrog-family')
     extras=[p.resolve()for p in a.extra_source]
     assert all(p.is_relative_to(ROOT/'native/csol/server/weapons') or p in {ROOT/'native/csol/server/scenario/core/scenario_messages.cpp', ROOT/'native/csol/server/scenario/core/scenario_player_runtime.cpp', ROOT/'native/csol/server/scenario/monsters/scenario_monster_damage.cpp'} for p in extras)
     sources=[fixture,'native/csol/server/weapons/weapon_call_guard.cpp','native/csol/server/weapons/skull3_ballistics.cpp',*extras]
@@ -79,7 +83,14 @@ def main():
         objects.append(str(obj));steps.append({'name':src.stem,'command':command,'exit':r.returncode})
     args=windows_arguments('unused '+' '.join((base/'server.rsp').read_text('utf8').splitlines()))[1:]
     remove=('/out:','/pdb:','/implib:','/def:','/natvis:','/ltcgout:','/manifest','/lldltocache:','/subsystem:','/debug')
-    args=[x for x in args if x.lower()!='/dll'and not x.lower().startswith(remove)and Path(x).stem.lower()not in ({'weapon_call_guard','skull3_ballistics','wpn_balrog1','wpn_balrog3','wpn_balrog5','wpn_balrog7','wpn_balrog9','balrog_source_state'} | {p.stem.lower() for p in extras})]
+    rebuilt = {Path(src).stem.lower() for src in sources[1:]}
+    if balrog_fixture:
+        # The Balrog fixtures supply their own weapon implementations.
+        rebuilt.update({'wpn_balrog1', 'wpn_balrog3', 'wpn_balrog5', 'wpn_balrog7', 'wpn_balrog9', 'balrog_source_state'})
+    elif str(ROOT / 'native/csol/server/weapons/wpn_chainsaw.cpp') in deps:
+        rebuilt.add('wpn_chainsaw')
+    args = [x for x in args if x.lower() != '/dll' and not x.lower().startswith(remove)
+            and Path(x).stem.lower() not in rebuilt]
     cache=Path(previous.get('ltoCache',a.reuse_from.parent/'lto-cache')) if a.reuse_from else out/'lto-cache'
     assert cache.resolve().is_relative_to(ROOT/'build')
     args+=objects+['/OUT:'+str(out/'server.exe'),'/SUBSYSTEM:CONSOLE','/MACHINE:X86','/OPT:REF','/OPT:ICF','/threads:1','/opt:lldltojobs=1','/lldltocache:'+str(cache)]
