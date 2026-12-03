@@ -22,8 +22,9 @@ def main():
     fixture = a.source.resolve()
     balrog_fixture = fixture.is_relative_to(ROOT / 'tests/csol-balrog-family')
     chainsaw_fixture = fixture.is_relative_to(ROOT / 'tests/csol-chainsaw') and fixture.suffix == '.cpp'
-    if not (balrog_fixture or chainsaw_fixture):
-        ap.error('--source must be a Balrog fixture or a .cpp fixture under tests/csol-chainsaw')
+    sfsniper_fixture = fixture.is_relative_to(ROOT / 'tests/csol-sfsniper') and fixture.suffix == '.cpp'
+    if not (balrog_fixture or chainsaw_fixture or sfsniper_fixture):
+        ap.error('--source must be a Balrog fixture or a .cpp fixture under tests/csol-chainsaw or tests/csol-sfsniper')
     assert out.is_relative_to(ROOT/'build');out.mkdir(parents=True,exist_ok=True)
     previous=json.loads(a.reuse_from.read_text('utf8')) if a.reuse_from else {}
     baseline=json.loads((base/'objects.json').read_text('utf8'))
@@ -108,8 +109,10 @@ def main():
     if balrog_fixture:
         # The Balrog fixtures supply their own weapon implementations.
         rebuilt.update({'wpn_balrog1', 'wpn_balrog3', 'wpn_balrog5', 'wpn_balrog7', 'wpn_balrog9', 'balrog_source_state'})
-    elif str(ROOT / 'native/csol/server/weapons/wpn_chainsaw.cpp') in deps:
-        rebuilt.add('wpn_chainsaw')
+    else:
+        for unit in ('wpn_chainsaw', 'wpn_sfsniper'):
+            if str(ROOT / 'native/csol/server/weapons' / (unit + '.cpp')) in deps:
+                rebuilt.add(unit)
     if upstream_weapons in extras:
         inherited = {Path(x) for x in args if Path(x).name.lower() == 'weapons.obj'}
         if len(inherited) > 1:
