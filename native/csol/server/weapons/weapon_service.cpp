@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "weapons.h"
+#include "wpn_chainsaw.h"
+#include "../../weapons/chainsaw.hpp"
 #include "weapon_slots.h"
 #include "wpn_beamgun.h"
 #include "wpn_cannon.h"
@@ -89,6 +91,7 @@ const char* WeaponName(int id)
     case CSOL_WEAPON_BEAMGUNLE: return "weapon_beamgunle";
     case CSOL_WEAPON_CANNON: return "weapon_cannon";
     case CSOL_WEAPON_K3: return "weapon_k3";
+    case csol::chainsaw::Id: return csol::chainsaw::Classname;
     case csol::m249ex::Id: return csol::m249ex::Classname;
     case csol::skull1::Id: return csol::skull1::Classname;
     case csol::skull2::Id: return csol::skull2::Classname;
@@ -437,6 +440,7 @@ public:
             (weapon != csol::skull2::Id || CSOL_Skull2Ready()) &&
             (!csol::skull3::IsWeapon(weapon) || CSOL_Skull3Ready()) &&
             (weapon != csol::skull5::Id || CSOL_Skull5Ready()) &&
+            (weapon != csol::chainsaw::Id || CSOL_ChainsawReady()) &&
             (weapon != csol::balrog11::Id || CSOL_Balrog11Ready()) &&
             ((weapon != csol::balrog::gun3::Id && weapon != csol::balrog::gun3::BId) || CSOL_Balrog3Ready()) &&
             (!csol::balrog::gun5::Find(weapon) || CSOL_Balrog5Ready()) &&
@@ -457,6 +461,7 @@ public:
         if(const auto* item=guest::cof::arsenal::Find(weapon))
             return item->Melee() ? CSOL_DeliverMeleeWeapon(*player,weapon) : CSOL_GiveCofArsenalGun(*player,weapon);
         if(guest::cof::FindFirearm(weapon))return CSOL_DeliverGuestCof(*player,weapon);
+        if(weapon==csol::chainsaw::Id)return CSOL_DeliverChainsaw(*player);
         if(weapon==csol::balrog::gun3::Id || weapon==csol::balrog::gun3::BId ||
             csol::balrog::gun5::Find(weapon) || csol::balrog::gun7::Find(weapon))
             return CSOL_DeliverSkullBalrog(*player,weapon);

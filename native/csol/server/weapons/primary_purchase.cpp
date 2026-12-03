@@ -4,6 +4,8 @@
 #include "primary_purchase.h"
 #include "../buy_menu.h"
 #include "weapons.h"
+#include "wpn_chainsaw.h"
+#include "../../weapons/chainsaw.hpp"
 #include "weapon_slots.h"
 #include "weapon_service.h"
 #include "wpn_m249ex.h"
@@ -59,6 +61,7 @@ bool Linked(const CSOLScenarioSdkScope& sdk, const CBaseEntity* wanted)
 }
 bool Identity(const CBasePlayerWeapon& weapon,int id)
 {
+    if (id==csol::chainsaw::Id) return CSOL_IsChainsaw(weapon);
     if (csol::balrog::gun5::Find(id)) return CSOL_Balrog5ItemId(weapon)==id;
     if (csol::balrog::gun7::Find(id)) return CSOL_Balrog7ItemId(weapon)==id;
     if (id==csol::balrog::gun3::Id || id==csol::balrog::gun3::BId)
@@ -75,6 +78,7 @@ bool Identity(const CBasePlayerWeapon& weapon,int id)
 }
 bool Deployed(const CBasePlayerWeapon& weapon,int id)
 {
+    if (id==csol::chainsaw::Id) return CSOL_ChainsawDeploymentComplete(weapon);
     if (csol::balrog::gun5::Find(id)) return CSOL_Balrog5DeploymentComplete(weapon);
     if (csol::balrog::gun7::Find(id)) return CSOL_Balrog7DeploymentComplete(weapon);
     if (id==csol::balrog::gun3::Id || id==csol::balrog::gun3::BId)
@@ -470,6 +474,11 @@ bool DeliverBlindBoxGun(CBasePlayer& buyer, int id, int slot, const PairPurchase
         id == csol::balrog::gun3::Id || id == csol::balrog::gun3::BId ||
         csol::balrog::gun5::Find(id) || csol::balrog::gun7::Find(id))
         return DeliverGun(buyer, id, nullptr, &pair);
+    if (id == csol::chainsaw::Id)
+    {
+        const auto adapter = CSOL_ChainsawPurchaseAdapter();
+        return DeliverGun(buyer, id, &adapter, &pair);
+    }
     if (slot == PISTOL_SLOT)
     {
         const auto pistol = CSOL_Balrog1PurchaseAdapter(id);

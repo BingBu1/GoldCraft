@@ -5,6 +5,8 @@
 #include "guest_cof_light_equipment.hpp"
 #include "guest_cof_arsenal.hpp"
 #include "weapons.h"
+#include "wpn_chainsaw.h"
+#include "../../weapons/chainsaw.hpp"
 #include "weapon_slots.h"
 #include "weapon_damage_runtime.h"
 #include "wpn_beamgun.h"
@@ -658,7 +660,7 @@ bool CSOL_IsWeapon(const CBasePlayerWeapon* weapon)
 {
     if (!weapon) return false;
     if (CSOL_CofArsenalWorldModel(weapon) || CSOL_LightEquipmentWorldModel(weapon) || CSOL_IsGuestCof(*weapon)) return true;
-    if (CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog9(*weapon)) return true;
+    if (CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog9(*weapon) || CSOL_IsChainsaw(*weapon)) return true;
     const char* name = STRING(weapon->pev->classname);
     return (weapon->m_iId == CSOL_WEAPON_TKNIFEEX2 && !Q_strcmp(name, "weapon_tknifeex2")) ||
         (weapon->m_iId == CSOL_WEAPON_BEAMGUN && !Q_strcmp(name, "weapon_beamgun")) ||
@@ -682,6 +684,7 @@ const char* CSOL_WorldModel(const CBasePlayerItem* item)
     if (const char* model = CSOL_LightEquipmentWorldModel(item)) return model;
     if (item) if (const char* model = CSOL_GuestCofWorldModel(*item)) return model;
     if (const auto* weapon = dynamic_cast<const CBasePlayerWeapon*>(item)) {
+        if (CSOL_IsChainsaw(*weapon)) return csol::chainsaw::WorldModel;
         if (CSOL_IsBalrog9(*weapon)) return csol::balrog::knife9::WorldModel.data();
         if (CSOL_IsBalrog1(*weapon)) return csol::balrog::gun1::Find(weapon->m_iId)->worldModel.data();
         if (CSOL_M249EXEmptyMonsterKillCallbacks(*weapon)) return csol::m249ex::WorldModel;
@@ -739,6 +742,7 @@ void CSOL_PrecacheWeapons()
         CSOL_PrecacheBalrog11();
         CSOL_PrecacheBalrog1();
         CSOL_PrecacheBalrog3();
+        CSOL_PrecacheChainsaw();
         CSOL_PrecacheBalrog5();
         CSOL_PrecacheBalrog7();
         for (const auto& card : csol::BalrogHudCards)

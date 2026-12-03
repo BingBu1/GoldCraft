@@ -420,6 +420,45 @@ bool PlayBalrog3FireEvent(event_args_t* args){return PlayFire(args,false,false,t
 bool PlayBalrog5FireEvent(event_args_t* args){return PlayBalrogRifleEvent(args,5);}
 bool PlayBalrog7FireEvent(event_args_t* args){return PlayBalrogRifleEvent(args,7);}
 
+bool PlayChainsawTrace(event_args_t* args)
+{
+    if(!args||args->entindex<1||args->entindex>32||!engine.pEventAPI||!engine.pfnAngleVectors)return false;
+    auto* ev=engine.pEventAPI;
+    const bool local=ev->EV_IsLocal&&ev->EV_IsLocal(args->entindex-1);
+    const bool view=local&&WeaponPresentationAllowed(193);
+    float angles[3],forward[3],right[3],up[3];std::copy_n(args->angles,3,angles);
+    angles[0]=float(double(angles[0])+double(float(args->iparam1))/100.);
+    angles[1]=float(double(angles[1])+double(float(args->iparam2))/100.);
+    engine.pfnAngleVectors(angles,forward,right,up);
+    // Original02581EC0: pistol smoke type3, .26 scale, RGB15, speed4,
+    // frame rate35; shared02567EF0 supplies its existing smoke lifecycle.
+    auto* fx=engine.pEfxAPI;
+    const auto* vm=view&&engine.GetViewModel?engine.GetViewModel():nullptr;
+    if(vm&&fx&&fx->R_DefaultSprite&&ev->EV_FindModelIndex&&GunSmokeEnabled())
+    {
+        constexpr const char* paths[]{"sprites/pistol_smoke2.spr","sprites/pistol_smoke1.spr"};
+        const int model=ev->EV_FindModelIndex(paths[Random(0,1)]);
+        float origin[3];std::copy_n(vm->attachment[0],3,origin);
+        if(auto* temp=model>0?fx->R_DefaultSprite(origin,model,35):nullptr)
+        {
+            temp->flags|=FTENT_CLIENTCUSTOM|FTENT_PERSIST|FTENT_COLLIDEWORLD;
+            temp->entity.curstate.scale=.26f+Random(0.f,.13f);
+            temp->entity.curstate.rendermode=kRenderTransAdd;
+            temp->entity.curstate.renderamt=150;temp->entity.curstate.renderfx=kRenderFxFadeSlow;
+            temp->entity.curstate.rendercolor={15,15,15};
+            temp->callback=UpdateSmoke;temp->hitcallback=HitSmoke;
+            const float speed=float(4+Random(0,5));
+            for(int i=0;i<3;++i)temp->entity.baseline.origin[i]=
+                float(double(forward[i]*speed)+double(args->velocity[i])*(i==2?.5:.9));
+            ++muzzleSmokes;
+        }
+    }
+    // Original02582005 type41: no shell, no muzzle flash, no guessed
+    // firearm penetration. Any positive first travel exhausts its range.
+    Bullet(*args,local,forward,right,up,0,0.f,2,85.f);
+    return view;
+}
+
 void InitializeSkull3()
 {
     if(engine.pfnHookEvent)

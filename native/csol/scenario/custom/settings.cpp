@@ -15,6 +15,7 @@ namespace csol::scenario::custom
 {
 namespace
 {
+constexpr int CurrentFormat = 5;
 constexpr std::array<BlindBoxDescriptor, BlindBoxCount> BoxRows{{
     {BlindBox::Cof, Setting::BlindBoxPrice1, "cof", "CoF武器补给；weight为相对权重，0停用；已持有或本图未就绪的武器不参与抽取。"},
     {BlindBox::CounterStrike, Setting::BlindBoxPrice2, "cs16", "CS1.6武器补给；同类有效武器按权重抽取，无可领取武器时不扣钱。"},
@@ -25,7 +26,7 @@ constexpr std::string_view CsDefaults[]{"p228", "elites", "fn57", "usp", "glock"
     "mac10", "ump45", "mp5", "tmp", "p90", "scout", "aug", "sg550", "galil", "famas", "awp", "m4a1", "g3sg1", "sg552", "ak47", "m249", "knife"};
 constexpr std::string_view CsolDefaults[]{"tknifeex2", "skull1", "skull2", "skull3", "skull5", "balrog11", "k3", "m249ex",
     "cannon", "beamgun", "beamgunle", "dragonsword", "skullaxe", "balrog3", "balrog3b",
-    "balrog1", "balrog1b", "balrog5", "balrog5b", "balrog7", "balrog7b", "balrog9", "balrog9b"};
+    "balrog1", "balrog1b", "balrog5", "balrog5b", "balrog7", "balrog7b", "balrog9", "balrog9b", "chainsaw"};
 constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::Kick, "kick", "csol_custom_kick", "F范围踢击开关；关闭不删除配置，可再次开启。", true, Scope::Immediate},
     {Feature::TimeCycle, "time_cycle", "csol_custom_time_cycle", "即时开关时间阶段；开启从正午开始，关闭恢复地图环境；配套资源须已预载。", false, Scope::Immediate},
@@ -227,10 +228,12 @@ bool ReadEntries(const rapidjson::Value& object, Draft& draft, bool comments, Er
     return true;
 }
 // Earlier releases serialized their whole default pool into gameplay.json.
-bool IsFormerCsolPool(std::span<const BlindBoxEntry> entries)
+bool IsFormerCsolPool(int format, std::span<const BlindBoxEntry> entries)
 {
-    constexpr std::size_t originalPool = 13, withBalrog3 = 15;
-    if (entries.size() != originalPool && entries.size() != withBalrog3) return false;
+    constexpr std::size_t originalPool = 13, withBalrog3 = 15, withBalrogFamily = 23;
+    const bool previousDefault = (format < 4 && (entries.size() == originalPool || entries.size() == withBalrog3)) ||
+        (format == 4 && entries.size() == withBalrogFamily);
+    if (!previousDefault) return false;
     return std::equal(entries.begin(), entries.end(), std::begin(CsolDefaults),
         [](const BlindBoxEntry& entry, std::string_view alias) {
             return entry.weapon == alias && entry.weight == 1;
@@ -264,7 +267,7 @@ bool ReadPools(const rapidjson::Value& object, int format, Draft& draft, Error& 
                 return Fail(error, key, "weapon requires a catalog alias and weight requires a nonnegative integer");
             entries.push_back({std::string(entry["weapon"].GetString(), entry["weapon"].GetStringLength()), entry["weight"].GetUint()});
         }
-        const bool useNewDefaults = format < 4 && *box == BlindBox::Csol && IsFormerCsolPool(entries);
+        const bool useNewDefaults = *box == BlindBox::Csol && IsFormerCsolPool(format, entries);
         if (!useNewDefaults && !draft.SetPool(*box, entries, error)) return false;
         if (!draft.SetComment(*box, {pool["comment"].GetString(), pool["comment"].GetStringLength()}, error)) return false;
     }
@@ -502,8 +505,8 @@ bool Parse(std::string_view json, SnapshotPtr& output, Error& error)
     if (!document.IsObject()) return Fail(error, "root", "expected an object");
     const auto version = document.FindMember("version");
     if (version == document.MemberEnd() || !version->value.IsInt() ||
-        version->value.GetInt() < 1 || version->value.GetInt() > 4)
-        return Fail(error, "version", "version must be an integer from 1 to 4");
+        version->value.GetInt() < 1 || version->value.GetInt() > CurrentFormat)
+        return Fail(error, "version", "version must be an integer from 1 to 5");
     const auto format = version->value.GetInt();
     Draft draft;
     // Parse partial old documents against their original numeric defaults.
@@ -535,7 +538,7 @@ std::string Serialize(const Snapshot& snapshot)
     rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
     const auto key = [&](std::string_view text) { writer.Key(text.data(), static_cast<rapidjson::SizeType>(text.size())); };
     const auto text = [&](std::string_view value) { writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size())); };
-    writer.StartObject(); key("version"); writer.Int(4);
+    writer.StartObject(); key("version"); writer.Int(CurrentFormat);
     key("features"); writer.StartObject();
     for (const auto& feature : FeatureRows)
     {

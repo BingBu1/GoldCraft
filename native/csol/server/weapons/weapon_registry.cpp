@@ -4,6 +4,8 @@
 #include "weapon_slot_position.h"
 #include "weapon_service.h"
 #include "weapons.h"
+#include "wpn_chainsaw.h"
+#include "../../weapons/chainsaw.hpp"
 #include "wpn_beamgun.h"
 #include "wpn_balrog11.h"
 #include "wpn_balrog3.h"
@@ -97,7 +99,7 @@ void CSOL_RememberWeaponSlotPosition(CBasePlayerItem& item)
     byte position{};
     if (CSOL_IsSkull3(*weapon))
         position = csol::skull3::Position(weapon->m_iId == csol::skull3::DualId);
-    else if (CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon))
+    else if (CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) || CSOL_IsChainsaw(*weapon))
     {
         const auto* info = CSOL_ItemInfo(weapon->m_iId);
         if (info) position = static_cast<byte>(info->iPosition);
@@ -290,6 +292,7 @@ bool CSOL_AmmoPurchase(int id,int& price,int& count)
     if (csol::balrog::gun7::Find(id)) { price=csol::balrog::gun7::AmmoCost;count=csol::balrog::gun7::AmmoBuyAmount;return true; }
     // Original HW ammo record 11: 556NatoBox, cost 60, box of 30.
     if (id == csol::k3::Id) { price=60;count=30;return true; }
+    if (id == csol::chainsaw::Id) { price=csol::chainsaw::AmmoCost;count=csol::chainsaw::AmmoBuyAmount;return true; }
     if (id == 144) { price=180;count=1;return true; }
     // Original HW beamgun/beamgunle records: price 100, buy amount 20.
     if (id == csol::BeamgunId || id == csol::BeamgunLEId) { price=100;count=20;return true; }

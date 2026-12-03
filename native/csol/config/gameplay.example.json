@@ -1,5 +1,5 @@
 {
-    "version": 4,
+    "version": 5,
     "features": {
         "kick": {
             "enabled": true,
@@ -309,6 +309,10 @@
                         },
                         {
                             "weapon": "balrog9b",
+                            "weight": 1
+                        },
+                        {
+                            "weapon": "chainsaw",
                             "weight": 1
                         }
                     ]

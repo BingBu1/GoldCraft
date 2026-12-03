@@ -50,6 +50,11 @@ int main(int argc,char** argv){
   constexpr int balrogIds[]{191, 244, 195, 245, 177, 243, 172, 242, 1020, 1021};
   for (const int id : balrogIds)
    Check(expected[id] != nullptr, "selectable Balrog has a linked weapon descriptor");
+  const auto* saw = expected[193];
+  Check(saw && saw->ammoKind == csol::hud_style::AmmoKind::Magazine && saw->ammoSprite &&
+        !std::strcmp(saw->ammoSprite, "sprites/640hud21.spr") && saw->ammoRect.left == 0 &&
+        saw->ammoRect.right == 24 && saw->ammoRect.top == 226 && saw->ammoRect.bottom == 250,
+        "linked chainsaw owns its original fuel icon");
   unsigned guestCrosshairs{};
   for(const auto& firearm:guest::cof::Firearms){
    const auto* descriptor=expected[firearm.hostId];
