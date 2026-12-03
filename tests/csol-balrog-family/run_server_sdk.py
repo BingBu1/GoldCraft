@@ -40,17 +40,38 @@ def main():
     tlog=ROOT/'build/at-attack-vote-20261127/server/obj/ReGameDLL/Release/ReGameDLL.tlog/clang-cl.command.1.tlog'
     if a.tlog:
         tlog = a.tlog.resolve()
-    entries=tlog.read_text('utf16').splitlines();i=next(i for i,l in enumerate(entries)if l.lower().endswith('wpn_skull3.cpp'))
-    flags=[x for x in windows_arguments('unused '+entries[i+1])[1:]if not x.lower().endswith(('.cpp','.pch'))and not x.lower().startswith(('/fo','/fd','/yu','/yc','/fph:'))]
+    entries = tlog.read_text('utf16').splitlines()
     adapter = a.sdk_adapter.resolve() if a.sdk_adapter else ROOT / 'build/custom-monster-buffs-20261120/sdk-adapter'
-    flags += ['/Y-', '/I' + str(adapter)]
-    extras=[p.resolve()for p in a.extra_source]
-    assert all(p.is_relative_to(ROOT/'native/csol/server/weapons') or p in {ROOT/'native/csol/server/scenario/core/scenario_messages.cpp', ROOT/'native/csol/server/scenario/core/scenario_player_runtime.cpp', ROOT/'native/csol/server/scenario/monsters/scenario_monster_damage.cpp'} for p in extras)
+    upstream_weapons = ROOT / 'external/ReGameDLL_CS/regamedll/dlls/weapons.cpp'
+    extras = [p.resolve() for p in a.extra_source]
+    allowed_extras = {ROOT / 'native/csol/server/scenario/core/scenario_messages.cpp',
+                      ROOT / 'native/csol/server/scenario/core/scenario_player_runtime.cpp',
+                      ROOT / 'native/csol/server/scenario/monsters/scenario_monster_damage.cpp'}
+    if chainsaw_fixture:
+        allowed_extras.add(upstream_weapons)
+    for source in extras:
+        if source not in allowed_extras and not source.is_relative_to(ROOT / 'native/csol/server/weapons'):
+            ap.error(f'Unsupported SDK source: {source}')
+
+    def flags_from(entry_index):
+        switches = windows_arguments('unused ' + entries[entry_index + 1])[1:]
+        return [s for s in switches if not s.lower().endswith(('.cpp', '.pch'))
+                and not s.lower().startswith(('/fo', '/fd', '/yu', '/yc', '/fph:'))] + ['/Y-', '/I' + str(adapter)]
+
+    flags = flags_from(next(i for i, line in enumerate(entries) if line.lower().endswith('wpn_skull3.cpp')))
+    upstream_flags = flags
+    if upstream_weapons in extras:
+        entry_index = next((i for i, line in enumerate(entries)
+                            if line.startswith('^') and Path(line[1:]) == upstream_weapons), None)
+        if entry_index is None:
+            ap.error(f'The compiler log has no entry for {upstream_weapons}')
+        upstream_flags = flags_from(entry_index)
     sources=[fixture,'native/csol/server/weapons/weapon_call_guard.cpp','native/csol/server/weapons/skull3_ballistics.cpp',*extras]
     deps={};steps=[];objects=[]
     for relative in sources:
         src=ROOT/relative;obj=out/(src.stem+'.obj');dep=out/(src.stem+'.d')
-        command=[str(compiler),*flags,'/clang:-M','/clang:-MTfixture','/clang:-MF'+str(dep),str(src)]
+        unit_flags = upstream_flags if src == upstream_weapons else flags
+        command=[str(compiler),*unit_flags,'/clang:-M','/clang:-MTfixture','/clang:-MF'+str(dep),str(src)]
         pre=subprocess.run(command,cwd=ROOT,env=env,capture_output=True)
         assert pre.returncode==0,(pre.stdout+pre.stderr).decode('utf8','replace')[-5000:]
         body=dep.read_text('utf8').replace('\\\n',' ').split(': ',1)[1]
@@ -59,7 +80,7 @@ def main():
             path=Path(p.replace('\\ ',' ')).resolve();current=sha(path)
             assert str(path)not in deps or deps[str(path)]==current,'dependency changed between SDK compilations: '+str(path)
             deps[str(path)]=current;unitDeps[str(path)]=current
-        command=[str(compiler),*flags,'/Fo'+str(obj),'/Fd'+str(out/'sdk.pdb'),str(src)]
+        command=[str(compiler),*unit_flags,'/Fo'+str(obj),'/Fd'+str(out/'sdk.pdb'),str(src)]
         def normalized(args):
             return [str(x) for x in args if not str(x).lower().startswith(('/fo','/fd'))]
         cached=None
@@ -89,8 +110,12 @@ def main():
         rebuilt.update({'wpn_balrog1', 'wpn_balrog3', 'wpn_balrog5', 'wpn_balrog7', 'wpn_balrog9', 'balrog_source_state'})
     elif str(ROOT / 'native/csol/server/weapons/wpn_chainsaw.cpp') in deps:
         rebuilt.add('wpn_chainsaw')
+    if upstream_weapons in extras:
+        inherited = {Path(x) for x in args if Path(x).name.lower() == 'weapons.obj'}
+        if len(inherited) > 1:
+            ap.error('The baseline has multiple different weapons.obj inputs')
     args = [x for x in args if x.lower() != '/dll' and not x.lower().startswith(remove)
-            and Path(x).stem.lower() not in rebuilt]
+            and not (Path(x).suffix.lower() == '.obj' and Path(x).stem.lower() in rebuilt)]
     cache=Path(previous.get('ltoCache',a.reuse_from.parent/'lto-cache')) if a.reuse_from else out/'lto-cache'
     assert cache.resolve().is_relative_to(ROOT/'build')
     args+=objects+['/OUT:'+str(out/'server.exe'),'/SUBSYSTEM:CONSOLE','/MACHINE:X86','/OPT:REF','/OPT:ICF','/threads:1','/opt:lldltojobs=1','/lldltocache:'+str(cache)]
