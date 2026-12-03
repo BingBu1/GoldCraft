@@ -44,34 +44,67 @@ def main():
     entries = tlog.read_text('utf16').splitlines()
     adapter = a.sdk_adapter.resolve() if a.sdk_adapter else ROOT / 'build/custom-monster-buffs-20261120/sdk-adapter'
     upstream_weapons = ROOT / 'external/ReGameDLL_CS/regamedll/dlls/weapons.cpp'
+    rail_sources = {ROOT / 'native/csol/buy_menu.cpp',
+                    ROOT / 'external/ReGameDLL_CS/regamedll/dlls/client.cpp'}
     extras = [p.resolve() for p in a.extra_source]
     allowed_extras = {ROOT / 'native/csol/server/scenario/core/scenario_messages.cpp',
                       ROOT / 'native/csol/server/scenario/core/scenario_player_runtime.cpp',
                       ROOT / 'native/csol/server/scenario/monsters/scenario_monster_damage.cpp'}
     if chainsaw_fixture:
         allowed_extras.add(upstream_weapons)
+    if sfsniper_fixture:
+        allowed_extras.update(rail_sources)
     for source in extras:
         if source not in allowed_extras and not source.is_relative_to(ROOT / 'native/csol/server/weapons'):
             ap.error(f'Unsupported SDK source: {source}')
 
-    def flags_from(entry_index):
-        switches = windows_arguments('unused ' + entries[entry_index + 1])[1:]
+    def switches_from(entry_index):
+        return windows_arguments('unused ' + entries[entry_index + 1])[1:]
+
+    def sdk_flags(switches):
         return [s for s in switches if not s.lower().endswith(('.cpp', '.pch'))
                 and not s.lower().startswith(('/fo', '/fd', '/yu', '/yc', '/fph:'))] + ['/Y-', '/I' + str(adapter)]
 
-    flags = flags_from(next(i for i, line in enumerate(entries) if line.lower().endswith('wpn_skull3.cpp')))
-    upstream_flags = flags
-    if upstream_weapons in extras:
-        entry_index = next((i for i, line in enumerate(entries)
-                            if line.startswith('^') and Path(line[1:]) == upstream_weapons), None)
-        if entry_index is None:
-            ap.error(f'The compiler log has no entry for {upstream_weapons}')
-        upstream_flags = flags_from(entry_index)
-    sources=[fixture,'native/csol/server/weapons/weapon_call_guard.cpp','native/csol/server/weapons/skull3_ballistics.cpp',*extras]
+    default_index = next(i for i, line in enumerate(entries) if line.lower().endswith('wpn_skull3.cpp'))
+    flags = sdk_flags(switches_from(default_index))
+    args = windows_arguments('unused ' + ' '.join((base / 'server.rsp').read_text('utf8').splitlines()))[1:]
+    sources = [fixture, ROOT / 'native/csol/server/weapons/weapon_call_guard.cpp',
+               ROOT / 'native/csol/server/weapons/skull3_ballistics.cpp', *extras]
+    object_names = {src: src.with_suffix('.obj').name for src in sources}
+    source_flags = {}
+    for src in set(extras) & (rail_sources | {upstream_weapons}):
+        entries_for_source = [i for i, line in enumerate(entries) if line.startswith('^') and Path(line[1:]) == src]
+        if len(entries_for_source) != 1:
+            ap.error(f'Expected one compiler log entry for {src}, found {len(entries_for_source)}')
+        switches = switches_from(entries_for_source[0])
+        source_flags[src] = sdk_flags(switches)
+        if src == upstream_weapons:
+            continue
+
+        # The catalog and the server menu are both buy_menu.cpp. MSBuild names
+        # the catalog object explicitly with /Fo and leaves the other at its default.
+        outputs = [s[3:] for s in switches if s.lower().startswith('/fo')]
+        if len(outputs) != 1 or not outputs[0]:
+            ap.error(f'Expected one /Fo output in the compiler log for {src}')
+        output = outputs[0]
+        if output.endswith((os.sep, '/')):
+            name = src.with_suffix('.obj').name
+        elif Path(output).suffix.lower() == '.obj':
+            name = Path(output).name
+        else:
+            ap.error(f'Unrecognized /Fo object output for {src}: {output}')
+        inherited = [ROOT / x for x in args if Path(x).name.lower() == name.lower()]
+        sealed = [ROOT / x for x in baseline if Path(x).name.lower() == name.lower()]
+        if len(inherited) != 1 or inherited != sealed:
+            ap.error(f'Expected one matching {name} in server.rsp and objects.json for {src}')
+        object_names[src] = name.lower()
+    if len({name.lower() for name in object_names.values()}) != len(sources):
+        ap.error('Requested SDK sources produce the same output object')
     deps={};steps=[];objects=[]
-    for relative in sources:
-        src=ROOT/relative;obj=out/(src.stem+'.obj');dep=out/(src.stem+'.d')
-        unit_flags = upstream_flags if src == upstream_weapons else flags
+    for src in sources:
+        obj = out / object_names[src]
+        dep = obj.with_suffix('.d')
+        unit_flags = source_flags.get(src, flags)
         command=[str(compiler),*unit_flags,'/clang:-M','/clang:-MTfixture','/clang:-MF'+str(dep),str(src)]
         pre=subprocess.run(command,cwd=ROOT,env=env,capture_output=True)
         assert pre.returncode==0,(pre.stdout+pre.stderr).decode('utf8','replace')[-5000:]
@@ -99,13 +132,12 @@ def main():
             print(src.stem,'reused',flush=True)
             continue
         r=subprocess.run(command,cwd=ROOT,env=env,capture_output=True)
-        (out/(src.stem+'.log')).write_bytes(r.stdout+r.stderr)
+        obj.with_suffix('.log').write_bytes(r.stdout+r.stderr)
         print(src.stem,r.returncode,flush=True)
         assert r.returncode==0,(r.stdout+r.stderr).decode('utf8','replace')[-7000:]
         objects.append(str(obj));steps.append({'name':src.stem,'command':command,'exit':r.returncode})
-    args=windows_arguments('unused '+' '.join((base/'server.rsp').read_text('utf8').splitlines()))[1:]
     remove=('/out:','/pdb:','/implib:','/def:','/natvis:','/ltcgout:','/manifest','/lldltocache:','/subsystem:','/debug')
-    rebuilt = {Path(src).stem.lower() for src in sources[1:]}
+    rebuilt = {Path(object_names[src]).stem.lower() for src in sources[1:]}
     if balrog_fixture:
         # The Balrog fixtures supply their own weapon implementations.
         rebuilt.update({'wpn_balrog1', 'wpn_balrog3', 'wpn_balrog5', 'wpn_balrog7', 'wpn_balrog9', 'balrog_source_state'})
