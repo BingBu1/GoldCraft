@@ -7,6 +7,89 @@
 
 namespace
 {
+void PauseDuringPursuit(Engine& engine, CCSOLScenarioNavigation& navigation, CSOLMonsterSpawnCall& call,
+                        ReptileBehavior& ai, CCSOLScenarioMonster& monster, CBasePlayer& target)
+{
+    const Vector east(2829.63f, -1567.29f, .03125f);
+    constexpr float tick = .075f;
+    g_engfuncs.pfnMakeVectors = [](const float* angles) {
+        AngleVectors(angles, gpGlobals->v_forward, gpGlobals->v_right, gpGlobals->v_up);
+    };
+    engine.onTrace = [&](edict_t*, TraceResult& hit) {
+        if (hit.vecEndPos.z >= 0) return;
+        hit.flFraction = .25f;
+        hit.vecEndPos.z = 0;
+        hit.vecPlaneNormal.z = 1;
+        hit.pHit = &engine.edicts[0];
+    };
+    g_engfuncs.pfnTraceMonsterHull = [](edict_t*, const float* start, const float* end, int, edict_t*, TraceResult* hit) {
+        *hit = {};
+        hit->vecEndPos = Vector(end);
+        hit->flFraction = 1;
+        if (start[2] >= 0 && end[2] < 0)
+        {
+            hit->flFraction = start[2] / (start[2] - end[2]);
+            hit->vecEndPos.z = 0;
+            hit->vecPlaneNormal.z = 1;
+            hit->pHit = &Engine::self->edicts[0];
+        }
+        return 0;
+    };
+    g_engfuncs.pfnWalkMove = [](edict_t* ed, float yaw, float stride, int) {
+        const float angle = yaw * (3.14159265f / 180.f);
+        ed->v.origin += Vector(std::cos(angle), std::sin(angle), 0) * stride;
+        return 1;
+    };
+
+    UTIL_SetOrigin(monster.pev, east);
+    monster.pev->angles.y = -107;
+    Vector lo, hi;
+    Hull(monster.pev->angles.y, lo, hi);
+    UTIL_SetSize(monster.pev, lo, hi);
+    monster.pev->flags |= FL_ONGROUND;
+    monster.pev->groundentity = &engine.edicts[0];
+    engine.globals.time = 480;
+    ai.Start(monster, engine.globals.time);
+    ai.target_ = &target;
+    ai.targetLife_ = target.m_iNumSpawns;
+    ai.routeGoal_ = target.pev->origin + Vector(0,0,target.pev->mins.z);
+    ai.recovery_.Blocked(east, engine.globals.time);
+    Require(ai.path_.Build(call, navigation.World(), east, ai.routeGoal_, false, {}, false) &&
+            ai.path_.ReachesGoal(), "a passable route is active before the freeze");
+    const auto revision = ai.path_.Revision();
+    const auto think = [&] {
+        engine.globals.time += tick;
+        ai.Think(monster);
+    };
+    target.pev->maxspeed = 1;
+    for (int i = 0; i < 70; ++i) think();
+    Check(monster.pev->origin == east && ai.path_.Revision() == revision && ai.path_.ReachesGoal() &&
+          ai.blockedCount_ == 0 && !ai.recovery_.Active(), "a five-second speed cap preserves the route and its exits");
+
+    target.pev->maxspeed = 208;
+    for (int i = 0; i < 24; ++i) think();
+    Check((monster.pev->origin - east).Length2D() > 8, "the same actor walks when the speed cap is lifted");
+
+    target.pev->maxspeed = 1;
+    const Vector tooth = assets.jaws[0].teeth.front();
+    UTIL_SetOrigin(target.pev, monster.pev->origin + Vector(tooth.x, tooth.y, 36));
+    target.SetObjectCollisionBox();
+    // The center is visible around cover before any tooth can reach the survivor.
+    engine.onTrace = [&](edict_t*, TraceResult& hit) {
+        hit.flFraction = .5f;
+        hit.pHit = hit.vecEndPos == target.Center() ? target.edict() : &engine.edicts[0];
+    };
+    monster.pev->angles.y = 120;
+    const Vector at = monster.pev->origin;
+    think();
+    Check(monster.pev->angles.y != 120 && ai.pose_ != Right && ai.pose_ != Left,
+          "a nearby survivor can still be faced while chase movement is paused");
+    engine.onTrace = [&](edict_t*, TraceResult& hit) { hit.pHit = target.edict(); };
+    for (int i = 0; i < 20 && ai.pose_ != Right && ai.pose_ != Left; ++i) think();
+    Check(monster.pev->origin == at && (ai.pose_ == Right || ai.pose_ == Left) &&
+          ai.biterTarget_.Get<CBasePlayer>() == &target, "the stationary actor can start a native bite");
+}
+
 void MemoryCases(Engine& engine, const std::filesystem::path& cstrike)
 {
     PrepareEngine(engine, cstrike);
@@ -103,6 +186,7 @@ void MemoryCases(Engine& engine, const std::filesystem::path& cstrike)
     UTIL_SetOrigin(monster->pev, feet);
     engine.onTrace = [&](edict_t* e, TraceResult& tr) { shut(e,tr); ++target.m_iNumSpawns; };
     Check(!ai->FindGoalDoor(call,world,goal) && !ai->door_, "a new target life cancels the observation");
+    PauseDuringPursuit(engine, *session.m_navigation, call, *ai, *monster, target);
     Require(pool.Free(*monster) && pool.Shutdown(), "release native slot");
     runtime->gameplay.reset();
 }

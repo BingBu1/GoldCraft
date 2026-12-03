@@ -1028,6 +1028,20 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         }
         if (!current()) return;
     }
+    const auto runtime = runtime_.lock();
+    const float unslowed = runtime && runtime->players ? runtime->players->SirenReference(*target, now) : 0.f;
+    const float reference = std::max(0.f, unslowed > 0 ? unslowed : target->pev->maxspeed);
+    const float ceiling = std::max(0.f, reference - 30.f);
+    constexpr float minWalkSpeed = 1.f;
+    constexpr float minStride = .25f;
+    if (ceiling < minWalkSpeed || (dt > 0 && ceiling * dt < minStride))
+    {
+        // Waiting for the target's speed cap cannot establish a blocked NAV crossing.
+        speed_ = std::min(speed_, ceiling);
+        path_.ResetStuck();
+        recovery_.Resume();
+        if (!local) { idle(); return; }
+    }
     if (recovery_.Active() && !local && (monster->pev->flags & FL_ONGROUND))
     {
         bool relocated{};
@@ -1123,11 +1137,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         if (waypointDistance < 2) { idle(); return; }
         heading = UTIL_VecToYaw(waypointDelta);
     }
-    const auto runtime = runtime_.lock();
-    const float unslowed = runtime && runtime->players ? runtime->players->SirenReference(*target, now) : 0.f;
-    const float reference = std::max(0.f, unslowed > 0 ? unslowed : target->pev->maxspeed);
     const float factor = .72f + .13f * std::clamp((distance - 250.f) / 350.f, 0.f, 1.f);
-    const float ceiling = std::max(0.f, reference - 30.f);
     const float desired = std::min(ceiling, reference * factor);
     speed_ = std::min(ceiling, speed_ + std::clamp(desired-speed_, -300.f*dt, 300.f*dt));
     const auto sweep = [&](const Vector& start, const Vector& dest, TraceResult& tr)
@@ -1225,14 +1235,14 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         }
     }
     if (!current()) return;
-    if (speed_ < 1 || dt <= 0 || std::abs(std::remainder(heading-facing,360.f)) > (local || bypass ? 12 : 45))
+    if (speed_ < minWalkSpeed || dt <= 0 || std::abs(std::remainder(heading-facing,360.f)) > (local || bypass ? 12 : 45))
     { idle(); return; }
     const float a = facing * (3.14159265f / 180);
     const Vector direction(std::cos(a), std::sin(a), 0);
     float stride = speed_ * dt;
     if (local) stride = std::min(stride, std::abs(distance - jaw.center.Length2D()));
     if (bypass) stride = std::min(stride, waypointDistance);
-    if (stride < .25f) { idle(); return; }
+    if (stride < minStride) { idle(); return; }
     if (retreat) stride = -stride;
     const Vector end = feet + stride * direction;
     TraceResult tr{};
