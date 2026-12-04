@@ -75,9 +75,14 @@ function Invoke-UpdateServerScript([string]$Root,[string]$Name,[int]$TimeoutSeco
         if($null -eq $exitCode -or $exitCode -ne 0){
             # Original startup errors may contain local addresses. Keep them in
             # the operator console, never in a distributable package receipt.
-            $output=Text $stdout;$errorOutput=Text $stderr
-            if($output){Write-Host $output.TrimEnd()}
-            if($errorOutput){Write-Host $errorOutput.TrimEnd()}
+            foreach($log in @($stdout,$stderr)){
+                try{
+                    $stream=[IO.File]::Open($log,'Open','Read','ReadWrite')
+                    $reader=New-Object IO.StreamReader($stream,[Console]::OutputEncoding,$true)
+                    try{$output=$reader.ReadToEnd();if($output){Write-Host $output.TrimEnd()}}
+                    finally{$reader.Dispose()}
+                }catch [IO.IOException]{Write-Host "Startup diagnostics: $log"}
+            }
             throw "$Name failed with exit code $exitCode."
         }
     }finally{$process.Dispose()}
@@ -161,11 +166,29 @@ function Begin-ServerUpdate([string]$Root,[switch]$NoRestart) {
 }
 function End-ServerUpdate($Context,[bool]$SafeToStart) {
     if(!$Context){return}
+    $previous=@{}
     try {
-        if($Context.StartupGate){$Context.StartupGate.Dispose();$Context.StartupGate=$null}
         if(!$Context.Roles.Count){return}
         if(!$SafeToStart){Write-Warning 'Recovery is incomplete. Servers remain stopped; original backups were retained.';return}
         if($Context.NoRestart){Write-Host 'Servers remain stopped as requested (-NoRestart).';return}
+        # Original supervisors poll the role file while its replacement is
+        # being published. Retire only the positively identified stopped run
+        # under the original startup lock, so the new run publishes into an
+        # empty slot. Keep its previous record recoverable across a failure.
+        foreach($role in $Context.Roles){
+            $path=Under $Context.Root ('.state/'+$role.Name+'.json')
+            if(![IO.File]::Exists($path)){continue}
+            $record=Text $path|ConvertFrom-Json
+            if($record.runId -cne $role.Before.runId -or $record.pid -ne $role.Before.pid -or
+               $record.startTicks -cne $role.Before.startTicks -or (Get-UpdateRole $Context.Root $role.Name)){
+                throw "The recorded $($role.Name) process changed before restart."
+            }
+            $saved=Under $Context.Root ('.bingsang-current-update/'+$role.Name+'.previous-run.json')
+            if([IO.File]::Exists($saved)){[IO.File]::Replace($path,$saved,[NullString]::Value)}
+            else{[IO.File]::Move($path,$saved)}
+            $previous[$path]=$saved
+        }
+        if($Context.StartupGate){$Context.StartupGate.Dispose();$Context.StartupGate=$null}
         Write-Host 'Verified files are ready. Restarting through the original server startup script...'
         Invoke-UpdateServerScript $Context.Root 'Start-Servers.ps1' 240 -Hidden:$Context.Hidden -Diagnostics:$Context.Diagnostics
         foreach($role in $Context.Roles){
@@ -175,5 +198,17 @@ function End-ServerUpdate($Context,[bool]$SafeToStart) {
             }
         }
         Write-Host 'The previously running servers have restarted.'
-    }finally{if($Context.Gate){$Context.Gate.Dispose()}}
+    }finally{
+        try{
+            foreach($path in $previous.Keys){
+                if(![IO.File]::Exists($path)){
+                    try{[IO.File]::Move($previous[$path],$path)}
+                    catch [IO.IOException]{if(![IO.File]::Exists($path)){throw}}
+                }
+            }
+        }finally{
+            if($Context.StartupGate){$Context.StartupGate.Dispose();$Context.StartupGate=$null}
+            if($Context.Gate){$Context.Gate.Dispose()}
+        }
+    }
 }

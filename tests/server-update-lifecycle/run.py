@@ -107,6 +107,9 @@ def run(output):
         call(target,package,'bad payload refuses before shutdown',ok=False);check(all(alive(r) for r in before.values()),'preflight failure leaves both roles running');p.write_bytes(good)
         call(target,package,'running dual server automatically saves stops installs and restarts')
         after=identities(target);check(all(alive(r) for r in after.values()) and all(after[k]['pid']!=before[k]['pid'] for k in before),'both original roles restarted with new process identities')
+        for role, record in before.items():
+            previous=target/'.bingsang-current-update'/f'{role}.previous-run.json'
+            check(json.loads(previous.read_bytes())==record, f'previous stopped {role} identity retained during startup')
         check((target/'cs/swds.dll').read_bytes()==new_engine and sha(target/'server-settings.json')==config,'payload updated and operator configuration preserved')
         call(target,package,'already-current update avoids restart');check(identities(target)==after,'idempotent update preserves running PIDs')
         call(target,package,'manual restore automatically stops and restarts','-Restore');check((target/'cs/swds.dll').read_bytes()==old_engine and all(alive(r) for r in identities(target).values()),'restore recovers old engine and running roles')
@@ -166,9 +169,10 @@ function Restore-Files([string]$Root,[string]$Backup,$Journal){throw 'injected r
         check(stopped(target) and (target/'cs/cstrike/models/new.txt').exists() and
               (target/'.bingsang-current-update/20261107/files/cs/swds.dll').read_bytes()==old_engine,
               'no startup with partial payload; verified preimage retained')
-        target,package=fixture('restart-failure');start(target);put(target,'.state/fail-start','fixture')
+        target,package=fixture('restart-failure');before=start(target);put(target,'.state/fail-start','fixture')
         call(target,package,'startup failure is reported separately after valid installation',ok=False)
         check(stopped(target) and (target/'cs/swds.dll').read_bytes()==new_engine,'startup error retains valid installed payload and backups')
+        check(identities(target)==before, 'failed startup restores the previous role records')
         report['success']=True
     finally:
         for target in targets:
