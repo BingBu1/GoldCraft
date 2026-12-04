@@ -15,7 +15,7 @@ namespace csol::scenario::custom
 {
 namespace
 {
-constexpr int CurrentFormat = 5;
+constexpr int CurrentFormat = 6;
 constexpr std::array<BlindBoxDescriptor, BlindBoxCount> BoxRows{{
     {BlindBox::Cof, Setting::BlindBoxPrice1, "cof", "CoF武器补给；weight为相对权重，0停用；已持有或本图未就绪的武器不参与抽取。"},
     {BlindBox::CounterStrike, Setting::BlindBoxPrice2, "cs16", "CS1.6武器补给；同类有效武器按权重抽取，无可领取武器时不扣钱。"},
@@ -26,7 +26,7 @@ constexpr std::string_view CsDefaults[]{"p228", "elites", "fn57", "usp", "glock"
     "mac10", "ump45", "mp5", "tmp", "p90", "scout", "aug", "sg550", "galil", "famas", "awp", "m4a1", "g3sg1", "sg552", "ak47", "m249", "knife"};
 constexpr std::string_view CsolDefaults[]{"tknifeex2", "skull1", "skull2", "skull3", "skull5", "balrog11", "k3", "m249ex",
     "cannon", "beamgun", "beamgunle", "dragonsword", "skullaxe", "balrog3", "balrog3b",
-    "balrog1", "balrog1b", "balrog5", "balrog5b", "balrog7", "balrog7b", "balrog9", "balrog9b", "chainsaw"};
+    "balrog1", "balrog1b", "balrog5", "balrog5b", "balrog7", "balrog7b", "balrog9", "balrog9b", "chainsaw", "janus1", "sfsniper"};
 constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::Kick, "kick", "csol_custom_kick", "F范围踢击开关；关闭不删除配置，可再次开启。", true, Scope::Immediate},
     {Feature::TimeCycle, "time_cycle", "csol_custom_time_cycle", "即时开关时间阶段；开启从正午开始，关闭恢复地图环境；配套资源须已预载。", false, Scope::Immediate},
@@ -230,9 +230,10 @@ bool ReadEntries(const rapidjson::Value& object, Draft& draft, bool comments, Er
 // Earlier releases serialized their whole default pool into gameplay.json.
 bool IsFormerCsolPool(int format, std::span<const BlindBoxEntry> entries)
 {
-    constexpr std::size_t originalPool = 13, withBalrog3 = 15, withBalrogFamily = 23;
+    constexpr std::size_t originalPool = 13, withBalrog3 = 15, withBalrogFamily = 23, withChainsaw = 24;
     const bool previousDefault = (format < 4 && (entries.size() == originalPool || entries.size() == withBalrog3)) ||
-        (format == 4 && entries.size() == withBalrogFamily);
+        (format == 4 && entries.size() == withBalrogFamily) ||
+        (format == 5 && entries.size() == withChainsaw);
     if (!previousDefault) return false;
     return std::equal(entries.begin(), entries.end(), std::begin(CsolDefaults),
         [](const BlindBoxEntry& entry, std::string_view alias) {
@@ -506,7 +507,7 @@ bool Parse(std::string_view json, SnapshotPtr& output, Error& error)
     const auto version = document.FindMember("version");
     if (version == document.MemberEnd() || !version->value.IsInt() ||
         version->value.GetInt() < 1 || version->value.GetInt() > CurrentFormat)
-        return Fail(error, "version", "version must be an integer from 1 to 5");
+        return Fail(error, "version", "version must be an integer from 1 to 6");
     const auto format = version->value.GetInt();
     Draft draft;
     // Parse partial old documents against their original numeric defaults.

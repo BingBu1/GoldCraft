@@ -117,16 +117,16 @@ public:
 private:
     Snapshot value_;
 };
-// Versions 2 through 5 use one grouped document:
-// {version:5, features:{feature:{enabled:bool,comment:string,
+// Versions 2 through 6 use one grouped document:
+// {version:6, features:{feature:{enabled:bool,comment:string,
 // values:{setting:{value:number|null,comment:string}}}}}.
 // Settings must belong to their descriptor's feature. Null represents an
 // absent optional setting or resets the two legacy blood parameters. Omitted
 // feature/setting objects retain defaults; present objects require every declared field.
 // Published version1's exact four-root features/values/comments envelope is
 // still accepted. Versions 1/2 migrate the old default blind-box prices.
-// Versions 4 and 5 upgrade earlier factory CSOL pools. Custom lineups and weights are preserved.
-// Serialize emits version 5 with prose adjacent to the
+// Versions 4 through 6 upgrade earlier factory CSOL pools. Custom lineups and weights are preserved.
+// Serialize emits version 6 with prose adjacent to the
 // setting it explains, including null optional entries so prose is preserved.
 // Parse/Finish preserve output on rejection. JSON // and block comments parse.
 // blind_box optionally contains pools:{cof|cs16|csol:{comment, weapons:[

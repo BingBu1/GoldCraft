@@ -1,5 +1,5 @@
 {
-    "version": 5,
+    "version": 6,
     "features": {
         "kick": {
             "enabled": true,
@@ -313,6 +313,14 @@
                         },
                         {
                             "weapon": "chainsaw",
+                            "weight": 1
+                        },
+                        {
+                            "weapon": "janus1",
+                            "weight": 1
+                        },
+                        {
+                            "weapon": "sfsniper",
                             "weight": 1
                         }
                     ]

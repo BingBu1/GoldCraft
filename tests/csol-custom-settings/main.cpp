@@ -182,8 +182,8 @@ void GroupedVersion2()
     document.Parse(text.data(), text.size());
     Require(!document.HasParseError() && document.IsObject(), "generated single JSON is valid UTF8 JSON");
     Require(document.MemberCount() == 2 && document.HasMember("version") && document["version"].IsInt() &&
-        document["version"].GetInt() == 5 && document.HasMember("features") && document["features"].IsObject(),
-        "canonical file has only version5 and grouped features root");
+        document["version"].GetInt() == 6 && document.HasMember("features") && document["features"].IsObject(),
+        "canonical file has only version6 and grouped features root");
     const auto restored = Read(text);
     Check(document["features"].MemberCount() == FeatureCount, "single generated file includes every feature once");
     for (const auto& feature : Features())
@@ -229,7 +229,7 @@ void GroupedVersion2()
     Reject(R"({"version":2,"version":2,"features":{}})", "grouped duplicate version rejected");
     Reject(R"({"version":2,"features":{},"features":{}})", "grouped duplicate features root rejected");
     Reject(R"({"version":2.0,"features":{}})", "grouped version must be integer2");
-    Reject(R"({"version":6,"features":{}})", "future unsupported format rejected");
+    Reject(R"({"version":7,"features":{}})", "future unsupported format rejected");
     Reject(Grouped(R"("unknown":{"enabled":false,"comment":"x","values":{}})"), "unknown grouped feature rejected");
     Reject(Grouped(R"("kick":{"enabled":true,"comment":"x","values":{}},"kick":{"enabled":false,"comment":"y","values":{}})"), "duplicate grouped feature rejected");
     Reject(Grouped(R"("kick":true)"), "flat feature boolean rejected in version2");
@@ -264,7 +264,11 @@ void CheckCsolPoolUpgrade()
     const auto pool = defaults->Pool(BlindBox::Csol);
     Require(pool.size() >= 24 && pool[23].weapon == "chainsaw" && pool[23].weight == 1,
         "the chainsaw follows the original and Balrog rewards");
-    for (const std::size_t oldSize : {13u, 15u, 23u})
+    Require(pool.size() == 26 && pool[24].weapon == "janus1" && pool[25].weapon == "sfsniper" &&
+        pool[24].weight == 1 && pool[25].weight == 1, "JANUS-1 and Thunderbolt are eligible factory rewards");
+    struct FormerPool { std::size_t size; char version; };
+    constexpr FormerPool formerPools[]{{13, '3'}, {15, '3'}, {23, '4'}, {24, '5'}};
+    for (const auto [oldSize, format] : formerPools)
     {
         Draft draft;
         Error error;
@@ -274,16 +278,25 @@ void CheckCsolPoolUpgrade()
         Require(draft.Finish(configured, error), "persist an explicitly chosen lineup");
         auto current = Serialize(*configured);
         Check(Read(current)->Pool(BlindBox::Csol).size() == oldSize, "new documents keep the explicit old lineup");
-        const auto version = current.find("\"version\": 5");
+        const auto version = current.find("\"version\": 6");
         Require(version != std::string::npos, "locate the serialized schema version");
         auto& oldVersion = current[version + std::string_view("\"version\": ").size()];
-        oldVersion = oldSize == 23 ? '3' : '4';
+        oldVersion = format == '3' ? '4' : '3';
         Check(Read(current)->Pool(BlindBox::Csol).size() == oldSize,
             "a lineup from a different format remains an explicit choice");
-        oldVersion = oldSize == 23 ? '4' : '3';
+        oldVersion = format;
         const auto upgraded = Read(current);
         Check(upgraded->Pool(BlindBox::Csol).size() == pool.size() &&
             upgraded->Comment(BlindBox::Csol) == "服主说明", "migrate factory entries and keep the owner's comment");
+        auto reordered = current;
+        const auto first = reordered.find("skull1");
+        const auto second = reordered.find("skull2");
+        Require(first != std::string::npos && second != std::string::npos, "locate two entries in the test pool");
+        std::swap(reordered[first + 5], reordered[second + 5]);
+        const auto parsedOrder = Read(reordered);
+        const auto customOrder = parsedOrder->Pool(BlindBox::Csol);
+        Check(customOrder.size() == oldSize && customOrder[1].weapon == "skull2" && customOrder[2].weapon == "skull1",
+            "a reordered former default preserves the owner's selection");
         const auto weight = current.find("\"weight\": 1", current.find("\"weapon\": \"skull2\""));
         Require(weight != std::string::npos, "locate an original CSOL reward weight");
         for (const char edited : {'0', '7'})
