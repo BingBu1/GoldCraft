@@ -2,6 +2,10 @@
 #include "precompiled.h"
 #include "weapons.h"
 #include "wpn_cannon.h"
+#include "wpn_sfsniper.h"
+#include "wpn_janus1.h"
+#include "../../weapons/janus1.hpp"
+#include "../../weapons/sfsniper.hpp"
 #include "weapon_slots.h"
 #include "weapon_service.h"
 #include "weapon_damage_mode.h"
@@ -172,12 +176,15 @@ void CSOL_PrecacheCannon()
 bool CSOL_CannonReady() { return precached && damageLoaded; }
 bool CSOL_ClipAmmo(const CBasePlayerWeapon* weapon)
 {
-    return weapon && weapon->m_iId==csol::cannon::Id && FClassnameIs(weapon->pev,"weapon_cannon");
+    return weapon && ((weapon->m_iId==csol::cannon::Id && FClassnameIs(weapon->pev,"weapon_cannon")) ||
+        CSOL_IsSfsniper(*weapon) || CSOL_IsJanus1(*weapon));
 }
 int CSOL_GiveClipAmmo(CBasePlayer* player,CBasePlayerWeapon* weapon,int count)
 {
     if (!player || !CSOL_ClipAmmo(weapon)) return 0;
-    const int added=csol::cannon::AddAmmo(weapon->m_iClip,count);
-    if (added) {CSOL_SendAmmoPickup(player,"cannon",added);CSOL_UpdateWeaponInventory(player);}
+    const bool rail=CSOL_IsSfsniper(*weapon);
+    const bool janus=CSOL_IsJanus1(*weapon);
+    const int added=janus?csol::janus1::AddClipAmmo(weapon->m_iClip,count):rail?csol::sfsniper::AddClipAmmo(weapon->m_iClip,count):csol::cannon::AddAmmo(weapon->m_iClip,count);
+    if (added) {CSOL_SendAmmoPickup(player,janus?csol::janus1::Ammo:rail?csol::sfsniper::Ammo:"cannon",added);CSOL_UpdateWeaponInventory(player);}
     return added;
 }

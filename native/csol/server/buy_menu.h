@@ -19,3 +19,9 @@ bool CSOL_BuildRebuyStruct(CBasePlayer* player);
 bool CSOL_Rebuy(CBasePlayer* player);
 // Independent successful knife-selection setter, including during replay.
 void CSOL_RebuyMeleeSelected(CBasePlayer& player,int weaponId);
+// Original MP+192C: programmatic item grants suppress the purchase snapshot
+// independently of Rebuy. Synchronous, main-thread callback; never buys,
+// debits or replaces a slot. False also reports a callback-invalidated life.
+// Nested grants restore their previous delivery state only for the same life.
+bool CSOL_WithInternalWeaponGrant(CBasePlayer& player,
+    bool (*grant)(void* context), void* context);

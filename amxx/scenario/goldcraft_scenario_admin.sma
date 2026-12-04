@@ -30,6 +30,7 @@ new bool:g_ShowingSettings[33];
 new g_MenuMap[33];
 new g_MenuUserid[33];
 new g_MenuRevision[33];
+new g_GiveTarget[33], g_GiveUserid[33], g_GiveGeneration[33];
 new g_InputUserid[33], g_InputRevision[33], g_InputSetting[33], g_InputType[33];
 new g_InputKey[33][64];
 new g_PendingUserid[33], g_PendingRevision[33], g_PendingSetting[33], g_PendingPolls[33];
@@ -247,6 +248,7 @@ public plugin_init()
     register_concmd("amx_scenario_vote", "CommandMapVote", ADMIN_CFG, "立即发起可视化选图投票", 0);
     register_concmd("amx_scenario_finish", "CommandFinish", ADMIN_CFG, "<0=留图游玩|1=换图|2=同图重玩|3=投票换图>", 0);
     register_concmd("amx_scenario_nextmap", "CommandNextMap", ADMIN_CFG, "<地图名> 设置通关后的目标地图", 0);
+    register_clcmd("amx_scenario_give", "CommandGiveWeapon", ADMIN_CFG, "给予玩家 CSOL 或 CoF 武器", 0);
     register_clcmd("csol_custom_value", "CommandCustomValue", -1, "", 0);
     g_FinishAction = get_cvar_pointer("csol_scenario_finish_action");
     g_NextMap = get_cvar_pointer("csol_scenario_nextmap");
@@ -260,7 +262,7 @@ public plugin_init()
         g_BlindBoxPrices[i] = get_cvar_pointer(g_BlindBoxPriceCvars[i]);
     if (!g_FinishAction || !g_NextMap || csol_scenario_admin_api_version() != 1 ||
         csol_scenario_replay_api_version() != 1 || csol_scenario_map_vote_api_version() != 1 ||
-        csol_custom_api_version() != 1)
+        csol_custom_api_version() != 1 || csol_admin_weapon_api_version() != 1)
         set_fail_state("服务端缺少大灾变管理接口，请更新配套 mp.dll 和 GoldCraft AMXX 模块");
 }
 
@@ -490,6 +492,129 @@ bool:MapNameValid(const name[])
     return true;
 }
 
+public CommandGiveWeapon(id, level, cid)
+{
+    if (!cmd_access(id, level, cid, 1)) return PLUGIN_HANDLED;
+    if (Administrator(id)) ShowGiveTargetMenu(id);
+    return PLUGIN_HANDLED;
+}
+
+bool:GiveTargetCurrent(target, userid)
+{
+    return target >= 1 && target <= 32 && is_user_alive(target) &&
+        get_user_userid(target) == userid && get_member(target, m_iTeam) == TEAM_CT;
+}
+
+AddGiveTarget(menu, viewer, target)
+{
+    if (!is_user_alive(target) || get_member(target, m_iTeam) != TEAM_CT) return;
+    new name[32], label[72], data[24];
+    get_user_name(target, name, charsmax(name));
+    if (target == viewer) formatex(label, charsmax(label), "自己：%s", name);
+    else copy(label, charsmax(label), name);
+    formatex(data, charsmax(data), "%d %d", target, get_user_userid(target));
+    menu_additem(menu, label, data);
+}
+
+ShowGiveTargetMenu(id)
+{
+    if (!Administrator(id)) return;
+    CloseFinishMenu(id);
+    new menu = menu_create("给予武器^n选择接收玩家", "GiveTargetHandler");
+    g_Menu[id] = menu;
+    g_MenuUserid[id] = get_user_userid(id);
+    g_GiveTarget[id] = g_GiveUserid[id] = g_GiveGeneration[id] = 0;
+    AddGiveTarget(menu, id, id);
+    for (new target = 1; target <= MaxClients; target++)
+        if (target != id) AddGiveTarget(menu, id, target);
+    menu_setprop(menu, MPROP_PERPAGE, 7);
+    menu_setprop(menu, MPROP_NEXTNAME, "下一页");
+    menu_setprop(menu, MPROP_BACKNAME, "上一页");
+    menu_setprop(menu, MPROP_EXITNAME, "关闭");
+    menu_display(id, menu);
+}
+
+public GiveTargetHandler(id, menu, item)
+{
+    if (id < 1 || id >= sizeof g_Menu || g_Menu[id] != menu) return PLUGIN_HANDLED;
+    new actorUserid = g_MenuUserid[id], data[24], slotText[8], useridText[16];
+    if (item >= 0) menu_item_getinfo(menu, item, _, data, charsmax(data));
+    g_Menu[id] = -1;
+    menu_destroy(menu);
+    if (item < 0 || !Administrator(id, actorUserid)) return PLUGIN_HANDLED;
+    if (parse(data, slotText, charsmax(slotText), useridText, charsmax(useridText)) != 2)
+        return PLUGIN_HANDLED;
+    new target = str_to_num(slotText), userid = str_to_num(useridText);
+    if (!GiveTargetCurrent(target, userid))
+    {
+        client_print(id, print_chat, "[大灾变] 该玩家当前无法接收武器，请重新选择。");
+        ShowGiveTargetMenu(id);
+        return PLUGIN_HANDLED;
+    }
+    ShowGiveWeaponMenu(id, target, userid);
+    return PLUGIN_HANDLED;
+}
+
+ShowGiveWeaponMenu(id, target, userid, page = 0)
+{
+    if (!Administrator(id) || !GiveTargetCurrent(target, userid)) return;
+    new actorUserid = get_user_userid(id), generation, count;
+    if (!csol_admin_weapon_catalog(id, actorUserid, generation, count) || count <= 0)
+    {
+        client_print(id, print_chat, "[大灾变] 当前没有可发放的扩展武器。");
+        return;
+    }
+    CloseFinishMenu(id);
+    new name[32], title[128];
+    get_user_name(target, name, charsmax(name));
+    formatex(title, charsmax(title), "给予武器 → %s^nCSOL / CoF", name);
+    new menu = menu_create(title, "GiveWeaponHandler");
+    g_Menu[id] = menu;
+    g_MenuUserid[id] = actorUserid;
+    g_GiveTarget[id] = target;
+    g_GiveUserid[id] = userid;
+    g_GiveGeneration[id] = generation;
+    for (new index; index < count; index++)
+    {
+        new weapon, label[128], data[16];
+        if (!csol_admin_weapon_read(id, actorUserid, generation, index, weapon, label, charsmax(label)))
+        {
+            CloseFinishMenu(id);
+            client_print(id, print_chat, "[大灾变] 武器列表已变化，请重新打开。");
+            return;
+        }
+        num_to_str(weapon, data, charsmax(data));
+        menu_additem(menu, label, data);
+    }
+    menu_setprop(menu, MPROP_PERPAGE, 7);
+    menu_setprop(menu, MPROP_NEXTNAME, "下一页");
+    menu_setprop(menu, MPROP_BACKNAME, "上一页");
+    menu_setprop(menu, MPROP_EXITNAME, "关闭");
+    menu_display(id, menu, min(page, (count - 1) / 7));
+}
+
+public GiveWeaponHandler(id, menu, item)
+{
+    if (id < 1 || id >= sizeof g_Menu || g_Menu[id] != menu) return PLUGIN_HANDLED;
+    new actorUserid = g_MenuUserid[id], target = g_GiveTarget[id], userid = g_GiveUserid[id];
+    new generation = g_GiveGeneration[id], data[16], label[128];
+    if (item >= 0) menu_item_getinfo(menu, item, _, data, charsmax(data), label, charsmax(label));
+    g_Menu[id] = -1;
+    menu_destroy(menu);
+    if (item < 0 || !Administrator(id, actorUserid)) return PLUGIN_HANDLED;
+    if (!GiveTargetCurrent(target, userid))
+    {
+        client_print(id, print_chat, "[大灾变] 接收玩家已离开或阵亡，请重新选择。");
+        ShowGiveTargetMenu(id);
+        return PLUGIN_HANDLED;
+    }
+    if (csol_admin_weapon_give(id, actorUserid, generation, target, userid, str_to_num(data)))
+        client_print(id, print_chat, "[大灾变] 已发放：%s。", label);
+    else client_print(id, print_chat, "[大灾变] 发放失败，武器暂不可用或本局状态已变化。");
+    ShowGiveWeaponMenu(id, target, userid, item / 7);
+    return PLUGIN_HANDLED;
+}
+
 public CommandMenu(id, level, cid)
 {
     if (!cmd_access(id, level, cid, 1)) return PLUGIN_HANDLED;
@@ -538,13 +663,11 @@ ShowFinishMenu(id)
     menu_additem(menu, "立即发起选图投票");
     menu_additem(menu, "持久玩法设置（JSON / 可反复开关）");
     if (is_plugin_loaded("Scenario Creature Placement") != -1)
-    {
         menu_additem(menu, "模型生成测试");
-        menu_setprop(menu, MPROP_PERPAGE, 7);
-        menu_setprop(menu, MPROP_NEXTNAME, "下一页");
-        menu_setprop(menu, MPROP_BACKNAME, "上一页");
-    }
-    else menu_setprop(menu, MPROP_PERPAGE, 0);
+    menu_additem(menu, "给予武器（CSOL / CoF）", "weapon_give");
+    menu_setprop(menu, MPROP_PERPAGE, 7);
+    menu_setprop(menu, MPROP_NEXTNAME, "下一页");
+    menu_setprop(menu, MPROP_BACKNAME, "上一页");
     menu_setprop(menu, MPROP_EXIT, MEXIT_FORCE);
     menu_setprop(menu, MPROP_EXITNAME, "关闭");
     menu_display(id, menu);
@@ -553,13 +676,19 @@ ShowFinishMenu(id)
 public FinishMenuHandler(id, menu, item)
 {
     if (id < 1 || id >= sizeof g_Menu || g_Menu[id] != menu) return PLUGIN_HANDLED;
-    new mapId = g_MenuMap[id], userid = g_MenuUserid[id];
+    new mapId = g_MenuMap[id], userid = g_MenuUserid[id], action[16];
+    if (item >= 0) menu_item_getinfo(menu, item, _, action, charsmax(action));
     g_Menu[id] = -1;
     menu_destroy(menu);
     // Menu access can change while the menu is open. Never trust the earlier
     // command check or let a disconnected client/other mode submit a change.
     if (item < 0 || !Administrator(id, userid))
         return PLUGIN_HANDLED;
+    if (equal(action, "weapon_give"))
+    {
+        ShowGiveTargetMenu(id);
+        return PLUGIN_HANDLED;
+    }
     switch (item)
     {
         case 0: set_pcvar_string(g_FinishAction, "0");

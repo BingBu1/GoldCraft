@@ -30,6 +30,7 @@ inline constexpr std::array TKnifeEx2Resources{
 // Keep CSO's ammo and number atlases out of the stock CS namespace.
 inline std::string_view WeaponResourceSource(std::string_view path)
 {
+    if (path == Janus1MuzzleFlash) return "sprites/muzzleflash2.spr";
     if (path == Balrog7MuzzleFlash) return "sprites/muzzleflash3.spr";
     for (const auto& card : BalrogHudCards)
         if (path == card.atlas) return card.originalAtlas;

@@ -2,6 +2,10 @@
 #include "precompiled.h"
 #include "weapons.h"
 #include "wpn_chainsaw.h"
+#include "wpn_sfsniper.h"
+#include "wpn_janus1.h"
+#include "../../weapons/janus1.hpp"
+#include "../../weapons/sfsniper.hpp"
 #include "../../weapons/chainsaw.hpp"
 #include "weapon_slots.h"
 #include "wpn_beamgun.h"
@@ -38,17 +42,21 @@
 #include "../../weapons/melee_identity.hpp"
 #include "../../weapons/melee_resources.hpp"
 #include "weapon_service.h"
+#include "../buy_menu.h"
+#include "../../buy_menu.hpp"
 #include "../characters.h"
 #include "../scenario/core/game_rules_gate.h"
 #include "../scenario/core/scenario_player_runtime.h"
 #include "interface.h"
 #include "../../../include/goldcraft/csol_weapon_api.hpp"
+#include "../../../include/goldcraft/csol_weapon_admin_api.hpp"
 #include <array>
 #include <vector>
 
 namespace {
 struct Role { int userid{}, value{}; };
 std::array<Role, 33> roles{};
+std::uint32_t adminWeaponGeneration{1};
 bool zombieMode{};
 bool ShopHuman(CBasePlayer* player)
 {
@@ -92,6 +100,8 @@ const char* WeaponName(int id)
     case CSOL_WEAPON_CANNON: return "weapon_cannon";
     case CSOL_WEAPON_K3: return "weapon_k3";
     case csol::chainsaw::Id: return csol::chainsaw::Classname;
+    case csol::sfsniper::Id: return csol::sfsniper::Classname;
+    case csol::janus1::Id: return csol::janus1::Classname;
     case csol::m249ex::Id: return csol::m249ex::Classname;
     case csol::skull1::Id: return csol::skull1::Classname;
     case csol::skull2::Id: return csol::skull2::Classname;
@@ -441,6 +451,8 @@ public:
             (!csol::skull3::IsWeapon(weapon) || CSOL_Skull3Ready()) &&
             (weapon != csol::skull5::Id || CSOL_Skull5Ready()) &&
             (weapon != csol::chainsaw::Id || CSOL_ChainsawReady()) &&
+            (weapon != csol::sfsniper::Id || CSOL_SfsniperReady()) &&
+            (weapon != csol::janus1::Id || CSOL_Janus1Ready()) &&
             (weapon != csol::balrog11::Id || CSOL_Balrog11Ready()) &&
             ((weapon != csol::balrog::gun3::Id && weapon != csol::balrog::gun3::BId) || CSOL_Balrog3Ready()) &&
             (!csol::balrog::gun5::Find(weapon) || CSOL_Balrog5Ready()) &&
@@ -462,6 +474,8 @@ public:
             return item->Melee() ? CSOL_DeliverMeleeWeapon(*player,weapon) : CSOL_GiveCofArsenalGun(*player,weapon);
         if(guest::cof::FindFirearm(weapon))return CSOL_DeliverGuestCof(*player,weapon);
         if(weapon==csol::chainsaw::Id)return CSOL_DeliverChainsaw(*player);
+        if(weapon==csol::sfsniper::Id)return CSOL_DeliverSfsniper(*player);
+        if(weapon==csol::janus1::Id)return CSOL_DeliverJanus1(*player);
         if(weapon==csol::balrog::gun3::Id || weapon==csol::balrog::gun3::BId ||
             csol::balrog::gun5::Find(weapon) || csol::balrog::gun7::Find(weapon))
             return CSOL_DeliverSkullBalrog(*player,weapon);
@@ -576,7 +590,11 @@ bool CSOL_ZombiePlayer(CBasePlayer* player)
     return index > 0 && index < int(roles.size()) && roles[index].value == 2 &&
         roles[index].userid == GETPLAYERUSERID(player->edict());
 }
-void CSOL_ResetWeaponService() { zombieMode = false; roles = {}; }
+void CSOL_ResetWeaponService()
+{
+    zombieMode = false; roles = {};
+    if (++adminWeaponGeneration == 0) ++adminWeaponGeneration;
+}
 bool CSOL_ZombieMode() { return zombieMode; }
 bool CSOL_CanDeliverScenarioWeapon(CBasePlayer* player,int weapon)
 {
@@ -636,3 +654,82 @@ bool CSOL_DeliverScenarioWeapon(CBasePlayer* player,int weapon)
 {
     return CSOL_CanDeliverScenarioWeapon(player,weapon) && WeaponService{}.Deliver(player->entindex(),weapon,true);
 }
+
+namespace
+{
+bool AdminCatalogItem(const csol::buy::Item& item)
+{
+    const auto* info = CSOL_ItemInfo(item.id);
+    return item.source != csol::buy::WeaponSource::CounterStrike && csol::buy::IsWeapon(item) &&
+        CSOL_ExtendedWeapon(item.id) && WeaponName(item.id) && info && info->pszName && info->iId == item.id;
+}
+
+class WeaponAdminService final : public csol::IWeaponAdminService
+{
+public:
+    int UserId(int slot) const override
+    {
+        auto* player = Player(slot);
+        return player && !player->has_disconnected ? GETPLAYERUSERID(player->edict()) : 0;
+    }
+    bool Catalog(std::uint32_t& generation, int& count) override
+    {
+        CSOLScenarioSdkScope sdk;
+        if (!sdk.Scenario() || !sdk.Current() || !Prepare()) return false;
+        generation = adminWeaponGeneration;
+        count = count_;
+        return true;
+    }
+    bool Read(std::uint32_t generation, int index, csol::AdminWeaponInfo& output) override
+    {
+        CSOLScenarioSdkScope sdk;
+        if (!sdk.Scenario() || !sdk.Current() || generation != adminWeaponGeneration ||
+            !Prepare() || index < 0 || index >= count_) return false;
+        const auto& item = *items_[index];
+        csol::AdminWeaponInfo value{item.id, item.category};
+        const auto length = Q_strlen(item.name);
+        if (length >= sizeof(value.title)) return false;
+        Q_memcpy(value.title, item.name, length);
+        output = value;
+        return true;
+    }
+    bool Give(std::uint32_t generation, int target, int userid, int weapon) override
+    {
+        CSOLScenarioSdkScope sdk;
+        const auto* item = csol::buy::Find(weapon);
+        auto* player = Player(target);
+        if (!sdk.Scenario() || !sdk.Current() || generation != adminWeaponGeneration || userid <= 0 ||
+            !item || !AdminCatalogItem(*item) || !player || player->has_disconnected ||
+            GETPLAYERUSERID(player->edict()) != userid || !CSOL_CanDeliverScenarioWeapon(player, weapon))
+            return false;
+        struct Grant { CBasePlayer* player; int weapon; } grant{player, weapon};
+        // Retain the normal slot replacement, identity binding and rollback
+        // paths, without recording an administrator grant as a paid rebuy.
+        return CSOL_WithInternalWeaponGrant(*player, +[](void* context)
+        {
+            const auto& value = *static_cast<Grant*>(context);
+            return CSOL_DeliverScenarioWeapon(value.player, value.weapon);
+        }, &grant);
+    }
+private:
+    bool Prepare()
+    {
+        if (!CSOL_WeaponsReady()) return false;
+        if (generation_ == adminWeaponGeneration) return true;
+        count_ = 0;
+        for (const auto& item : csol::buy::Catalog())
+            if (AdminCatalogItem(item))
+            {
+                if (count_ == items_.size()) return false;
+                items_[count_++] = &item;
+            }
+        generation_ = adminWeaponGeneration;
+        return true;
+    }
+    std::array<const csol::buy::Item*, csol::WeaponIdLimit> items_{};
+    std::uint32_t generation_{};
+    int count_{};
+};
+}
+using csol::IWeaponAdminService;
+EXPOSE_SINGLE_INTERFACE(WeaponAdminService, IWeaponAdminService, csol::WeaponAdminServiceVersion);

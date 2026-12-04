@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "buy_menu.hpp"
 #include "weapons/chainsaw.hpp"
+#include "weapons/sfsniper.hpp"
+#include "weapons/janus1.hpp"
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -64,6 +66,8 @@ constexpr Item items[]{
     {20,5,"m249","M249","m249",0},{197,5,"k3","K3","k3",4750,WeaponSlot::ByCategory,WeaponSource::Csol},
     // Original IGBuyMenuMgr: mode 15 has no override for IDs 96 or 203.
     {96,5,"m249ex","碎魂者SKULL-7","m249ex",9000,WeaponSlot::ByCategory,WeaponSource::Csol},
+    {sfsniper::Id,sfsniper::Category,"sfsniper","雷神","sfsniper",sfsniper::BasePrice,WeaponSlot::ByCategory,WeaponSource::Csol},
+    {janus1::Id,janus1::Category,"janus1","星爆 JANUS-1","janus1",janus1::BasePrice,WeaponSlot::ByCategory,WeaponSource::Csol},
     {chainsaw::Id,chainsaw::Category,"chainsaw","生命收割者","chainsaw",chainsaw::BasePrice,WeaponSlot::ByCategory,WeaponSource::Csol},
     {144,8,"cannon","黑龙炮","cannon",4100,WeaponSlot::ByCategory,WeaponSource::Csol},
     {725,8,"beamgun","赤血龙骧","beamgun",6100,WeaponSlot::ByCategory,WeaponSource::Csol},

@@ -4,6 +4,7 @@
 #include <interface.h>
 #include "goldcraft/server_api.hpp"
 #include "goldcraft/csol_weapon_api.hpp"
+#include "goldcraft/csol_weapon_admin_api.hpp"
 #include "goldcraft/csol_game_mode_api.hpp"
 #include "goldcraft/csol_scenario_admin_api.hpp"
 #include "goldcraft/csol_gameplay_settings_api.hpp"
@@ -14,6 +15,7 @@ goldcraft::IServerControl* server=nullptr;
 goldcraft::IServerGameplay* gameplay=nullptr;
 csol::IWeaponService* weapons=nullptr;
 csol::IWeaponAmmoService* weaponAmmo=nullptr;
+csol::IWeaponAdminService* weaponAdmin=nullptr;
 csol::IGameModeService* gameModes=nullptr;
 csol::IScenarioAdminService* scenarioAdmin=nullptr;
 csol::IScenarioReplayService* scenarioReplay=nullptr;
@@ -101,6 +103,49 @@ bool ResolveScenarioAdmin(){
 cell AMX_NATIVE_CALL ScenarioAdminVersion(AMX*,cell* p){
     return p && p[0]==0 && ResolveScenarioAdmin()?1:0;
 }
+bool ResolveWeaponAdmin()
+{
+    if (weaponAdmin) return true;
+    const auto module = GetModuleHandleA("mp.dll");
+    const auto factory = module ? reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module, "CreateInterface")) : nullptr;
+    weaponAdmin = factory ? static_cast<csol::IWeaponAdminService*>(factory(csol::WeaponAdminServiceVersion, nullptr)) : nullptr;
+    return weaponAdmin != nullptr;
+}
+bool WeaponAdministrator(int slot, int userid)
+{
+    constexpr int adminCfg = 1 << 7;
+    return slot >= 1 && slot <= 32 && userid > 0 && MF_IsPlayerIngame(slot) &&
+        (MF_GetPlayerFlags(slot) & adminCfg) && ResolveWeaponAdmin() && weaponAdmin->UserId(slot) == userid &&
+        MF_IsPlayerIngame(slot) && (MF_GetPlayerFlags(slot) & adminCfg);
+}
+cell AMX_NATIVE_CALL WeaponAdminVersion(AMX*, cell* p)
+{ return p && p[0] == 0 && ResolveWeaponAdmin(); }
+cell AMX_NATIVE_CALL WeaponAdminCatalog(AMX* amx, cell* p)
+{
+    if (!p || p[0] != 4 * sizeof(cell) || !WeaponAdministrator(p[1], p[2])) return 0;
+    std::uint32_t generation{};
+    int count{};
+    if (!weaponAdmin->Catalog(generation, count)) return 0;
+    *MF_GetAmxAddr(amx, p[3]) = static_cast<cell>(generation);
+    *MF_GetAmxAddr(amx, p[4]) = count;
+    return 1;
+}
+cell AMX_NATIVE_CALL WeaponAdminRead(AMX* amx, cell* p)
+{
+    if (!p || p[0] != 7 * sizeof(cell) || p[7] < 1 || p[7] > 127 ||
+        !WeaponAdministrator(p[1], p[2])) return 0;
+    csol::AdminWeaponInfo info;
+    if (!weaponAdmin->Read(static_cast<std::uint32_t>(p[3]), p[4], info)) return 0;
+    *MF_GetAmxAddr(amx, p[5]) = info.id;
+    MF_SetAmxString(amx, p[6], info.title, p[7]);
+    return 1;
+}
+cell AMX_NATIVE_CALL WeaponAdminGive(AMX*, cell* p)
+{
+    if (!p || p[0] != 6 * sizeof(cell) || p[4] < 1 || p[4] > 32 || p[5] <= 0 ||
+        !WeaponAdministrator(p[1], p[2]) || !MF_IsPlayerIngame(p[4])) return 0;
+    return weaponAdmin->Give(static_cast<std::uint32_t>(p[3]), p[4], p[5], p[6]);
+}
 cell AMX_NATIVE_CALL ScenarioDifficultyInfo(AMX* amx,cell* p){
     if(!p || p[0]!=4*sizeof(cell) || !ResolveScenarioAdmin())return 0;
     csol::ScenarioDifficultyInfo info;
@@ -173,6 +218,10 @@ void FormChanged(int player,int previous,int current){
     if(changed_forward>=0)MF_ExecuteForward(changed_forward,player,previous,current);
 }
 const AMX_NATIVE_INFO natives[]={
+    {"csol_admin_weapon_api_version", WeaponAdminVersion},
+    {"csol_admin_weapon_catalog", WeaponAdminCatalog},
+    {"csol_admin_weapon_read", WeaponAdminRead},
+    {"csol_admin_weapon_give", WeaponAdminGive},
     {"csol_custom_api_version",CustomVersion},
     {"csol_custom_info",CustomInfo},
     {"csol_custom_read",CustomRead},
@@ -213,4 +262,4 @@ void OnPluginsUnloading(){
     changed_forward=guard_forward=attack_forward=-1;
     if(gameModes)gameModes->EndMap();
 }
-void OnAmxxDetach(){OnPluginsUnloading();server=nullptr;gameplay=nullptr;weapons=nullptr;weaponAmmo=nullptr;gameModes=nullptr;scenarioAdmin=nullptr;scenarioReplay=nullptr;scenarioMapVote=nullptr;gameplaySettings=nullptr;}
+void OnAmxxDetach(){OnPluginsUnloading();server=nullptr;gameplay=nullptr;weapons=nullptr;weaponAmmo=nullptr;weaponAdmin=nullptr;gameModes=nullptr;scenarioAdmin=nullptr;scenarioReplay=nullptr;scenarioMapVote=nullptr;gameplaySettings=nullptr;}

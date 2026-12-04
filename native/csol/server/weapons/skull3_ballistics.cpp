@@ -5,6 +5,7 @@
 #include "../custom/body_stains.h"
 #include "skull3_ballistics.h"
 #include "balrog_ballistics.h"
+#include "../../weapons/sfsniper.hpp"
 #include "../scenario/core/game_rules_gate.h"
 #include "../scenario/core/scenario_runtime.h"
 #include "../scenario/core/scenario_session.h"
@@ -134,4 +135,11 @@ Vector CSOL_FireBalrogBullet(CBasePlayer& player, const Vector& source, const Ve
 {
     return FireOriginalBullet(player, source, forward, spread, distance, penetration,
         damage, rangeModifier, seed, csol::balrog::BulletPenetration(bullet));
+}
+
+Vector CSOL_FireRailBeam(CBasePlayer& player, const Vector& source, const Vector& forward,
+    float spread, float distance, int penetration, int damage, float rangeModifier, unsigned seed)
+{
+    return FireOriginalBullet(player, source, forward, spread, distance, penetration,
+        damage, rangeModifier, seed, {csol::sfsniper::PenetrationPower, csol::sfsniper::PenetrationDistance});
 }

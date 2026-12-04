@@ -17,6 +17,7 @@
 #include <pm_defs.h>
 #include <in_buttons.h>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -419,6 +420,49 @@ bool PlayBalrog1FireEvent(event_args_t* args){return PlayBalrogPistolEvent(args)
 bool PlayBalrog3FireEvent(event_args_t* args){return PlayFire(args,false,false,true);}
 bool PlayBalrog5FireEvent(event_args_t* args){return PlayBalrogRifleEvent(args,5);}
 bool PlayBalrog7FireEvent(event_args_t* args){return PlayBalrogRifleEvent(args,7);}
+
+bool PlaySfsniperFireEvent(event_args_t* args)
+{
+    if(!args||args->entindex<1||args->entindex>32||!engine.pEventAPI||!engine.pfnAngleVectors)return false;
+    for(int i=0;i<3;++i)
+        if(!std::isfinite(args->origin[i])||!std::isfinite(args->angles[i])||!std::isfinite(args->velocity[i]))return false;
+    if(!std::isfinite(args->fparam1)||!std::isfinite(args->fparam2))return false;
+    auto* ev=engine.pEventAPI;auto* fx=engine.pEfxAPI;
+    const bool local=ev->EV_IsLocal&&ev->EV_IsLocal(args->entindex-1);
+    const bool view=local&&WeaponPresentationAllowed(181);
+    float angles[3],forward[3],right[3],up[3];std::copy_n(args->angles,3,angles);
+    angles[0]=float(double(angles[0])+double(float(args->iparam1))/100.);
+    angles[1]=float(double(angles[1])+double(float(args->iparam2))/100.);
+    engine.pfnAngleVectors(angles,forward,right,up);
+    float height[]{0,0,args->ducking==1?12.f:17.f};
+    if(local&&ev->EV_LocalPlayerViewheight)ev->EV_LocalPlayerViewheight(height);
+    float start[3],end[3];
+    for(int i=0;i<3;++i) {
+        start[i]=args->origin[i]+height[i];
+        end[i]=start[i]+(forward[i]+right[i]*args->fparam1+up[i]*args->fparam2)*8192.f;
+    }
+    // Original025AE31D uses the viewmodel's first attachment, not an invented
+    // local animation/muzzle flash. Remote starts keep their original offsets.
+    if(local) {
+        if(const auto* vm=engine.GetViewModel?engine.GetViewModel():nullptr)
+            std::copy_n(vm->attachment[0],3,start);
+    } else for(int i=0;i<3;++i) {
+        start[i]=(start[i]+forward[i]*40.f)-up[i]*(args->ducking?3.f:9.f);
+        end[i]=start[i]+forward[i]*8192.f;
+    }
+    if(fx&&fx->R_BeamPoints&&ev->EV_FindModelIndex) {
+        const int model=ev->EV_FindModelIndex("sprites/laserbeam.spr");
+        // This module represents the unenhanced original (blue). Enhanced
+        // item state is not inferred from unrelated event bits.
+        if(model>0)if(auto* beam=fx->R_BeamPoints(start,end,model,1,3,0,128,0,0,0,0,0,1))beam->flags|=0x4c;
+    }
+    if(ev->EV_PlaySound)ev->EV_PlaySound(args->entindex,args->origin,CHAN_WEAPON,
+        "weapons/sfsniper-1.wav",1,std::bit_cast<float>(0x3f051eb8u),0,94+Random(0,15));
+    // Original type37 doubles power100 for the visual trace. Server damage
+    // remains the independently proven MP power100/ten-penetration path.
+    Bullet(*args,local,forward,right,up,200,10000.f,5,8192.f);
+    return view;
+}
 
 bool PlayChainsawTrace(event_args_t* args)
 {

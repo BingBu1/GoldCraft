@@ -5,6 +5,10 @@
 #include "../buy_menu.h"
 #include "weapons.h"
 #include "wpn_chainsaw.h"
+#include "wpn_sfsniper.h"
+#include "wpn_janus1.h"
+#include "../../weapons/janus1.hpp"
+#include "../../weapons/sfsniper.hpp"
 #include "../../weapons/chainsaw.hpp"
 #include "weapon_slots.h"
 #include "weapon_service.h"
@@ -62,6 +66,8 @@ bool Linked(const CSOLScenarioSdkScope& sdk, const CBaseEntity* wanted)
 bool Identity(const CBasePlayerWeapon& weapon,int id)
 {
     if (id==csol::chainsaw::Id) return CSOL_IsChainsaw(weapon);
+    if (id==csol::sfsniper::Id) return CSOL_IsSfsniper(weapon);
+    if (id==csol::janus1::Id) return CSOL_IsJanus1(weapon);
     if (csol::balrog::gun5::Find(id)) return CSOL_Balrog5ItemId(weapon)==id;
     if (csol::balrog::gun7::Find(id)) return CSOL_Balrog7ItemId(weapon)==id;
     if (id==csol::balrog::gun3::Id || id==csol::balrog::gun3::BId)
@@ -79,6 +85,8 @@ bool Identity(const CBasePlayerWeapon& weapon,int id)
 bool Deployed(const CBasePlayerWeapon& weapon,int id)
 {
     if (id==csol::chainsaw::Id) return CSOL_ChainsawDeploymentComplete(weapon);
+    if (id==csol::sfsniper::Id) return CSOL_SfsniperDeploymentComplete(weapon);
+    if (id==csol::janus1::Id) return CSOL_Janus1DeploymentComplete(weapon);
     if (csol::balrog::gun5::Find(id)) return CSOL_Balrog5DeploymentComplete(weapon);
     if (csol::balrog::gun7::Find(id)) return CSOL_Balrog7DeploymentComplete(weapon);
     if (id==csol::balrog::gun3::Id || id==csol::balrog::gun3::BId)
@@ -474,9 +482,10 @@ bool DeliverBlindBoxGun(CBasePlayer& buyer, int id, int slot, const PairPurchase
         id == csol::balrog::gun3::Id || id == csol::balrog::gun3::BId ||
         csol::balrog::gun5::Find(id) || csol::balrog::gun7::Find(id))
         return DeliverGun(buyer, id, nullptr, &pair);
-    if (id == csol::chainsaw::Id)
+    if (id == csol::janus1::Id) { const auto adapter=CSOL_Janus1PurchaseAdapter();return DeliverGun(buyer,id,&adapter,&pair); }
+    if (id == csol::chainsaw::Id || id == csol::sfsniper::Id)
     {
-        const auto adapter = CSOL_ChainsawPurchaseAdapter();
+        const auto adapter = id == csol::chainsaw::Id ? CSOL_ChainsawPurchaseAdapter() : CSOL_SfsniperPurchaseAdapter();
         return DeliverGun(buyer, id, &adapter, &pair);
     }
     if (slot == PISTOL_SLOT)

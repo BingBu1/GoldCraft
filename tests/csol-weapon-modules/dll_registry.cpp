@@ -55,6 +55,16 @@ int main(int argc,char** argv){
         !std::strcmp(saw->ammoSprite, "sprites/640hud21.spr") && saw->ammoRect.left == 0 &&
         saw->ammoRect.right == 24 && saw->ammoRect.top == 226 && saw->ammoRect.bottom == 250,
         "linked chainsaw owns its original fuel icon");
+  struct AmmoContract { int id; const char* sprite; wrect_t rect; };
+  for (const AmmoContract icon : {AmmoContract{181,"sprites/csol/640hud2.spr",{221,245,72,96}},
+                                  AmmoContract{228,"sprites/csol/640hud7.spr",{192,216,124,148}}}) {
+   const auto* weapon = expected[icon.id];
+   Check(weapon && weapon->predict && weapon->ammoKind == csol::hud_style::AmmoKind::Total &&
+         weapon->ammoSprite && !std::strcmp(weapon->ammoSprite, icon.sprite) &&
+         weapon->ammoRect.left == icon.rect.left && weapon->ammoRect.right == icon.rect.right &&
+         weapon->ammoRect.top == icon.rect.top && weapon->ammoRect.bottom == icon.rect.bottom,
+         "linked railgun and JANUS own their prediction and single-count HUD");
+  }
   unsigned guestCrosshairs{};
   for(const auto& firearm:guest::cof::Firearms){
    const auto* descriptor=expected[firearm.hostId];

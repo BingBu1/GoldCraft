@@ -3,6 +3,9 @@
 #include "weapon_call_guard.h"
 #include "wpn_skull3.h"
 #include "wpn_chainsaw.h"
+#include "wpn_sfsniper.h"
+#include "wpn_janus1.h"
+#include "../../weapons/janus1.hpp"
 #include "wpn_balrog3.h"
 #include "wpn_balrog5.h"
 #include "wpn_balrog7.h"
@@ -50,6 +53,6 @@ bool CSOLWeaponCall::Current(bool requireActive) const
 CBasePlayerWeapon* CSOL_Skull3CallWeapon(CBasePlayerItem* item)
 {
     auto* weapon = dynamic_cast<CBasePlayerWeapon*>(item);
-    return weapon && (CSOL_IsChainsaw(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsBalrog3(*weapon) ||
+    return weapon && (CSOL_IsJanus1(*weapon) || CSOL_IsSfsniper(*weapon) || CSOL_IsChainsaw(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsBalrog3(*weapon) ||
         CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) || CSOL_IsBalrog9(*weapon) || CSOL_IsBalrog1(*weapon)) ? weapon : nullptr;
 }

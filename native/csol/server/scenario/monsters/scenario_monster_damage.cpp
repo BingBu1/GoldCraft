@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "../../weapons/wpn_chainsaw.h"
+#include "../../weapons/wpn_sfsniper.h"
+#include "../../weapons/wpn_janus1.h"
 #include "goldcraft/scenario_guest_weapon.hpp"
 #include "../../../scenario/core/map_support.hpp"
 #include "scenario_monster_damage.h"
@@ -142,7 +144,7 @@ bool ApplyOrdinaryKnockback(CSOLMonsterDamageCall& call, const EHANDLE& attribut
     // 1192FCC8 points to 105FFBE0 (xor al,al; ret), independently of v230.
     if (CSOL_MeleeEmptyMonsterKillCallbacks(*weapon)) return true;
     // CM249EX/CBalrog11/CSkull5 point at 105FFBE0; match their compiled types.
-    if (CSOL_IsChainsaw(*weapon) || CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) ||
+    if (CSOL_IsJanus1(*weapon) || CSOL_IsSfsniper(*weapon) || CSOL_IsChainsaw(*weapon) || CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) ||
         CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) || CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsSkull5(*weapon)) return true;
     std::array<float,5> knockback{1100,500,700,400,.9f};
     // SKULL-1 v22C is true and overrides vD4 with scenario-specific force.

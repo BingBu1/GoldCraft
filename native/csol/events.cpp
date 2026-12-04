@@ -7,6 +7,8 @@
 namespace csol {
 std::string StudioFlashResource(std::string_view model, int index)
 {
+    if (index == 2 && model == "models/v_janus1.mdl")
+        return Janus1MuzzleFlash;
     if (index == 3 && (model == "models/v_balrog7.mdl" || model == "models/v_balrog7b.mdl"))
         return Balrog7MuzzleFlash;
     return "sprites/muzzleflash" + std::to_string(index) + ".spr";

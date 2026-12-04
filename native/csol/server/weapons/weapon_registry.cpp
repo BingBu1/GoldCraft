@@ -5,6 +5,10 @@
 #include "weapon_service.h"
 #include "weapons.h"
 #include "wpn_chainsaw.h"
+#include "wpn_sfsniper.h"
+#include "wpn_janus1.h"
+#include "../../weapons/janus1.hpp"
+#include "../../weapons/sfsniper.hpp"
 #include "../../weapons/chainsaw.hpp"
 #include "wpn_beamgun.h"
 #include "wpn_balrog11.h"
@@ -292,6 +296,8 @@ bool CSOL_AmmoPurchase(int id,int& price,int& count)
     if (csol::balrog::gun7::Find(id)) { price=csol::balrog::gun7::AmmoCost;count=csol::balrog::gun7::AmmoBuyAmount;return true; }
     // Original HW ammo record 11: 556NatoBox, cost 60, box of 30.
     if (id == csol::k3::Id) { price=60;count=30;return true; }
+    if (id == csol::sfsniper::Id) { price=csol::sfsniper::AmmoCost;count=csol::sfsniper::AmmoBuyAmount;return true; }
+    if (id == csol::janus1::Id) { price=csol::janus1::AmmoCost;count=csol::janus1::AmmoBuyAmount;return true; }
     if (id == csol::chainsaw::Id) { price=csol::chainsaw::AmmoCost;count=csol::chainsaw::AmmoBuyAmount;return true; }
     if (id == 144) { price=180;count=1;return true; }
     // Original HW beamgun/beamgunle records: price 100, buy amount 20.

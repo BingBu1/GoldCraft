@@ -58,6 +58,12 @@ struct Client {
     std::uint64_t generation{};
     std::uint16_t request{};
     bool purchased{},busy{},delivering{},replaying{};
+    // A grant can synchronously respawn the same edict through a hook. The
+    // old scope must neither suppress the new life nor restore its state.
+    bool internalGrant{};
+    int grantSpawns{},grantDeadflag{};
+    std::uint64_t grantToken{},grantNativeSpawn{},grantGeneration{};
+    const CSOLScenarioPlayerRuntimeState* grantLife{};
     Packet last{};
     // Original default selection is index0, but an empty rebuy record is FF.
     // Host IDs distinguish the concrete knife implementations from ID29.
@@ -131,6 +137,19 @@ Client* State(CBasePlayer& player)
         // Host isolation: a new connection/map transaction must not inherit
         // a previous occupant's native snapshot before its first capture.
         player.m_rebuyStruct={};
+    }
+    if(state.internalGrant){
+        CSOLScenarioSdkScope sdk;
+        const auto players=CSOL_ScenarioPlayerAuthority(sdk.EntityAccess().get());
+        const auto life=players?players->Find(handle):nullptr;
+        if(!sdk.Current()||!life||life.get()!=state.grantLife||
+            life->generation!=state.grantGeneration||life->nativeSpawnSerial!=state.grantNativeSpawn||
+            player.m_iNumSpawns!=state.grantSpawns||
+            player.pev->deadflag!=state.grantDeadflag){
+            state.delivering=false;
+            state.internalGrant=false;
+            ++state.grantToken;
+        }
     }
     return &state;
 }
@@ -583,6 +602,56 @@ void Replay(CBasePlayer& player,Client& state,const Current& current)
     // selection. No parts, selected identity or attack state is changed.
     if(!guest::cof::arsenal::Find(state.selectedKnife))CSOL_ScenarioRefreshMeleePaint(player,state.selectedKnife);
 }
+}
+bool CSOL_WithInternalWeaponGrant(CBasePlayer& player,
+    bool (*grant)(void* context),void* context)
+{
+    CSOLScenarioSdkScope sdk;
+    if(!grant||!sdk.Scenario()||!sdk.Current())return false;
+    const auto players=CSOL_ScenarioPlayerAuthority(sdk.EntityAccess().get());
+    const EHANDLE handle(&player);
+    const auto life=players?players->Find(handle):nullptr;
+    if(!players||!players->Active()||!life)return false;
+    auto* state=State(player);
+    if(!sdk.Current()||!state||handle.Get<CBaseEntity>()!=&player||player.has_disconnected)return false;
+    const auto stamp=epoch,generation=state->generation,nativeSpawn=life->nativeSpawnSerial;
+    const int userid=state->userid,spawns=player.m_iNumSpawns,deadflag=player.pev->deadflag;
+    const auto playerGeneration=life->generation;
+    const auto identity=[&](){
+        if(!sdk.Current()||epoch!=stamp||state->generation!=generation||
+            state->player.Get<CBaseEntity>()!=&player||handle.Get<CBaseEntity>()!=&player)return false;
+        const int now=GETPLAYERUSERID(player.edict());
+        return sdk.Current()&&epoch==stamp&&state->generation==generation&&now==userid&&
+            state->userid==userid&&state->player.Get<CBaseEntity>()==&player&&
+            handle.Get<CBaseEntity>()==&player&&!player.has_disconnected&&
+            !(player.pev->flags&(FL_KILLME|FL_DORMANT));
+    };
+    const auto current=[&](){return identity()&&players->Active()&&players->Find(handle)==life&&
+        life->generation==playerGeneration&&life->nativeSpawnSerial==nativeSpawn&&
+        player.m_iNumSpawns==spawns&&player.pev->deadflag==deadflag;};
+    if(!current())return false;
+    const bool previous=state->delivering,previousInternal=state->internalGrant;
+    const auto previousToken=state->grantToken;
+    const auto token=++state->grantToken;
+    state->delivering=true;state->internalGrant=true;
+    state->grantLife=life.get();state->grantNativeSpawn=nativeSpawn;
+    state->grantGeneration=playerGeneration;
+    state->grantSpawns=spawns;state->grantDeadflag=deadflag;
+    struct Finish {
+        Client& state;decltype(identity)& same;decltype(current)& live;
+        CBasePlayer& player;bool previous,previousInternal;std::uint64_t previousToken,token;
+        ~Finish(){
+            if(!same())return;
+            // State retires this grant's stale-life flag before a new-life
+            // snapshot can consume it. It never restores an old life value.
+            State(player);
+            if(!live()||state.grantToken!=token)return;
+            state.delivering=previous;state.internalGrant=previousInternal;
+            state.grantToken=previousToken;
+        }
+    }finish{*state,identity,current,player,previous,previousInternal,previousToken,token};
+    const bool result=grant(context);
+    return current()&&result;
 }
 void CSOL_ResetBuyMenu(){++epoch;ready=false;equipmentCatalog=false;arsenalCatalog=false;hintMessage=0;clients={};resources.clear();}
 bool CSOL_BuildRebuyStruct(CBasePlayer* player)

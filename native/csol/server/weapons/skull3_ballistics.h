@@ -8,3 +8,7 @@ class Vector;
 // The weapon owns ammunition and supplies its own trace count/range/damage.
 Vector CSOL_Fire45ACPAZ(CBasePlayer& player, const Vector& source, const Vector& forward,
     float spread, float distance, int penetration, int damage, float rangeModifier, unsigned seed);
+
+// MP1141E92D: original bullet37, with its own penetration power and distance.
+Vector CSOL_FireRailBeam(CBasePlayer& player, const Vector& source, const Vector& forward,
+    float spread, float distance, int penetration, int damage, float rangeModifier, unsigned seed);

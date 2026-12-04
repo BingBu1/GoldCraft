@@ -1,6 +1,17 @@
 {
   "format": 1,
   "files": [
+    "amxx/tests/csol/scenario_weapon_transfer_field.sma",
+    "docs/2026-12-03_实现-管理员给予扩展武器-report.md",
+    "docs/2026-12-03_接入-雷神双端宿主-report.md",
+    "docs/2026-12-04_接入-星爆JANUS1双端宿主-report.md",
+    "tools/csol-janus1/prepare_hud.py",
+    "tools/csol-janus1/prepare_resources.py",
+    "tools/csol-sfsniper/prepare_hud.py",
+    "tools/csol-sfsniper/prepare_resources.py",
+    "tools/csol-sfsniper/prepare_scope.py",
+    "tools/csol-weapon-admin/check.py",
+    "tools/csol-weapon-admin/link.py",
     "patches/csol-shared-weapon-mastery.patch",
     "docs/2026-11-29_实现-警笛头特别感染者.md",
     "patches/csol-special-infected-siren.patch",

@@ -8,4 +8,5 @@ bool PlayBalrog3FireEvent(event_args_s* args);
 bool PlayBalrog5FireEvent(event_args_s* args);
 bool PlayBalrog7FireEvent(event_args_s* args);
 bool PlayChainsawTrace(event_args_s* args);
+bool PlaySfsniperFireEvent(event_args_s* args);
 }
