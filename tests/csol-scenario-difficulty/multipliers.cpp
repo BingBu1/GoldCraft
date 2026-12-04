@@ -105,6 +105,7 @@ void MapLifecycle()
     const auto* type=first();const auto original=type->health;
     Require(type->priority>=0&&type->priority<=2&&original>0&&original<1000000,"small scalable map fixture value");
     Require(map.ApplyDifficulty(d,error),"first map scaling commits");
+    Check(map.AppliedDifficulty() == d.SelectedRow(), "published reward row matches the applied monster difficulty");
     Check(first()==type&&type->health==original*2,"first map scale changes stable type in place");
     Require(map.ApplyDifficulty(d,error),"second map application allowed as no-op");
     Check(type->health==original*2,"once gate prevents compounded factors");
@@ -117,6 +118,7 @@ void MapLifecycle()
     Check(first()->health==original,"successful reload drops prior multiplier");
     Require(map.ApplyDifficulty(d,error),"successful reload resets once gate");Check(first()->health==original*2,"new table applies exactly once");
     map.Clear();Check(!map.Tables()&&!map.ApplyDifficulty(d,error),"clear removes scaled types and gate");
+    Check(!map.AppliedDifficulty(), "new map cannot inherit the previous kill reward difficulty");
     Require(map.BeginMap("map_session_test",f.Api(),resource,1)&&map.ApplyDifficulty(d,error),"new map starts fresh scaling lifecycle");
     Check(first()->health==original*2,"new map does not retain old scaled value");
 }

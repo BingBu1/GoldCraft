@@ -6,6 +6,7 @@
 #include "../../scenario/custom/monster_buff.hpp"
 #include "../../scenario/custom/monster_population.hpp"
 
+namespace csol::scenario { struct MonsterType; }
 enum class CSOLZombieGibKill : std::uint8_t;
 
 void CSOL_InitGameplaySettings();
@@ -17,6 +18,7 @@ int CSOL_ReadZombieGibChance(CSOLZombieGibKill kill);
 std::optional<int> CSOL_ReadAmmoRefillPrice();
 int CSOL_ReadNightEquipmentPrice(bool lantern);
 csol::scenario::custom::SnapshotPtr CSOL_CustomSettings();
+int CSOL_LimitZombieKillMoney(const csol::scenario::MonsterType& victim, int amount, std::uint16_t difficulty);
 std::optional<std::array<int, csol::scenario::custom::BlindBoxCount>> CSOL_ReadBlindBoxPrices();
 bool CSOL_ReadTimeCycleControls(csol::scenario::custom::TimeCycleControls& output);
 bool CSOL_ReadNightLightingControls(csol::scenario::custom::NightLightingConfig& output);

@@ -748,7 +748,7 @@ void BlindBox(Fixture& fixture, std::string_view group)
 {
  auto& player = *fixture.player;
  namespace custom = csol::scenario::custom;
- Require(CSOL_ReadBlindBoxPrices() == std::array<int, custom::BlindBoxCount>{3000, 6000, 30000},
+ Require(CSOL_ReadBlindBoxPrices() == std::array<int, custom::BlindBoxCount>{3000, 6000, 16000},
   "actual JSON enables native blind box prices");
  static int minimum{}, maximum{}, draws{}, nextRoll{};
  static const auto nativeRandomLong = g_engfuncs.pfnRandomLong;
@@ -832,7 +832,12 @@ void BlindBox(Fixture& fixture, std::string_view group)
  else if (group == "blind-csol" || group == "blind-csol-rollback")
  {
   nextRoll = 1;
+  player.m_iAccount = 15999;
+  open("csol", "16000");
+  Check(player.m_iAccount == 15999 && fixture.debits.empty() && draws == 0, "one short cannot buy a CSOL supply");
   player.m_iAccount = 32000;
+  open("csol", "30000");
+  Check(player.m_iAccount == 32000 && fixture.debits.empty() && draws == 0, "reject a menu quote from before the price cut");
   if (group == "blind-csol-rollback")
   {
    auto* primary = fixture.Own("weapon_m4a1", PRIMARY_WEAPON_SLOT, WEAPON_M4A1);
@@ -844,26 +849,26 @@ void BlindBox(Fixture& fixture, std::string_view group)
    for (int rejected : {CSOL_WEAPON_TKNIFEEX2, CSOL_WEAPON_K3})
    {
     fixture.rejectDeployId = rejected;
-    open("csol", "30000");
+    open("csol", "16000");
     Check(player.m_iAccount == 32000 && player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] == primary &&
      player.m_rgpPlayerItems[PISTOL_SLOT] == secondary && fixture.Ammo(*primary) == 21 &&
      fixture.Ammo(*secondary) == 12 && primary->m_iClip == 6 && secondary->m_iClip == 3,
      "a rejected grant in either slot returns the original weapons, ammo and money");
    }
-   Check(fixture.debits == std::vector<int>{-30000, -30000} && draws == 4,
+   Check(fixture.debits == std::vector<int>{-16000, -16000} && draws == 4,
     "each attempt draws both rewards and debits once before rolling back");
    fixture.rejectDeployId = 0;
    fixture.debits.clear();
    draws = 0;
   }
-  open("csol", "30000");
+  open("csol", "16000");
   Check(owns(PRIMARY_WEAPON_SLOT, CSOL_WEAPON_K3) && owns(PISTOL_SLOT, CSOL_WEAPON_TKNIFEEX2) &&
-   player.m_iAccount == 2000 && draws == 2 && maximum == 1 && fixture.debits == std::vector<int>{-30000},
+   player.m_iAccount == 16000 && draws == 2 && maximum == 1 && fixture.debits == std::vector<int>{-16000},
    "a single payment grants the actual primary and throwing knife");
   Check(full(player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]) &&
    full(player.m_rgpPlayerItems[PISTOL_SLOT]), "the CSOL box fills both rewards including ordinary throwing blades");
   player.m_iAccount = 32000;
-  open("csol", "30000");
+  open("csol", "16000");
   Check(player.m_iAccount == 32000 && draws == 2 && fixture.debits.size() == 1,
    "the box takes no second payment when either slot has no remaining eligible reward");
  }
@@ -876,11 +881,11 @@ void BlindBox(Fixture& fixture, std::string_view group)
   const auto* oldKnife = player.m_rgpPlayerItems[KNIFE_SLOT];
   nextRoll = 1;
   player.m_iAccount = 32000;
-  open("csol", "30000");
+  open("csol", "16000");
   Check(owns(PRIMARY_WEAPON_SLOT, CSOL_WEAPON_K3) && owns(PISTOL_SLOT, CSOL_WEAPON_TKNIFEEX2) &&
         full(player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]) && full(player.m_rgpPlayerItems[PISTOL_SLOT]),
         "the guaranteed primary and secondary arrive full");
-  Check(player.m_iAccount == 2000 && fixture.debits == std::vector<int>{-30000},
+  Check(player.m_iAccount == 16000 && fixture.debits == std::vector<int>{-16000},
         "the paid pair settles exactly once regardless of the bonus");
   if (alreadyOwned || rejectBonus)
    Check(player.m_rgpPlayerItems[KNIFE_SLOT] == oldKnife && draws == (alreadyOwned ? 2 : 3),
@@ -893,10 +898,10 @@ void BlindBox(Fixture& fixture, std::string_view group)
  {
   nextRoll = 1;
   player.m_iAccount = 32000;
-  open("csol", "30000");
+  open("csol", "16000");
   auto* first = player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
   auto* second = first ? first->m_pNext : nullptr;
-  Check(first && second && fixture.debits == std::vector<int>{-30000} && player.m_iAccount == 2000 &&
+  Check(first && second && fixture.debits == std::vector<int>{-16000} && player.m_iAccount == 16000 &&
    ((first->m_iId == csol::skull3::Id && second->m_iId == csol::skull3::DualId) ||
     (first->m_iId == csol::skull3::DualId && second->m_iId == csol::skull3::Id)) &&
    full(first) && full(second), "the two owned SKULL-3 entities have full clips and their shared reserve");

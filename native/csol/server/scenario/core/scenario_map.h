@@ -68,6 +68,7 @@ public:
     CSOLScenarioMapState State() const { return m_state; }
     const csol::scenario::ResourceError& Error() const { return m_error; }
     const csol::scenario::MapTables* Tables() const { return m_resources.Tables(); }
+    std::optional<std::uint16_t> AppliedDifficulty() const { return m_resources.AppliedDifficulty(); }
     const csol::scenario::MonsterDeathRuleTable& DeathRules() const { return m_deathRules.Rules(); }
     // A death-table stop affects controller dispatch only. It is neither a
     // victory nor a pause of the manager clock, player scan or active programs.

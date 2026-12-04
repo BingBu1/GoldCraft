@@ -69,7 +69,8 @@ void Defaults()
         Check(value->Enabled(descriptor.id) == descriptor.defaultValue, "feature getter matches documented transition default");
         Check(descriptor.id == Feature::Kick || descriptor.id == Feature::NightPlayerLights ||
             descriptor.id == Feature::ZombieGibs || descriptor.id == Feature::BlindBox ||
-            descriptor.id == Feature::NightEquipment || descriptor.id == Feature::AmmoRefill || !descriptor.defaultValue,
+            descriptor.id == Feature::ZombieKillMoneyCap || descriptor.id == Feature::NightEquipment ||
+            descriptor.id == Feature::AmmoRefill || !descriptor.defaultValue,
             "only the implemented and explicitly enabled features are on by default");
         Check(!descriptor.key.empty() && descriptor.key.size() <= 63 && descriptor.cvar.starts_with("csol_custom_"), "feature descriptor has bounded key and uniform cvar namespace");
         Check(FindFeature(descriptor.key) == descriptor.id, "feature key finds stable typed identity");
@@ -92,8 +93,26 @@ void Defaults()
         value->Integer(Setting::MasteryThreshold3) == 300, "authorized mastery thresholds preserved");
     const auto migrated = Read(Document(R"("blind_box":false)",
         R"("blind_box_price_1":3000,"blind_box_price_2":6000,"blind_box_price_3":9000)"));
-    Check(!migrated->Enabled(Feature::BlindBox) && migrated->Integer(Setting::BlindBoxPrice3) == 30000,
+    Check(!migrated->Enabled(Feature::BlindBox) && migrated->Integer(Setting::BlindBoxPrice3) == 16000,
         "legacy default prices migrate while retaining administrator toggles");
+    const auto oldPrices = [](int format, int middle, int top)
+    {
+        return Read("{\"version\":" + std::to_string(format) +
+            R"(,"features":{"blind_box":{"enabled":true,"comment":"shop","values":{"blind_box_price_2":{"value":)" +
+            std::to_string(middle) + R"(,"comment":""},"blind_box_price_3":{"value":)" +
+            std::to_string(top) + R"(,"comment":"operator price"}}}}})");
+    };
+    for (const int format : {3, 4, 5, 6})
+    {
+        const auto previous = oldPrices(format, 6000, 30000);
+        Check(previous->Integer(Setting::BlindBoxPrice3) == 16000 &&
+            previous->Comment(Setting::BlindBoxPrice3) == "operator price", "former default supply price migrates");
+        Check(oldPrices(format, 6000, 24000)->Integer(Setting::BlindBoxPrice3) == 24000 &&
+            oldPrices(format, 18000, 30000)->Integer(Setting::BlindBoxPrice3) == 30000,
+            "older customized price schedules remain valid");
+    }
+    Check(oldPrices(7, 6000, 30000)->Integer(Setting::BlindBoxPrice3) == 30000,
+        "an explicit current-format price survives reload");
     const auto partial = Read(Document({}, R"("blind_box_price_1":1000)"));
     Check(partial->Integer(Setting::BlindBoxPrice3) == 9000,
         "partial legacy tuning retains omitted legacy prices");
@@ -182,8 +201,8 @@ void GroupedVersion2()
     document.Parse(text.data(), text.size());
     Require(!document.HasParseError() && document.IsObject(), "generated single JSON is valid UTF8 JSON");
     Require(document.MemberCount() == 2 && document.HasMember("version") && document["version"].IsInt() &&
-        document["version"].GetInt() == 6 && document.HasMember("features") && document["features"].IsObject(),
-        "canonical file has only version6 and grouped features root");
+        document["version"].GetInt() == 7 && document.HasMember("features") && document["features"].IsObject(),
+        "canonical file has only version7 and grouped features root");
     const auto restored = Read(text);
     Check(document["features"].MemberCount() == FeatureCount, "single generated file includes every feature once");
     for (const auto& feature : Features())
@@ -229,7 +248,7 @@ void GroupedVersion2()
     Reject(R"({"version":2,"version":2,"features":{}})", "grouped duplicate version rejected");
     Reject(R"({"version":2,"features":{},"features":{}})", "grouped duplicate features root rejected");
     Reject(R"({"version":2.0,"features":{}})", "grouped version must be integer2");
-    Reject(R"({"version":7,"features":{}})", "future unsupported format rejected");
+    Reject(R"({"version":8,"features":{}})", "future unsupported format rejected");
     Reject(Grouped(R"("unknown":{"enabled":false,"comment":"x","values":{}})"), "unknown grouped feature rejected");
     Reject(Grouped(R"("kick":{"enabled":true,"comment":"x","values":{}},"kick":{"enabled":false,"comment":"y","values":{}})"), "duplicate grouped feature rejected");
     Reject(Grouped(R"("kick":true)"), "flat feature boolean rejected in version2");
@@ -278,7 +297,7 @@ void CheckCsolPoolUpgrade()
         Require(draft.Finish(configured, error), "persist an explicitly chosen lineup");
         auto current = Serialize(*configured);
         Check(Read(current)->Pool(BlindBox::Csol).size() == oldSize, "new documents keep the explicit old lineup");
-        const auto version = current.find("\"version\": 6");
+        const auto version = current.find("\"version\": 7");
         Require(version != std::string::npos, "locate the serialized schema version");
         auto& oldVersion = current[version + std::string_view("\"version\": ").size()];
         oldVersion = format == '3' ? '4' : '3';

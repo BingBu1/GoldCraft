@@ -20,7 +20,7 @@ int charges{};
 
 void Account(IReGameHook_CBasePlayer_AddAccount* chain, CBasePlayer* player, int amount, RewardType reason, bool track)
 {
-    if (amount == -30000) ++charges;
+    if (amount == -16000) ++charges;
     chain->callNext(player, amount, reason, track);
 }
 
@@ -72,7 +72,7 @@ void Run()
     };
     g_engfuncs.pfnCmd_Argc = [] { return 3; };
     g_engfuncs.pfnCmd_Argv = [](int index) -> const char* {
-        constexpr const char* arguments[]{"csol_blindbox", "csol", "30000"};
+        constexpr const char* arguments[]{"csol_blindbox", "csol", "16000"};
         return index >= 0 && index < 3 ? arguments[index] : "";
     };
     CSOL_InitWeapons();
@@ -82,7 +82,7 @@ void Run()
     Require(CSOL_ChainsawReady() && CSOL_Balrog1Ready(), "both native weapon factories precached");
     Require(CSOL_PrecacheBuyMenu() && CSOL_ScenarioCanBuy(), "actual portable shop ready");
     const auto prices = CSOL_ReadBlindBoxPrices();
-    Require(prices && (*prices)[2] == 30000, "read current box price from gameplay settings");
+    Require(prices && (*prices)[2] == 16000, "read current box price from gameplay settings");
 
     namespace custom = csol::scenario::custom;
     auto snapshot = CSOL_CustomSettings();
@@ -113,9 +113,9 @@ void Run()
     Require(!player.CanPlayerBuy(false), "buyer is outside the stock buy zone");
     const auto oldPrimary = slot(PRIMARY_WEAPON_SLOT), oldPistol = slot(PISTOL_SLOT);
     const auto oldActive = player.m_pActiveItem;
-    player.m_iAccount = 29999;
+    player.m_iAccount = 15999;
     open();
-    Expect(player.m_iAccount == 29999 && slot(PRIMARY_WEAPON_SLOT) == oldPrimary &&
+    Expect(player.m_iAccount == 15999 && slot(PRIMARY_WEAPON_SLOT) == oldPrimary &&
         slot(PISTOL_SLOT) == oldPistol, "insufficient funds preserve both slots");
 
     player.m_iAccount = 32000;
@@ -133,7 +133,7 @@ void Run()
     open();
     auto* saw = slot(PRIMARY_WEAPON_SLOT);
     auto* pistol = slot(PISTOL_SLOT);
-    Expect(charges == 2 && player.m_iAccount == 2000, "charge the quoted 30000 once");
+    Expect(charges == 2 && player.m_iAccount == 16000, "charge the quoted 16000 once");
     Expect(owned(saw) && CSOL_IsChainsaw(*saw) && player.m_pActiveItem == saw &&
         CSOL_ChainsawDeploymentComplete(*saw), "actual chainsaw deployed in the primary slot");
     Expect(owned(pistol) && CSOL_IsBalrog1(*pistol) && pistol->m_iId == 191, "actual Balrog-1 in the pistol slot");
@@ -142,7 +142,7 @@ void Run()
     player.m_iAccount = 32000;
     open();
     Expect(player.m_iAccount == 32000 && slot(PRIMARY_WEAPON_SLOT) == saw && slot(PISTOL_SLOT) == pistol,
-        "already owned rewards cannot cost another 30000");
+        "already owned rewards cannot cost another 16000");
     g_ReGameHookchains.m_CBasePlayer_AddAccount.unregisterHook(Account);
     Expect(!CSOL_RulesRejected(), "map remains playable after both transactions");
 }

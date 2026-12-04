@@ -5,6 +5,7 @@
 #include "../../native/csol/server/buy_menu.h"
 #include "../../native/csol/server/custom/gameplay_settings.h"
 #include "../../native/csol/server/custom/body_stains.h"
+#include "../../native/csol/scenario/monsters/monster_types.hpp"
 #include "goldcraft/csol_gameplay_settings_api.hpp"
 
 #include <chrono>
@@ -229,8 +230,46 @@ void Writer()
     Set("csol_custom_ammo_refill", "1");
     Set("csol_custom_ammo_refill_price", "2000");
     Set("csol_custom_blind_box", "1");
+    using csol::scenario::MonsterType;
+    const MonsterType ordinary{.skill = 3, .eventClass = 149, .propensity = 3};
+    const std::array exempt{
+        MonsterType{.id = 99, .skill = 3, .eventClass = 150},
+        MonsterType{.id = 102, .skill = 9, .eventClass = 182},
+        MonsterType{.id = 100, .skill = 8, .eventClass = 181},
+        MonsterType{.skill = 3, .eventClass = 121, .champion = true},
+        MonsterType{.id = 32800, .skill = 1000},
+        MonsterType{.id = 30200, .skill = 1002, .eventClass = 170, .propensity = 2},
+    };
+    constexpr std::array killMoneyLimits{50, 100, 150, 200, 250, 300, 350};
+    for (std::uint16_t row = 1; row <= killMoneyLimits.size(); ++row)
+    {
+        const int limit = killMoneyLimits[row - 1];
+        for (const int amount : {-20, 0, limit - 1, limit})
+            Check(CSOL_LimitZombieKillMoney(ordinary, amount, row) == amount,
+                "difficulty cap preserves rewards at or below its limit");
+        Check(CSOL_LimitZombieKillMoney(ordinary, limit + 1, row) == limit,
+            "ordinary kill money follows the seven difficulty limits");
+        for (const auto& type : exempt)
+            Check(CSOL_LimitZombieKillMoney(type, 1000, row) == 1000,
+                "special map, champion and boss records receive their full award at every difficulty");
+    }
+    Set("csol_custom_zombie_kill_money_limit", "75");
+    Check(CSOL_LimitZombieKillMoney(ordinary, 500, 1) == 75 &&
+        CSOL_LimitZombieKillMoney(ordinary, 500, 2) == 125 &&
+        CSOL_LimitZombieKillMoney(ordinary, 500, 7) == 375,
+        "a live entry-limit edit keeps the fixed increment of 50");
+    Set("csol_custom_zombie_kill_money_limit", "0");
+    Check(CSOL_LimitZombieKillMoney(ordinary, 500, 1) == 0 &&
+        CSOL_LimitZombieKillMoney(ordinary, 500, 2) == 50,
+        "zero entry limit is valid and the next difficulty adds 50");
+    Set("csol_custom_zombie_kill_money_cap", "0");
+    Check(CSOL_LimitZombieKillMoney(ordinary, 500, 1) == 500 &&
+        CSOL_LimitZombieKillMoney(ordinary, 500, 7) == 500, "the disabled cap grants the full award");
+    Set("csol_custom_zombie_kill_money_limit", "50");
+    Set("csol_custom_zombie_kill_money_cap", "1");
+
     auto prices = CSOL_ReadBlindBoxPrices();
-    Check(prices && *prices == std::array{3000, 6000, 30000}, "live quotes use the three registered CS prices");
+    Check(prices && *prices == std::array{3000, 6000, 16000}, "live quotes use the three registered CS prices");
     Set("csol_custom_blind_box_price_2", "3000");
     Check(!CSOL_ReadBlindBoxPrices(), "equal effective prices disable all quotes");
     Set("csol_custom_blind_box_price_2", "6000.5");

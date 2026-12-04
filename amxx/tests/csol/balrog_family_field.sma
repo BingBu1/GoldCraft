@@ -107,9 +107,13 @@ public control()
         }
     }
     if(equal(op,"cashbox"))rg_add_account(1,60000,AS_SET);
-    if(equal(op,"shopbox"))client_cmd(1,"csol_blindbox csol 30000");
+    if(equal(op,"shopbox") || equal(op,"box")){
+        new quote[12];
+        num_to_str(get_cvar_num("csol_custom_blind_box_price_3"),quote,charsmax(quote));
+        if(equal(op,"shopbox"))client_cmd(1,"csol_blindbox csol %s",quote);
+        else engclient_cmd(1,"csol_blindbox","csol",quote);
+    }
     if(equal(op,"ammo"))engclient_cmd(1,"csol_ammo_refill","2000");
-    if(equal(op,"box"))engclient_cmd(1,"csol_blindbox","csol","30000");
     if(equal(op,"select") && is_user_alive(1)){
         new e=get_member(1,m_pActiveItem);
         if(equal(arg,"knife"))engclient_cmd(1,"weapon_knife");

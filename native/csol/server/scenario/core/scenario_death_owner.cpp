@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_death_owner.h"
+#include "../../custom/gameplay_settings.h"
 #include "../monsters/scenario_monster_effects.h"
 #include "scenario_player_upgrades.h"
 #include "../../../scenario/monsters/monster_rewards.hpp"
@@ -118,7 +119,10 @@ bool CCSOLMonsterDeathOwner::AwardKillMoney(CSOLMonsterDeathCall& call,
         if (!current()) return false;
         if (!modified) return fail("scenario kill money character modifier failed");
         attacker = dynamic_cast<CBasePlayer*>(player.Get<CBaseEntity>());
-        if (!attacker) return false;
+        const auto* victim = call.Current();
+        if (!attacker || !victim) return false;
+        if (victim->Slot() < CCSOLMonsterPool::Capacity)
+            money = CSOL_LimitZombieKillMoney(*victim->Type(), money, m_map.AppliedDifficulty().value_or(1));
         const auto balance = static_cast<std::int64_t>(attacker->m_iAccount) + money;
         if (balance < std::numeric_limits<int>::min() || balance > std::numeric_limits<int>::max())
             return fail("scenario kill money would overflow the native account");

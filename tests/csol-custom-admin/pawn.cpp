@@ -20,7 +20,7 @@ struct State : Context
     int userid{71}, revision{5}, status{2}, busy{}, edits{}, editIndex{-1}, expectedUserid{}, expectedRevision{};
     bool settingsAvailable{true}, immediateSaved{};
     float editValue{};
-    std::array<float, 4> blindBoxCvars{0, 3000, 6000, 30000};
+    std::array<float, 4> blindBoxCvars{0, 3000, 6000, 16000};
     std::array<float, 3> nightEquipmentCvars{0, 1500, 300};
     std::array<float, 2> ammoRefillCvars{0, 2000};
     std::string error;
@@ -287,7 +287,7 @@ void RootCases()
         Check(menu.handler == "PurchaseMenuHandler" && menu.items.size() == 5 && v.s.engineCommands.empty(),
             "ordinary player sees all five supply offers");
         const std::array<std::string_view, 5> keys{"cof", "cs16", "csol", "pistol", "melee"};
-        const std::array<std::string_view, 5> quotes{"3000", "6000", "30000", "2500", "9550"};
+        const std::array<std::string_view, 5> quotes{"3000", "6000", "16000", "2500", "9550"};
         v.s.blindBoxCvars[1] = 3500;
         v.Call("PurchaseMenuHandler", {1, purchase, item});
         const auto& command = v.s.engineCommands.at(0);
@@ -299,7 +299,7 @@ void RootCases()
     }
     {
         VM v;
-        v.s.blindBoxCvars = {1, 3000, 3000, 30000};
+        v.s.blindBoxCvars = {1, 3000, 3000, 16000};
         v.Call("CommandChooseTeam", {1});
         v.Call("PlayerMenuHandler", {1, v.s.shown, 0});
         Check(v.s.menus.at(v.s.shown).items.size() == 2, "invalid tier prices still allow both fixed-price supplies");

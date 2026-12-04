@@ -71,6 +71,7 @@ public:
     bool CheckDifficulty(const DifficultyResources& difficulty, ConfigError& error) const;
     void Clear();
     std::string_view MapName() const { return mapName_; }
+    std::optional<std::uint16_t> AppliedDifficulty() const { return appliedDifficulty_; }
     const MapTables* Tables() const { return tables_ ? &*tables_ : nullptr; }
 
 private:

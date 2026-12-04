@@ -15,7 +15,7 @@ namespace csol::scenario::custom
 {
 namespace
 {
-constexpr int CurrentFormat = 6;
+constexpr int CurrentFormat = 7;
 constexpr std::array<BlindBoxDescriptor, BlindBoxCount> BoxRows{{
     {BlindBox::Cof, Setting::BlindBoxPrice1, "cof", "CoF武器补给；weight为相对权重，0停用；已持有或本图未就绪的武器不参与抽取。"},
     {BlindBox::CounterStrike, Setting::BlindBoxPrice2, "cs16", "CS1.6武器补给；同类有效武器按权重抽取，无可领取武器时不扣钱。"},
@@ -41,6 +41,7 @@ constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::DamageRefundCap, "damage_refund_cap", "csol_custom_damage_refund_cap", "返现上限对每位玩家与每只怪物的组合分别累计，新怪租约获得新额度。", false, Scope::NextMapSession},
     {Feature::NightPlayerLights, "night_player_lights", "csol_custom_night_player_lights", "永夜全员互见随身光；客户端管理灯池与跟随，服务器仅同步阶段和配置。自定义默认开启。", true, Scope::Immediate},
     {Feature::ZombieGibs, "zombie_gibs", "csol_custom_zombie_gibs", "开启僵尸爆尸。玩家击杀普通僵尸或精英时喷出4到5块碎片，尸体立即消失。当前地图即时生效。", true, Scope::Immediate},
+    {Feature::ZombieKillMoneyCap, "zombie_kill_money_cap", "csol_custom_zombie_kill_money_cap", "普通僵尸的直接击杀奖励按当前难度封顶，BOSS和精英发放完整奖励。", true, Scope::Immediate},
     {Feature::NightEquipment, "night_equipment", "csol_custom_night_equipment", "允许玩家在永夜期间购买提灯和照明弹。", true, Scope::Immediate},
     {Feature::AmmoRefill, "ammo_refill", "csol_custom_ammo_refill", "允许存活玩家在任意地点一次补满主副武器的弹匣和备弹。", true, Scope::Immediate}
 }};
@@ -54,7 +55,7 @@ constexpr std::array<SettingDescriptor, SettingCount> SettingRows{{
     {Setting::DuskSeconds, Feature::TimeCycle, "dusk_seconds", "csol_custom_dusk_seconds", "黄昏持续秒数；即时调整当前黄昏剩余时间，阶段不倒退。", ValueType::Integer, 1, 86400, 120, Scope::Immediate},
     {Setting::BlindBoxPrice1, Feature::BlindBox, "blind_box_price_1", "csol_custom_blind_box_price_1", "第一档CS金钱价格，三档严格递增。GoldCraft自定义默认，非CSOL原值。", ValueType::Integer, 0, 32000, 3000, Scope::Immediate},
     {Setting::BlindBoxPrice2, Feature::BlindBox, "blind_box_price_2", "csol_custom_blind_box_price_2", "第二档CS金钱价格，不用仓库币。GoldCraft自定义默认，非CSOL原值。", ValueType::Integer, 0, 32000, 6000, Scope::Immediate},
-    {Setting::BlindBoxPrice3, Feature::BlindBox, "blind_box_price_3", "csol_custom_blind_box_price_3", "第三档CS金钱价格。GoldCraft自定义默认，非CSOL原值。", ValueType::Integer, 0, 32000, 30000, Scope::Immediate},
+    {Setting::BlindBoxPrice3, Feature::BlindBox, "blind_box_price_3", "csol_custom_blind_box_price_3", "第三档CS金钱价格。GoldCraft自定义默认，非CSOL原值。", ValueType::Integer, 0, 32000, 16000, Scope::Immediate},
     {Setting::MasteryThreshold1, Feature::Mastery, "mastery_threshold_1", "csol_custom_mastery_threshold_1", "本图累计熟练度第一档阈值。", ValueType::Integer, 1, 1000000000, 100, Scope::NextMapSession},
     {Setting::MasteryThreshold2, Feature::Mastery, "mastery_threshold_2", "csol_custom_mastery_threshold_2", "本图累计熟练度第二档阈值，严格大于第一档。", ValueType::Integer, 1, 1000000000, 200, Scope::NextMapSession},
     {Setting::MasteryThreshold3, Feature::Mastery, "mastery_threshold_3", "csol_custom_mastery_threshold_3", "本图累计熟练度第三档阈值，严格大于第二档。", ValueType::Integer, 1, 1000000000, 300, Scope::NextMapSession},
@@ -101,6 +102,7 @@ constexpr std::array<SettingDescriptor, SettingCount> SettingRows{{
     {Setting::BloodSplashRadius, Feature::Blood, "blood_splash_radius", "csol_custom_blood_splash_radius", "血迹溅到攻击者的最大距离，默认128单位，0只在僵尸模型上显示。", ValueType::Real, 0, 1024, 128, Scope::Immediate},
     {Setting::ZombieGibChance, Feature::ZombieGibs, "zombie_gib_chance", "csol_custom_zombie_gib_chance", "普通击杀的爆尸概率（%）。", ValueType::Integer, 0, 100, 2, Scope::Immediate},
     {Setting::ZombieGibHeadChance, Feature::ZombieGibs, "zombie_gib_melee_head_chance", "csol_custom_zombie_gib_melee_head_chance", "武器爆头击杀的爆尸概率（%），默认 50。", ValueType::Integer, 0, 100, 50, Scope::Immediate},
+    {Setting::ZombieKillMoneyLimit, Feature::ZombieKillMoneyCap, "zombie_kill_money_limit", "csol_custom_zombie_kill_money_limit", "入门难度下单次击杀普通僵尸的 CS 金钱上限，每升一档难度加 50。", ValueType::Integer, 0, 32000, 50, Scope::Immediate},
     {Setting::NightLanternPrice, Feature::NightEquipment, "night_lantern_price", "csol_custom_night_lantern_price", "每盏提灯的CS金钱价格。", ValueType::Integer, 0, 32000, guest::cof::light::Lantern.price, Scope::Immediate},
     {Setting::NightFlarePrice, Feature::NightEquipment, "night_flare_price", "csol_custom_night_flare_price", "每支照明弹的CS金钱价格。", ValueType::Integer, 0, 32000, guest::cof::light::Flare.price, Scope::Immediate},
     {Setting::AmmoRefillPrice, Feature::AmmoRefill, "ammo_refill_price", "csol_custom_ammo_refill_price", "主副武器一次满弹的CS金钱总价。已有满弹无需扣款。", ValueType::Integer, 0, 32000, 2000, Scope::Immediate}
@@ -507,12 +509,13 @@ bool Parse(std::string_view json, SnapshotPtr& output, Error& error)
     const auto version = document.FindMember("version");
     if (version == document.MemberEnd() || !version->value.IsInt() ||
         version->value.GetInt() < 1 || version->value.GetInt() > CurrentFormat)
-        return Fail(error, "version", "version must be an integer from 1 to 6");
+        return Fail(error, "version", "version must be an integer from 1 to 7");
     const auto format = version->value.GetInt();
     Draft draft;
     // Parse partial old documents against their original numeric defaults.
     // Upgrade only a complete former default tuple after resolving omissions.
-    if (format < 3 && !draft.Set(Setting::BlindBoxPrice3, 9000, error)) return false;
+    const int formerBoxPrice = format < 3 ? 9000 : 30000;
+    if (format < 7 && !draft.Set(Setting::BlindBoxPrice3, formerBoxPrice, error)) return false;
     if (format == 1)
     {
         if (!Fields(document, std::array<std::string_view, 4>{"version", "features", "values", "comments"}, "root", error) ||
@@ -525,11 +528,11 @@ bool Parse(std::string_view json, SnapshotPtr& output, Error& error)
     else if (!Fields(document, std::array<std::string_view, 2>{"version", "features"}, "root", error) ||
         !ReadGrouped(document["features"], format, draft, error)) return false;
 
-    if (format >= 3) return draft.Finish(output, error);
+    if (format >= 7) return draft.Finish(output, error);
     SnapshotPtr legacy;
     if (!draft.Finish(legacy, error)) return false;
     if (legacy->Integer(Setting::BlindBoxPrice1) == 3000 &&
-        legacy->Integer(Setting::BlindBoxPrice2) == 6000 && legacy->Integer(Setting::BlindBoxPrice3) == 9000 &&
+        legacy->Integer(Setting::BlindBoxPrice2) == 6000 && legacy->Integer(Setting::BlindBoxPrice3) == formerBoxPrice &&
         !draft.Set(Setting::BlindBoxPrice3, {}, error)) return false;
     return draft.Finish(output, error);
 }

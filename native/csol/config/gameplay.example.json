@@ -1,5 +1,5 @@
 {
-    "version": 6,
+    "version": 7,
     "features": {
         "kick": {
             "enabled": true,
@@ -65,7 +65,7 @@
                     "comment": "第二档CS金钱价格，不用仓库币。GoldCraft自定义默认，非CSOL原值。"
                 },
                 "blind_box_price_3": {
-                    "value": 30000,
+                    "value": 16000,
                     "comment": "第三档CS金钱价格。GoldCraft自定义默认，非CSOL原值。"
                 }
             },
@@ -612,11 +612,11 @@
         },
         "zombie_kill_money_cap": {
             "enabled": true,
-            "comment": "普通僵尸的直接击杀奖励使用此上限，BOSS和精英发放完整奖励。",
+            "comment": "普通僵尸的直接击杀奖励按当前难度封顶，BOSS和精英发放完整奖励。",
             "values": {
                 "zombie_kill_money_limit": {
                     "value": 50,
-                    "comment": "每次直接击杀普通僵尸的CS金钱上限。"
+                    "comment": "入门难度下单次击杀普通僵尸的 CS 金钱上限，每升一档难度加 50。"
                 }
             }
         },

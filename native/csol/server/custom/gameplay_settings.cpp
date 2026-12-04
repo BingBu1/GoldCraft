@@ -3,6 +3,7 @@
 #include "gameplay_settings.h"
 #include "settings_store.hpp"
 #include "body_stains.h"
+#include "../../scenario/monsters/monster_types.hpp"
 #include "../buy_menu.h"
 #include "../../../guest/cof/light_equipment.hpp"
 #include "../game_mode.h"
@@ -40,7 +41,8 @@ bool Available(custom::Feature feature)
         feature == custom::Feature::NightPlayerLights || feature == custom::Feature::CofSprint ||
         feature == custom::Feature::DuskBuff || feature == custom::Feature::NightBuff ||
         feature == custom::Feature::ZombiePopulation || feature == custom::Feature::RandomHorde ||
-        feature == custom::Feature::ZombieGibs || feature == custom::Feature::NightEquipment ||
+        feature == custom::Feature::ZombieGibs || feature == custom::Feature::ZombieKillMoneyCap ||
+        feature == custom::Feature::NightEquipment ||
         feature == custom::Feature::AmmoRefill;
 }
 
@@ -286,6 +288,16 @@ int CSOL_ReadNightEquipmentPrice(bool lantern)
     if (!registered || !current) return fallback;
     const auto key = lantern ? custom::Setting::NightLanternPrice : custom::Setting::NightFlarePrice;
     return static_cast<int>(LiveNumber(key).value_or(fallback));
+}
+
+int CSOL_LimitZombieKillMoney(const csol::scenario::MonsterType& victim, int amount, std::uint16_t difficulty)
+{
+    // Death event 0x20 distinguishes boss skills and special map records.
+    // Champion replacements carry a separate runtime record flag.
+    if (victim.skill >= 1000 || victim.eventClass > 149 || victim.champion ||
+        !CSOL_CustomFeatureEnabled(custom::Feature::ZombieKillMoneyCap)) return amount;
+    const int entryLimit = static_cast<int>(*LiveNumber(custom::Setting::ZombieKillMoneyLimit));
+    return std::min(amount, entryLimit + 50 * (difficulty - 1));
 }
 
 std::optional<std::array<int, custom::BlindBoxCount>> CSOL_ReadBlindBoxPrices()
