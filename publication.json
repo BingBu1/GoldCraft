@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "amxx/tests/csol/special_ammo_purchase_field.sma",
+    "docs/2026-12-04_修复-雷神与星爆特殊弹药购买-report.md",
     "amxx/tests/csol/scenario_weapon_transfer_field.sma",
     "docs/2026-12-03_实现-管理员给予扩展武器-report.md",
     "docs/2026-12-03_接入-雷神双端宿主-report.md",
