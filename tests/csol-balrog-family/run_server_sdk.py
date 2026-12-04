@@ -15,6 +15,7 @@ def main():
     ap.add_argument('--source',type=Path,default=Path('tests/csol-balrog-family/server_sdk.cpp'))
     ap.add_argument('--extra-source',action='append',type=Path,default=[])
     ap.add_argument('--reuse-from',type=Path,help='Reuse matching compiled units from this hash-checked receipt')
+    ap.add_argument('--arg', action='append', default=[], help='Argument passed to the fixture executable')
     ap.add_argument('--isolated-runtime',action='store_true',help='Run in the output directory with its own cstrike settings')
     ap.add_argument('--tlog', type=Path, help='MSBuild clang-cl command log from the server build')
     ap.add_argument('--sdk-adapter', type=Path, help='Directory containing generated server SDK test headers')
@@ -22,9 +23,12 @@ def main():
     fixture = a.source.resolve()
     balrog_fixture = fixture.is_relative_to(ROOT / 'tests/csol-balrog-family')
     chainsaw_fixture = fixture.is_relative_to(ROOT / 'tests/csol-chainsaw') and fixture.suffix == '.cpp'
-    sfsniper_fixture = fixture.is_relative_to(ROOT / 'tests/csol-sfsniper') and fixture.suffix == '.cpp'
-    if not (balrog_fixture or chainsaw_fixture or sfsniper_fixture):
-        ap.error('--source must be a Balrog fixture or a .cpp fixture under tests/csol-chainsaw or tests/csol-sfsniper')
+    catalog_fixture = fixture.suffix == '.cpp' and any(
+        fixture.is_relative_to(ROOT / 'tests' / directory)
+        for directory in ('csol-sfsniper', 'csol-janus1')
+    )
+    if not (balrog_fixture or chainsaw_fixture or catalog_fixture):
+        ap.error('--source must be a Balrog fixture or a .cpp fixture under tests/csol-chainsaw, tests/csol-sfsniper or tests/csol-janus1')
     assert out.is_relative_to(ROOT/'build');out.mkdir(parents=True,exist_ok=True)
     previous=json.loads(a.reuse_from.read_text('utf8')) if a.reuse_from else {}
     baseline=json.loads((base/'objects.json').read_text('utf8'))
@@ -44,16 +48,18 @@ def main():
     entries = tlog.read_text('utf16').splitlines()
     adapter = a.sdk_adapter.resolve() if a.sdk_adapter else ROOT / 'build/custom-monster-buffs-20261120/sdk-adapter'
     upstream_weapons = ROOT / 'external/ReGameDLL_CS/regamedll/dlls/weapons.cpp'
-    rail_sources = {ROOT / 'native/csol/buy_menu.cpp',
-                    ROOT / 'external/ReGameDLL_CS/regamedll/dlls/client.cpp'}
+    catalog_sources = {
+        ROOT / 'native/csol/buy_menu.cpp',
+        ROOT / 'external/ReGameDLL_CS/regamedll/dlls/client.cpp',
+    }
     extras = [p.resolve() for p in a.extra_source]
     allowed_extras = {ROOT / 'native/csol/server/scenario/core/scenario_messages.cpp',
                       ROOT / 'native/csol/server/scenario/core/scenario_player_runtime.cpp',
                       ROOT / 'native/csol/server/scenario/monsters/scenario_monster_damage.cpp'}
     if chainsaw_fixture:
         allowed_extras.add(upstream_weapons)
-    if sfsniper_fixture:
-        allowed_extras.update(rail_sources)
+    if catalog_fixture:
+        allowed_extras.update(catalog_sources)
     for source in extras:
         if source not in allowed_extras and not source.is_relative_to(ROOT / 'native/csol/server/weapons'):
             ap.error(f'Unsupported SDK source: {source}')
@@ -72,7 +78,7 @@ def main():
                ROOT / 'native/csol/server/weapons/skull3_ballistics.cpp', *extras]
     object_names = {src: src.with_suffix('.obj').name for src in sources}
     source_flags = {}
-    for src in set(extras) & (rail_sources | {upstream_weapons}):
+    for src in set(extras) & (catalog_sources | {upstream_weapons}):
         entries_for_source = [i for i, line in enumerate(entries) if line.startswith('^') and Path(line[1:]) == src]
         if len(entries_for_source) != 1:
             ap.error(f'Expected one compiler log entry for {src}, found {len(entries_for_source)}')
@@ -142,7 +148,7 @@ def main():
         # The Balrog fixtures supply their own weapon implementations.
         rebuilt.update({'wpn_balrog1', 'wpn_balrog3', 'wpn_balrog5', 'wpn_balrog7', 'wpn_balrog9', 'balrog_source_state'})
     else:
-        for unit in ('wpn_chainsaw', 'wpn_sfsniper'):
+        for unit in ('wpn_chainsaw', 'wpn_sfsniper', 'wpn_janus1'):
             if str(ROOT / 'native/csol/server/weapons' / (unit + '.cpp')) in deps:
                 rebuilt.add(unit)
     if upstream_weapons in extras:
@@ -161,11 +167,13 @@ def main():
     assert r.returncode==0,(r.stdout+r.stderr).decode('utf8','replace')[-8000:]
     runtime=out if a.isolated_runtime else ROOT
     if a.isolated_runtime: (out/'cstrike').mkdir(exist_ok=True)
-    r=subprocess.run([str(out/'server.exe')],cwd=runtime,env=env,capture_output=True)
+    r=subprocess.run([str(out/'server.exe'), *a.arg],cwd=runtime,env=env,capture_output=True)
     (out/'run.log').write_bytes(r.stdout+r.stderr)
     result=json.loads(r.stdout.decode('utf8','replace').strip().splitlines()[-1])if r.stdout.strip()else None
     unchanged=all(sha(p)==h for p,h in (deps|linked).items())
     receipt={'success':r.returncode==0 and unchanged,'baseline':str(base),'baselineObjects':len(baseline),'dependencies':deps,'linkedInputs':linked,'dependenciesUnchanged':unchanged,'steps':steps,'runExit':r.returncode,'result':result,'completeDll':False,'deployment':False,'liveGameplay':False,'fixture':str(fixture.relative_to(ROOT)),'runtimeCwd':str(runtime),'ltoCache':str(cache),'boundary':'Actual fixture weapon methods, ReAPI hooks and lifecycle guard; controlled engine callbacks; hash-pinned inherited server objects are not a new full GameDLL build'}
+    if a.arg:
+        receipt['runArguments'] = a.arg
     (out/'receipt.json').write_text(json.dumps(receipt,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
     print(json.dumps({k:v for k,v in receipt.items()if k not in ('dependencies','linkedInputs','steps')},ensure_ascii=False))
     if not receipt['success']:print((r.stdout+r.stderr).decode('utf8','replace')[-8000:])
