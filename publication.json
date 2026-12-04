@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/2026-12-04_修复-特感上坡与警笛头姿态-report.md",
     "amxx/tests/csol/special_ammo_purchase_field.sma",
     "docs/2026-12-04_修复-雷神与星爆特殊弹药购买-report.md",
     "amxx/tests/csol/scenario_weapon_transfer_field.sma",

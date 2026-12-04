@@ -169,11 +169,13 @@ struct Survey
                     csol::siren::Terrain terrain{*this,nullptr,*model};
                     const Vector f = csol::siren::Facing(UTIL_VecToYaw(anchor-pos));
                     Vector feet = pos;
-                    if (terrain.Footing(feet,f) && terrain.Duck(feet,feet))
+                    if (terrain.Footing(feet) && terrain.Duck(feet,feet))
                     {
-                        const bool standing = terrain.Standing(feet,f);
+                        const auto passage = terrain.Passage(feet,f);
+                        const bool standing = passage == csol::siren::Clearance::Open;
                         const float top = standing ? model->standMax.z : model->crouchTop;
-                        if (Current() && (!required || required->standing == standing) &&
+                        if (Current() && passage != csol::siren::Clearance::SideBlocked &&
+                            (!required || required->standing == standing) &&
                             Hidden(feet,top) && Reachable(nodes,int(i),anchor))
                         {
                             result = {pos,standing};

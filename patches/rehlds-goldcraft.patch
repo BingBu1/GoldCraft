@@ -2492,6 +2492,58 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  		Q_memset(cl, 0, sizeof(client_t));
  		cl->resourcesonhand.pPrev = &cl->resourcesonhand;
  		cl->resourcesonhand.pNext = &cl->resourcesonhand;
+diff --git a/rehlds/engine/sv_move.cpp b/rehlds/engine/sv_move.cpp
+index b327b3545d07aa44519c74a11e8aa27171458d8e..07fc5f13a45f6b4e296f9316dec7989f89e05451 100644
+--- a/rehlds/engine/sv_move.cpp
++++ b/rehlds/engine/sv_move.cpp
+@@ -27,6 +27,7 @@
+ */
+ 
+ #include "precompiled.h"
++#include "scp682_ground.h"
+ 
+ // Returns false if any part of the bottom of the entity is off an edge that is not a staircase.
+ qboolean SV_CheckBottom(edict_t *ent)
+@@ -126,7 +127,9 @@ qboolean SV_movetest(edict_t *ent, vec_t *move, qboolean relink)
+ 	VectorCopy(neworg, end);
+ 	end[2] -= sv_stepsize.value * 2.0f;
+ 
+-	trace = SV_MoveNoEnts(neworg, ent->v.mins, ent->v.maxs, end, MOVE_NORMAL, ent);
++	trace = csol::reptile::StepLanding(ent, neworg, end, [&](const float *a, const float *b) {
++		return SV_MoveNoEnts(a, ent->v.mins, ent->v.maxs, b, MOVE_NORMAL, ent);
++	});
+ 
+ 	if (trace.allsolid)
+ 		return FALSE;
+@@ -164,7 +167,7 @@ qboolean SV_movetest(edict_t *ent, vec_t *move, qboolean relink)
+ 	// check point traces down for dangling corners
+ 	VectorCopy(trace.endpos, ent->v.origin);
+ 
+-	if (!SV_CheckBottom(ent))
++	if (!SV_CheckBottom(ent) && !csol::reptile::SupportedOnSlope(ent, trace, sv_stepsize.value))
+ 	{
+ 		if (!(ent->v.flags & FL_PARTIALGROUND))
+ 		{
+@@ -265,7 +268,9 @@ qboolean SV_movestep(edict_t *ent, vec_t *move, qboolean relink)
+ 	VectorCopy(neworg, end);
+ 	end[2] -= sv_stepsize.value * 2.0f;
+ 
+-	trace = SV_Move(neworg, ent->v.mins, ent->v.maxs, end, MOVE_NORMAL, ent, monsterClipBrush);
++	trace = csol::reptile::StepLanding(ent, neworg, end, [&](const float *a, const float *b) {
++		return SV_Move(a, ent->v.mins, ent->v.maxs, b, MOVE_NORMAL, ent, monsterClipBrush);
++	});
+ 
+ 	if (trace.allsolid)
+ 		return FALSE;
+@@ -303,7 +308,7 @@ qboolean SV_movestep(edict_t *ent, vec_t *move, qboolean relink)
+ 	// check point traces down for dangling corners
+ 	VectorCopy(trace.endpos, ent->v.origin);
+ 
+-	if (!SV_CheckBottom(ent))
++	if (!SV_CheckBottom(ent) && !csol::reptile::SupportedOnSlope(ent, trace, sv_stepsize.value))
+ 	{
+ 		if (!(ent->v.flags & FL_PARTIALGROUND))
+ 		{
 diff --git a/rehlds/engine/sv_steam3.cpp b/rehlds/engine/sv_steam3.cpp
 index c35b293..383fdb4 100644
 --- a/rehlds/engine/sv_steam3.cpp

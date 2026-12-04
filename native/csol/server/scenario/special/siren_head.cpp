@@ -191,6 +191,8 @@ private:
     std::array<CSOLNavBlockedEdge, 4> excluded_{};
     std::size_t excludeCount_{}, nextEdge_{};
     Pose pose_{Walk};
+    struct LowPassage { Vector position, facing; };
+    std::optional<LowPassage> lowPassage_;
     bool rising_{}, struck_{};
     int nextCue_{}, armSample_{};
     std::uint32_t swingHits_{};
@@ -243,7 +245,7 @@ bool SirenBehavior::Start(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self
     const Vector f = Facing(self.pev->angles.y);
     Terrain terrain{call, self.edict(), model_};
     Vector feet = self.pev->origin;
-    if (!terrain.Footing(feet,f) || !terrain.Duck(feet,feet)) return false;
+    if (!terrain.Footing(feet) || !terrain.Duck(feet,feet)) return false;
     const auto passage = terrain.Passage(feet,f);
     if (!call.Current() || passage == Clearance::SideBlocked) return false;
     const bool standing = passage == Clearance::Open;
@@ -282,6 +284,7 @@ CBasePlayer* SirenBehavior::Select(CSOLMonsterSpawnCall& call, const CCSOLScenar
     if (old != choice || (choice && choice->m_iNumSpawns != targetLife_))
     {
         recovery_.Resume();
+        lowPassage_.reset();
         brushPath_.reset();
         nextBrushCheck_ = now;
         path_.Reset();
@@ -328,8 +331,14 @@ bool SirenBehavior::TryRise(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& se
     Terrain terrain{call,self.edict(),model_};
     const Vector f = Facing(self.pev->angles.y), origin = self.pev->origin;
     Vector feet = origin;
-    if (!terrain.Standing(origin,f,travel) || !terrain.Footing(feet,f) ||
+    // A turn or the next footstep can meet a beam while the present pose
+    // is still clear. Recheck the entry until the crouching body has moved
+    // away or the obstacle itself has cleared.
+    if (lowPassage_ && (origin-lowPassage_->position).Length2D() <= 2*16 &&
+        terrain.Passage(lowPassage_->position,lowPassage_->facing) == Clearance::LowCeiling) return false;
+    if (!terrain.Standing(origin,f,f*travel) || !terrain.Footing(feet) ||
         std::abs(feet.z-origin.z) > 1 || !call.Current() || pose_ != Crouch) return false;
+    lowPassage_.reset();
     Begin(self,Sit,now,float(model_.clips[Sit].last),true);
     return true;
 }
@@ -341,10 +350,9 @@ bool SirenBehavior::RecoverySiteFits(CSOLMonsterSpawnCall& call, const Vector& f
     if (!self || (gait != Crouch && gait != Walk)) return false;
     Terrain terrain{call,self->edict(),model_};
     const Vector facing = Facing(self->pev->angles.y);
-    if (!terrain.Footing(to,facing) || !terrain.Step(from,to) || !call.Current() || pose_ != gait)
+    if (!terrain.Footing(to) || !terrain.Step(from,to) || !call.Current() || pose_ != gait)
         return false;
-    return gait == Crouch || PhysicalSpace(model_, terrain.UprightBox(from,facing,model_.standMax.z,0),
-                                            to-from,self->edict(),true);
+    return gait == Crouch || terrain.Standing(from,facing,to-from,true);
 }
 
 float SirenBehavior::RecoveryWalk(CSOLMonsterSpawnCall& call, const Vector& direction, float stride)
@@ -575,7 +583,11 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
         if (gait != Walk) return true;
         const auto passage = terrain.Passage(at,facing);
         if (!current()) return false;
-        if (passage == Clearance::LowCeiling) Begin(self,Sit,now);
+        if (passage == Clearance::LowCeiling)
+        {
+            lowPassage_ = LowPassage{at,facing};
+            Begin(self,Sit,now);
+        }
         if (passage == Clearance::SideBlocked) Blocked(world,feet,now);
         return passage == Clearance::Open;
     };
@@ -587,7 +599,7 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     Vector next = feet + facing*stride;
     edict_t* contact{};
     const auto step = [&] { return terrain.Step(feet,next,&contact); };
-    bool clear = terrain.Footing(next,facing) && current() && step();
+    bool clear = terrain.Footing(next) && current() && step();
     if (!current()) return;
     if (!clear && contact)
     {
