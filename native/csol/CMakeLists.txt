@@ -56,7 +56,7 @@ target_sources(CSOLSupport PRIVATE client/weapons/guest_cof_ironsight.cpp
     ../guest/cof/client/view_punch.cpp ../guest/cof/client/weapon_effects.cpp
     ../guest/cof/client/forward_displacement.cpp ../guest/cof/client/mouse_input.cpp)
 target_sources(CSOLSupport PRIVATE client/weapons/guest_cof_crosshair.cpp
-    client/weapons/guest_cof_hud.cpp ../guest/cof/crosshair_protocol.cpp
+    client/weapons/guest_cof_hud.cpp client/weapons/guest_cof_prediction.cpp ../guest/cof/crosshair_protocol.cpp
     ../guest/cof/client/crosshair.cpp)
 target_sources(CSOLSupport PRIVATE client/model_crc.cpp)
 target_sources(CSOLSupport PRIVATE client/scenario/core/night_player_lights.cpp client/scenario/core/body_stains.cpp)

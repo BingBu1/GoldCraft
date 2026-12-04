@@ -4,6 +4,10 @@ class CBasePlayer;
 class CBasePlayerWeapon;
 class CBasePlayerItem;
 struct edict_s;
+struct weapon_data_s;
+bool CSOL_CofPredicting(const CBasePlayerWeapon& weapon) noexcept;
+void CSOL_PackCofPrediction(CBasePlayerWeapon& weapon, weapon_data_s& data) noexcept;
+bool CSOL_SendCofAnimation(CBasePlayerWeapon& weapon, int sequence, int body);
 
 // Optional host registration. Missing author configuration leaves the guest
 // weapons disabled without changing ordinary CS/CSO map admission.

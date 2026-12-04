@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "guest_cof_arsenal.hpp"
+#include "native/guest/cof/shot_prediction.hpp"
 #include "guest_cof_melee.hpp"
 #include "melee_trace.h"
 #include "../scenario/monsters/scenario_monster_pool.h"
@@ -156,6 +157,7 @@ class ArsenalWeapon : public CBasePlayerWeapon, public goldcraft::scenario::Gues
 {
 public:
     virtual Id Identity() const=0;
+    virtual int PredictionFlags() = 0;
     goldcraft::scenario::GuestProfile ScenarioGuestProfile() const noexcept final
     {
         using namespace goldcraft::scenario;
@@ -309,6 +311,12 @@ class HandWeapon : public ArsenalWeapon
         CSOLScenarioSdkScope scope;
         const auto runtime=CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
         return scope.Current() && CSOL_GuestCofPickaxeSwing(runtime, *m_pPlayer, debit);
+    }
+    int PredictionFlags() override
+    {
+        using namespace guest::cof::prediction;
+        if (contact != Contact::None || (Identity() == Pickaxe && !PickaxeStamina(false))) return 0;
+        return Ready | (reverse ? Alternate : 0);
     }
     void Strike(CSOLWeaponCall& call);
 public:
@@ -524,6 +532,7 @@ protected:
 class BrowningWeapon final : public Gun
 {
     float buildup{}, decay{}, magazineIn{};
+    int PredictionFlags() override { return magazineIn ? 0 : guest::cof::prediction::Ready; }
     Id Identity() const override { return Browning; }
     int DrawSequence() const override { return 0; }
     float DrawDuration() const override { return 35.F/30; }
@@ -588,6 +597,7 @@ class HuntingRifle final : public Gun
 {
     enum class Action { Ready, Zoom, PostZoom, StartReload, Reload, Insert, Push };
     Action action{};
+    int PredictionFlags() override { return action == Action::Ready ? guest::cof::prediction::Ready : 0; }
     float due{}, eject{}, bolt{};
     bool scoped{}, pullingBolt{}, cancelReload{}, breath{};
     float breathAfter{};
@@ -821,6 +831,11 @@ bool CSOL_IsCofArsenal(const CBasePlayerWeapon& weapon,int id) noexcept
     const auto* concrete=dynamic_cast<const ArsenalWeapon*>(&weapon);
     return def && concrete && concrete->Identity()==id && weapon.m_iId==id &&
         weapon.pev && FClassnameIs(weapon.pev,def->classname);
+}
+int CSOL_CofArsenalPredictionFlags(CBasePlayerWeapon& weapon) noexcept
+{
+    auto& item = static_cast<ArsenalWeapon&>(weapon);
+    return item.Deployed() ? item.PredictionFlags() : 0;
 }
 bool CSOL_CofArsenalDeployed(const CBasePlayerWeapon& weapon,int id) noexcept
 {

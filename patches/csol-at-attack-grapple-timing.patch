@@ -1,0 +1,41 @@
+diff --git a/native/csol/server/scenario/at_attack/maneuver_gear.cpp b/native/csol/server/scenario/at_attack/maneuver_gear.cpp
+--- a/native/csol/server/scenario/at_attack/maneuver_gear.cpp
++++ b/native/csol/server/scenario/at_attack/maneuver_gear.cpp
+@@ -74,7 +74,8 @@
+     EHANDLE m_player, m_giant, m_box;
+     std::uint64_t m_lease{};
+     Vector m_offset{};
+-    float m_nextWireEvent{};
++    static constexpr float WireInterval = 0.01f;
++    float m_lastPullTime{}, m_nextWireEvent{};
+ };
+ 
+ LINK_ENTITY_TO_CLASS(maneuvergear_anchor, CManeuvergearAnchor, CCSEntity)
+@@ -156,6 +157,7 @@
+     pev->velocity = g_vecZero;
+     SetThink(&CManeuvergearAnchor::WireThink);
+     pev->nextthink = gpGlobals->time + 0.1f;
++    m_lastPullTime = pev->nextthink - WireInterval;
+ }
+ 
+ Vector CManeuvergearAnchor::PullTarget(CBasePlayer& player, CGiantHullBox* box,
+@@ -205,7 +207,9 @@
+     auto* box = m_box.Get<CGiantHullBox>();
+     float distance{}, brakeRange{};
+     const Vector toward = PullTarget(*player, box, giant, distance, brakeRange);
+-    const float frame = gpGlobals->frametime;
++    // WireThink runs on its own clock even when ReHLDS runs several frames per pull.
++    const float frame = gpGlobals->time - m_lastPullTime;
++    m_lastPullTime = gpGlobals->time;
+     player->pev->velocity += Unit(toward) * (1600.0f * frame);
+     float braking{};
+     if (distance < brakeRange * 0.5f) braking = 0.125f;
+@@ -228,7 +232,7 @@
+         pev->velocity = giant->pev->velocity;
+         UTIL_SetOrigin(pev, giant->pev->origin - m_offset);
+     }
+-    pev->nextthink = gpGlobals->time + 0.01f;
++    pev->nextthink = gpGlobals->time + WireInterval;
+     if (gpGlobals->time > m_nextWireEvent)
+     {
+         m_nextWireEvent = gpGlobals->time + 0.05f;

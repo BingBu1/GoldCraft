@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261204-r6.md",
+    "patches/csol-at-attack-grapple-timing.patch",
     "docs/2026-12-04_修复-特感上坡与警笛头姿态-report.md",
     "amxx/tests/csol/special_ammo_purchase_field.sma",
     "docs/2026-12-04_修复-雷神与星爆特殊弹药购买-report.md",

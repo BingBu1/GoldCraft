@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "guest_cof_host.hpp"
+#include "native/guest/cof/shot_prediction.hpp"
+#include <weaponinfo.h>
 #include "guest_cof_effects.hpp"
 #include "guest_cof_p345_native_effects.hpp"
 #include "guest_cof_revolver_native_effects.hpp"
@@ -15,6 +17,8 @@
 #include "native/guest/cof/server/inventory_recovery.hpp"
 #include "guest_cof_sound_field.hpp"
 #include "primary_purchase.h"
+#include "guest_cof_arsenal.hpp"
+#include "native/guest/cof/arsenal.hpp"
 #include "../characters.h"
 #include "../scenario/core/game_rules_gate.h"
 #include "../scenario/core/scenario_runtime.h"
@@ -97,6 +101,9 @@ struct Host
     Map* active{};
 };
 Host host;
+// Standalone arsenal weapons do not depend on imported firearm resources.
+int predictionMessage{};
+std::array<EHANDLE, GlockOwnerRuntime::SlotCount> predictionOwners{};
 struct MapCall final
 {
     Map& map;
@@ -108,6 +115,19 @@ unsigned Slot(CBasePlayer& player) noexcept
     if (!player.pev || !g_engfuncs.pfnIndexOfEdict) return 0;
     const int slot = ENTINDEX(player.edict());
     return slot > 0 && slot < static_cast<int>(GlockOwnerRuntime::SlotCount) ? unsigned(slot) : 0;
+}
+void RefreshPrediction(CBasePlayer& player) noexcept
+{
+    const auto slot = Slot(player);
+    if (!slot) return;
+    predictionOwners[slot] = nullptr;
+    if (!predictionMessage || player.has_disconnected || !g_engfuncs.pfnGetInfoKeyBuffer ||
+        !g_engfuncs.pfnInfoKeyValue || !CSOL_CanUseExtendedWeapons(&player)) return;
+    const EHANDLE owner(&player);
+    auto* info = GET_INFO_BUFFER(player.edict());
+    const char* version = info ? GET_KEY_VALUE(info, guest::cof::prediction::Capability) : nullptr;
+    if (version && !Q_strcmp(version, "1") && owner.Get<CBasePlayer>() == &player)
+        predictionOwners[slot] = owner;
 }
 bool Current(void* context) noexcept
 {
@@ -740,7 +760,7 @@ void Retire(CBasePlayer& player, bool disconnect, bool modelChanging = false) no
 }
 }
 
-void CSOL_EndGuestCofMap() noexcept
+static void EndImportedCofMap() noexcept
 {
     auto* map = host.active;
     if (!map) return;
@@ -748,11 +768,19 @@ void CSOL_EndGuestCofMap() noexcept
     map->actions.Reset();
     map->effects.EndMap(); map->sounds.EndMap(); host.runtime.EndMap();
 }
+void CSOL_EndGuestCofMap() noexcept
+{
+    predictionOwners = {};
+    predictionMessage = 0;
+    EndImportedCofMap();
+}
 void CSOL_PrecacheGuestCof()
 {
     CSOL_EndGuestCofMap();
     // Actual ClientPrecache runs in SV_SpawnServer after Host_ClearMemory and
     // old private-data callbacks; ServerDeactivate alone is never used here.
+    if (CSOL_UsesScenarioRules() && g_engfuncs.pfnRegUserMsg)
+        predictionMessage = REG_USER_MSG(guest::cof::prediction::Message, 8);
     if (!ReleaseRetired() || !CSOL_UsesScenarioRules() || !g_pGameRules ||
         !g_pGameRules->IsMultiplayer() || !g_engfuncs.pfnGetFileSize || GET_FILE_SIZE(DamagePath) <= 0) return;
     try
@@ -814,7 +842,7 @@ void CSOL_PrecacheGuestCof()
         const auto prepared = host.runtime.BeginMap(callbacks);
         current.runtimeIssued = host.runtime.LastIssuedMapEpoch() == current.epoch;
         if (!prepared || !Current(&current))
-        { CSOL_EndGuestCofMap(); ALERT(at_error, "[CoF] Glock resource preparation failed: %s\n", prepared.path ? prepared.path : "map authority"); return; }
+        { EndImportedCofMap(); ALERT(at_error, "[CoF] Glock resource preparation failed: %s\n", prepared.path ? prepared.path : "map authority"); return; }
         if(current.famasEnabled && !host.runtime.PreparedFamasResources())
         {
             current.configuredWeapons &= ~FirearmCapability(Firearm::Famas);
@@ -849,7 +877,7 @@ void CSOL_PrecacheGuestCof()
             (current.shotgunEnabled&&(!shotgunResources||
                 ((current.effects.ShotgunCapabilities()|shotgunRuntimeEffects)&ShotgunRequiredEffects)!=ShotgunRequiredEffects))||
             ((current.effects.RevolverCapabilities(*revolverResources)|RevolverNativeSoundEffects|(1u<<unsigned(RevolverEffect::ShotLatch)))&RevolverRequiredEffects)!=RevolverRequiredEffects)
-        { CSOL_EndGuestCofMap(); ALERT(at_error, "[CoF] Actual Glock consumers were not prepared\n"); return; }
+        { EndImportedCofMap(); ALERT(at_error, "[CoF] Actual Glock consumers were not prepared\n"); return; }
         for(const auto& definition:Firearms)
         {
             if(!(current.configuredWeapons&FirearmCapability(definition.identity)))continue;
@@ -863,7 +891,7 @@ void CSOL_PrecacheGuestCof()
                 continue;
             }
             if(!hud||!Current(&current))
-            {CSOL_EndGuestCofMap();ALERT(at_error,"[CoF] Guest HUD resource preparation failed: %s\n",hud.path?hud.path:"map authority");return;}
+            {EndImportedCofMap();ALERT(at_error,"[CoF] Guest HUD resource preparation failed: %s\n",hud.path?hud.path:"map authority");return;}
         }
         current.ready = true;
         for (const auto& definition : Firearms)
@@ -884,7 +912,7 @@ void CSOL_PrecacheGuestCof()
         }
         PRECACHE_GENERIC(DamagePath);
     }
-    catch (...) { CSOL_EndGuestCofMap(); ALERT(at_error, "[CoF] Guest weapon initialization failed\n"); }
+    catch (...) { EndImportedCofMap(); ALERT(at_error, "[CoF] Guest weapon initialization failed\n"); }
 }
 void CSOL_ShutdownGuestCof() noexcept { CSOL_EndGuestCofMap(); ReleaseRetired(); }
 void CSOL_GuestCofEntityRetiring(edict_t* entity) noexcept
@@ -904,6 +932,7 @@ void CSOL_GuestCofSpawnStarted(CBasePlayer& player) noexcept
 }
 void CSOL_GuestCofSpawned(CBasePlayer& player) noexcept
 {
+    RefreshPrediction(player);
     const auto slot = Slot(player);
     if (!host.active || !slot) return;
     host.active->players[slot].spawning = false;
@@ -928,9 +957,19 @@ void CSOL_GuestCofModelChanging(CBasePlayer& player) noexcept
     Retire(player, false, true);
 }
 void CSOL_GuestCofModelChanged(CBasePlayer& player) noexcept { PreparePlayer(player, false); }
-void CSOL_GuestCofUserInfoChanged(CBasePlayer& player) noexcept { PreparePlayer(player, false); }
+void CSOL_GuestCofUserInfoChanged(CBasePlayer& player) noexcept
+{
+    RefreshPrediction(player);
+    PreparePlayer(player, false);
+}
 void CSOL_GuestCofDied(CBasePlayer& player) noexcept { Retire(player, false); }
-void CSOL_GuestCofDisconnected(CBasePlayer& player) noexcept { Retire(player, true); }
+void CSOL_GuestCofDisconnected(CBasePlayer& player) noexcept
+{
+    const auto slot = Slot(player);
+    if (slot && predictionOwners[slot].Get<CBasePlayer>() == &player)
+        predictionOwners[slot] = nullptr;
+    Retire(player, true);
+}
 void CSOL_GuestCofPreThink(CBasePlayer& player) noexcept
 {
     if (!host.active) return;
@@ -1004,6 +1043,88 @@ bool CSOL_IsGuestCof(const CBasePlayerWeapon& weapon) noexcept
         (weapon.m_iId==FamasHostId&&dynamic_cast<const FamasWeapon*>(&weapon)&&FClassnameIs(weapon.pev,FindFirearm(Firearm::Famas)->classname.data()))||
         (weapon.m_iId==ShotgunHostId&&dynamic_cast<const ShotgunWeapon*>(&weapon)&&FClassnameIs(weapon.pev,FindFirearm(Firearm::Shotgun)->classname.data()));
 }
+bool CSOL_CofPredicting(const CBasePlayerWeapon& weapon) noexcept
+{
+    if (weapon.m_iId < Pistols[0].hostId || weapon.m_iId > arsenal::Switchblade) return false;
+    auto* player = weapon.m_pPlayer;
+    if (!predictionMessage || !player || player->m_pActiveItem != &weapon || player->has_disconnected) return false;
+    const auto slot = Slot(*player);
+    if (!slot || predictionOwners[slot].Get<CBasePlayer>() != player) return false;
+    if (weapon.m_iId >= arsenal::Browning) return CSOL_IsCofArsenal(weapon, weapon.m_iId);
+    return host.active && Current(host.active) && host.active->players[slot].prepared &&
+        Entity(*player, host.active->players[slot]) && CSOL_IsGuestCof(weapon);
+}
+
+void CSOL_PackCofPrediction(CBasePlayerWeapon& weapon, weapon_data_s& data) noexcept
+{
+    namespace pred = guest::cof::prediction;
+    if (!CSOL_CofPredicting(weapon)) return;
+    const float now = gpGlobals->time;
+    int flags{};
+    float primary = weapon.m_flNextPrimaryAttack, secondary = weapon.m_flNextSecondaryAttack;
+    if (FindFirearm(weapon.m_iId))
+    {
+        // The imported weapons store absolute deadlines. Only their outgoing
+        // prediction copy uses user-command countdowns.
+        auto readState = [&](const auto& state, bool blocked = false) {
+            primary = Q_max(state.primary, state.ownerAttack) - now;
+            secondary = state.secondary - now;
+            if (!blocked && !state.action && !state.special && !state.pendingReload) flags |= pred::Ready;
+            if (state.aiming) flags |= pred::Aimed;
+        };
+        switch (weapon.m_iId)
+        {
+        case GlockId: readState(static_cast<GlockWeapon&>(weapon).ActionState()); break;
+        case P345Id: readState(static_cast<P345Weapon&>(weapon).ActionState()); break;
+        case RevolverId: {
+            auto& gun = static_cast<RevolverWeapon&>(weapon);
+            readState(gun.ActionState(), gun.CylinderState().loading);
+            break;
+        }
+        case VP70Id: readState(static_cast<VP70Weapon&>(weapon).ActionState()); break;
+        case TMPId: readState(static_cast<TMPWeapon&>(weapon).ActionState()); break;
+        case MP5HostId: readState(static_cast<MP5Weapon&>(weapon).ActionState()); break;
+        case M16HostId: {
+            auto& gun = static_cast<M16Weapon&>(weapon);
+            readState(gun.ActionState(), gun.BurstPending());
+            if (gun.BurstMode()) flags |= pred::Alternate;
+            break;
+        }
+        case G43HostId: readState(static_cast<G43Weapon&>(weapon).ActionState()); break;
+        case ShotgunHostId: {
+            const auto& state = static_cast<ShotgunWeapon&>(weapon).ActionState();
+            readState(state, state.reloadStage != 0);
+            break;
+        }
+        case FamasHostId: readState(static_cast<FamasWeapon&>(weapon).ActionState()); break;
+        }
+    }
+    else flags = CSOL_CofArsenalPredictionFlags(weapon);
+    data.m_iId = weapon.m_iId;
+    data.m_iClip = weapon.m_iClip;
+    data.iuser1 = pred::Marker;
+    data.m_iWeaponState = flags;
+    data.m_fInReload = weapon.m_fInReload;
+    data.m_flNextPrimaryAttack = Q_max(-.001f, primary);
+    data.m_flNextSecondaryAttack = Q_max(-.001f, secondary);
+    data.m_fInZoom = weapon.pev->body & 255;
+}
+
+bool CSOL_SendCofAnimation(CBasePlayerWeapon& weapon, int sequence, int body)
+{
+    if (!guest::cof::prediction::IsShotSequence(weapon.m_iId, sequence) || !CSOL_CofPredicting(weapon)) return false;
+    auto* player = weapon.m_pPlayer;
+    const int id = weapon.m_iId;
+    const int seed = player->random_seed;
+    MESSAGE_BEGIN(MSG_ONE, predictionMessage, nullptr, player->pev);
+    WRITE_SHORT(id);
+    WRITE_BYTE(sequence);
+    WRITE_BYTE(body);
+    WRITE_LONG(seed);
+    MESSAGE_END();
+    return true;
+}
+
 const char* CSOL_GuestCofWorldModel(const CBasePlayerItem& item) noexcept
 {
     const auto* weapon = dynamic_cast<const CBasePlayerWeapon*>(&item);

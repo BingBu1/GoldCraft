@@ -575,7 +575,7 @@ index 70cdd7d..4ad0af7 100644
  	float SetBoneController(int iController, float flValue = 0.0f);
  	void InitBoneControllers();
 diff --git a/regamedll/dlls/client.cpp b/regamedll/dlls/client.cpp
-index daee11d..bddbf43 100644
+index daee11d..844ac11 100644
 --- a/regamedll/dlls/client.cpp
 +++ b/regamedll/dlls/client.cpp
 @@ -1,4 +1,45 @@
@@ -1498,10 +1498,14 @@ index daee11d..bddbf43 100644
  					{
  						const WeaponInfoStruct *wpnInfo = GetDefaultWeaponInfo(II.iId);
  
-@@ -5009,6 +5325,21 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
+@@ -5009,6 +5325,25 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  			pPlayerItem = pPlayerItem->m_pNext;
  		}
  	}
++	if (auto* selected = pPlayer->m_pActiveItem) {
++		auto* weapon = static_cast<CBasePlayerWeapon*>(selected->GetWeaponPtr());
++		if (weapon) CSOL_PackCofPrediction(*weapon, info[csol::ActiveWeaponSlot]);
++	}
 +	// Extended weapons use slot zero only while active. Check the actual
 +	// snapshot and the current owner before sending the recipient's clock.
 +	auto& active = info[csol::ActiveWeaponSlot];
@@ -1520,7 +1524,7 @@ index daee11d..bddbf43 100644
  #else
  	Q_memset(info, 0, sizeof(weapon_data_t) * MAX_WEAPONS);
  #endif
-@@ -5019,6 +5350,17 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
+@@ -5019,6 +5354,17 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  // Data sent to current client only engine sets cd to 0 before calling.
  void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clientdata_s *cd)
  {
@@ -1538,7 +1542,7 @@ index daee11d..bddbf43 100644
  	if (!ent || !ent->pvPrivateData)
  		return;
  
-@@ -5036,12 +5378,15 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5036,12 +5382,15 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  
  	cd->flags = pev->flags;
  #ifdef REGAMEDLL_FIXES
@@ -1555,7 +1559,7 @@ index daee11d..bddbf43 100644
  	cd->waterlevel = pev->waterlevel;
  	cd->watertype = pev->watertype;
  	cd->weapons = pev->weapons;
-@@ -5056,8 +5401,37 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5056,8 +5405,37 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  	cd->waterjumptime = int(pev->teleport_time);
  
  	Q_strlcpy(cd->physinfo, ENGINE_GETPHYSINFO(ent));
@@ -1595,7 +1599,16 @@ index daee11d..bddbf43 100644
  	cd->fov = pev->fov;
  	cd->weaponanim = pev->weaponanim;
  	cd->pushmsec = pev->pushmsec;
-@@ -5135,6 +5509,9 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5126,7 +5504,7 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+ 			Q_memset(&II, 0, sizeof(II));
+ 
+ 			CBasePlayerWeapon *weapon = (CBasePlayerWeapon *)pPlayer->m_pActiveItem->GetWeaponPtr();
+-			if (weapon && weapon->UseDecrement() &&
++			if (weapon && (weapon->UseDecrement() || CSOL_CofPredicting(*weapon)) &&
+ #ifdef REGAMEDLL_API
+ 				weapon->CSPlayerItem()->GetItemInfo(&II)
+ #else
+@@ -5135,6 +5513,9 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  				)
  			{
  				cd->m_iId = II.iId;
@@ -1605,7 +1618,7 @@ index daee11d..bddbf43 100644
  
  				if ((unsigned int)weapon->m_iPrimaryAmmoType < MAX_AMMO_SLOTS)
  				{
-@@ -5149,10 +5526,16 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5149,10 +5530,16 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  			}
  		}
  	}
@@ -1622,7 +1635,7 @@ index daee11d..bddbf43 100644
  	entvars_t *pev = const_cast<entvars_t *>(&pEdict->v);
  	CBasePlayer *pPlayer = CBasePlayer::Instance(pev);
  
-@@ -5162,11 +5545,20 @@ void EXT_FUNC CmdStart(const edict_t *pEdict, const struct usercmd_s *cmd, unsig
+@@ -5162,11 +5549,20 @@ void EXT_FUNC CmdStart(const edict_t *pEdict, const struct usercmd_s *cmd, unsig
  	if (pPlayer->pev->groupinfo)
  		UTIL_SetGroupTrace(pPlayer->pev->groupinfo, GROUP_OP_AND);
  
@@ -1643,7 +1656,7 @@ index daee11d..bddbf43 100644
  	entvars_t *pev = const_cast<entvars_t *>(&pEdict->v);
  	CBasePlayer *pPlayer = CBasePlayer::Instance(pev);
  
-@@ -5176,6 +5568,7 @@ void EXT_FUNC CmdEnd(const edict_t *pEdict)
+@@ -5176,6 +5572,7 @@ void EXT_FUNC CmdEnd(const edict_t *pEdict)
  	if (pPlayer->pev->groupinfo)
  		UTIL_UnsetGroupTrace();
  
@@ -4593,10 +4606,10 @@ index f96be66..5c347fa 100644
  void UTIL_GunshotDecalTrace(TraceResult *pTrace, int decalNumber, bool ClientOnly, entvars_t *pShooter);
  void UTIL_Sparks(const Vector &position);
 diff --git a/regamedll/dlls/weapons.cpp b/regamedll/dlls/weapons.cpp
-index 6663e2e..2f689c8 100644
+index 6663e2e..39c4296 100644
 --- a/regamedll/dlls/weapons.cpp
 +++ b/regamedll/dlls/weapons.cpp
-@@ -1,22 +1,38 @@
+@@ -1,22 +1,39 @@
  #include "precompiled.h"
 -
 -short g_sModelIndexLaser;		// holds the index for the laser beam
@@ -4616,6 +4629,7 @@ index 6663e2e..2f689c8 100644
 -short int g_sModelIndexCTGhost;
 -short int g_sModelIndexTGhost;
 -short int g_sModelIndexC4Glow;
++#include "../../../../native/csol/server/weapons/guest_cof_host.hpp"
 +#include "../../../../native/csol/server/custom/body_stains.h"
 +#include "../../../../native/csol/server/scenario/monsters/scenario_monster_death.h"
 +#include "../../../../native/csol/server/paired_inventory.h"
@@ -4653,7 +4667,7 @@ index 6663e2e..2f689c8 100644
  
  int giAmmoIndex;
  
-@@ -40,13 +56,16 @@ int MaxAmmoCarry(const char *szName)
+@@ -40,13 +57,16 @@ int MaxAmmoCarry(const char *szName)
  		}
  	}
  
@@ -4671,7 +4685,7 @@ index 6663e2e..2f689c8 100644
  }
  
  // All automatic weapons are represented here
-@@ -82,6 +101,8 @@ void EXT_FUNC __API_HOOK(ClearMultiDamage)()
+@@ -82,6 +102,8 @@ void EXT_FUNC __API_HOOK(ClearMultiDamage)()
  	gMultiDamage.hEntity = nullptr;
  	gMultiDamage.amount = 0;
  	gMultiDamage.type = 0;
@@ -4680,7 +4694,7 @@ index 6663e2e..2f689c8 100644
  }
  
  LINK_HOOK_VOID_CHAIN(ApplyMultiDamage, (entvars_t *pevInflictor, entvars_t *pevAttacker), pevInflictor, pevAttacker)
-@@ -93,7 +114,11 @@ void EXT_FUNC __API_HOOK(ApplyMultiDamage)(entvars_t *pevInflictor, entvars_t *p
+@@ -93,7 +115,11 @@ void EXT_FUNC __API_HOOK(ApplyMultiDamage)(entvars_t *pevInflictor, entvars_t *p
  	if (!hEnt)
  		return;
  
@@ -4693,7 +4707,7 @@ index 6663e2e..2f689c8 100644
  
  	// check again, the entity may be removed after taking damage
  	if (hEnt)
-@@ -123,6 +148,7 @@ void EXT_FUNC __API_HOOK(AddMultiDamage)(entvars_t *pevInflictor, CBaseEntity *p
+@@ -123,6 +149,7 @@ void EXT_FUNC __API_HOOK(AddMultiDamage)(entvars_t *pevInflictor, CBaseEntity *p
  		gMultiDamage.amount = 0;
  	}
  
@@ -4701,7 +4715,7 @@ index 6663e2e..2f689c8 100644
  	gMultiDamage.amount += flDamage;
  }
  
-@@ -223,53 +249,74 @@ struct {
+@@ -223,53 +250,74 @@ struct {
  };
  #endif
  
@@ -4809,7 +4823,7 @@ index 6663e2e..2f689c8 100644
  }
  
  // Precaches the weapon and queues the weapon info for sending to clients
-@@ -290,12 +337,7 @@ void UTIL_PrecacheOtherWeapon(const char *szClassname)
+@@ -290,12 +338,7 @@ void UTIL_PrecacheOtherWeapon(const char *szClassname)
  
  		pItem->Precache();
  		if (pItem->GetItemInfo(&info))
@@ -4823,7 +4837,7 @@ index 6663e2e..2f689c8 100644
  	}
  
  	REMOVE_ENTITY(pEdict);
-@@ -304,6 +346,7 @@ void UTIL_PrecacheOtherWeapon(const char *szClassname)
+@@ -304,6 +347,7 @@ void UTIL_PrecacheOtherWeapon(const char *szClassname)
  // Called by worldspawn
  void WeaponsPrecache()
  {
@@ -4831,7 +4845,7 @@ index 6663e2e..2f689c8 100644
  	Q_memset(CBasePlayerItem::m_ItemInfoArray, 0, sizeof(CBasePlayerItem::m_ItemInfoArray));
  	Q_memset(CBasePlayerItem::m_AmmoInfoArray, 0, sizeof(CBasePlayerItem::m_AmmoInfoArray));
  
-@@ -616,6 +659,15 @@ void CBasePlayerItem::DefaultTouch(CBaseEntity *pOther)
+@@ -616,6 +660,15 @@ void CBasePlayerItem::DefaultTouch(CBaseEntity *pOther)
  	}
  
  	CBasePlayer *pPlayer = static_cast<CBasePlayer *>(pOther);
@@ -4847,7 +4861,7 @@ index 6663e2e..2f689c8 100644
  
  	if (pPlayer->m_bIsVIP
  		&&
-@@ -636,21 +688,30 @@ void CBasePlayerItem::DefaultTouch(CBaseEntity *pOther)
+@@ -636,21 +689,30 @@ void CBasePlayerItem::DefaultTouch(CBaseEntity *pOther)
  	}
  
  	// can I have this?
@@ -4882,7 +4896,7 @@ index 6663e2e..2f689c8 100644
  }
  
  void CBasePlayerWeapon::SetPlayerShieldAnim()
-@@ -931,6 +992,7 @@ bool CBasePlayerWeapon::HasSecondaryAttack()
+@@ -931,6 +993,7 @@ bool CBasePlayerWeapon::HasSecondaryAttack()
  	case WEAPON_DEAGLE:
  	case WEAPON_P228:
  	case WEAPON_P90:
@@ -4890,7 +4904,7 @@ index 6663e2e..2f689c8 100644
  	case WEAPON_C4:
  	case WEAPON_GALIL:
  		return false;
-@@ -959,7 +1021,7 @@ void CBasePlayerWeapon::HandleInfiniteAmmo()
+@@ -959,7 +1022,7 @@ void CBasePlayerWeapon::HandleInfiniteAmmo()
  	else if ((nInfiniteAmmo == WPNMODE_INFINITE_BPAMMO
  #ifdef REGAMEDLL_API
  		&&
@@ -4899,7 +4913,7 @@ index 6663e2e..2f689c8 100644
  #endif
  		)
  		|| (IsGrenadeWeapon(m_iId) && infiniteGrenades.value == 1.0f))
-@@ -980,9 +1042,13 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayerWeapon, ItemPostFrame)
+@@ -980,9 +1043,13 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayerWeapon, ItemPostFrame)
  
  void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  {
@@ -4914,7 +4928,7 @@ index 6663e2e..2f689c8 100644
  	{
  		usableButtons &= ~IN_ATTACK2;
  	}
-@@ -1029,6 +1095,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1029,6 +1096,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  		if (m_fInReload && (m_pPlayer->pev->button & IN_ATTACK2))
  		{
  			SecondaryAttack();
@@ -4922,7 +4936,7 @@ index 6663e2e..2f689c8 100644
  			m_pPlayer->pev->button &= ~IN_ATTACK2;
  			m_fInReload = FALSE;
  			m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase();
-@@ -1053,7 +1120,11 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1053,7 +1121,11 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  		}
  
  		m_pPlayer->TabulateAmmo();
@@ -4934,7 +4948,7 @@ index 6663e2e..2f689c8 100644
  	}
  
  	if ((usableButtons & IN_ATTACK2) && CanAttack(m_flNextSecondaryAttack, UTIL_WeaponTimeBase(), UseDecrement())
-@@ -1068,6 +1139,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1068,6 +1140,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  		}
  
  		SecondaryAttack();
@@ -4942,7 +4956,7 @@ index 6663e2e..2f689c8 100644
  		m_pPlayer->pev->button &= ~IN_ATTACK2;
  	}
  	else if ((m_pPlayer->pev->button & IN_ATTACK) && CanAttack(m_flNextPrimaryAttack, UTIL_WeaponTimeBase(), UseDecrement()))
-@@ -1078,6 +1150,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1078,6 +1151,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  		}
  
  		m_pPlayer->TabulateAmmo();
@@ -4950,7 +4964,7 @@ index 6663e2e..2f689c8 100644
  
  		// Can't shoot during the freeze period
  		// Always allow firing in single player
-@@ -1091,11 +1164,13 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1091,11 +1165,13 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  			if (m_pPlayer->pev->waterlevel == 3 && (iFlags() & ITEM_FLAG_NOFIREUNDERWATER))
  			{
  				PlayEmptySound();
@@ -4964,7 +4978,7 @@ index 6663e2e..2f689c8 100644
  			}
  		}
  	}
-@@ -1108,6 +1183,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1108,6 +1184,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  			{
  				// reload when reload is pressed, or if no buttons are down and weapon is empty.
  				Reload();
@@ -4972,7 +4986,7 @@ index 6663e2e..2f689c8 100644
  			}
  		}
  	}
-@@ -1149,7 +1225,8 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1149,7 +1226,8 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  
  #ifdef REGAMEDLL_FIXES
  				// Reset accuracy
@@ -4982,7 +4996,7 @@ index 6663e2e..2f689c8 100644
  				{
  					m_flAccuracy = GetBaseAccuracy((WeaponIdType)m_iId);
  				}
-@@ -1178,6 +1255,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1178,6 +1256,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  					if (m_flFamasShoot == 0 && m_flGlock18Shoot == 0)
  					{
  						Reload();
@@ -4990,7 +5004,7 @@ index 6663e2e..2f689c8 100644
  						return;
  					}
  				}
-@@ -1221,10 +1299,10 @@ bool CBasePlayerItem::DestroyItem()
+@@ -1221,10 +1300,10 @@ bool CBasePlayerItem::DestroyItem()
  				m_pPlayer->SetProgressBarTime(0);
  			}
  
@@ -5003,7 +5017,7 @@ index 6663e2e..2f689c8 100644
  				m_pPlayer->m_iHideHUD |= HIDEHUD_WEAPONS;
  			}
  
-@@ -1244,6 +1322,7 @@ bool CBasePlayerItem::DestroyItem()
+@@ -1244,6 +1323,7 @@ bool CBasePlayerItem::DestroyItem()
  int CBasePlayerItem::AddToPlayer(CBasePlayer *pPlayer)
  {
  	m_pPlayer = pPlayer;
@@ -5011,7 +5025,7 @@ index 6663e2e..2f689c8 100644
  
  	MESSAGE_BEGIN(MSG_ONE, gmsgWeapPickup, nullptr, pPlayer->pev);
  		WRITE_BYTE(m_iId);
-@@ -1323,8 +1402,9 @@ int CBasePlayerWeapon::AddDuplicate(CBasePlayerItem *pOriginal)
+@@ -1323,8 +1403,9 @@ int CBasePlayerWeapon::AddDuplicate(CBasePlayerItem *pOriginal)
  
  int CBasePlayerWeapon::AddToPlayer(CBasePlayer *pPlayer)
  {
@@ -5022,7 +5036,7 @@ index 6663e2e..2f689c8 100644
  
  	if (!m_iPrimaryAmmoType)
  	{
-@@ -1377,11 +1457,14 @@ int CBasePlayerWeapon::UpdateClientData(CBasePlayer *pPlayer)
+@@ -1377,11 +1458,14 @@ int CBasePlayerWeapon::UpdateClientData(CBasePlayer *pPlayer)
  
  	if (bSend)
  	{
@@ -5042,7 +5056,7 @@ index 6663e2e..2f689c8 100644
  
  		m_iClientClip = m_iClip;
  		m_iClientWeaponState = state;
-@@ -1400,22 +1483,33 @@ LINK_HOOK_CLASS_VOID_CHAIN(CBasePlayerWeapon, SendWeaponAnim, (int iAnim, int sk
+@@ -1400,22 +1484,35 @@ LINK_HOOK_CLASS_VOID_CHAIN(CBasePlayerWeapon, SendWeaponAnim, (int iAnim, int sk
  
  void EXT_FUNC CBasePlayerWeapon::__API_HOOK(SendWeaponAnim)(int iAnim, int skiplocal)
  {
@@ -5056,12 +5070,16 @@ index 6663e2e..2f689c8 100644
 +	if (!call.Current()) return;
  #endif
  
+-	MESSAGE_BEGIN(MSG_ONE, SVC_WEAPONANIM, nullptr, m_pPlayer->pev);
 +	const int body = pev->body;
- 	MESSAGE_BEGIN(MSG_ONE, SVC_WEAPONANIM, nullptr, m_pPlayer->pev);
++	if (!CSOL_SendCofAnimation(*this, iAnim, body)) {
++		MESSAGE_BEGIN(MSG_ONE, SVC_WEAPONANIM, nullptr, m_pPlayer->pev);
  		WRITE_BYTE(iAnim);		// sequence number
 -		WRITE_BYTE(pev->body);	// weaponmodel bodygroup.
+-	MESSAGE_END();
 +		WRITE_BYTE(body);		// finish the packet even if a message hook retires the weapon.
- 	MESSAGE_END();
++		MESSAGE_END();
++	}
  }
  
  BOOL CBasePlayerWeapon::AddPrimaryAmmo(int iCount, char *szName, int iMaxClip, int iMaxCarry)
@@ -5077,7 +5095,7 @@ index 6663e2e..2f689c8 100644
  
  	if (iMaxClip < 1)
  	{
-@@ -1435,6 +1529,11 @@ BOOL CBasePlayerWeapon::AddPrimaryAmmo(int iCount, char *szName, int iMaxClip, i
+@@ -1435,6 +1532,11 @@ BOOL CBasePlayerWeapon::AddPrimaryAmmo(int iCount, char *szName, int iMaxClip, i
  		iIdAmmo = m_pPlayer->GiveAmmo(iCount, szName, iMaxCarry);
  	}
  
@@ -5089,7 +5107,7 @@ index 6663e2e..2f689c8 100644
  	if (iIdAmmo > 0)
  	{
  		m_iPrimaryAmmoType = iIdAmmo;
-@@ -1491,13 +1590,22 @@ LINK_HOOK_CLASS_CHAIN(BOOL, CBasePlayerWeapon, DefaultDeploy, (char *szViewModel
+@@ -1491,13 +1593,22 @@ LINK_HOOK_CLASS_CHAIN(BOOL, CBasePlayerWeapon, DefaultDeploy, (char *szViewModel
  
  BOOL EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultDeploy)(char *szViewModel, char *szWeaponModel, int iAnim, char *szAnimExt, int skiplocal)
  {
@@ -5097,9 +5115,9 @@ index 6663e2e..2f689c8 100644
 +	const CSOLWeaponCall call(CSOL_Skull3CallWeapon(this));
 +	if (!call.Current()) return FALSE;
 +	if (!CanDeploy() || !call.Current())
-+		return FALSE;
-+	if (m_pPlayer && !csol::scenario::skills::CancelCharacterAction(*m_pPlayer, false))
  		return FALSE;
++	if (m_pPlayer && !csol::scenario::skills::CancelCharacterAction(*m_pPlayer, false))
++		return FALSE;
 +	if (!call.Current()) return FALSE;
  
  	m_pPlayer->TabulateAmmo();
@@ -5115,7 +5133,7 @@ index 6663e2e..2f689c8 100644
  #else
  	m_pPlayer->pev->viewmodel = MAKE_STRING(szViewModel);
  	m_pPlayer->pev->weaponmodel = MAKE_STRING(szWeaponModel);
-@@ -1505,6 +1613,7 @@ BOOL EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultDeploy)(char *szViewModel, ch
+@@ -1505,6 +1616,7 @@ BOOL EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultDeploy)(char *szViewModel, ch
  	model_name = m_pPlayer->pev->viewmodel;
  	Q_strlcpy(m_pPlayer->m_szAnimExtention, szAnimExt);
  	SendWeaponAnim(iAnim, skiplocal);
@@ -5123,7 +5141,7 @@ index 6663e2e..2f689c8 100644
  
  	m_pPlayer->m_flNextAttack = 0.75f;
  	m_flTimeWeaponIdle = 1.5f;
-@@ -1521,6 +1630,33 @@ BOOL EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultDeploy)(char *szViewModel, ch
+@@ -1521,6 +1633,33 @@ BOOL EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultDeploy)(char *szViewModel, ch
  
  void CBasePlayerWeapon::ReloadSound()
  {
@@ -5157,7 +5175,7 @@ index 6663e2e..2f689c8 100644
  	CBasePlayer *pPlayer = nullptr;
  	while ((pPlayer = UTIL_FindEntityByClassname(pPlayer, "player")))
  	{
-@@ -1551,6 +1687,8 @@ LINK_HOOK_CLASS_CHAIN(int, CBasePlayerWeapon, DefaultReload, (int iClipSize, int
+@@ -1551,6 +1690,8 @@ LINK_HOOK_CLASS_CHAIN(int, CBasePlayerWeapon, DefaultReload, (int iClipSize, int
  
  int EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultReload)(int iClipSize, int iAnim, float fDelay)
  {
@@ -5166,7 +5184,7 @@ index 6663e2e..2f689c8 100644
  	if (m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
  		return FALSE;
  
-@@ -1563,7 +1701,9 @@ int EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultReload)(int iClipSize, int iAn
+@@ -1563,7 +1704,9 @@ int EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultReload)(int iClipSize, int iAn
  	m_pPlayer->m_flNextAttack = fDelay;
  
  	ReloadSound();
@@ -5176,7 +5194,7 @@ index 6663e2e..2f689c8 100644
  
  	m_fInReload = TRUE;
  	m_flTimeWeaponIdle = fDelay + 0.5f;
-@@ -1717,6 +1857,10 @@ int CBasePlayerWeapon::ExtractAmmo(CBasePlayerWeapon *pWeapon)
+@@ -1717,6 +1860,10 @@ int CBasePlayerWeapon::ExtractAmmo(CBasePlayerWeapon *pWeapon)
  // called by the new item's class with the existing item as parameter
  int CBasePlayerWeapon::ExtractClipAmmo(CBasePlayerWeapon *pWeapon)
  {
@@ -5187,7 +5205,7 @@ index 6663e2e..2f689c8 100644
  	int iAmmo;
  	if (m_iClip == WEAPON_NOCLIP)
  	{
-@@ -1925,6 +2069,7 @@ void CWeaponBox::Kill()
+@@ -1925,6 +2072,7 @@ void CWeaponBox::Kill()
  
  bool CWeaponBox::GiveAmmoToPlayer(CBasePlayer *pPlayer, CBasePlayerWeapon *pWeapon, int iCurrentAmmo, const char *pszAmmo, int iMaxAmmo, CBasePlayerItem **pGivenItem)
  {
@@ -5195,7 +5213,7 @@ index 6663e2e..2f689c8 100644
  	if (iCurrentAmmo >= iMaxAmmo)
  		return false; // can't pickup more, these ammo are full in backpack
  
-@@ -1936,7 +2081,7 @@ bool CWeaponBox::GiveAmmoToPlayer(CBasePlayer *pPlayer, CBasePlayerWeapon *pWeap
+@@ -1936,7 +2084,7 @@ bool CWeaponBox::GiveAmmoToPlayer(CBasePlayer *pPlayer, CBasePlayerWeapon *pWeap
  		int iAmmoPickup = min(m_rgAmmo[iAmmoIndex], iMaxAmmo - iCurrentAmmo);
  		if (iAmmoPickup > 0)
  		{
@@ -5204,7 +5222,7 @@ index 6663e2e..2f689c8 100644
  			{
  				if (m_rgAmmo[iAmmoIndex] > iMaxAmmo)
  				{
-@@ -2033,6 +2178,9 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
+@@ -2033,6 +2181,9 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
  	if (pPlayer->m_bIsVIP || pPlayer->m_bShieldDrawn)
  		return;
  
@@ -5214,7 +5232,7 @@ index 6663e2e..2f689c8 100644
  	pPlayer->OnTouchingWeapon(this);
  
  	bool bRemove = true;
-@@ -2068,6 +2216,41 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
+@@ -2068,6 +2219,41 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
  				return;
  #endif
  
@@ -5256,7 +5274,7 @@ index 6663e2e..2f689c8 100644
  			if (FClassnameIs(pItem->pev, "weapon_c4"))
  			{
  #ifdef REGAMEDLL_FIXES
-@@ -2142,7 +2325,7 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
+@@ -2142,7 +2328,7 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
  				}
  			}
  
@@ -5265,7 +5283,7 @@ index 6663e2e..2f689c8 100644
  			{
  				// ...
  			}
-@@ -2856,7 +3039,7 @@ LINK_ENTITY_TO_CLASS(armoury_entity, CArmoury, CCSArmoury)
+@@ -2856,7 +3042,7 @@ LINK_ENTITY_TO_CLASS(armoury_entity, CArmoury, CCSArmoury)
  #ifdef REGAMEDLL_API
  #define m_ItemInfoEx CSPlayerItem()->m_ItemInfo
  #else
@@ -5274,7 +5292,7 @@ index 6663e2e..2f689c8 100644
  #endif
  
  const char *CBasePlayerItem::pszAmmo1() const
-@@ -2866,7 +3049,7 @@ const char *CBasePlayerItem::pszAmmo1() const
+@@ -2866,7 +3052,7 @@ const char *CBasePlayerItem::pszAmmo1() const
  
  int CBasePlayerItem::iMaxAmmo1() const
  {

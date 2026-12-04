@@ -2,6 +2,7 @@
 #include "weapon_module.hpp"
 #include "../../../guest/cof/arsenal.hpp"
 #include "guest_cof_crosshair.hpp"
+#include "guest_cof_prediction.hpp"
 #include "guest_cof.hpp"
 #include "../../../guest/cof/catalog.hpp"
 #include "../../../guest/cof/client/revolver_hud.hpp"
@@ -11,11 +12,12 @@ namespace csol::client
 namespace
 {
 constexpr int ids[]{guest::cof::Pistols[0].hostId};
-// Authored CSO HUD placement; original CoF shooting remains server-driven.
-// Do not borrow a CS pistol's dynamic crosshair or prediction implementation.
+// The first CoF registration owns prediction and reset for the whole family.
 constinit const WeaponModule module{
-    .ids=ids, .order=90, .initialize=InitializeGuestCofCrosshair,.reset=ResetGuestCofCrosshair,
+    .ids=ids, .order=90, .initialize=+[]{ InitializeGuestCofCrosshair(); InitializeCofPrediction(); },
+    .reset=+[]{ ResetGuestCofCrosshair(); ResetCofPrediction(); },
     .videoInit=GuestCofCrosshairVideoInit,.shutdown=ShutdownGuestCofCrosshair,
+    .nativeWeaponChanged=CofWeaponChanged, .predict=PredictGuestCof, .diagnostics=CofPredictionDiagnostics,
     .ammoKind=hud_style::AmmoKind::Magazine,
     .ammoSprite="sprites/guest/cof/glock_ammo.spr", .ammoRect={0,32,0,32},
     .dynamicCrosshair=false,.drawHud=DrawGuestCofCrosshair};
