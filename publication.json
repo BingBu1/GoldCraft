@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/2026-12-05_特感近战加强实测.md",
     "docs/release-20261205-r7.md",
     "patches/cof-extended-ammo-integrations.patch",
     "docs/release-20261204-r6.md",

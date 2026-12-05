@@ -42,7 +42,7 @@ struct Clip
 struct ToothVertex { int bone; Vector point; };
 struct Jaw
 {
-    std::vector<Vector> teeth;
+    std::vector<Vector> teeth, openingTeeth;
     Vector mouth, center;
     float radius{}, heading{};
 };
@@ -59,12 +59,27 @@ Assets assets;
 // This is a custom gameplay record. Its identity is private to the special
 // slot and never enters a map's monster table, quotas or trigger counters.
 const csol::scenario::MonsterType ReptileType{.id = -682, .appearance = "scp682",
-    .attackDamage = 65, .health = 10000, .bonusMoney = 4000, .priority = 3, .propensity = 1};
+    .attackDamage = 85, .health = 10000, .bonusMoney = 4000, .priority = 3, .propensity = 1};
 constexpr csol::scenario::MonsterAppearance ReptileHull{.name = "scp682", .model = Model,
     .mins = {-38,-18,0}, .maxs = {34,18,56}, .centroidZ = 28, .eyesZ = 37};
 constexpr float ThinkInterval = 0.075f;
 constexpr float PlaneContactTolerance = 2.f / 32.f; // GoldSrc biases each contact by 1/32.
-constexpr float BiteLunge = 32.f; // One standing player's width of physical forward travel.
+constexpr float BiteLunge = 112.f;
+constexpr float BiteWindup = .35f;
+constexpr float PounceWarning = .25f;
+constexpr float PounceSpeed = 520.f;
+constexpr float PounceDuration = 1.1f;
+
+Vector ForwardAt(float yaw)
+{
+    const float angle = yaw * (3.14159265f/180.f);
+    return Vector(std::cos(angle),std::sin(angle),0);
+}
+
+Vector RotateJaw(const Vector& point, const Vector& forward)
+{
+    return Vector(forward.x*point.x-forward.y*point.y,forward.y*point.x+forward.x*point.y,point.z);
+}
 
 template<class T> const T* Table(const byte* bytes, int size, int offset, int count)
 {
@@ -164,7 +179,7 @@ bool ReadAssets(const byte* bytes, int size, Assets& out)
         out.bottom = std::min(out.bottom, seq->bbmin.z - 2);
         out.top = std::max(out.top, seq->bbmax.z + 2);
     }
-    return out.clips[Right].biteFrame >= 0 && out.clips[Left].biteFrame >= 0 &&
+    return out.clips[Right].biteFrame > 0 && out.clips[Left].biteFrame > 0 &&
         std::all_of(seen.begin(), seen.end(), [](bool used) { return used; }) &&
         ReadTeeth(bytes, size, *hdr, out.teeth);
 }
@@ -188,23 +203,28 @@ bool PrepareJaws(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& monster)
         GET_ATTACHMENT(monster.edict(), 0, jaw.mouth, nullptr);
         if (!call.Current()) return false;
         jaw.mouth -= origin;
-        jaw.teeth.reserve(assets.teeth.size());
-        int bone = -1;
-        for (const auto& tooth : assets.teeth)
+        for (int offset : {-1,0})
         {
-            if (bone != tooth.bone)
+            monster.pev->frame = (clip.biteFrame + offset) * 256.f / clip.endFrame;
+            auto& points = offset ? jaw.openingTeeth : jaw.teeth;
+            points.reserve(assets.teeth.size());
+            int bone = -1;
+            for (const auto& tooth : assets.teeth)
             {
-                bone = tooth.bone;
-                GET_BONE_POSITION(monster.edict(), bone, nullptr, nullptr);
-                if (!call.Current()) return false;
+                if (bone != tooth.bone)
+                {
+                    bone = tooth.bone;
+                    GET_BONE_POSITION(monster.edict(),bone,nullptr,nullptr);
+                    if (!call.Current()) return false;
+                }
+                const auto& mat = (*g_pBoneTransform)[bone];
+                Vector point;
+                for (int axis = 0; axis < 3; ++axis)
+                    point[axis] = DotProduct(tooth.point,Vector(mat[axis])) + (mat[axis][3]-origin[axis]);
+                if (!std::isfinite(point.LengthSquared())) return false;
+                points.push_back(point);
+                if (!offset) jaw.center += point;
             }
-            const auto& mat = (*g_pBoneTransform)[bone];
-            Vector point;
-            for (int axis = 0; axis < 3; ++axis)
-                point[axis] = DotProduct(tooth.point, Vector(mat[axis])) + (mat[axis][3] - origin[axis]);
-            if (!std::isfinite(point.LengthSquared())) return false;
-            jaw.teeth.push_back(point);
-            jaw.center += point;
         }
         jaw.center /= float(jaw.teeth.size());
         jaw.heading = UTIL_VecToYaw(jaw.center);
@@ -258,14 +278,17 @@ public:
 private:
     void Animate(CCSOLScenarioMonster& monster, Pose pose, float now);
     bool Advance(CSOLMonsterSpawnCall& call, float now);
-    void Bite(CSOLMonsterSpawnCall& call);
+    void Bite(CSOLMonsterSpawnCall& call, const Vector& closingOrigin, float openFraction);
+    bool ClearContact(CSOLMonsterSpawnCall&, CBasePlayer&, const Vector& mouth, const Vector& contact) const;
+    void BeginBite(CCSOLScenarioMonster&, CBasePlayer&, Pose, float now, bool pouncing);
+    bool Pounce(CSOLMonsterSpawnCall&, CBasePlayer&, Pose, float now, float dt);
     std::optional<float> BiteTravel(CSOLMonsterSpawnCall& call, CBasePlayer& target, Pose pose, float reach) const;
     bool GroundStepClear(CSOLMonsterSpawnCall& call, const Vector& forward, float stride) const;
     float WalkSupported(CSOLMonsterSpawnCall& call, const Vector& direction, float length) const;
     bool RecoverySiteFits(CSOLMonsterSpawnCall&, const Vector& from, Vector& to) const override;
     float RecoveryWalk(CSOLMonsterSpawnCall& call, const Vector& direction, float stride) override
     { return WalkSupported(call, direction, stride); }
-    void AdvanceLunge(CSOLMonsterSpawnCall& call, float progress);
+    void AdvanceLunge(CSOLMonsterSpawnCall& call, float dt);
     bool TraceLanding(CSOLMonsterSpawnCall& call, const Vector& high, const Vector& low, TraceResult& tr,
                       IGNORE_MONSTERS actors = dont_ignore_monsters) const;
     bool SettleSlopeTurn(CSOLMonsterSpawnCall& call, float facing, const Vector& oldLo, const Vector& oldHi);
@@ -298,7 +321,12 @@ private:
     CCSOLMonsterPathFollower path_;
     EHANDLE biterTarget_;
     int biteLife_{};
-    float lungeDistance_{}, lungeMoved_{};
+    enum class Charge { Ready, Warning, Running };
+    Charge charge_{Charge::Ready};
+    Pose chargeSide_{Right};
+    Vector chargeDirection_{}, lastPrey_{};
+    float chargeAt_{}, chargeUntil_{}, nextCharge_{}, retreatTime_{}, lungeMoved_{};
+    bool chargeBite_{};
     csol::special::Scp682Regeneration regen_;
     Pose pose_{Idle};
     int cue_{};
@@ -430,7 +458,8 @@ namespace
 void ReptileBehavior::Animate(CCSOLScenarioMonster& monster, Pose pose, float now)
 {
     pose_ = pose;
-    lungeDistance_ = lungeMoved_ = 0;
+    lungeMoved_ = 0;
+    chargeBite_ = false;
     cue_ = 0;
     frame_ = 0;
     rate_ = 1;
@@ -454,11 +483,35 @@ bool ReptileBehavior::Advance(CSOLMonsterSpawnCall& call, float now)
     if (!monster) return false;
     const auto pose = pose_;
     const auto& clip = assets.clips[pose];
-    float next = frame_ + std::max(0.0f, now - sample_) * clip.fps * rate_;
-    if (lungeDistance_ > lungeMoved_ && (pose == Right || pose == Left))
+    const float elapsed = std::max(0.f,now-sample_);
+    const float previous = frame_;
+    float next = previous + elapsed*clip.fps*rate_;
+    Vector closingOrigin{};
+    float openFraction = 0;
+    if ((pose == Right || pose == Left) && !wallSwing_ && previous < clip.biteFrame)
     {
-        AdvanceLunge(call, clip.biteFrame > 0 ? std::min(1.f, next / clip.biteFrame) : 1.f);
+        const float framesPerSecond = clip.biteFrame / BiteWindup;
+        const float toContact = (clip.biteFrame-previous)/framesPerSecond;
+        const float movingTime = std::min(toContact,elapsed);
+        const float at = std::min(float(clip.biteFrame),previous+elapsed*framesPerSecond);
+        const Vector from = monster->pev->origin;
+        auto* prey = biterTarget_.Get<CBasePlayer>();
+        const bool sameLife = Survivor(prey) && prey->m_iNumSpawns == biteLife_;
+        if (sameLife) AdvanceLunge(call,movingTime);
         if (!(monster = call.Current()) || pose_ != pose) return false;
+        if (sameLife && biterTarget_.Get<CBasePlayer>() == prey && Survivor(prey) && prey->m_iNumSpawns == biteLife_)
+        {
+            // Relative motion during the final model frame, including the player's real strafe.
+            const float part = std::clamp((at-std::max(previous,float(clip.biteFrame-1))) /
+                                          std::max(.001f,at-previous),0.f,1.f);
+            Vector preyStep = prey->pev->origin-lastPrey_;
+            if (preyStep.LengthSquared() > 128.f*128.f) preyStep = g_vecZero;
+            closingOrigin = monster->pev->origin + (from-monster->pev->origin+preyStep)*part;
+            openFraction = part > 0 ? std::clamp(clip.biteFrame-previous,0.f,1.f) : 0;
+            lastPrey_ = prey->pev->origin;
+        }
+        next = elapsed >= toContact ? clip.biteFrame+(elapsed-toContact)*clip.fps : at;
+        rate_ = monster->pev->framerate = next >= clip.biteFrame ? 1.f : framesPerSecond/clip.fps;
     }
     const bool loop = pose == Run || pose == Idle;
     // A stalled server resumes the current gait cycle without replaying
@@ -474,11 +527,12 @@ bool ReptileBehavior::Advance(CSOLMonsterSpawnCall& call, float now)
     while (cue_ < clip.count && clip.cues[cue_].frame <= frame_)
     {
         const auto event = clip.cues[cue_++];
-        EMIT_SOUND(monster->edict(), event.channel, Sounds[event.sound], 1, ATTN_NORM);
+        if (!(chargeBite_ && (event.sound == 3 || event.sound == 5)))
+            EMIT_SOUND(monster->edict(), event.channel, Sounds[event.sound], 1, ATTN_NORM);
         if (!(monster = call.Current()) || pose_ != pose) return false;
         if ((pose == Right && event.sound == 4) || (pose == Left && event.sound == 6))
         {
-            Bite(call);
+            Bite(call,closingOrigin,openFraction);
             if (!(monster = call.Current()) || pose_ != pose) return false;
         }
     }
@@ -486,14 +540,69 @@ bool ReptileBehavior::Advance(CSOLMonsterSpawnCall& call, float now)
     return true;
 }
 
-void ReptileBehavior::Bite(CSOLMonsterSpawnCall& call)
+bool ReptileBehavior::ClearContact(CSOLMonsterSpawnCall& call, CBasePlayer& target,
+                                   const Vector& mouth, const Vector& contact) const
 {
     auto* monster = call.Current();
-    if (wallSwing_) { StrikeWall(call, ReptileType.attackDamage); return; }
+    if (!monster) return false;
+    const EHANDLE victim(&target);
+    const int life = target.m_iNumSpawns;
+    for (const Vector& from : {monster->pev->origin + Vector(0,0,30),mouth})
+    {
+        TraceResult tr{};
+        UTIL_TraceLine(from,contact,dont_ignore_monsters,dont_ignore_glass,monster->edict(),&tr);
+        if (call.Current() != monster || pose_ == Death || victim.Get<CBasePlayer>() != &target ||
+            !Survivor(&target) || target.m_iNumSpawns != life) return false;
+        if ((tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1) && tr.pHit != target.edict()) return false;
+    }
+    return true;
+}
+
+void ReptileBehavior::Bite(CSOLMonsterSpawnCall& call, const Vector& closingOrigin, float openFraction)
+{
+    auto* monster = call.Current();
+    if (wallSwing_) { StrikeWall(call,ReptileType.attackDamage); return; }
     auto* target = biterTarget_.Get<CBasePlayer>();
-    if (monster && Survivor(target) && target->m_iNumSpawns == biteLife_ &&
-        BiteTravel(call, *target, pose_, 0.f))
-        target->TakeDamage(monster->pev, monster->pev, ReptileType.attackDamage, DMG_SLASH);
+    if (!monster || !Survivor(target) || target->m_iNumSpawns != biteLife_) return;
+    const auto& jaw = assets.jaws[pose_-Right];
+    const Vector forward = ForwardAt(monster->pev->angles.y);
+    const Vector end = monster->pev->origin, mouth = end+RotateJaw(jaw.mouth,forward);
+    const Vector lo = target->pev->origin+target->pev->mins, hi = target->pev->origin+target->pev->maxs;
+    if (openFraction == 0 || jaw.openingTeeth.size() != jaw.teeth.size())
+    {
+        if (!BiteTravel(call,*target,pose_,0)) return;
+    }
+    else
+    {
+        bool hit = false;
+        for (size_t i = 0; i < jaw.teeth.size(); ++i)
+        {
+            const Vector tip = jaw.teeth[i];
+            const Vector b = end+RotateJaw(tip,forward);
+            const Vector a = closingOrigin+RotateJaw(tip+(jaw.openingTeeth[i]-tip)*openFraction,forward);
+            const Vector delta = b-a;
+            float enter = 0, leave = 1;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                if (std::abs(delta[axis]) < .0001f)
+                {
+                    if (a[axis] < lo[axis] || a[axis] > hi[axis]) { leave = -1; break; }
+                    continue;
+                }
+                const float u = (lo[axis]-a[axis])/delta[axis], v = (hi[axis]-a[axis])/delta[axis];
+                enter = std::max(enter,std::min(u,v));
+                leave = std::min(leave,std::max(u,v));
+                if (enter > leave) break;
+            }
+            if (enter > leave) continue;
+            hit = ClearContact(call,*target,mouth,a+delta*((enter+leave)*.5f));
+            break;
+        }
+        if (!hit) return;
+    }
+    const float damage = chargeBite_ ? 95.f : float(ReptileType.attackDamage);
+    biterTarget_ = nullptr;
+    target->TakeDamage(monster->pev,monster->pev,damage,DMG_SLASH);
 }
 
 // Earliest reachable tooth along this attack's forward motion. Contact lies
@@ -594,23 +703,126 @@ float ReptileBehavior::WalkSupported(CSOLMonsterSpawnCall& call, const Vector& d
     return std::max(0.f, DotProduct(self->pev->origin - start, direction));
 }
 
-void ReptileBehavior::AdvanceLunge(CSOLMonsterSpawnCall& call, float progress)
+void ReptileBehavior::BeginBite(CCSOLScenarioMonster& monster, CBasePlayer& prey, Pose side, float now, bool pouncing)
+{
+    biterTarget_ = &prey;
+    biteLife_ = prey.m_iNumSpawns;
+    lastPrey_ = prey.pev->origin;
+    recovery_.Resume();
+    Animate(monster,side,now);
+    chargeBite_ = pouncing;
+    charge_ = Charge::Ready;
+    const auto& clip = assets.clips[side];
+    rate_ = monster.pev->framerate = clip.biteFrame/(BiteWindup*clip.fps);
+    monster.pev->nextthink = now + 1.f/(clip.fps*rate_);
+}
+
+void ReptileBehavior::AdvanceLunge(CSOLMonsterSpawnCall& call, float dt)
 {
     auto* self = call.Current();
-    if (!self) return;
-    const float yaw = self->pev->angles.y, radians = yaw * (3.14159265f/180);
-    const Vector forward(std::cos(radians), std::sin(radians), 0);
-    const float planned = lungeDistance_ * progress;
-    // Even a delayed Think crosses at most two supported steps before the bite cue.
-    for (int step = 0; step < 2 && planned > lungeMoved_; ++step)
+    auto* prey = biterTarget_.Get<CBasePlayer>();
+    if (!self || !Survivor(prey) || prey->m_iNumSpawns != biteLife_) return;
+    const Vector facing = ForwardAt(self->pev->angles.y);
+    const Vector direction = chargeBite_ ? chargeDirection_ : facing;
+    const Vector jaw = self->pev->origin + RotateJaw(assets.jaws[pose_-Right].center,facing);
+    const float forwardGap = DotProduct(prey->Center()-jaw,direction);
+    const float budget = chargeBite_ ? PounceSpeed*std::min(dt,std::max(0.f,chargeUntil_-sample_)) :
+        std::min(BiteLunge-lungeMoved_,dt*BiteLunge/BiteWindup);
+    float distance = std::min(budget,forwardGap);
+    while (distance > .01f)
     {
-        const float stride = std::min(StepHeight, planned - lungeMoved_);
-        const float moved = WalkSupported(call,forward,stride);
-        if (!call.Current() || pose_ == Death) return;
-        lungeMoved_ += std::clamp(moved,0.f,stride);
-        if (moved + .01f < stride) { lungeDistance_ = lungeMoved_; return; }
-        if (planned - lungeMoved_ < .01f) { lungeMoved_ = planned; return; }
+        const float step = std::min(StepHeight,distance);
+        const float moved = WalkSupported(call,direction,step);
+        if (call.Current() != self || pose_ == Death) return;
+        lungeMoved_ += moved;
+        if (moved+.01f < step)
+        {
+            if (chargeBite_) chargeUntil_ = sample_;
+            return;
+        }
+        distance -= step;
     }
+}
+
+// Aim once when the warning ends. The two authored jaws sit on opposite
+// sides of the body, so the physical dash starts from the selected tooth row.
+bool ReptileBehavior::Pounce(CSOLMonsterSpawnCall& call, CBasePlayer& prey, Pose side, float now, float dt)
+{
+    auto* self = call.Current();
+    if (!self) return true;
+    const auto current = [&] { return call.Current() == self && pose_ != Death &&
+        target_.Get<CBasePlayer>() == &prey && Survivor(&prey) && prey.m_iNumSpawns == targetLife_; };
+    const Vector facing = ForwardAt(self->pev->angles.y);
+    if (charge_ != Charge::Ready) side = chargeSide_;
+    const auto& jaw = assets.jaws[side-Right];
+    const Vector feet = self->pev->origin, mouth = feet+RotateJaw(jaw.mouth,facing);
+    const Vector gap3 = prey.Center() - (feet+RotateJaw(jaw.center,facing));
+    const Vector gap(gap3.x,gap3.y,0), velocity(prey.pev->velocity.x,prey.pev->velocity.y,0);
+    const float dist = gap.Length2D();
+    const Vector ahead = dist > .01f ? gap/dist : facing;
+    const float radial = DotProduct(velocity,ahead);
+    const float mouthDistance = (prey.Center()-mouth).Length2D();
+    const bool retreating = radial > 1.f && radial > .5f*velocity.Length2D();
+    if (charge_ == Charge::Ready)
+    {
+        if (now < nextCharge_ || std::abs(gap3.z) > 62 || mouthDistance < 80.f || mouthDistance > 260.f ||
+            DotProduct(ahead,facing) < .7f || !retreating || !(self->pev->flags & FL_ONGROUND))
+        { retreatTime_ = 0; return false; }
+        retreatTime_ += dt;
+        if (retreatTime_ < 2.f*ThinkInterval-.001f) return false;
+        if (!ClearContact(call,prey,mouth,prey.Center()) || !current() ||
+            !GroundStepClear(call,ahead,dist) || !current()) return !current();
+        charge_ = Charge::Warning;
+        chargeAt_ = now+PounceWarning;
+        chargeSide_ = side;
+        nextCharge_ = now+7.f;
+        retreatTime_ = 0;
+        recovery_.Resume();
+        if (pose_ != Run) Animate(*self,Run,now);
+        EMIT_SOUND(self->edict(),CHAN_VOICE,Sounds[side == Right ? 3 : 5],1,ATTN_NORM);
+        if (!current()) return true;
+    }
+    self->pev->nextthink = now+.025f;
+    float dashTime = dt;
+    if (charge_ == Charge::Warning && now >= chargeAt_)
+    {
+        if (!ClearContact(call,prey,mouth,prey.Center()) || !current())
+        { charge_ = Charge::Ready; return true; }
+        // Intercept constant retreat. After this moment strafing changes the
+        // survivor's path without steering the monster.
+        const float speedDifference = PounceSpeed*PounceSpeed-velocity.LengthSquared();
+        const float along = DotProduct(gap,velocity);
+        float lead = dist/PounceSpeed;
+        if (speedDifference > 1.f)
+            lead = (along+std::sqrt(along*along+speedDifference*dist*dist))/speedDifference;
+        const Vector aim = gap + velocity*std::min(lead,PounceDuration);
+        chargeDirection_ = aim.Length2D() > .01f ? aim/aim.Length2D() : facing;
+        charge_ = Charge::Running;
+        chargeUntil_ = chargeAt_+PounceDuration;
+        dashTime = std::min(dt,now-chargeAt_);
+    }
+    const bool running = charge_ == Charge::Running;
+    if (running && now >= chargeUntil_) { charge_ = Charge::Ready; return true; }
+    const Vector direction = running ? chargeDirection_ : ahead;
+    if (running && DotProduct(gap,direction) <= BiteWindup*std::max(0.f,PounceSpeed-DotProduct(velocity,direction)) &&
+        now+BiteWindup <= chargeUntil_)
+    {
+        BeginBite(*self,prey,side,now,true);
+        return true;
+    }
+    const float speed = running ? PounceSpeed : std::min(std::max(0.f,prey.pev->maxspeed-30.f),
+                                                          std::max(speed_,.72f*prey.pev->maxspeed));
+    float travel = speed*(running ? dashTime : std::min(dt,PounceWarning));
+    while (travel > .01f)
+    {
+        const float stride = std::min(StepHeight,travel);
+        const float moved = WalkSupported(call,direction,stride);
+        if (!current()) return true;
+        if (moved+.01f < stride) { charge_ = Charge::Ready; break; }
+        travel -= stride;
+    }
+    if (dt > 0) rate_ = self->pev->framerate = (self->pev->origin-feet).Length2D()/(185.f*dt);
+    return true;
 }
 
 std::optional<float> ReptileBehavior::BiteTravel(CSOLMonsterSpawnCall& call, CBasePlayer& target,
@@ -626,21 +838,8 @@ std::optional<float> ReptileBehavior::BiteTravel(CSOLMonsterSpawnCall& call, CBa
     const auto travel = ToothContact(jaw, forward, center+target.pev->mins, center+target.pev->maxs, reach, contact);
     if (!travel) return {};
     contact += feet;
-    const int life = target.m_iNumSpawns;
-    const EHANDLE victim(&target);
-    const Vector torso = feet + Vector(0,0,30);
-    const Vector mouth = feet + forward * *travel + Vector(forward.x*jaw.mouth.x-forward.y*jaw.mouth.y,
-        forward.y*jaw.mouth.x+forward.x*jaw.mouth.y, jaw.mouth.z);
-    // A jaw can extend past a fence. Check both sides of the jaw and any
-    // intervening solid against the same contact selected for this attack.
-    for (const Vector& start : {torso, mouth})
-    {
-        TraceResult tr{};
-        UTIL_TraceLine(start, contact, dont_ignore_monsters, dont_ignore_glass, monster->edict(), &tr);
-        if (!call.Current() || pose_ == Death || victim.Get<CBasePlayer>() != &target ||
-            !Survivor(&target) || target.m_iNumSpawns != life) return {};
-        if ((tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1) && tr.pHit != target.edict()) return {};
-    }
+    const Vector mouth = feet + forward * *travel + RotateJaw(jaw.mouth,forward);
+    if (!ClearContact(call,target,mouth,contact)) return {};
     if (*travel > 0 && !GroundStepClear(call,forward,*travel)) return {};
     return travel;
 }
@@ -967,7 +1166,8 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             door_.reset();
             path_.Reset();
             nextRoute_ = now;
-            speed_ = viaUntil_ = retryAt_ = 0;
+            speed_ = viaUntil_ = retryAt_ = retreatTime_ = 0;
+            charge_ = Charge::Ready;
             recovery_.Resume();
             target_ = choice;
             targetLife_ = choice ? choice->m_iNumSpawns : 0;
@@ -976,7 +1176,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     }
     monster->pev->velocity.x = monster->pev->velocity.y = 0;
     const auto idle = [&] { if (pose_ != Idle) Animate(*monster, Idle, now); };
-    if (!target) { idle(); return; }
+    if (!target) { charge_ = Charge::Ready; retreatTime_ = 0; idle(); return; }
     const Vector separation = target->Center() - (monster->pev->origin + Vector(0,0,30));
     const float distance = separation.Length2D();
     const float yaw = monster->pev->angles.y;
@@ -992,6 +1192,8 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     const float leftError  = std::remainder(targetYaw - yaw - left.heading, 360.f);
     const Pose preferred = std::abs(rightError) <= std::abs(leftError) ? Right : Left;
     const auto& jaw = assets.jaws[preferred - Right];
+    if ((!door_ || door_->waypoint == 2) && Pounce(call,*target,preferred,now,dt)) return;
+    if (!current()) return;
     bool local = false;
     if ((!door_ || door_->waypoint == 2) && distance < jaw.center.Length2D() + jaw.radius + 52 + BiteLunge &&
         std::abs(separation.z) < 62)
@@ -1001,11 +1203,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             if (const auto travel = BiteTravel(call, *target, side, BiteLunge))
             {
                 if (!current()) return;
-                biterTarget_ = target;
-                biteLife_ = target->m_iNumSpawns;
-                recovery_.Resume();
-                Animate(*monster, side, now);
-                lungeDistance_ = *travel;
+                BeginBite(*monster,*target,side,now,false);
                 return;
             }
             if (!current()) return;
@@ -1463,7 +1661,14 @@ void ReptileBehavior::Think(CCSOLScenarioMonster& monster)
         if (!call.Current() || pose_ == Death) return;
     }
     sample_ = now;
-    if (pose_ == Death || pose_ == Left || pose_ == Right) return;
+    if (pose_ == Death) return;
+    if (pose_ == Left || pose_ == Right)
+    {
+        const auto& clip = assets.clips[pose_];
+        if (frame_ < clip.biteFrame && !wallSwing_)
+            monster.pev->nextthink = now + std::min(1.f,clip.biteFrame-frame_)/(clip.fps*rate_);
+        return;
+    }
     const auto nav = session->ScenarioNavigation();
     if (nav && nav->World().Ready()) Move(call, *nav, now, dt);
 }
