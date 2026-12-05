@@ -14,6 +14,9 @@ void ShutdownGuestCofMuzzle() noexcept;
 bool GuestCofMuzzleReady() noexcept;
 bool GuestCofMuzzleReady(unsigned originalWeapon) noexcept;
 bool GuestCofMuzzleWorldPending() noexcept;
+bool GuestCofViewFlashPending() noexcept;
+void ObserveGuestCofViewMuzzle(cl_entity_s*, model_s*, const void* header, const float (*bones)[3][4]) noexcept;
+void DrawGuestCofViewFlash(cl_entity_s* viewModel, int flags, int drawn) noexcept;
 bool GuestCofMuzzleStudioEvent(const mstudioevent_s*,const cl_entity_s*) noexcept;
 // Actual StudioDrawPoints boundary, after the held model's bone merge.
 // Matrices are the current SDK StudioGetLightTransform result, borrowed here.

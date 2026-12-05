@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/weapons/ammo_registry.h"
 #include "inventory_recovery.hpp"
 #include "revolver_weapon.hpp"
 #include "../catalog.hpp"
@@ -229,7 +230,7 @@ RevolverStatus RevolverWeapon::Bind(CBasePlayer& owner, const RevolverPrepared& 
         backends.preparedEffects != RevolverRequiredEffects || !backends.playerAnimation)
         return status_;
     if (Prepare(p) != RevolverStatus::Ready) return status_;
-    if (m_iPrimaryAmmoType < 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (m_iPrimaryAmmoType < 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
         return status_ = RevolverStatus::InvalidInput;
     status_ = RevolverStatus::MissingBackend;
     for (unsigned i = 0; i < PlayerActionCount; ++i)
@@ -406,7 +407,7 @@ int RevolverWeapon::AddToPlayer(CBasePlayer* player)
     const auto ownerLease = lease_;
     const bool added = CBasePlayerWeapon::AddToPlayer(player) != FALSE;
     if (!Current(const_cast<Lease*>(&ownerLease))) return FALSE;
-    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
     { bound_ = false; status_ = RevolverStatus::Ineligible; return FALSE; }
     return TRUE;
 }
@@ -553,7 +554,7 @@ void RevolverWeapon::RecordFailure(RevolverFailurePoint point,RevolverEffect eff
     // Called only after the real boundary's retained entity/life check succeeds.
     // No resource lookup, I/O, allocation, callback or gameplay state mutation.
     failure_={count,point,effect,enteredAt,gpGlobals->time,argument,
-        m_pPlayer->pev->weaponanim,pev->body,m_iClip,m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType],
+        m_pPlayer->pev->weaponanim,pev->body,m_iClip,CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType),
         cylinder_.loading,cylinder_.cancel,cylinder_.pending};
 }
 bool RevolverWeapon::Animate(PlayerAction action) noexcept
@@ -581,12 +582,12 @@ bool RevolverWeapon::View(int sequence) noexcept
 void RevolverWeapon::ReadAmmo() noexcept
 {
     action_.clip = m_iClip;
-    action_.reserve = m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+    action_.reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
 }
 void RevolverWeapon::WriteAmmo() noexcept
 {
     m_iClip = action_.clip;
-    m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] = action_.reserve;
+    CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, action_.reserve);
     m_fInReload = 0;
 }
 void RevolverWeapon::MirrorTimers(bool selected) noexcept

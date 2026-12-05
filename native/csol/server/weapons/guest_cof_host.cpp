@@ -104,6 +104,8 @@ Host host;
 // Standalone arsenal weapons do not depend on imported firearm resources.
 int predictionMessage{};
 std::array<EHANDLE, GlockOwnerRuntime::SlotCount> predictionOwners{};
+struct ShotStream { unsigned last{}; bool ordinals{}; };
+std::array<ShotStream, GlockOwnerRuntime::SlotCount> shotStreams{};
 struct MapCall final
 {
     Map& map;
@@ -120,6 +122,9 @@ void RefreshPrediction(CBasePlayer& player) noexcept
 {
     const auto slot = Slot(player);
     if (!slot) return;
+    auto& stream = shotStreams[slot];
+    if (predictionOwners[slot].Get<CBasePlayer>() != &player) stream.last = 0;
+    stream.ordinals = false;
     predictionOwners[slot] = nullptr;
     if (!predictionMessage || player.has_disconnected || !g_engfuncs.pfnGetInfoKeyBuffer ||
         !g_engfuncs.pfnInfoKeyValue || !CSOL_CanUseExtendedWeapons(&player)) return;
@@ -127,7 +132,12 @@ void RefreshPrediction(CBasePlayer& player) noexcept
     auto* info = GET_INFO_BUFFER(player.edict());
     const char* version = info ? GET_KEY_VALUE(info, guest::cof::prediction::Capability) : nullptr;
     if (version && !Q_strcmp(version, "1") && owner.Get<CBasePlayer>() == &player)
+    {
+        const char* burst = GET_KEY_VALUE(info, guest::cof::prediction::BurstCapability);
+        if (owner.Get<CBasePlayer>() != &player) return;
+        stream.ordinals = burst && !Q_strcmp(burst, "1");
         predictionOwners[slot] = owner;
+    }
 }
 bool Current(void* context) noexcept
 {
@@ -1059,7 +1069,14 @@ void CSOL_PackCofPrediction(CBasePlayerWeapon& weapon, weapon_data_s& data) noex
 {
     namespace pred = guest::cof::prediction;
     if (!CSOL_CofPredicting(weapon)) return;
+    const auto& stream = shotStreams[Slot(*weapon.m_pPlayer)];
     const float now = gpGlobals->time;
+    if (stream.ordinals)
+    {
+        data.m_fNextAimBonus = static_cast<float>(stream.last);
+        data.m_fInSpecialReload = 0;
+        data.m_flNextReload = 0;
+    }
     int flags{};
     float primary = weapon.m_flNextPrimaryAttack, secondary = weapon.m_flNextSecondaryAttack;
     if (FindFirearm(weapon.m_iId))
@@ -1072,6 +1089,11 @@ void CSOL_PackCofPrediction(CBasePlayerWeapon& weapon, weapon_data_s& data) noex
             if (!blocked && !state.action && !state.special && !state.pendingReload) flags |= pred::Ready;
             if (state.aiming) flags |= pred::Aimed;
         };
+        auto packBurst = [&](const auto& gun) {
+            if (!stream.ordinals || !gun.BurstPending()) return;
+            data.m_fInSpecialReload = std::clamp(3 - gun.ActionState().burstShots, 0, 2);
+            data.m_flNextReload = Q_max(0.f, gun.BurstDeadline() - now);
+        };
         switch (weapon.m_iId)
         {
         case GlockId: readState(static_cast<GlockWeapon&>(weapon).ActionState()); break;
@@ -1081,12 +1103,18 @@ void CSOL_PackCofPrediction(CBasePlayerWeapon& weapon, weapon_data_s& data) noex
             readState(gun.ActionState(), gun.CylinderState().loading);
             break;
         }
-        case VP70Id: readState(static_cast<VP70Weapon&>(weapon).ActionState()); break;
+        case VP70Id: {
+            const auto& gun = static_cast<VP70Weapon&>(weapon);
+            readState(gun.ActionState());
+            packBurst(gun);
+            break;
+        }
         case TMPId: readState(static_cast<TMPWeapon&>(weapon).ActionState()); break;
         case MP5HostId: readState(static_cast<MP5Weapon&>(weapon).ActionState()); break;
         case M16HostId: {
             auto& gun = static_cast<M16Weapon&>(weapon);
-            readState(gun.ActionState(), gun.BurstPending());
+            readState(gun.ActionState(), !stream.ordinals && gun.BurstPending());
+            packBurst(gun);
             if (gun.BurstMode()) flags |= pred::Alternate;
             break;
         }
@@ -1102,7 +1130,7 @@ void CSOL_PackCofPrediction(CBasePlayerWeapon& weapon, weapon_data_s& data) noex
     else flags = CSOL_CofArsenalPredictionFlags(weapon);
     data.m_iId = weapon.m_iId;
     data.m_iClip = weapon.m_iClip;
-    data.iuser1 = pred::Marker;
+    data.iuser1 = stream.ordinals ? pred::BurstMarker : pred::Marker;
     data.m_iWeaponState = flags;
     data.m_fInReload = weapon.m_fInReload;
     data.m_flNextPrimaryAttack = Q_max(-.001f, primary);
@@ -1115,12 +1143,19 @@ bool CSOL_SendCofAnimation(CBasePlayerWeapon& weapon, int sequence, int body)
     if (!guest::cof::prediction::IsShotSequence(weapon.m_iId, sequence) || !CSOL_CofPredicting(weapon)) return false;
     auto* player = weapon.m_pPlayer;
     const int id = weapon.m_iId;
-    const int seed = player->random_seed;
+    auto& stream = shotStreams[Slot(*player)];
+    int token = player->random_seed;
+    if (stream.ordinals)
+    {
+        stream.last = guest::cof::prediction::NextShot(stream.last);
+        token = static_cast<int>(stream.last);
+        sequence |= guest::cof::prediction::OrdinalBit;
+    }
     MESSAGE_BEGIN(MSG_ONE, predictionMessage, nullptr, player->pev);
     WRITE_SHORT(id);
     WRITE_BYTE(sequence);
     WRITE_BYTE(body);
-    WRITE_LONG(seed);
+    WRITE_LONG(token);
     MESSAGE_END();
     return true;
 }

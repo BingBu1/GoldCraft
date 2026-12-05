@@ -211,7 +211,7 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'ReGameDLL'">
-    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\weapons\weapon_damage.cpp;$(GoldCraftRoot)\native\csol\server\weapons\weapon_damage_file.cpp;$(GoldCraftRoot)\native\csol\server\weapons\weapon_damage_runtime.cpp;$(GoldCraftRoot)\native\csol\server\weapons\weapon_damage_mode.cpp;$(GoldCraftRoot)\native\csol\server\weapons\wpn_cannon.cpp;$(GoldCraftRoot)\native\csol\server\weapons\wpn_beamgun.cpp;$(GoldCraftRoot)\native\csol\server\weapons\wpn_k3.cpp;$(GoldCraftRoot)\native\csol\weapons\beamgun_state.cpp;$(GoldCraftRoot)\native\csol\weapons\weapon_slots.cpp;$(GoldCraftRoot)\native\csol\server\weapons\weapon_registry.cpp">
+    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\weapons\weapon_damage.cpp;$(GoldCraftRoot)\native\csol\server\weapons\weapon_damage_file.cpp;$(GoldCraftRoot)\native\csol\server\weapons\weapon_damage_runtime.cpp;$(GoldCraftRoot)\native\csol\server\weapons\weapon_damage_mode.cpp;$(GoldCraftRoot)\native\csol\server\weapons\wpn_cannon.cpp;$(GoldCraftRoot)\native\csol\server\weapons\wpn_beamgun.cpp;$(GoldCraftRoot)\native\csol\server\weapons\wpn_k3.cpp;$(GoldCraftRoot)\native\csol\weapons\beamgun_state.cpp;$(GoldCraftRoot)\native\csol\weapons\weapon_slots.cpp;$(GoldCraftRoot)\native\csol\server\weapons\weapon_registry.cpp;$(GoldCraftRoot)\native\csol\server\weapons\ammo_registry.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalIncludeDirectories>$(GoldCraftRoot)\external\MetaHookSv-20261007\MetaHook\thirdparty\rapidjson\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>

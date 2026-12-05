@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../runtime.hpp"
 #include "guest_cof_audio.hpp"
+#include "guest_cof_prediction.hpp"
 #include "../../../guest/cof/presentation_protocol.hpp"
 #include "../../../include/goldcraft/connection_api.h"
 
@@ -79,7 +80,11 @@ int Receive(const char*, int size, void* data)
     if (!Synchronize() || !data || size < 0) return 1;
     guest::cof::SoundMessageData sound{};
     if (guest::cof::DecodeSound({static_cast<const std::byte*>(data), std::size_t(size)}, sound))
+    {
+        // A local cooperative fire packet follows its reliable shot confirmation.
+        if (!sound.remote && sound.enabled && sound.mode == 0 && ConsumeConfirmedCofSound(sound.sample)) return 1;
         DispatchSound({nullptr, Remote, Local, nullptr}, sound);
+    }
     return 1;
 }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "weapon_damage_mode.h"
 #include "weapons.h"
 #include "wpn_beamgun.h"
@@ -140,14 +141,14 @@ int CBeamGun::GetItemInfo(ItemInfo* info)
 void CBeamGun::Pull()
 {
     m_state.clip = m_iClip; m_state.reloading = m_fInReload != FALSE;
-    m_state.energy = m_pPlayer ? m_pPlayer->m_rgAmmo[m_iSecondaryAmmoType] : 0;
+    m_state.energy = m_pPlayer ? CSOL_AmmoCount(*m_pPlayer, m_iSecondaryAmmoType) : 0;
     m_state.nextPrimary = m_flNextPrimaryAttack; m_state.nextSecondary = m_flNextSecondaryAttack;
     m_state.idleTime = m_flTimeWeaponIdle;
 }
 void CBeamGun::Push()
 {
     m_iClip = m_state.clip; m_fInReload = m_state.reloading;
-    if (m_pPlayer) m_pPlayer->m_rgAmmo[m_iSecondaryAmmoType] = m_state.energy;
+    if (m_pPlayer) CSOL_SetAmmoCount(*m_pPlayer, m_iSecondaryAmmoType, m_state.energy);
     m_flNextPrimaryAttack = m_state.nextPrimary; m_flNextSecondaryAttack = m_state.nextSecondary;
     m_flTimeWeaponIdle = m_state.idleTime;
     // Original entvars field0x120 is skin, not body (field0x124).

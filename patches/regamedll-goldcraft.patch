@@ -1,29 +1,40 @@
 diff --git a/regamedll/dlls/API/CAPI_Impl.cpp b/regamedll/dlls/API/CAPI_Impl.cpp
-index 398c8a1..edd31e9 100644
+index 398c8a1..be7e1b3 100644
 --- a/regamedll/dlls/API/CAPI_Impl.cpp
 +++ b/regamedll/dlls/API/CAPI_Impl.cpp
-@@ -376,7 +376,7 @@ playermove_t *CReGameApi::GetPlayerMove() {
- WeaponSlotInfo *CReGameApi::GetWeaponSlot(WeaponIdType weaponID) { return ::GetWeaponSlot(weaponID); }
- WeaponSlotInfo *CReGameApi::GetWeaponSlot(const char *weaponName) { return ::GetWeaponSlot(weaponName); }
- 
--ItemInfo *CReGameApi::GetItemInfo(WeaponIdType weaponID) { return &CBasePlayerItem::m_ItemInfoArray[weaponID]; }
-+ItemInfo *CReGameApi::GetItemInfo(WeaponIdType weaponID) { return CSOL_ItemInfo(weaponID); }
- AmmoInfo *CReGameApi::GetAmmoInfo(AmmoType ammoID) { return &CBasePlayerItem::m_AmmoInfoArray[ammoID]; }
- 
- AmmoInfoStruct *CReGameApi::GetAmmoInfoEx(AmmoType ammoID) { return ::GetAmmoInfo(ammoID); }
-diff --git a/regamedll/dlls/API/CSPlayer.cpp b/regamedll/dlls/API/CSPlayer.cpp
-index cab27a4..fd7f5a8 100644
---- a/regamedll/dlls/API/CSPlayer.cpp
-+++ b/regamedll/dlls/API/CSPlayer.cpp
 @@ -27,6 +27,7 @@
  */
  
  #include "precompiled.h"
++#include "../../../../../native/csol/server/weapons/ammo_registry.h"
+ 
+ CReGameHookchains g_ReGameHookchains;
+ 
+@@ -376,8 +377,8 @@ playermove_t *CReGameApi::GetPlayerMove() {
+ WeaponSlotInfo *CReGameApi::GetWeaponSlot(WeaponIdType weaponID) { return ::GetWeaponSlot(weaponID); }
+ WeaponSlotInfo *CReGameApi::GetWeaponSlot(const char *weaponName) { return ::GetWeaponSlot(weaponName); }
+ 
+-ItemInfo *CReGameApi::GetItemInfo(WeaponIdType weaponID) { return &CBasePlayerItem::m_ItemInfoArray[weaponID]; }
+-AmmoInfo *CReGameApi::GetAmmoInfo(AmmoType ammoID) { return &CBasePlayerItem::m_AmmoInfoArray[ammoID]; }
++ItemInfo *CReGameApi::GetItemInfo(WeaponIdType weaponID) { return CSOL_ItemInfo(weaponID); }
++AmmoInfo *CReGameApi::GetAmmoInfo(AmmoType ammoID) { return CSOL_AmmoInfo(ammoID); }
+ 
+ AmmoInfoStruct *CReGameApi::GetAmmoInfoEx(AmmoType ammoID) { return ::GetAmmoInfo(ammoID); }
+ AmmoInfoStruct *CReGameApi::GetAmmoInfoEx(const char *ammoName) { return ::GetAmmoInfo(ammoName); }
+diff --git a/regamedll/dlls/API/CSPlayer.cpp b/regamedll/dlls/API/CSPlayer.cpp
+index cab27a4..592e82b 100644
+--- a/regamedll/dlls/API/CSPlayer.cpp
++++ b/regamedll/dlls/API/CSPlayer.cpp
+@@ -27,6 +27,8 @@
+ */
+ 
+ #include "precompiled.h"
++#include "../../../../../native/csol/server/weapons/ammo_registry.h"
 +#include "../../../../../native/csol/server/scenario/core/scenario_money.h"
  
  EXT_FUNC bool CCSPlayer::JoinTeam(TeamName team)
  {
-@@ -78,8 +79,8 @@ EXT_FUNC bool CCSPlayer::JoinTeam(TeamName team)
+@@ -78,8 +80,8 @@ EXT_FUNC bool CCSPlayer::JoinTeam(TeamName team)
  			pPlayer->m_iIgnoreGlobalChat = IGNOREMSG_NONE;
  			pPlayer->m_iTeamKills = 0;
  
@@ -34,7 +45,26 @@ index cab27a4..fd7f5a8 100644
  			}
  
  			pPlayer->pev->solid = SOLID_NOT;
-@@ -226,7 +227,7 @@ EXT_FUNC bool CCSPlayer::RemovePlayerItemEx(const char* pszItemName, bool bRemov
+@@ -211,22 +213,22 @@ EXT_FUNC bool CCSPlayer::RemovePlayerItemEx(const char* pszItemName, bool bRemov
+ 			// If a weapon is removed, its ammo is also reduced, unless the ammo can be used by another weapon
+ 			if (!bRemoveAmmo && (IsGrenadeWeapon(pItem->m_iId) || pItem->m_iId == WEAPON_C4))
+ 			{
+-				if (pPlayer->m_rgAmmo[pItem->PrimaryAmmoIndex()] > 0)
+-					pPlayer->m_rgAmmo[pItem->PrimaryAmmoIndex()]--;
++				if (CSOL_AmmoCount(*pPlayer, pItem->PrimaryAmmoIndex()) > 0)
++					CSOL_SetAmmoCount(*pPlayer, pItem->PrimaryAmmoIndex(), CSOL_AmmoCount(*pPlayer, pItem->PrimaryAmmoIndex()) - 1);
+ 
+ 				// Hold the weapon until it runs out of ammo
+-				if (pPlayer->m_rgAmmo[pItem->PrimaryAmmoIndex()] > 0)
++				if (CSOL_AmmoCount(*pPlayer, pItem->PrimaryAmmoIndex()) > 0)
+ 					return true; // ammo was reduced, this will be considered a successful result
+ 			}
+ 
+ 			if (bRemoveAmmo) {
+-				pPlayer->m_rgAmmo[pItem->PrimaryAmmoIndex()] = 0;
++				CSOL_SetAmmoCount(*pPlayer, pItem->PrimaryAmmoIndex(), 0);
+ 			}
+ 
  			if (pItem == pPlayer->m_pActiveItem) {
  				((CBasePlayerWeapon *)pItem)->RetireWeapon();
  
@@ -43,6 +73,15 @@ index cab27a4..fd7f5a8 100644
  					return true;
  				}
  			}
+@@ -324,7 +326,7 @@ EXT_FUNC bool CCSPlayer::RemoveShield()
+ 
+ 		if (pWeapon->m_iId == WEAPON_HEGRENADE || pWeapon->m_iId == WEAPON_FLASHBANG || pWeapon->m_iId == WEAPON_SMOKEGRENADE)
+ 		{
+-			if (pPlayer->m_rgAmmo[pWeapon->m_iPrimaryAmmoType] <= 0)
++			if (CSOL_AmmoCount(*pPlayer, pWeapon->m_iPrimaryAmmoType) <= 0)
+ 				g_pGameRules->GetNextBestWeapon(pPlayer, pWeapon);
+ 		}
+ 
 diff --git a/regamedll/dlls/animation.cpp b/regamedll/dlls/animation.cpp
 index fbf6a1b..e7da82a 100644
 --- a/regamedll/dlls/animation.cpp
@@ -199,11 +238,12 @@ index 16ad768..4b5e6cc 100644
  				pBot->m_attacker = nullptr;
  
 diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
-index e6edc87..2762418 100644
+index e6edc87..74b378e 100644
 --- a/regamedll/dlls/cbase.cpp
 +++ b/regamedll/dlls/cbase.cpp
-@@ -1,4 +1,10 @@
+@@ -1,4 +1,11 @@
  #include "precompiled.h"
++#include "../../../../native/csol/server/weapons/ammo_registry.h"
 +#include "../../../../native/csol/server/custom/body_stains.h"
 +#include "../../../../native/csol/server/weapons/guest_cof_host.hpp"
 +#include "../../../../native/server/bridge.h"
@@ -213,7 +253,7 @@ index e6edc87..2762418 100644
  
  DLL_FUNCTIONS gFunctionTable =
  {
-@@ -314,6 +320,25 @@ C_DLLEXPORT int GetNewDLLFunctions(NEW_DLL_FUNCTIONS *pFunctionTable, int *inter
+@@ -314,6 +321,25 @@ C_DLLEXPORT int GetNewDLLFunctions(NEW_DLL_FUNCTIONS *pFunctionTable, int *inter
  
  int DispatchSpawn(edict_t *pent)
  {
@@ -239,7 +279,7 @@ index e6edc87..2762418 100644
  	CBaseEntity *pEntity = GET_PRIVATE<CBaseEntity>(pent);
  	if (pEntity)
  	{
-@@ -321,6 +346,7 @@ int DispatchSpawn(edict_t *pent)
+@@ -321,6 +347,7 @@ int DispatchSpawn(edict_t *pent)
  		pEntity->pev->absmin = pEntity->pev->origin - Vector(1, 1, 1);
  		pEntity->pev->absmax = pEntity->pev->origin + Vector(1, 1, 1);
  		pEntity->Spawn();
@@ -247,7 +287,7 @@ index e6edc87..2762418 100644
  
  		// Try to get the pointer again, in case the spawn function deleted the entity.
  		// UNDONE: Spawn() should really return a code to ask that the entity be deleted, but
-@@ -329,7 +355,9 @@ int DispatchSpawn(edict_t *pent)
+@@ -329,7 +356,9 @@ int DispatchSpawn(edict_t *pent)
  
  		if (pEntity)
  		{
@@ -258,7 +298,7 @@ index e6edc87..2762418 100644
  			{
  				// return that this entity should be deleted
  				return -1;
-@@ -394,6 +422,12 @@ void DispatchKeyValue(edict_t *pentKeyvalue, KeyValueData *pkvd)
+@@ -394,6 +423,12 @@ void DispatchKeyValue(edict_t *pentKeyvalue, KeyValueData *pkvd)
  // while it builds the graph
  void DispatchTouch(edict_t *pentTouched, edict_t *pentOther)
  {
@@ -271,7 +311,7 @@ index e6edc87..2762418 100644
  	CBaseEntity *pEntity = GET_PRIVATE<CBaseEntity>(pentTouched);
  	CBaseEntity *pOther = GET_PRIVATE<CBaseEntity>(pentOther);
  
-@@ -403,6 +437,9 @@ void DispatchTouch(edict_t *pentTouched, edict_t *pentOther)
+@@ -403,6 +438,9 @@ void DispatchTouch(edict_t *pentTouched, edict_t *pentOther)
  
  void DispatchUse(edict_t *pentUsed, edict_t *pentOther)
  {
@@ -281,7 +321,7 @@ index e6edc87..2762418 100644
  	CBaseEntity *pEntity = GET_PRIVATE<CBaseEntity>(pentUsed);
  	CBaseEntity *pOther = GET_PRIVATE<CBaseEntity>(pentOther);
  
-@@ -412,6 +449,13 @@ void DispatchUse(edict_t *pentUsed, edict_t *pentOther)
+@@ -412,6 +450,13 @@ void DispatchUse(edict_t *pentUsed, edict_t *pentOther)
  
  void DispatchThink(edict_t *pent)
  {
@@ -295,7 +335,7 @@ index e6edc87..2762418 100644
  	CBaseEntity *pEntity = GET_PRIVATE<CBaseEntity>(pent);
  
  	if (pEntity)
-@@ -419,6 +463,7 @@ void DispatchThink(edict_t *pent)
+@@ -419,6 +464,7 @@ void DispatchThink(edict_t *pent)
  		if (pEntity->IsDormant())
  		{
  			ALERT(at_error, "Dormant entity %s is thinking!!\n", STRING(pEntity->pev->classname));
@@ -303,7 +343,7 @@ index e6edc87..2762418 100644
  		}
  
  		pEntity->Think();
-@@ -427,6 +472,9 @@ void DispatchThink(edict_t *pent)
+@@ -427,6 +473,9 @@ void DispatchThink(edict_t *pent)
  
  void DispatchBlocked(edict_t *pentBlocked, edict_t *pentOther)
  {
@@ -313,7 +353,7 @@ index e6edc87..2762418 100644
  	CBaseEntity *pEntity = GET_PRIVATE<CBaseEntity>(pentBlocked);
  	CBaseEntity *pOther = GET_PRIVATE<CBaseEntity>(pentOther);
  
-@@ -633,17 +681,18 @@ void SaveReadFields(SAVERESTOREDATA *pSaveData, const char *pname, void *pBaseDa
+@@ -633,17 +682,18 @@ void SaveReadFields(SAVERESTOREDATA *pSaveData, const char *pname, void *pBaseDa
  
  BOOL CBaseEntity::TakeHealth(float flHealth, int bitsDamageType)
  {
@@ -335,7 +375,7 @@ index e6edc87..2762418 100644
  	}
  
  	return TRUE;
-@@ -651,7 +700,8 @@ BOOL CBaseEntity::TakeHealth(float flHealth, int bitsDamageType)
+@@ -651,7 +701,8 @@ BOOL CBaseEntity::TakeHealth(float flHealth, int bitsDamageType)
  
  bool CBaseEntity::CanTakeHealth(float flHealth) const
  {
@@ -345,7 +385,7 @@ index e6edc87..2762418 100644
  		return false;
  
  	return true;
-@@ -745,8 +795,10 @@ TYPEDESCRIPTION	CBaseEntity::m_SaveData[] =
+@@ -745,8 +796,10 @@ TYPEDESCRIPTION	CBaseEntity::m_SaveData[] =
  
  int CBaseEntity::Save(CSave &save)
  {
@@ -356,7 +396,7 @@ index e6edc87..2762418 100644
  		return save.WriteFields("BASE", this, m_SaveData, ARRAYSIZE(m_SaveData));
  	}
  
-@@ -755,10 +807,13 @@ int CBaseEntity::Save(CSave &save)
+@@ -755,10 +808,13 @@ int CBaseEntity::Save(CSave &save)
  
  int CBaseEntity::Restore(CRestore &restore)
  {
@@ -370,7 +410,7 @@ index e6edc87..2762418 100644
  	}
  
  	if (pev->modelindex != 0 && !FStringNull(pev->model))
-@@ -770,10 +825,13 @@ int CBaseEntity::Restore(CRestore &restore)
+@@ -770,10 +826,13 @@ int CBaseEntity::Restore(CRestore &restore)
  		maxs = pev->maxs;
  
  		PRECACHE_MODEL((char *)STRING(pev->model));
@@ -384,7 +424,7 @@ index e6edc87..2762418 100644
  	}
  
  	return status;
-@@ -1036,6 +1094,7 @@ void CBaseEntity::__API_HOOK(FireBullets)(ULONG cShots, VectorRef vecSrc, Vector
+@@ -1036,6 +1095,7 @@ void CBaseEntity::__API_HOOK(FireBullets)(ULONG cShots, VectorRef vecSrc, Vector
  		pevAttacker = pev;
  	}
  
@@ -392,7 +432,7 @@ index e6edc87..2762418 100644
  	ClearMultiDamage();
  	gMultiDamage.type = (DMG_BULLET | DMG_NEVERGIB);
  
-@@ -1101,7 +1160,7 @@ void CBaseEntity::__API_HOOK(FireBullets)(ULONG cShots, VectorRef vecSrc, Vector
+@@ -1101,7 +1161,7 @@ void CBaseEntity::__API_HOOK(FireBullets)(ULONG cShots, VectorRef vecSrc, Vector
  
  			if (iDamage)
  			{
@@ -401,7 +441,7 @@ index e6edc87..2762418 100644
  				TEXTURETYPE_PlaySound(&tr, vecSrc, vecEnd, iBulletType);
  				DecalGunshot(&tr, iBulletType, false, pev, false);
  			}
-@@ -1112,27 +1171,27 @@ void CBaseEntity::__API_HOOK(FireBullets)(ULONG cShots, VectorRef vecSrc, Vector
+@@ -1112,27 +1172,27 @@ void CBaseEntity::__API_HOOK(FireBullets)(ULONG cShots, VectorRef vecSrc, Vector
  				switch (iBulletType)
  				{
  				case BULLET_PLAYER_MP5:
@@ -435,7 +475,7 @@ index e6edc87..2762418 100644
  
  					if (!tracer)
  					{
-@@ -1142,7 +1201,7 @@ void CBaseEntity::__API_HOOK(FireBullets)(ULONG cShots, VectorRef vecSrc, Vector
+@@ -1142,7 +1202,7 @@ void CBaseEntity::__API_HOOK(FireBullets)(ULONG cShots, VectorRef vecSrc, Vector
  					break;
  				case BULLET_NONE:
  					flDamage = 50;
@@ -444,7 +484,7 @@ index e6edc87..2762418 100644
  					TEXTURETYPE_PlaySound(&tr, vecSrc, vecEnd, iBulletType);
  
  					// only decal glass
-@@ -1152,7 +1211,7 @@ void CBaseEntity::__API_HOOK(FireBullets)(ULONG cShots, VectorRef vecSrc, Vector
+@@ -1152,7 +1212,7 @@ void CBaseEntity::__API_HOOK(FireBullets)(ULONG cShots, VectorRef vecSrc, Vector
  					}
  					break;
  				default:
@@ -453,7 +493,7 @@ index e6edc87..2762418 100644
  					break;
  				}
  			}
-@@ -1184,6 +1243,7 @@ void CBaseEntity::__API_HOOK(FireBuckshots)(ULONG cShots, VectorRef vecSrc, Vect
+@@ -1184,6 +1244,7 @@ void CBaseEntity::__API_HOOK(FireBuckshots)(ULONG cShots, VectorRef vecSrc, Vect
  		pevAttacker = pev;
  	}
  
@@ -461,7 +501,7 @@ index e6edc87..2762418 100644
  	ClearMultiDamage();
  	gMultiDamage.type = (DMG_BULLET | DMG_NEVERGIB);
  
-@@ -1245,7 +1305,7 @@ void CBaseEntity::__API_HOOK(FireBuckshots)(ULONG cShots, VectorRef vecSrc, Vect
+@@ -1245,7 +1306,7 @@ void CBaseEntity::__API_HOOK(FireBuckshots)(ULONG cShots, VectorRef vecSrc, Vect
  		{
  			CBaseEntity *pEntity = CBaseEntity::Instance(tr.pHit);
  			float flDamage = ((1 - tr.flFraction) * iDamage);
@@ -470,7 +510,7 @@ index e6edc87..2762418 100644
  		}
  
  		// make bullet trails
-@@ -1257,7 +1317,7 @@ void CBaseEntity::__API_HOOK(FireBuckshots)(ULONG cShots, VectorRef vecSrc, Vect
+@@ -1257,7 +1318,7 @@ void CBaseEntity::__API_HOOK(FireBuckshots)(ULONG cShots, VectorRef vecSrc, Vect
  
  bool EXT_FUNC IsPenetrableEntity_default(Vector &vecSrc, Vector &vecEnd, entvars_t *pevAttacker, edict_t *pHit)
  {
@@ -479,7 +519,7 @@ index e6edc87..2762418 100644
  }
  
  
-@@ -1360,6 +1420,7 @@ VectorRef CBaseEntity::__API_HOOK(FireBullets3)(VectorRef vecSrc, VectorRef vecD
+@@ -1360,6 +1421,7 @@ VectorRef CBaseEntity::__API_HOOK(FireBullets3)(VectorRef vecSrc, VectorRef vecD
  
  	float flDamageModifier = 0.5;
  
@@ -487,7 +527,7 @@ index e6edc87..2762418 100644
  	int iStartPenetration = iPenetration;
  	while (iPenetration != 0)
  	{
-@@ -1465,7 +1526,7 @@ VectorRef CBaseEntity::__API_HOOK(FireBullets3)(VectorRef vecSrc, VectorRef vecD
+@@ -1465,7 +1527,7 @@ VectorRef CBaseEntity::__API_HOOK(FireBullets3)(VectorRef vecSrc, VectorRef vecD
  			vecEnd = vecSrc + (vecDir * flDistance);
  
  			pEntity->SetDmgPenetrationLevel(iStartPenetration - iPenetrationCur);
@@ -496,7 +536,7 @@ index e6edc87..2762418 100644
  			iCurrentDamage *= flDamageModifier;
  		}
  		else
-@@ -1611,11 +1672,17 @@ void CBaseEntity::SUB_FadeOut()
+@@ -1611,11 +1673,17 @@ void CBaseEntity::SUB_FadeOut()
  
  void OnGameShutdown()
  {
@@ -514,7 +554,7 @@ index e6edc87..2762418 100644
  	CBaseEntity *pEntity = GET_PRIVATE<CBaseEntity>(pEnt);
  	if (!pEntity)
  		return;
-@@ -1624,21 +1691,40 @@ void OnFreeEntPrivateData(edict_t *pEnt)
+@@ -1624,21 +1692,40 @@ void OnFreeEntPrivateData(edict_t *pEnt)
  	// FIXED: Ensure this item will be removed from the owner player's inventory 'm_rgpPlayerItems[]'
  	// to avoid dangling pointers
  	CBasePlayerItem *pItem = dynamic_cast<CBasePlayerItem *>(pEntity);
@@ -553,7 +593,8 @@ index e6edc87..2762418 100644
  			{
  				// Ammo must be dropped, otherwise grenades cannot be buy or picked up
  				if (IsGrenadeWeapon(pItem->m_iId) || pItem->m_iId == WEAPON_C4)
- 					pOwner->m_rgAmmo[pItem->PrimaryAmmoIndex()] = 0;
+-					pOwner->m_rgAmmo[pItem->PrimaryAmmoIndex()] = 0;
++					CSOL_SetAmmoCount(*pOwner, pItem->PrimaryAmmoIndex(), 0);
  
 -				pOwner->pev->weapons &= ~(1 << pItem->m_iId);
 +				pOwner->pev->weapons &= ~CSOL_LegacyWeaponMask(pItem->m_iId);
@@ -575,11 +616,12 @@ index 70cdd7d..4ad0af7 100644
  	float SetBoneController(int iController, float flValue = 0.0f);
  	void InitBoneControllers();
 diff --git a/regamedll/dlls/client.cpp b/regamedll/dlls/client.cpp
-index daee11d..844ac11 100644
+index daee11d..623fa87 100644
 --- a/regamedll/dlls/client.cpp
 +++ b/regamedll/dlls/client.cpp
-@@ -1,4 +1,45 @@
+@@ -1,4 +1,46 @@
  #include "precompiled.h"
++#include "../../../../native/csol/server/weapons/ammo_registry.h"
 +#include "../../../../native/csol/server/custom/body_stains.h"
 +#include "../../../../native/csol/scenario/custom/night_flashlight.hpp"
 +#include "../../../../native/csol/server/weapons/guest_cof_light_equipment.hpp"
@@ -624,7 +666,7 @@ index daee11d..844ac11 100644
  
  int gmsgWeapPickup = 0;
  int gmsgHudText = 0;
-@@ -138,7 +179,7 @@ bool g_bServerActive = false;
+@@ -138,7 +180,7 @@ bool g_bServerActive = false;
  bool g_bItemCreatedByBuying = false;
  PLAYERPVSSTATUS g_PVSStatus[MAX_CLIENTS];
  unsigned short m_usResetDecals;
@@ -633,7 +675,7 @@ index daee11d..844ac11 100644
  
  void LinkUserMessages()
  {
-@@ -149,9 +190,9 @@ void LinkUserMessages()
+@@ -149,9 +191,9 @@ void LinkUserMessages()
  	gmsgGeigerRange   = REG_USER_MSG("Geiger", 1);
  	gmsgFlashlight    = REG_USER_MSG("Flashlight", 2);
  	gmsgFlashBattery  = REG_USER_MSG("FlashBat", 1);
@@ -645,7 +687,7 @@ index daee11d..844ac11 100644
  	gmsgTrain         = REG_USER_MSG("Train", 1);
  	gmsgHudTextPro    = REG_USER_MSG("HudTextPro", -1);
  	gmsgHudText       = REG_USER_MSG("HudText", -1);
-@@ -205,7 +246,7 @@ void LinkUserMessages()
+@@ -205,7 +247,7 @@ void LinkUserMessages()
  	gmsgHostagePos    = REG_USER_MSG("HostagePos", 8);
  	gmsgHostageK      = REG_USER_MSG("HostageK", 1);
  	gmsgHLTV          = REG_USER_MSG("HLTV", 2);
@@ -654,7 +696,7 @@ index daee11d..844ac11 100644
  	gmsgForceCam      = REG_USER_MSG("ForceCam", 3);
  	gmsgADStop        = REG_USER_MSG("ADStop", 0);
  	gmsgReceiveW      = REG_USER_MSG("ReceiveW", 1);
-@@ -216,7 +257,7 @@ void LinkUserMessages()
+@@ -216,7 +258,7 @@ void LinkUserMessages()
  	gmsgScenarioIcon  = REG_USER_MSG("Scenario", -1);
  	gmsgBotVoice      = REG_USER_MSG("BotVoice", 2);
  	gmsgBuyClose      = REG_USER_MSG("BuyClose", 0);
@@ -663,7 +705,7 @@ index daee11d..844ac11 100644
  	gmsgBarTime2      = REG_USER_MSG("BarTime2", 4);
  	gmsgItemStatus    = REG_USER_MSG("ItemStatus", 1);
  	gmsgLocation      = REG_USER_MSG("Location", -1);
-@@ -234,6 +275,7 @@ void LinkUserMessages()
+@@ -234,6 +276,7 @@ void LinkUserMessages()
  
  void WriteSigonMessages()
  {
@@ -671,7 +713,21 @@ index daee11d..844ac11 100644
  	for (int i = 0; i < MAX_WEAPONS; i++)
  	{
  		ItemInfo &info = CBasePlayerItem::m_ItemInfoArray[i];
-@@ -310,16 +352,42 @@ void BlinkAccount(CBasePlayer *pPlayer, int numBlinks)
+@@ -255,9 +298,11 @@ void WriteSigonMessages()
+ 
+ 		MESSAGE_BEGIN(MSG_INIT, gmsgWeaponList);
+ 			WRITE_STRING(pszName);
+-			WRITE_BYTE(CBasePlayer::GetAmmoIndex(info.pszAmmo1));
++			const int ammo1 = CBasePlayer::GetAmmoIndex(info.pszAmmo1);
++			WRITE_BYTE(ammo1 < MAX_AMMO_SLOTS ? ammo1 : -1);
+ 			WRITE_BYTE(info.iMaxAmmo1);
+-			WRITE_BYTE(CBasePlayer::GetAmmoIndex(info.pszAmmo2));
++			const int ammo2 = CBasePlayer::GetAmmoIndex(info.pszAmmo2);
++			WRITE_BYTE(ammo2 < MAX_AMMO_SLOTS ? ammo2 : -1);
+ 			WRITE_BYTE(info.iMaxAmmo2);
+ 			WRITE_BYTE(info.iSlot);
+ 			WRITE_BYTE(info.iPosition);
+@@ -310,16 +355,42 @@ void BlinkAccount(CBasePlayer *pPlayer, int numBlinks)
  
  BOOL EXT_FUNC ClientConnect(edict_t *pEntity, const char *pszName, const char *pszAddress, char *szRejectReason)
  {
@@ -714,7 +770,7 @@ index daee11d..844ac11 100644
  #ifndef REGAMEDLL_FIXES
  		CSound *pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ClientSoundIndex(pEntity));
  
-@@ -333,10 +401,13 @@ void EXT_FUNC ClientDisconnect(edict_t *pEntity)
+@@ -333,10 +404,13 @@ void EXT_FUNC ClientDisconnect(edict_t *pEntity)
  		if (pPlayer)
  		{
  			pPlayer->Disconnect();
@@ -728,7 +784,7 @@ index daee11d..844ac11 100644
  	}
  
  #ifndef REGAMEDLL_FIXES
-@@ -373,6 +444,15 @@ void respawn(entvars_t *pev, BOOL fCopyCorpse)
+@@ -373,6 +447,15 @@ void respawn(entvars_t *pev, BOOL fCopyCorpse)
  // Suicide...
  void EXT_FUNC ClientKill(edict_t *pEntity)
  {
@@ -744,7 +800,7 @@ index daee11d..844ac11 100644
  	entvars_t *pev = &pEntity->v;
  	CBasePlayer *pPlayer = CBasePlayer::Instance(pev);
  
-@@ -401,6 +481,9 @@ LINK_HOOK_VOID_CHAIN(ShowVGUIMenu, (CBasePlayer *pPlayer, int MenuType, int BitM
+@@ -401,6 +484,9 @@ LINK_HOOK_VOID_CHAIN(ShowVGUIMenu, (CBasePlayer *pPlayer, int MenuType, int BitM
  
  void EXT_FUNC __API_HOOK(ShowVGUIMenu)(CBasePlayer *pPlayer, int MenuType, int BitMask, char *szOldMenu)
  {
@@ -754,7 +810,7 @@ index daee11d..844ac11 100644
  #ifdef REGAMEDLL_ADD
  	if (CSGameRules()->ShouldSkipShowMenu()) {
  		CSGameRules()->MarkShowMenuSkipped();
-@@ -590,6 +673,7 @@ void ProcessKickVote(CBasePlayer *pVotingPlayer, CBasePlayer *pKickPlayer)
+@@ -590,6 +676,7 @@ void ProcessKickVote(CBasePlayer *pVotingPlayer, CBasePlayer *pKickPlayer)
  
  void CheckStartMoney()
  {
@@ -762,7 +818,7 @@ index daee11d..844ac11 100644
  	int money = int(startmoney.value);
  
  #ifndef REGAMEDLL_ADD
-@@ -615,11 +699,23 @@ void CheckStartMoney()
+@@ -615,11 +702,24 @@ void CheckStartMoney()
  
  void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  {
@@ -780,13 +836,14 @@ index daee11d..844ac11 100644
  	entvars_t *pev = &pEntity->v;
  	CBasePlayer *pPlayer = GetClassPtr<CCSPlayer>((CBasePlayer *)pev);
  
++	CSOL_ClearExtendedAmmo(*pPlayer);
  	pPlayer->SetCustomDecalFrames(-1);
  	pPlayer->SetPrefsFromUserinfo(GET_INFO_BUFFER(pEntity));
 +	if (!scope.Current()) return;
  
  	if (!g_pGameRules->IsMultiplayer())
  	{
-@@ -635,15 +731,18 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -635,15 +735,18 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  	pPlayer->m_iTeamKills = 0;
  	pPlayer->m_bJustConnected = true;
  	pPlayer->Spawn();
@@ -807,7 +864,7 @@ index daee11d..844ac11 100644
  #endif
  
  	pPlayer->m_fGameHUDInitialized = FALSE;
-@@ -672,12 +771,16 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -672,12 +775,16 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  	pPlayer->m_rebuyString = nullptr;
  
  	SET_CLIENT_MAXSPEED(ENT(pPlayer->pev), 1);
@@ -825,7 +882,7 @@ index daee11d..844ac11 100644
  
  #ifndef REGAMEDLL_FIXES
  	if (g_pGameRules && g_pGameRules->IsMultiplayer())
-@@ -690,6 +793,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -690,6 +797,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  	{
  		// find the target (by default info_target) for the camera view direction.
  		pTarget = UTIL_FindEntityByTargetname(nullptr, STRING(pPlayer->m_pIntroCamera->pev->target));
@@ -833,7 +890,7 @@ index daee11d..844ac11 100644
  	}
  
  	if (pPlayer->m_pIntroCamera && pTarget)
-@@ -698,6 +802,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -698,6 +806,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  		CamAngles.x = -CamAngles.x;
  
  		UTIL_SetOrigin(pPlayer->pev, pPlayer->m_pIntroCamera->pev->origin);
@@ -841,7 +898,7 @@ index daee11d..844ac11 100644
  
  		pPlayer->pev->angles = CamAngles;
  		pPlayer->pev->v_angle = pPlayer->pev->angles;
-@@ -718,6 +823,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -718,6 +827,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  		if (g_pGameRules)
  		{
  			g_pGameRules->GetPlayerSpawnSpot(pPlayer);
@@ -849,7 +906,7 @@ index daee11d..844ac11 100644
  		}
  
  		pPlayer->m_iTeam = UNASSIGNED;
-@@ -729,6 +835,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -729,6 +839,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  	if (TheBots)
  	{
  		TheBots->OnEvent(EVENT_PLAYER_CHANGED_TEAM, (CBaseEntity *)pPlayer);
@@ -857,7 +914,7 @@ index daee11d..844ac11 100644
  	}
  
  	pPlayer->m_iJoiningState = SHOWLTEXT;
-@@ -744,6 +851,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -744,6 +855,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  
  #ifdef REGAMEDLL_API
  	pPlayer->CSPlayer()->OnConnect();
@@ -865,7 +922,7 @@ index daee11d..844ac11 100644
  #endif
  
  	UTIL_ClientPrintAll(HUD_PRINTNOTIFY, "#Game_connected", (sName[0] != '\0') ? sName : "<unconnected>");
-@@ -1308,7 +1416,7 @@ void EXT_FUNC __API_HOOK(BuyItem)(CBasePlayer *pPlayer, int iSlot)
+@@ -1308,7 +1420,7 @@ void EXT_FUNC __API_HOOK(BuyItem)(CBasePlayer *pPlayer, int iSlot)
  			return;
  	}
  
@@ -874,7 +931,7 @@ index daee11d..844ac11 100644
  	bool bHasHelmet = (pPlayer->m_iKevlar == ARMOR_VESTHELM);
  	bool bEnoughMoney = false;
  
-@@ -1594,7 +1702,7 @@ LINK_HOOK_CHAIN(CBaseEntity *, BuyWeaponByWeaponID, (CBasePlayer *pPlayer, Weapo
+@@ -1594,7 +1706,7 @@ LINK_HOOK_CHAIN(CBaseEntity *, BuyWeaponByWeaponID, (CBasePlayer *pPlayer, Weapo
  
  CBaseEntity *EXT_FUNC __API_HOOK(BuyWeaponByWeaponID)(CBasePlayer *pPlayer, WeaponIdType weaponID)
  {
@@ -883,7 +940,7 @@ index daee11d..844ac11 100644
  		return nullptr;
  
  #ifdef REGAMEDLL_ADD
-@@ -1655,6 +1763,9 @@ LINK_HOOK_VOID_CHAIN(HandleMenu_ChooseAppearance, (CBasePlayer *pPlayer, int slo
+@@ -1655,6 +1767,9 @@ LINK_HOOK_VOID_CHAIN(HandleMenu_ChooseAppearance, (CBasePlayer *pPlayer, int slo
  
  void EXT_FUNC __API_HOOK(HandleMenu_ChooseAppearance)(CBasePlayer *pPlayer, int slot)
  {
@@ -893,7 +950,7 @@ index daee11d..844ac11 100644
  	int numSkins = AreRunningCZero() ? CZ_NUM_SKIN : CS_NUM_SKIN;
  
  	struct
-@@ -1806,6 +1917,8 @@ void EXT_FUNC __API_HOOK(HandleMenu_ChooseAppearance)(CBasePlayer *pPlayer, int
+@@ -1806,6 +1921,8 @@ void EXT_FUNC __API_HOOK(HandleMenu_ChooseAppearance)(CBasePlayer *pPlayer, int
  			pPlayer->MakeVIP();
  		}
  	}
@@ -902,7 +959,7 @@ index daee11d..844ac11 100644
  }
  
  LINK_HOOK_CHAIN(BOOL, HandleMenu_ChooseTeam, (CBasePlayer *pPlayer, int slot), pPlayer, slot)
-@@ -1814,6 +1927,9 @@ LINK_HOOK_CHAIN(BOOL, HandleMenu_ChooseTeam, (CBasePlayer *pPlayer, int slot), p
+@@ -1814,6 +1931,9 @@ LINK_HOOK_CHAIN(BOOL, HandleMenu_ChooseTeam, (CBasePlayer *pPlayer, int slot), p
  // can be closed...false if the menu should be displayed again
  BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
  {
@@ -912,7 +969,7 @@ index daee11d..844ac11 100644
  	// If this player is a VIP, don't allow him to switch teams/appearances unless the following conditions are met :
  	// a) There is another TEAM_CT player who is in the queue to be a VIP
  	// b) This player is dead
-@@ -2023,7 +2139,8 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
+@@ -2023,7 +2143,8 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
  	// If the code gets this far, the team is not TEAM_UNASSIGNED
  	// Player is switching to a new team (It is possible to switch to the
  	// same team just to choose a new appearance)
@@ -922,7 +979,7 @@ index daee11d..844ac11 100644
  	{
  		// The specified team is full
  		// attempt to kick a bot to make room for this player
-@@ -2052,7 +2169,7 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
+@@ -2052,7 +2173,7 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
  		return FALSE;
  	}
  
@@ -931,7 +988,7 @@ index daee11d..844ac11 100644
  #ifdef REGAMEDLL_ADD
  		&& !(pPlayer->pev->flags & FL_FAKECLIENT) && auto_join_team.value != 1.0f
  #endif
-@@ -2081,7 +2198,7 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
+@@ -2081,7 +2202,7 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
  	}
  
  	// If we already died and changed teams once, deny
@@ -940,7 +997,7 @@ index daee11d..844ac11 100644
  	{
  		if (pPlayer->pev->deadflag != DEAD_NO)
  		{
-@@ -2101,9 +2218,9 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
+@@ -2101,9 +2222,9 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
  
  		// all players start with "mp_startmoney" bucks
  #ifdef REGAMEDLL_ADD
@@ -952,19 +1009,19 @@ index daee11d..844ac11 100644
  #endif
  
  		pPlayer->pev->solid = SOLID_NOT;
-@@ -2332,35 +2449,50 @@ bool EXT_FUNC __API_HOOK(BuyGunAmmo)(CBasePlayer *pPlayer, CBasePlayerItem *weap
+@@ -2332,35 +2453,50 @@ bool EXT_FUNC __API_HOOK(BuyGunAmmo)(CBasePlayer *pPlayer, CBasePlayerItem *weap
  
  	// Ensure that the weapon uses ammo
  	int nAmmo = weapon->PrimaryAmmoIndex();
 -	if (nAmmo == -1)
-+	if (nAmmo < 0 || nAmmo >= MAX_AMMO_SLOTS)
++	if (nAmmo < 0 || nAmmo >= CSOL_AmmoSlotCount())
  		return false;
 +	int clipCost = 0, buyClipSize = 0;
 +	const bool extendedAmmo = CSOL_AmmoPurchase(weapon->m_iId, clipCost, buyClipSize);
 +	auto* gun = static_cast<CBasePlayerWeapon*>(weapon->GetWeaponPtr());
 +	const bool chamberAmmo = CSOL_ClipAmmo(gun);
 +	const int maxCarry = chamberAmmo ? gun->iMaxClip() : weapon->iMaxAmmo1();
-+	const auto ammoCount = [&]() { return chamberAmmo ? gun->m_iClip : pPlayer->m_rgAmmo[nAmmo]; };
++	const auto ammoCount = [&]() { return chamberAmmo ? gun->m_iClip : CSOL_AmmoCount(*pPlayer, nAmmo); };
  
  	// Can only buy if the player does not already have full ammo
 -	if (pPlayer->m_rgAmmo[nAmmo] >= weapon->iMaxAmmo1())
@@ -1010,7 +1067,7 @@ index daee11d..844ac11 100644
  		return true;
  	}
  
-@@ -2653,6 +2785,9 @@ BOOL HandleRadioAliasCommands(CBasePlayer *pPlayer, const char *pszCommand)
+@@ -2653,6 +2789,9 @@ BOOL HandleRadioAliasCommands(CBasePlayer *pPlayer, const char *pszCommand)
  
  void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *parg1)
  {
@@ -1020,7 +1077,7 @@ index daee11d..844ac11 100644
  	const char *pstr = nullptr;
  	entvars_t *pev = &pEntity->v;
  	CBasePlayer *pPlayer = GetClassPtr<CCSPlayer>((CBasePlayer *)pev);
-@@ -3205,7 +3340,8 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
+@@ -3205,7 +3344,8 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
  		if (pPlayer->m_iMenu == Menu_ChooseAppearance)
  			return;
  
@@ -1030,7 +1087,7 @@ index daee11d..844ac11 100644
  		{
  			if (pPlayer->pev->deadflag != DEAD_NO)
  			{
-@@ -3217,6 +3353,7 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
+@@ -3217,6 +3357,7 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
  		if (!CSGameRules()->IsCareer())
  		{
  			pPlayer->m_iMenu = Menu_ChooseTeam;
@@ -1038,7 +1095,7 @@ index daee11d..844ac11 100644
  			if (CSGameRules()->m_bMapHasVIPSafetyZone && pPlayer->m_iJoiningState == JOINED && pPlayer->m_iTeam == CT)
  			{
  				if (CSGameRules()->IsFreezePeriod() || pPlayer->pev->deadflag != DEAD_NO)
-@@ -3693,6 +3830,13 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
+@@ -3693,6 +3834,13 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
  							pPlayer->GiveAmmo(pInfo->maxRounds, pInfo->ammoName2);
  						}
  					}
@@ -1052,7 +1109,7 @@ index daee11d..844ac11 100644
  				}
  			}
  #endif
-@@ -3731,6 +3875,9 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
+@@ -3731,6 +3879,9 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
  // Use CMD_ARGV, CMD_ARGV, and CMD_ARGC to get pointers the character string command.
  void EXT_FUNC ClientCommand_(edict_t *pEntity)
  {
@@ -1062,7 +1119,7 @@ index daee11d..844ac11 100644
  	// Is the client spawned yet?
  	if (!pEntity->pvPrivateData)
  		return;
-@@ -3738,6 +3885,37 @@ void EXT_FUNC ClientCommand_(edict_t *pEntity)
+@@ -3738,6 +3889,37 @@ void EXT_FUNC ClientCommand_(edict_t *pEntity)
  	static char command[128] = "";
  	Q_strncpy(command, CMD_ARGV_(0), sizeof command - 1);
  	command[sizeof command - 1] = '\0';
@@ -1100,7 +1157,7 @@ index daee11d..844ac11 100644
  
  	g_ReGameHookchains.m_InternalCommand.callChain(InternalCommand, pEntity, command, CMD_ARGV_(1));
  }
-@@ -3745,12 +3923,20 @@ void EXT_FUNC ClientCommand_(edict_t *pEntity)
+@@ -3745,12 +3927,20 @@ void EXT_FUNC ClientCommand_(edict_t *pEntity)
  // called after the player changes userinfo - gives dll a chance to modify it before it gets sent into the rest of the engine.
  void EXT_FUNC ClientUserInfoChanged(edict_t *pEntity, char *infobuffer)
  {
@@ -1121,7 +1178,7 @@ index daee11d..844ac11 100644
  
  	// msg everyone if someone changes their name, and it isn't the first time (changing no name to current name)
  	if (pEntity->v.netname && STRING(pEntity->v.netname)[0] != '\0' && !FStrEq(STRING(pEntity->v.netname), szBufferName))
-@@ -3770,10 +3956,15 @@ void EXT_FUNC ClientUserInfoChanged(edict_t *pEntity, char *infobuffer)
+@@ -3770,10 +3960,15 @@ void EXT_FUNC ClientUserInfoChanged(edict_t *pEntity, char *infobuffer)
  			szName[0] = '*';
  
  		// Can set it a new name?
@@ -1139,7 +1196,7 @@ index daee11d..844ac11 100644
  		}
  	}
  
-@@ -3783,19 +3974,28 @@ void EXT_FUNC ClientUserInfoChanged(edict_t *pEntity, char *infobuffer)
+@@ -3783,19 +3978,28 @@ void EXT_FUNC ClientUserInfoChanged(edict_t *pEntity, char *infobuffer)
  #else
  	g_pGameRules->ClientUserInfoChanged(pPlayer, infobuffer);
  #endif
@@ -1169,7 +1226,7 @@ index daee11d..844ac11 100644
  	CLocalNav::Reset();
  
  	if (TheBots)
-@@ -3813,6 +4013,16 @@ void EXT_FUNC ServerDeactivate()
+@@ -3813,6 +4017,16 @@ void EXT_FUNC ServerDeactivate()
  
  void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
  {
@@ -1186,7 +1243,7 @@ index daee11d..844ac11 100644
  	g_pEdicts = pEdictList;
  
  #ifdef REGAMEDLL_ADD
-@@ -3839,6 +4049,7 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
+@@ -3839,6 +4053,7 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
  	// Clients have not been initialized yet
  	for (i = 0; i < edictCount; i++)
  	{
@@ -1194,7 +1251,7 @@ index daee11d..844ac11 100644
  		edict_t *pEdict = &pEdictList[i];
  
  		if (pEdict->free)
-@@ -3854,7 +4065,7 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
+@@ -3854,7 +4069,7 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
  		if (pClass && !pClass->IsDormant())
  		{
  			AddEntityHashValue(&pEdict->v, STRING(pEdict->v.classname), CLASSNAME);
@@ -1203,7 +1260,7 @@ index daee11d..844ac11 100644
  		}
  		else
  		{
-@@ -3862,23 +4073,59 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
+@@ -3862,23 +4077,59 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
  		}
  	}
  
@@ -1263,7 +1320,7 @@ index daee11d..844ac11 100644
  	}
  
  #ifdef REGAMEDLL_ADD
-@@ -3888,6 +4135,9 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
+@@ -3888,6 +4139,9 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
  
  void EXT_FUNC PlayerPreThink(edict_t *pEntity)
  {
@@ -1273,7 +1330,7 @@ index daee11d..844ac11 100644
  	entvars_t *pev = &pEntity->v;
  	CBasePlayer *pPlayer = (CBasePlayer *)GET_PRIVATE(pEntity);
  
-@@ -3899,6 +4149,9 @@ void EXT_FUNC PlayerPreThink(edict_t *pEntity)
+@@ -3899,6 +4153,9 @@ void EXT_FUNC PlayerPreThink(edict_t *pEntity)
  
  void EXT_FUNC PlayerPostThink(edict_t *pEntity)
  {
@@ -1283,7 +1340,7 @@ index daee11d..844ac11 100644
  	entvars_t *pev = &pEntity->v;
  	CBasePlayer *pPlayer = (CBasePlayer *)GET_PRIVATE(pEntity);
  
-@@ -3926,24 +4179,44 @@ void EXT_FUNC ParmsChangeLevel()
+@@ -3926,24 +4183,44 @@ void EXT_FUNC ParmsChangeLevel()
  
  void EXT_FUNC StartFrame()
  {
@@ -1330,7 +1387,7 @@ index daee11d..844ac11 100644
  	}
  
  	EndFrame();
-@@ -3956,6 +4229,7 @@ void EndFrame()
+@@ -3956,6 +4233,7 @@ void EndFrame()
  
  void ClientPrecache()
  {
@@ -1338,7 +1395,7 @@ index daee11d..844ac11 100644
  	int i;
  
  	PRECACHE_SOUND("weapons/dryfire_pistol.wav");
-@@ -4387,6 +4661,7 @@ void EXT_FUNC SysEngine_Error(const char *error_string)
+@@ -4387,6 +4665,7 @@ void EXT_FUNC SysEngine_Error(const char *error_string)
  
  void EXT_FUNC PlayerCustomization(edict_t *pEntity, customization_t *pCust)
  {
@@ -1346,7 +1403,7 @@ index daee11d..844ac11 100644
  	CBasePlayer *pPlayer = (CBasePlayer *)GET_PRIVATE(pEntity);
  
  	if (!pPlayer)
-@@ -4418,6 +4693,7 @@ void EXT_FUNC PlayerCustomization(edict_t *pEntity, customization_t *pCust)
+@@ -4418,6 +4697,7 @@ void EXT_FUNC PlayerCustomization(edict_t *pEntity, customization_t *pCust)
  
  void EXT_FUNC SpectatorConnect(edict_t *pEntity)
  {
@@ -1354,7 +1411,7 @@ index daee11d..844ac11 100644
  	CBaseSpectator *pPlayer = (CBaseSpectator *)GET_PRIVATE(pEntity);
  
  	if (pPlayer)
-@@ -4428,6 +4704,7 @@ void EXT_FUNC SpectatorConnect(edict_t *pEntity)
+@@ -4428,6 +4708,7 @@ void EXT_FUNC SpectatorConnect(edict_t *pEntity)
  
  void EXT_FUNC SpectatorDisconnect(edict_t *pEntity)
  {
@@ -1362,7 +1419,7 @@ index daee11d..844ac11 100644
  	CBaseSpectator *pPlayer = (CBaseSpectator *)GET_PRIVATE(pEntity);
  
  	if (pPlayer)
-@@ -4438,6 +4715,7 @@ void EXT_FUNC SpectatorDisconnect(edict_t *pEntity)
+@@ -4438,6 +4719,7 @@ void EXT_FUNC SpectatorDisconnect(edict_t *pEntity)
  
  void EXT_FUNC SpectatorThink(edict_t *pEntity)
  {
@@ -1370,7 +1427,7 @@ index daee11d..844ac11 100644
  	CBaseSpectator *pPlayer = (CBaseSpectator *)GET_PRIVATE(pEntity);
  
  	if (pPlayer)
-@@ -4448,6 +4726,13 @@ void EXT_FUNC SpectatorThink(edict_t *pEntity)
+@@ -4448,6 +4730,13 @@ void EXT_FUNC SpectatorThink(edict_t *pEntity)
  
  void EXT_FUNC SetupVisibility(edict_t *pViewEntity, edict_t *pClient, unsigned char **pvs, unsigned char **pas)
  {
@@ -1384,7 +1441,7 @@ index daee11d..844ac11 100644
  	edict_t *pView = pClient;
  
  	// Find the client's PVS
-@@ -4541,6 +4826,7 @@ bool CheckEntityRecentlyInPVS(int clientnum, int entitynum, float currenttime)
+@@ -4541,6 +4830,7 @@ bool CheckEntityRecentlyInPVS(int clientnum, int entitynum, float currenttime)
  
  BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, edict_t *host, int hostflags, BOOL player, unsigned char *pSet)
  {
@@ -1392,7 +1449,7 @@ index daee11d..844ac11 100644
  	if (ent != host)
  	{
  		if ((ent->v.effects & EF_NODRAW) == EF_NODRAW)
-@@ -4567,7 +4853,10 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
+@@ -4567,7 +4857,10 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
  
  	int i;
  	int hostnum = ENTINDEX(host) - 1;
@@ -1404,7 +1461,7 @@ index daee11d..844ac11 100644
  		ResetPlayerPVS(host, hostnum);
  
  #ifdef REGAMEDLL_ADD
-@@ -4581,10 +4870,11 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
+@@ -4581,10 +4874,11 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
  				if (!ENGINE_CHECK_VISIBILITY(ent, pSet))
  				{
  					MarkEntityInPVS(hostnum, e, 0, false);
@@ -1419,7 +1476,7 @@ index daee11d..844ac11 100644
  			}
  		}
  	}
-@@ -4720,7 +5010,10 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
+@@ -4720,7 +5014,10 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
  	else
  		state->playerclass = ent->v.playerclass;
  
@@ -1431,7 +1488,7 @@ index daee11d..844ac11 100644
  	return TRUE;
  }
  
-@@ -4774,6 +5067,7 @@ void EXT_FUNC CreateBaseline(int player, int eindex, struct entity_state_s *base
+@@ -4774,6 +5071,7 @@ void EXT_FUNC CreateBaseline(int player, int eindex, struct entity_state_s *base
  
  void Entity_FieldInit(struct delta_s *pFields)
  {
@@ -1439,7 +1496,7 @@ index daee11d..844ac11 100644
  	entity_field_alias[FIELD_ORIGIN0].field = DELTA_FINDFIELD(pFields, entity_field_alias[FIELD_ORIGIN0].name);
  	entity_field_alias[FIELD_ORIGIN1].field = DELTA_FINDFIELD(pFields, entity_field_alias[FIELD_ORIGIN1].name);
  	entity_field_alias[FIELD_ORIGIN2].field = DELTA_FINDFIELD(pFields, entity_field_alias[FIELD_ORIGIN2].name);
-@@ -4833,6 +5127,7 @@ void Entity_Encode(struct delta_s *pFields, const unsigned char *from, const uns
+@@ -4833,6 +5131,7 @@ void Entity_Encode(struct delta_s *pFields, const unsigned char *from, const uns
  
  void Player_FieldInit(struct delta_s *pFields)
  {
@@ -1447,7 +1504,7 @@ index daee11d..844ac11 100644
  	player_field_alias[FIELD_ORIGIN0].field = DELTA_FINDFIELD(pFields, player_field_alias[FIELD_ORIGIN0].name);
  	player_field_alias[FIELD_ORIGIN1].field = DELTA_FINDFIELD(pFields, player_field_alias[FIELD_ORIGIN1].name);
  	player_field_alias[FIELD_ORIGIN2].field = DELTA_FINDFIELD(pFields, player_field_alias[FIELD_ORIGIN2].name);
-@@ -4946,6 +5241,11 @@ void EXT_FUNC RegisterEncoders()
+@@ -4946,6 +5245,11 @@ void EXT_FUNC RegisterEncoders()
  
  int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  {
@@ -1459,7 +1516,7 @@ index daee11d..844ac11 100644
  #ifdef CLIENT_WEAPONS
  	entvars_t *pev = &pEdict->v;
  	CBasePlayer *pPlayer = CBasePlayer::Instance(pev);
-@@ -4975,9 +5275,10 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
+@@ -4975,9 +5279,10 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  				weapon->GetItemInfo(&II);
  #endif
  
@@ -1472,7 +1529,7 @@ index daee11d..844ac11 100644
  
  					item->m_iId = II.iId;
  					item->m_iClip = weapon->m_iClip;
-@@ -4993,9 +5294,24 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
+@@ -4993,9 +5298,24 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  					item->fuser2 = weapon->m_flStartThrow;
  					item->fuser3 = weapon->m_flReleaseThrow;
  					item->iuser1 = weapon->m_iSwing;
@@ -1498,7 +1555,7 @@ index daee11d..844ac11 100644
  					{
  						const WeaponInfoStruct *wpnInfo = GetDefaultWeaponInfo(II.iId);
  
-@@ -5009,6 +5325,25 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
+@@ -5009,6 +5329,25 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  			pPlayerItem = pPlayerItem->m_pNext;
  		}
  	}
@@ -1524,7 +1581,7 @@ index daee11d..844ac11 100644
  #else
  	Q_memset(info, 0, sizeof(weapon_data_t) * MAX_WEAPONS);
  #endif
-@@ -5019,6 +5354,17 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
+@@ -5019,6 +5358,17 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  // Data sent to current client only engine sets cd to 0 before calling.
  void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clientdata_s *cd)
  {
@@ -1542,7 +1599,7 @@ index daee11d..844ac11 100644
  	if (!ent || !ent->pvPrivateData)
  		return;
  
-@@ -5036,12 +5382,15 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5036,12 +5386,15 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  
  	cd->flags = pev->flags;
  #ifdef REGAMEDLL_FIXES
@@ -1559,7 +1616,7 @@ index daee11d..844ac11 100644
  	cd->waterlevel = pev->waterlevel;
  	cd->watertype = pev->watertype;
  	cd->weapons = pev->weapons;
-@@ -5056,8 +5405,37 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5056,8 +5409,37 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  	cd->waterjumptime = int(pev->teleport_time);
  
  	Q_strlcpy(cd->physinfo, ENGINE_GETPHYSINFO(ent));
@@ -1599,7 +1656,7 @@ index daee11d..844ac11 100644
  	cd->fov = pev->fov;
  	cd->weaponanim = pev->weaponanim;
  	cd->pushmsec = pev->pushmsec;
-@@ -5126,7 +5504,7 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5126,7 +5508,7 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  			Q_memset(&II, 0, sizeof(II));
  
  			CBasePlayerWeapon *weapon = (CBasePlayerWeapon *)pPlayer->m_pActiveItem->GetWeaponPtr();
@@ -1608,7 +1665,7 @@ index daee11d..844ac11 100644
  #ifdef REGAMEDLL_API
  				weapon->CSPlayerItem()->GetItemInfo(&II)
  #else
-@@ -5135,6 +5513,9 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5135,11 +5517,14 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  				)
  			{
  				cd->m_iId = II.iId;
@@ -1618,7 +1675,13 @@ index daee11d..844ac11 100644
  
  				if ((unsigned int)weapon->m_iPrimaryAmmoType < MAX_AMMO_SLOTS)
  				{
-@@ -5149,10 +5530,16 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+ 					cd->vuser4.x = weapon->m_iPrimaryAmmoType;
+-					cd->vuser4.y = pPlayer->m_rgAmmo[weapon->m_iPrimaryAmmoType];
++					cd->vuser4.y = CSOL_AmmoCount(*pPlayer, weapon->m_iPrimaryAmmoType);
+ 				}
+ 				else
+ 				{
+@@ -5149,10 +5534,16 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  			}
  		}
  	}
@@ -1635,7 +1698,7 @@ index daee11d..844ac11 100644
  	entvars_t *pev = const_cast<entvars_t *>(&pEdict->v);
  	CBasePlayer *pPlayer = CBasePlayer::Instance(pev);
  
-@@ -5162,11 +5549,20 @@ void EXT_FUNC CmdStart(const edict_t *pEdict, const struct usercmd_s *cmd, unsig
+@@ -5162,11 +5553,20 @@ void EXT_FUNC CmdStart(const edict_t *pEdict, const struct usercmd_s *cmd, unsig
  	if (pPlayer->pev->groupinfo)
  		UTIL_SetGroupTrace(pPlayer->pev->groupinfo, GROUP_OP_AND);
  
@@ -1656,7 +1719,7 @@ index daee11d..844ac11 100644
  	entvars_t *pev = const_cast<entvars_t *>(&pEdict->v);
  	CBasePlayer *pPlayer = CBasePlayer::Instance(pev);
  
-@@ -5176,6 +5572,7 @@ void EXT_FUNC CmdEnd(const edict_t *pEdict)
+@@ -5176,6 +5576,7 @@ void EXT_FUNC CmdEnd(const edict_t *pEdict)
  	if (pPlayer->pev->groupinfo)
  		UTIL_UnsetGroupTrace();
  
@@ -2318,13 +2381,14 @@ index 3ccefc4..6c4a8b8 100644
  			MESSAGE_END();
  		}
 diff --git a/regamedll/dlls/player.cpp b/regamedll/dlls/player.cpp
-index 8a219ea..41d5053 100644
+index 8a219ea..cdde38c 100644
 --- a/regamedll/dlls/player.cpp
 +++ b/regamedll/dlls/player.cpp
-@@ -27,6 +27,29 @@
+@@ -27,6 +27,30 @@
  */
  
  #include "precompiled.h"
++#include "../../../../native/csol/server/weapons/ammo_registry.h"
 +#include "../../../../native/csol/server/custom/body_stains.h"
 +#include "../../../../native/csol/server/weapons/guest_cof_host.hpp"
 +#include "../../../../native/csol/server/paired_inventory.h"
@@ -2351,7 +2415,7 @@ index 8a219ea..41d5053 100644
  
  BOOL gInitHUD = TRUE;
  
-@@ -51,6 +74,8 @@ TYPEDESCRIPTION CBasePlayer::m_playerSaveData[] =
+@@ -51,6 +75,8 @@ TYPEDESCRIPTION CBasePlayer::m_playerSaveData[] =
  	DEFINE_ARRAY(CBasePlayer, m_rgflSuitNoRepeatTime, FIELD_TIME, MAX_SUIT_NOREPEAT),
  	DEFINE_FIELD(CBasePlayer, m_lastDamageAmount, FIELD_INTEGER),
  	DEFINE_ARRAY(CBasePlayer, m_rgpPlayerItems, FIELD_CLASSPTR, MAX_ITEM_TYPES),
@@ -2360,7 +2424,7 @@ index 8a219ea..41d5053 100644
  	DEFINE_FIELD(CBasePlayer, m_pActiveItem, FIELD_CLASSPTR),
  	DEFINE_FIELD(CBasePlayer, m_pLastItem, FIELD_CLASSPTR),
  	DEFINE_ARRAY(CBasePlayer, m_rgAmmo, FIELD_INTEGER, MAX_AMMO_SLOTS),
-@@ -208,6 +233,13 @@ const char *GetCSModelName(int item_id)
+@@ -208,6 +234,13 @@ const char *GetCSModelName(int item_id)
  	return modelName;
  }
  
@@ -2374,7 +2438,7 @@ index 8a219ea..41d5053 100644
  LINK_HOOK_CLASS_CHAIN(bool, CBasePlayer, SetClientUserInfoName, (char *infobuffer, char *szNewName), infobuffer, szNewName)
  
  bool EXT_FUNC CBasePlayer::__API_HOOK(SetClientUserInfoName)(char *infobuffer, char *szNewName)
-@@ -352,6 +384,7 @@ void CBasePlayer::SetPlayerModel(BOOL HasC4)
+@@ -352,6 +385,7 @@ void CBasePlayer::SetPlayerModel(BOOL HasC4)
  		model = "urban";
  
  	SetClientUserInfoModel(infobuffer, model);
@@ -2382,7 +2446,7 @@ index 8a219ea..41d5053 100644
  }
  
  CBasePlayer *CBasePlayer::GetNextRadioRecipient(CBasePlayer *pStartPlayer)
-@@ -823,11 +856,15 @@ void EXT_FUNC CBasePlayer::__API_HOOK(TraceAttack)(entvars_t *pevAttacker, float
+@@ -823,11 +857,15 @@ void EXT_FUNC CBasePlayer::__API_HOOK(TraceAttack)(entvars_t *pevAttacker, float
  
  const char *CBasePlayer::GetKillerWeaponName(entvars_t *pevInflictor, entvars_t *pevKiller) const
  {
@@ -2399,7 +2463,7 @@ index 8a219ea..41d5053 100644
  	{
  		if (pevInflictor)
  		{
-@@ -899,7 +936,28 @@ void LogAttack(CBasePlayer *pAttacker, CBasePlayer *pVictim, int teamAttack, int
+@@ -899,7 +937,28 @@ void LogAttack(CBasePlayer *pAttacker, CBasePlayer *pVictim, int teamAttack, int
  	}
  }
  
@@ -2429,7 +2493,7 @@ index 8a219ea..41d5053 100644
  
  // Take some damage.
  // RETURN: TRUE took damage, FALSE otherwise
-@@ -908,7 +966,24 @@ LINK_HOOK_CLASS_CHAIN(BOOL, CBasePlayer, TakeDamage, (entvars_t *pevInflictor, e
+@@ -908,7 +967,24 @@ LINK_HOOK_CLASS_CHAIN(BOOL, CBasePlayer, TakeDamage, (entvars_t *pevInflictor, e
  // etc are implemented with subsequent calls to TakeDamage using DMG_GENERIC.
  BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entvars_t *pevAttacker, FloatRef flDamage, int bitsDamageType)
  {
@@ -2455,7 +2519,7 @@ index 8a219ea..41d5053 100644
  	float flRatio = ARMOR_RATIO;
  	float flBonus = ARMOR_BONUS;
  	int iGunType = 0;
-@@ -919,7 +994,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
+@@ -919,7 +995,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
  
  #ifdef REGAMEDLL_ADD
  	{
@@ -2464,7 +2528,7 @@ index 8a219ea..41d5053 100644
  
  		// don't take damage if victim has protection
  		if (((pAttacker && pAttacker->IsPlayer()) || (bitsDamageType & DMG_FALL)) && CSPlayer()->GetProtectionState() == CCSPlayer::ProtectionSt_Active)
-@@ -944,6 +1019,20 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
+@@ -944,6 +1020,20 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
  		if (!IsAlive())
  			return FALSE;
  
@@ -2485,7 +2549,7 @@ index 8a219ea..41d5053 100644
  		if (bitsDamageType & DMG_EXPLOSION)
  		{
  			CBaseEntity *temp = GetClassPtr<CCSEntity>((CBaseEntity *)pevInflictor);
-@@ -951,7 +1040,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
+@@ -951,7 +1041,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
  			{
  				CGrenade *pGrenade = GetClassPtr<CCSGrenade>((CGrenade *)pevInflictor);
  
@@ -2494,7 +2558,7 @@ index 8a219ea..41d5053 100644
  
  				if (
  #ifdef REGAMEDLL_ADD
-@@ -984,10 +1073,25 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
+@@ -984,10 +1074,25 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
  			}
  		}
  
@@ -2521,7 +2585,7 @@ index 8a219ea..41d5053 100644
  		{
  			real_t flNew = flRatio * flDamage;
  			real_t flArmor = (flDamage - flNew) * flBonus;
-@@ -1022,88 +1126,16 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
+@@ -1022,88 +1127,16 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
  			Pain(m_LastHitGroup, false);
  		}
  
@@ -2618,7 +2682,7 @@ index 8a219ea..41d5053 100644
  
  	if (!g_pGameRules->FPlayerCanTakeDamage(this, pAttacker) && !FClassnameIs(pevInflictor, "grenade"))
  	{
-@@ -1121,9 +1153,32 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
+@@ -1121,9 +1154,32 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
  	if (!IsAlive())
  		return FALSE;
  
@@ -2653,7 +2717,7 @@ index 8a219ea..41d5053 100644
  	{
  		pAttack = GetClassPtr<CCSPlayer>((CBasePlayer *)pevAttacker);
  
-@@ -1182,7 +1237,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
+@@ -1182,7 +1238,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
  #endif
  		}
  
@@ -2662,7 +2726,7 @@ index 8a219ea..41d5053 100644
  		{
  			iGunType = pAttack->m_pActiveItem->m_iId;
  			flRatio += flShieldRatio;
-@@ -1210,6 +1265,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
+@@ -1210,6 +1266,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
  				break;
  			case WEAPON_SCOUT:
  			case WEAPON_KNIFE:
@@ -2670,7 +2734,7 @@ index 8a219ea..41d5053 100644
  				flRatio *= 1.7;
  				break;
  			case WEAPON_FAMAS:
-@@ -1253,7 +1309,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
+@@ -1253,7 +1310,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
  
  	// Armor
  	// armor doesn't protect against fall or drown damage!
@@ -2679,7 +2743,7 @@ index 8a219ea..41d5053 100644
  	{
  		real_t flNew = flRatio * flDamage;
  		real_t flArmor = (flDamage - flNew) * flBonus;
-@@ -1291,92 +1347,22 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
+@@ -1291,92 +1348,22 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(TakeDamage)(entvars_t *pevInflictor, entva
  	}
  
  	// keep track of amount of damage last sustained
@@ -2782,7 +2846,7 @@ index 8a219ea..41d5053 100644
  	// create a box to pack the stuff into.
  	CWeaponBox *pWeaponBox = (CWeaponBox *)CBaseEntity::Create("weaponbox", origin, angles, pPlayerOwner ? ENT(pPlayerOwner->pev) : nullptr);
  
-@@ -1388,7 +1374,22 @@ CWeaponBox *EXT_FUNC __API_HOOK(CreateWeaponBox)(CBasePlayerItem *pItem, CBasePl
+@@ -1388,7 +1375,22 @@ CWeaponBox *EXT_FUNC __API_HOOK(CreateWeaponBox)(CBasePlayerItem *pItem, CBasePl
  		pWeaponBox->pev->velocity = velocity;
  		pWeaponBox->SetThink(&CWeaponBox::Kill);
  		pWeaponBox->pev->nextthink = gpGlobals->time + lifeTime;
@@ -2806,7 +2870,43 @@ index 8a219ea..41d5053 100644
  
  		// player is the ammo source
  		if (pPlayerOwner)
-@@ -1449,7 +1450,7 @@ CWeaponBox *PackPlayerItem(CBasePlayer *pPlayer, CBasePlayerItem *pItem, bool pa
+@@ -1404,16 +1406,16 @@ CWeaponBox *EXT_FUNC __API_HOOK(CreateWeaponBox)(CBasePlayerItem *pItem, CBasePl
+ 			if (exhaustibleAmmo || packAmmo)
+ 			{
+ #ifndef REGAMEDLL_ADD
+-				pWeaponBox->PackAmmo(MAKE_STRING(pItem->pszAmmo1()), pPlayerOwner->m_rgAmmo[pItem->PrimaryAmmoIndex()]);
++				pWeaponBox->PackAmmo(MAKE_STRING(pItem->pszAmmo1()), CSOL_AmmoCount(*pPlayerOwner, pItem->PrimaryAmmoIndex()));
+ #else
+-				pWeaponBox->GiveAmmo(pPlayerOwner->m_rgAmmo[pItem->PrimaryAmmoIndex()], (char *)pItem->pszAmmo1(), pItem->iMaxAmmo1());
++				pWeaponBox->GiveAmmo(CSOL_AmmoCount(*pPlayerOwner, pItem->PrimaryAmmoIndex()), (char *)pItem->pszAmmo1(), pItem->iMaxAmmo1());
+ #endif
+ 
+ #ifndef REGAMEDLL_FIXES
+ 				if (exhaustibleAmmo)
+ #endif
+ 				{
+-					pPlayerOwner->m_rgAmmo[pItem->PrimaryAmmoIndex()] = 0;
++					CSOL_SetAmmoCount(*pPlayerOwner, pItem->PrimaryAmmoIndex(), 0);
+ 				}
+ 			}
+ 
+@@ -1426,13 +1428,13 @@ CWeaponBox *EXT_FUNC __API_HOOK(CreateWeaponBox)(CBasePlayerItem *pItem, CBasePl
+ 			// pack secondary ammo now (must be valid too)
+ 			if ((exhaustibleAmmo || exhaustSecondaryAmmo || packAmmo) && iSecondaryAmmoIndex != -1)
+ 			{
+-				pWeaponBox->GiveAmmo(pPlayerOwner->m_rgAmmo[iSecondaryAmmoIndex], (char *)pItem->pszAmmo2(), pItem->iMaxAmmo2());
++				pWeaponBox->GiveAmmo(CSOL_AmmoCount(*pPlayerOwner, iSecondaryAmmoIndex), (char *)pItem->pszAmmo2(), pItem->iMaxAmmo2());
+ 
+ #ifndef REGAMEDLL_FIXES
+ 				if (exhaustibleAmmo)
+ #endif
+ 				{
+-					pPlayerOwner->m_rgAmmo[iSecondaryAmmoIndex] = 0;
++					CSOL_SetAmmoCount(*pPlayerOwner, iSecondaryAmmoIndex, 0);
+ 				}
+ 			}
+ #endif
+@@ -1449,7 +1451,7 @@ CWeaponBox *PackPlayerItem(CBasePlayer *pPlayer, CBasePlayerItem *pItem, bool pa
  	if (!pItem)
  		return nullptr;
  
@@ -2815,7 +2915,12 @@ index 8a219ea..41d5053 100644
  	if (modelName)
  	{
  		Vector vecOrigin   = pPlayer->pev->origin;
-@@ -1479,7 +1480,7 @@ void PackPlayerNade(CBasePlayer *pPlayer, CBasePlayerItem *pItem, bool packAmmo)
+@@ -1475,11 +1477,11 @@ void PackPlayerNade(CBasePlayer *pPlayer, CBasePlayerItem *pItem, bool packAmmo)
+ 	if (!pItem)
+ 		return;
+ 
+-	if (pItem->m_flStartThrow != 0.0f || pPlayer->m_rgAmmo[pItem->PrimaryAmmoIndex()] <= 0) {
++	if (pItem->m_flStartThrow != 0.0f || CSOL_AmmoCount(*pPlayer, pItem->PrimaryAmmoIndex()) <= 0) {
  		return;
  	}
  
@@ -2824,7 +2929,7 @@ index 8a219ea..41d5053 100644
  	if (modelName)
  	{
  		float flOffset = 0.0f;
-@@ -1592,6 +1593,9 @@ void CBasePlayer::PackDeadPlayerItems()
+@@ -1592,6 +1594,9 @@ void CBasePlayer::PackDeadPlayerItems()
  							if (iPackGun == GR_PLR_DROP_GUN_ALL)
  							{
  								CBasePlayerItem *pNext = pPlayerItem->m_pNext;
@@ -2834,7 +2939,16 @@ index 8a219ea..41d5053 100644
  
  								CWeaponBox *pWeaponBox = PackPlayerItem(this, pPlayerItem, bPackAmmo);
  								if (pWeaponBox)
-@@ -1738,6 +1742,9 @@ void EXT_FUNC CBasePlayer::__API_HOOK(GiveDefaultItems)()
+@@ -1619,7 +1624,7 @@ void CBasePlayer::PackDeadPlayerItems()
+ 						{
+ 
+ #ifdef REGAMEDLL_FIXES
+-							if (pPlayerItem->m_flStartThrow == 0.0f && m_rgAmmo[pPlayerItem->PrimaryAmmoIndex()] > 0)
++							if (pPlayerItem->m_flStartThrow == 0.0f && CSOL_AmmoCount(*this, pPlayerItem->PrimaryAmmoIndex()) > 0)
+ #endif
+ 							{
+ 								PackPlayerItem(this, pPlayerItem, true);
+@@ -1738,6 +1743,9 @@ void EXT_FUNC CBasePlayer::__API_HOOK(GiveDefaultItems)()
  	}
  
  	// Give default primary equipment
@@ -2844,7 +2958,15 @@ index 8a219ea..41d5053 100644
  	{
  		char *primaryString = NULL;
  		int primaryCount = 0;
-@@ -2034,6 +2041,7 @@ void CBasePlayer::SetProgressBarTime2(int time, float timeElapsed)
+@@ -1906,6 +1914,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(RemoveAllItems)(BOOL removeSuit)
+ 
+ 	for (i = 0; i < MAX_AMMO_SLOTS; i++)
+ 		m_rgAmmo[i] = 0;
++	CSOL_ClearExtendedAmmo(*this);
+ 
+ 	UpdateClientData();
+ 
+@@ -2034,6 +2043,7 @@ void CBasePlayer::SetProgressBarTime2(int time, float timeElapsed)
  
  void BuyZoneIcon_Set(CBasePlayer *pPlayer)
  {
@@ -2852,7 +2974,7 @@ index 8a219ea..41d5053 100644
  	MESSAGE_BEGIN(MSG_ONE, gmsgStatusIcon, nullptr, pPlayer->pev);
  		WRITE_BYTE(STATUSICON_SHOW);
  		WRITE_STRING("buyzone");
-@@ -2041,14 +2049,18 @@ void BuyZoneIcon_Set(CBasePlayer *pPlayer)
+@@ -2041,14 +2051,18 @@ void BuyZoneIcon_Set(CBasePlayer *pPlayer)
  		WRITE_BYTE(160);
  		WRITE_BYTE(0);
  	MESSAGE_END();
@@ -2871,7 +2993,7 @@ index 8a219ea..41d5053 100644
  
  	if (pPlayer->m_iMenu >= Menu_Buy)
  	{
-@@ -2072,6 +2084,8 @@ void BuyZoneIcon_Clear(CBasePlayer *pPlayer)
+@@ -2072,6 +2086,8 @@ void BuyZoneIcon_Clear(CBasePlayer *pPlayer)
  			MESSAGE_END();
  		}
  	}
@@ -2880,7 +3002,7 @@ index 8a219ea..41d5053 100644
  }
  
  void BombTargetFlash_Set(CBasePlayer *pPlayer)
-@@ -2230,12 +2244,17 @@ LINK_HOOK_CLASS_VOID_CHAIN(CBasePlayer, Killed, (entvars_t *pevAttacker, int iGi
+@@ -2230,12 +2246,17 @@ LINK_HOOK_CLASS_VOID_CHAIN(CBasePlayer, Killed, (entvars_t *pevAttacker, int iGi
  
  void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
  {
@@ -2899,7 +3021,7 @@ index 8a219ea..41d5053 100644
  
  	if (TheBots)
  	{
-@@ -2259,7 +2278,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+@@ -2259,7 +2280,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
  #ifdef REGAMEDLL_FIXES
  			if (!m_bKilledByBomb)
  			{
@@ -2908,7 +3030,7 @@ index 8a219ea..41d5053 100644
  
  				if (pAttacker /*safety*/ && !pAttacker->IsBot() && pAttacker->m_iTeam != m_iTeam)
  				{
-@@ -2278,9 +2297,9 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+@@ -2278,9 +2299,9 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
  #ifndef REGAMEDLL_FIXES
  		if (!m_bKilledByBomb)
  		{
@@ -2920,7 +3042,34 @@ index 8a219ea..41d5053 100644
  				killerHasShield = true;
  
  			if (IsBot() && IsBlind())
-@@ -2424,7 +2443,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+@@ -2365,7 +2386,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+ 				ThrowGrenade(pHEGrenade, (pev->origin + pev->view_ofs), pev->angles, 1.5, pHEGrenade->m_usCreateExplosion);
+ 
+ #ifdef REGAMEDLL_FIXES
+-				m_rgAmmo[m_pActiveItem->PrimaryAmmoIndex()]--;
++				CSOL_SetAmmoCount(*this, m_pActiveItem->PrimaryAmmoIndex(), CSOL_AmmoCount(*this, m_pActiveItem->PrimaryAmmoIndex()) - 1);
+ 				pHEGrenade->m_flStartThrow = 0;
+ #endif
+ 			}
+@@ -2379,7 +2400,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+ 				ThrowGrenade(pFlashbang, (pev->origin + pev->view_ofs), pev->angles, 1.5);
+ 
+ #ifdef REGAMEDLL_FIXES
+-				m_rgAmmo[m_pActiveItem->PrimaryAmmoIndex()]--;
++				CSOL_SetAmmoCount(*this, m_pActiveItem->PrimaryAmmoIndex(), CSOL_AmmoCount(*this, m_pActiveItem->PrimaryAmmoIndex()) - 1);
+ 				pFlashbang->m_flStartThrow = 0;
+ #endif
+ 			}
+@@ -2393,7 +2414,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+ 				ThrowGrenade(pSmoke, (pev->origin + pev->view_ofs), pev->angles, 1.5, pSmoke->m_usCreateSmoke);
+ 
+ #ifdef REGAMEDLL_FIXES
+-				m_rgAmmo[m_pActiveItem->PrimaryAmmoIndex()]--;
++				CSOL_SetAmmoCount(*this, m_pActiveItem->PrimaryAmmoIndex(), CSOL_AmmoCount(*this, m_pActiveItem->PrimaryAmmoIndex()) - 1);
+ 				pSmoke->m_flStartThrow = 0;
+ #endif
+ 			}
+@@ -2424,7 +2445,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
  	{
  		pev->iuser1 = OBS_CHASE_FREE;
  		pev->iuser2 = ENTINDEX(edict());
@@ -2929,7 +3078,7 @@ index 8a219ea..41d5053 100644
  
  		m_hObserverTarget = UTIL_PlayerByIndexSafe(pev->iuser3);
  
-@@ -2444,7 +2463,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+@@ -2444,7 +2465,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
  	{
  		pev->iuser1 = OBS_CHASE_FREE;
  		pev->iuser2 = ENTINDEX(edict());
@@ -2938,7 +3087,7 @@ index 8a219ea..41d5053 100644
  
  		m_hObserverTarget = UTIL_PlayerByIndexSafe(pev->iuser3);
  
-@@ -2462,7 +2481,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+@@ -2462,7 +2483,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
  	{
  		pev->iuser1 = OBS_CHASE_FREE;
  		pev->iuser2 = ENTINDEX(edict());
@@ -2947,7 +3096,7 @@ index 8a219ea..41d5053 100644
  
  		m_hObserverTarget = UTIL_PlayerByIndexSafe(pev->iuser3);
  
-@@ -2498,7 +2517,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+@@ -2498,7 +2519,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
  		}
  		case THROW_HITVEL:
  		{
@@ -2956,7 +3105,7 @@ index 8a219ea..41d5053 100644
  			{
  				UTIL_MakeVectors(pevAttacker->angles);
  
-@@ -2522,7 +2541,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+@@ -2522,7 +2543,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
  		}
  		case THROW_HITVEL_MINUS_AIRVEL:
  		{
@@ -2965,7 +3114,7 @@ index 8a219ea..41d5053 100644
  			{
  				UTIL_MakeVectors(pevAttacker->angles);
  				pev->velocity = gpGlobals->v_forward * RANDOM_FLOAT(200, 300);
-@@ -2551,7 +2570,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
+@@ -2551,7 +2572,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Killed)(entvars_t *pevAttacker, int iGib)
  
  	m_iClientHealth = 0;
  	MESSAGE_BEGIN(MSG_ONE, gmsgHealth, nullptr, pev);
@@ -2974,7 +3123,7 @@ index 8a219ea..41d5053 100644
  	MESSAGE_END();
  
  	MESSAGE_BEGIN(MSG_ONE, gmsgCurWeapon, nullptr, pev);
-@@ -2653,6 +2672,7 @@ int CBasePlayer::GetAnimDesired(const char *szAnim, AnimationType type)
+@@ -2653,6 +2674,7 @@ int CBasePlayer::GetAnimDesired(const char *szAnim, AnimationType type)
  
  void EXT_FUNC CBasePlayer::__API_HOOK(SetAnimation)(PLAYER_ANIM playerAnim)
  {
@@ -2982,7 +3131,7 @@ index 8a219ea..41d5053 100644
  	int animDesired;
  	float speed;
  	int hopSeq;
-@@ -3161,6 +3181,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(SetAnimation)(PLAYER_ANIM playerAnim)
+@@ -3161,6 +3183,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(SetAnimation)(PLAYER_ANIM playerAnim)
  			}
  		}
  	}
@@ -2990,7 +3139,7 @@ index 8a219ea..41d5053 100644
  	if (pev->sequence != animDesired)
  	{
  		pev->sequence = animDesired;
-@@ -3185,6 +3206,14 @@ void CBasePlayer::WaterMove()
+@@ -3185,6 +3208,14 @@ void CBasePlayer::WaterMove()
  		return;
  #endif
  
@@ -3005,7 +3154,25 @@ index 8a219ea..41d5053 100644
  	// waterlevel 0 - not in water
  	// waterlevel 1 - feet in water
  	// waterlevel 2 - waist in water
-@@ -3541,11 +3570,32 @@ CGrenade *CBasePlayer::__API_HOOK(ThrowGrenade)(CBasePlayerWeapon *pWeapon, Vect
+@@ -3397,7 +3428,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(GiveShield)(bool bDeploy)
+ 
+ 		if (bDeploy)
+ 		{
+-			if (m_rgAmmo[pWeapon->m_iPrimaryAmmoType] > 0)
++			if (CSOL_AmmoCount(*this, pWeapon->m_iPrimaryAmmoType) > 0)
+ 				pWeapon->Holster();
+ 
+ 			if (!pWeapon->Deploy())
+@@ -3461,7 +3492,7 @@ CBaseEntity *EXT_FUNC CBasePlayer::__API_HOOK(DropShield)(bool bDeploy)
+ 	{
+ 		if (pWeapon->m_iId == WEAPON_HEGRENADE || pWeapon->m_iId == WEAPON_FLASHBANG || pWeapon->m_iId == WEAPON_SMOKEGRENADE)
+ 		{
+-			if (m_rgAmmo[pWeapon->m_iPrimaryAmmoType] <= 0)
++			if (CSOL_AmmoCount(*this, pWeapon->m_iPrimaryAmmoType) <= 0)
+ 				g_pGameRules->GetNextBestWeapon(this, pWeapon);
+ 		}
+ 	}
+@@ -3541,11 +3572,32 @@ CGrenade *CBasePlayer::__API_HOOK(ThrowGrenade)(CBasePlayerWeapon *pWeapon, Vect
  	return nullptr;
  }
  
@@ -3039,7 +3206,7 @@ index 8a219ea..41d5053 100644
  	bool bSendMoney = true;
  	switch (type)
  	{
-@@ -3558,12 +3608,18 @@ void EXT_FUNC CBasePlayer::__API_HOOK(AddAccount)(int amount, RewardType type, b
+@@ -3558,12 +3610,18 @@ void EXT_FUNC CBasePlayer::__API_HOOK(AddAccount)(int amount, RewardType type, b
  		break;
  	}
  
@@ -3061,7 +3228,7 @@ index 8a219ea..41d5053 100644
  		// Send money update to HUD
  		MESSAGE_BEGIN(MSG_ONE, gmsgMoney, nullptr, pev);
  			WRITE_LONG(m_iAccount);
-@@ -3574,14 +3630,25 @@ void EXT_FUNC CBasePlayer::__API_HOOK(AddAccount)(int amount, RewardType type, b
+@@ -3574,14 +3632,25 @@ void EXT_FUNC CBasePlayer::__API_HOOK(AddAccount)(int amount, RewardType type, b
  #else
  void EXT_FUNC CBasePlayer::__API_HOOK(AddAccount)(int amount, RewardType type, bool bTrackChange)
  {
@@ -3090,7 +3257,7 @@ index 8a219ea..41d5053 100644
  	// Send money update to HUD
  	MESSAGE_BEGIN(MSG_ONE, gmsgMoney, nullptr, pev);
  		WRITE_LONG(m_iAccount);
-@@ -3897,6 +3964,7 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, Disappear)
+@@ -3897,6 +3966,7 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, Disappear)
  
  void EXT_FUNC CBasePlayer::__API_HOOK(Disappear)()
  {
@@ -3098,7 +3265,7 @@ index 8a219ea..41d5053 100644
  	DetachTank();
  
  #ifndef REGAMEDLL_FIXES
-@@ -3924,7 +3992,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Disappear)()
+@@ -3924,7 +3994,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Disappear)()
  
  	m_iClientHealth = 0;
  	MESSAGE_BEGIN(MSG_ONE, gmsgHealth, nullptr, pev);
@@ -3107,7 +3274,7 @@ index 8a219ea..41d5053 100644
  	MESSAGE_END();
  
  	MESSAGE_BEGIN(MSG_ONE, gmsgCurWeapon, nullptr, pev);
-@@ -4014,6 +4082,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PlayerDeathThink)()
+@@ -4014,6 +4084,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PlayerDeathThink)()
  		// Used for a timer.
  		m_fDeadTime = gpGlobals->time;
  		pev->deadflag = DEAD_DEAD;
@@ -3115,7 +3282,7 @@ index 8a219ea..41d5053 100644
  	}
  
  	StopAnimation();
-@@ -4151,6 +4220,7 @@ LINK_HOOK_CLASS_VOID_CHAIN(CBasePlayer, StartObserver, (Vector &vecPosition, Vec
+@@ -4151,6 +4222,7 @@ LINK_HOOK_CLASS_VOID_CHAIN(CBasePlayer, StartObserver, (Vector &vecPosition, Vec
  
  void EXT_FUNC CBasePlayer::__API_HOOK(StartObserver)(Vector &vecPosition, Vector &vecViewAngle)
  {
@@ -3123,7 +3290,7 @@ index 8a219ea..41d5053 100644
  	// clear any clientside entities attached to this player
  	MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, pev->origin);
  		WRITE_BYTE(TE_KILLPLAYERATTACHMENTS);
-@@ -4516,6 +4586,8 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Jump)()
+@@ -4516,6 +4588,8 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Jump)()
  	if (!(pev->flags & FL_ONGROUND) || !pev->groundentity)
  		return;
  
@@ -3132,7 +3299,7 @@ index 8a219ea..41d5053 100644
  	// many features in this function use v_forward, so makevectors now.
  	UTIL_MakeVectors(pev->angles);
  	SetAnimation(PLAYER_JUMP);
-@@ -4656,14 +4728,24 @@ bool CBasePlayer::CanPlayerBuy(bool display)
+@@ -4656,14 +4730,24 @@ bool CBasePlayer::CanPlayerBuy(bool display)
  		return false;
  	}
  
@@ -3159,7 +3326,7 @@ index 8a219ea..41d5053 100644
  #endif
  	{
  		int buyTime = int(buytime.value * 60.0f);
-@@ -4721,6 +4803,12 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, PreThink)
+@@ -4721,6 +4805,12 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, PreThink)
  
  void EXT_FUNC CBasePlayer::__API_HOOK(PreThink)()
  {
@@ -3172,7 +3339,7 @@ index 8a219ea..41d5053 100644
  	// These buttons have changed this frame
  	int buttonsChanged = (m_afButtonLast ^ pev->button);
  
-@@ -4762,7 +4850,10 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PreThink)()
+@@ -4762,7 +4852,10 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PreThink)()
  	// is this still used?
  	UTIL_MakeVectors(pev->v_angle);
  
@@ -3183,7 +3350,7 @@ index 8a219ea..41d5053 100644
  	WaterMove();
  
  	if (pev->flags & FL_ONGROUND)
-@@ -4816,7 +4907,8 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PreThink)()
+@@ -4816,7 +4909,8 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PreThink)()
  #endif
  	}
  
@@ -3193,7 +3360,7 @@ index 8a219ea..41d5053 100644
  		m_iHideHUD &= ~HIDEHUD_FLASHLIGHT;
  	else
  		m_iHideHUD |= HIDEHUD_FLASHLIGHT;
-@@ -4834,9 +4926,14 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PreThink)()
+@@ -4834,9 +4928,14 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PreThink)()
  		pev->flags &= ~FL_ONTRAIN;
  
  #ifdef REGAMEDLL_ADD
@@ -3209,7 +3376,7 @@ index 8a219ea..41d5053 100644
  	// Observer Button Handling
  	if (GetObserverMode() != OBS_NONE && (m_afPhysicsFlags & PFLAG_OBSERVER))
  	{
-@@ -5230,12 +5327,14 @@ void CBasePlayer::CheckPowerups()
+@@ -5230,12 +5329,14 @@ void CBasePlayer::CheckPowerups()
  
  void CBasePlayer::SetNewPlayerModel(const char *modelName)
  {
@@ -3224,7 +3391,7 @@ index 8a219ea..41d5053 100644
  }
  
  // UpdatePlayerSound - updates the position of the player's
-@@ -5348,6 +5447,21 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, PostThink)
+@@ -5348,6 +5449,21 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, PostThink)
  
  void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
  {
@@ -3246,7 +3413,7 @@ index 8a219ea..41d5053 100644
  	// intermission or finale
  	if (g_pGameRules->IsGameOver())
  		goto pt_end;
-@@ -5373,8 +5487,21 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
+@@ -5373,8 +5489,21 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
  	}
  
  	// do weapon stuff
@@ -3268,7 +3435,7 @@ index 8a219ea..41d5053 100644
  	// check to see if player landed hard enough to make a sound
  	// falling farther than half of the maximum safe distance, but not as far a max safe distance will
  	// play a bootscrape sound, and no damage will be inflicted. Fallling a distance shorter than half
-@@ -5387,7 +5514,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
+@@ -5387,7 +5516,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
  			// after this point, we start doing damage
  			if (m_flFallVelocity > MAX_PLAYER_SAFE_FALL_SPEED)
  			{
@@ -3277,7 +3444,7 @@ index 8a219ea..41d5053 100644
  
  				// splat
  				if (flFallDamage > pev->health)
-@@ -5453,6 +5580,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
+@@ -5453,6 +5582,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
  	}
  
  	StudioFrameAdvance();
@@ -3285,7 +3452,7 @@ index 8a219ea..41d5053 100644
  	CheckPowerups();
  
  #ifdef REGAMEDLL_ADD
-@@ -5489,6 +5617,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
+@@ -5489,6 +5619,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
  					{
  						gun->m_flTimeWeaponIdle = Q_max(gun->m_flTimeWeaponIdle - gpGlobals->frametime, -0.001f);
  					}
@@ -3293,7 +3460,7 @@ index 8a219ea..41d5053 100644
  				}
  
  				pPlayerItem = pPlayerItem->m_pNext;
-@@ -5507,6 +5636,10 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
+@@ -5507,6 +5638,10 @@ void EXT_FUNC CBasePlayer::__API_HOOK(PostThink)()
  	m_iGaitsequence = pev->gaitsequence;
  
  	StudioProcessGait();
@@ -3304,7 +3471,7 @@ index 8a219ea..41d5053 100644
  }
  
  // checks if the spot is clear of players
-@@ -5622,6 +5755,8 @@ LINK_HOOK_CLASS_CHAIN2(edict_t *, CBasePlayer, EntSelectSpawnPoint)
+@@ -5622,6 +5757,8 @@ LINK_HOOK_CLASS_CHAIN2(edict_t *, CBasePlayer, EntSelectSpawnPoint)
  
  edict_t *EXT_FUNC CBasePlayer::__API_HOOK(EntSelectSpawnPoint)()
  {
@@ -3313,7 +3480,7 @@ index 8a219ea..41d5053 100644
  	CBaseEntity *pSpot;
  
  	// choose a info_player_deathmatch point
-@@ -5770,6 +5905,8 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, Spawn)
+@@ -5770,6 +5907,8 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, Spawn)
  
  void EXT_FUNC CBasePlayer::__API_HOOK(Spawn)()
  {
@@ -3322,7 +3489,7 @@ index 8a219ea..41d5053 100644
  	int i;
  
  #ifdef REGAMEDLL_FIXES
-@@ -5779,6 +5916,11 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Spawn)()
+@@ -5779,6 +5918,11 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Spawn)()
  	}
  #endif
  
@@ -3334,7 +3501,15 @@ index 8a219ea..41d5053 100644
  	m_iGaitsequence = 0;
  
  	m_flGaitframe = 0;
-@@ -6132,6 +6274,10 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Spawn)()
+@@ -6030,6 +6174,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Spawn)()
+ 
+ 		for (i = 0; i < MAX_AMMO_SLOTS; i++)
+ 			m_rgAmmo[i] = 0;
++		CSOL_ClearExtendedAmmo(*this);
+ 
+ 		m_bHasPrimary = false;
+ 		m_bHasNightVision = false;
+@@ -6132,6 +6277,10 @@ void EXT_FUNC CBasePlayer::__API_HOOK(Spawn)()
  	for (i = 0; i < COMMANDS_TO_TRACK; i++)
  		m_flLastCommandTime[i] = -1;
  
@@ -3345,7 +3520,7 @@ index 8a219ea..41d5053 100644
  #ifdef REGAMEDLL_FIXES
  	// everything that comes after this, this spawn of the player a the game.
  	if (m_bJustConnected)
-@@ -6273,7 +6419,7 @@ void CBasePlayer::Reset()
+@@ -6273,7 +6422,7 @@ void CBasePlayer::Reset()
  #endif
  
  	CheckStartMoney();
@@ -3354,7 +3529,7 @@ index 8a219ea..41d5053 100644
  
  	MESSAGE_BEGIN(MSG_ALL, gmsgScoreInfo);
  		WRITE_BYTE(ENTINDEX(edict()));
-@@ -6365,19 +6511,24 @@ void CBasePlayer::SelectItem(const char *pstr)
+@@ -6365,19 +6514,24 @@ void CBasePlayer::SelectItem(const char *pstr)
  	auto pItem = GetItemByName(pstr);
  	if (!pItem || pItem == m_pActiveItem)
  		return;
@@ -3379,7 +3554,7 @@ index 8a219ea..41d5053 100644
  
  	m_pLastItem = m_pActiveItem;
  	m_pActiveItem = pItem;
-@@ -6389,7 +6540,9 @@ void CBasePlayer::SelectItem(const char *pstr)
+@@ -6389,7 +6543,9 @@ void CBasePlayer::SelectItem(const char *pstr)
  	UpdateShieldCrosshair(true);
  
  	m_pActiveItem->Deploy();
@@ -3389,7 +3564,7 @@ index 8a219ea..41d5053 100644
  
  	ResetMaxSpeed();
  }
-@@ -6414,18 +6567,23 @@ void CBasePlayer::SelectLastItem()
+@@ -6414,18 +6570,23 @@ void CBasePlayer::SelectLastItem()
  
  	if (!m_pLastItem || m_pLastItem == m_pActiveItem)
  		return;
@@ -3413,7 +3588,7 @@ index 8a219ea..41d5053 100644
  
  	if (HasShield())
  	{
-@@ -6439,7 +6597,9 @@ void CBasePlayer::SelectLastItem()
+@@ -6439,7 +6600,9 @@ void CBasePlayer::SelectLastItem()
  	SWAP(m_pActiveItem, m_pLastItem);
  
  	m_pActiveItem->Deploy();
@@ -3423,7 +3598,7 @@ index 8a219ea..41d5053 100644
  
  	UpdateShieldCrosshair(true);
  
-@@ -6506,6 +6666,7 @@ void CSprayCan::Think()
+@@ -6506,6 +6669,7 @@ void CSprayCan::Think()
  	UTIL_TraceLine(pev->origin, pev->origin + gpGlobals->v_forward * 128, ignore_monsters, pev->owner, &tr);
  
  	// No customization present.
@@ -3431,7 +3606,7 @@ index 8a219ea..41d5053 100644
  	if (nFrames == -1)
  	{
  		UTIL_DecalTrace(&tr, DECAL_LAMBDA6);
-@@ -6664,7 +6825,8 @@ BOOL CBasePlayer::FlashlightIsOn()
+@@ -6664,7 +6828,8 @@ BOOL CBasePlayer::FlashlightIsOn()
  
  void CBasePlayer::FlashlightTurnOn()
  {
@@ -3441,7 +3616,7 @@ index 8a219ea..41d5053 100644
  		return;
  
  	if (pev->weapons & (1 << WEAPON_SUIT))
-@@ -6838,6 +7000,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(ImpulseCommands)()
+@@ -6838,6 +7003,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(ImpulseCommands)()
  		}
  		case 100:
  		{
@@ -3449,7 +3624,7 @@ index 8a219ea..41d5053 100644
  			// temporary flashlight for level designers
  			if (FlashlightIsOn())
  				FlashlightTurnOff();
-@@ -6887,8 +7050,8 @@ void CBasePlayer::CheatImpulseCommands(int iImpulse)
+@@ -6887,8 +7053,8 @@ void CBasePlayer::CheatImpulseCommands(int iImpulse)
  	{
  		case 101:
  #ifdef REGAMEDLL_ADD
@@ -3460,7 +3635,7 @@ index 8a219ea..41d5053 100644
  #else
  			AddAccount(16000);
  			ALERT(at_console, "Crediting %s with $16000\n", STRING(pev->netname));
-@@ -7152,34 +7315,38 @@ void CBasePlayer::HandleSignals()
+@@ -7152,34 +7318,38 @@ void CBasePlayer::HandleSignals()
  {
  	if (CSGameRules()->IsMultiplayer())
  	{
@@ -3518,7 +3693,7 @@ index 8a219ea..41d5053 100644
  			}
  		}
  
-@@ -7288,7 +7455,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(AddPlayerItem)(CBasePlayerItem *pItem)
+@@ -7288,7 +7458,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(AddPlayerItem)(CBasePlayerItem *pItem)
  			pev->gamestate = HITGROUP_SHIELD_ENABLED;
  
  		// should we switch to this item?
@@ -3527,7 +3702,7 @@ index 8a219ea..41d5053 100644
  		{
  			if (!m_bShieldDrawn)
  			{
-@@ -7341,6 +7508,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(RemovePlayerItem)(CBasePlayerItem *pItem)
+@@ -7341,6 +7511,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(RemovePlayerItem)(CBasePlayerItem *pItem)
  	if (pPrev == pItem)
  	{
  		m_rgpPlayerItems[pItem->iItemSlot()] = pItem->m_pNext;
@@ -3535,7 +3710,7 @@ index 8a219ea..41d5053 100644
  		return TRUE;
  	}
  
-@@ -7350,6 +7518,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(RemovePlayerItem)(CBasePlayerItem *pItem)
+@@ -7350,6 +7521,7 @@ BOOL EXT_FUNC CBasePlayer::__API_HOOK(RemovePlayerItem)(CBasePlayerItem *pItem)
  	if (pPrev)
  	{
  		pPrev->m_pNext = pItem->m_pNext;
@@ -3543,7 +3718,7 @@ index 8a219ea..41d5053 100644
  		return TRUE;
  	}
  
-@@ -7372,6 +7541,7 @@ int EXT_FUNC CBasePlayer::__API_HOOK(GiveAmmo)(int iCount, const char *szName, i
+@@ -7372,6 +7544,7 @@ int EXT_FUNC CBasePlayer::__API_HOOK(GiveAmmo)(int iCount, const char *szName, i
  
  	if (iMax == -1)
  		iMax = MaxAmmoCarry(szName);
@@ -3551,10 +3726,15 @@ index 8a219ea..41d5053 100644
  
  	if (!g_pGameRules->CanHaveAmmo(this, szName, iMax))
  	{
-@@ -7383,6 +7553,18 @@ int EXT_FUNC CBasePlayer::__API_HOOK(GiveAmmo)(int iCount, const char *szName, i
- 	if (i < 0 || i >= MAX_AMMO_SLOTS)
+@@ -7380,17 +7553,29 @@ int EXT_FUNC CBasePlayer::__API_HOOK(GiveAmmo)(int iCount, const char *szName, i
+ 	}
+ 
+ 	int i = GetAmmoIndex(szName);
+-	if (i < 0 || i >= MAX_AMMO_SLOTS)
++	if (i < 0 || i >= CSOL_AmmoSlotCount())
  		return -1;
  
+-	int iAdd = Q_min(iCount, iMax - m_rgAmmo[i]);
 +	if (!Q_strcmp(szName, "cannon"))
 +	{
 +		auto* item = GetItemById(static_cast<WeaponIdType>(CSOL_WEAPON_CANNON));
@@ -3567,19 +3747,38 @@ index 8a219ea..41d5053 100644
 +		return -1;
 +	}
 +
- 	int iAdd = Q_min(iCount, iMax - m_rgAmmo[i]);
++	int iAdd = Q_min(iCount, iMax - CSOL_AmmoCount(*this, i));
  	if (iAdd < 1)
  		return i;
-@@ -7390,7 +7572,7 @@ int EXT_FUNC CBasePlayer::__API_HOOK(GiveAmmo)(int iCount, const char *szName, i
- 	m_rgAmmo[i] += iAdd;
+ 
+-	m_rgAmmo[i] += iAdd;
++	CSOL_SetAmmoCount(*this, i, CSOL_AmmoCount(*this, i) + iAdd);
  
  	// make sure the ammo messages have been linked first
 -	if (gmsgAmmoPickup)
-+	if (gmsgAmmoPickup && !CSOL_SendAmmoPickup(this, szName, iAdd))
++	if (gmsgAmmoPickup && !CSOL_SendAmmoPickup(this, szName, iAdd) && i < MAX_AMMO_SLOTS)
  	{
  		// Send the message that ammo has been picked up
  		MESSAGE_BEGIN(MSG_ONE, gmsgAmmoPickup, nullptr, pev);
-@@ -7586,6 +7768,7 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, UpdateClientData)
+@@ -7456,7 +7641,7 @@ int CBasePlayer::AmmoInventory(int iAmmoIndex)
+ 	if (iAmmoIndex == -1)
+ 		return -1;
+ 
+-	return m_rgAmmo[iAmmoIndex];
++	return CSOL_AmmoCount(*this, iAmmoIndex);
+ }
+ 
+ int CBasePlayer::GetAmmoIndex(const char *psz)
+@@ -7473,7 +7658,7 @@ int CBasePlayer::GetAmmoIndex(const char *psz)
+ 			return i;
+ 	}
+ 
+-	return -1;
++	return CSOL_FindExtendedAmmo(psz);
+ }
+ 
+ void CBasePlayer::SendAmmoUpdate()
+@@ -7586,6 +7771,7 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, UpdateClientData)
  // reflecting all of the HUD state info.
  void EXT_FUNC CBasePlayer::__API_HOOK(UpdateClientData)()
  {
@@ -3587,7 +3786,7 @@ index 8a219ea..41d5053 100644
  	if (m_fInitHUD)
  	{
  		m_fInitHUD = FALSE;
-@@ -7696,6 +7879,10 @@ void EXT_FUNC CBasePlayer::__API_HOOK(UpdateClientData)()
+@@ -7696,6 +7882,10 @@ void EXT_FUNC CBasePlayer::__API_HOOK(UpdateClientData)()
  #endif
  	}
  
@@ -3598,7 +3797,7 @@ index 8a219ea..41d5053 100644
  	if (m_iHideHUD != m_iClientHideHUD)
  	{
  		MESSAGE_BEGIN(MSG_ONE, gmsgHideWeapon, nullptr, pev);
-@@ -7746,28 +7933,25 @@ void EXT_FUNC CBasePlayer::__API_HOOK(UpdateClientData)()
+@@ -7746,28 +7936,25 @@ void EXT_FUNC CBasePlayer::__API_HOOK(UpdateClientData)()
  		gDisplayTitle = FALSE;
  	}
  
@@ -3635,7 +3834,7 @@ index 8a219ea..41d5053 100644
  		MESSAGE_END();
  	}
  
-@@ -7855,6 +8039,8 @@ void EXT_FUNC CBasePlayer::__API_HOOK(UpdateClientData)()
+@@ -7855,6 +8042,8 @@ void EXT_FUNC CBasePlayer::__API_HOOK(UpdateClientData)()
  	}
  
  	SendAmmoUpdate();
@@ -3644,7 +3843,7 @@ index 8a219ea..41d5053 100644
  
  	// Update all the items
  	for (int i = 0; i < MAX_ITEM_TYPES; i++)
-@@ -8124,6 +8310,10 @@ void EXT_FUNC CBasePlayer::__API_HOOK(ResetMaxSpeed)()
+@@ -8124,6 +8313,10 @@ void EXT_FUNC CBasePlayer::__API_HOOK(ResetMaxSpeed)()
  	}
  
  	pev->maxspeed = speed;
@@ -3655,7 +3854,7 @@ index 8a219ea..41d5053 100644
  }
  
  LINK_HOOK_CLASS_CHAIN(bool, CBasePlayer, HintMessageEx, (const char *pMessage, float duration, bool bDisplayIfPlayerDead, bool bOverride), pMessage, duration, bDisplayIfPlayerDead, bOverride)
-@@ -8146,6 +8336,8 @@ bool EXT_FUNC CBasePlayer::HintMessage(const char *pMessage, BOOL bDisplayIfPlay
+@@ -8146,6 +8339,8 @@ bool EXT_FUNC CBasePlayer::HintMessage(const char *pMessage, BOOL bDisplayIfPlay
  
  Vector CBasePlayer::GetAutoaimVector(float flDelta)
  {
@@ -3664,7 +3863,7 @@ index 8a219ea..41d5053 100644
  	Vector vecSrc;
  	BOOL m_fOldTargeting;
  	Vector angles;
-@@ -8165,6 +8357,7 @@ Vector CBasePlayer::GetAutoaimVector(float flDelta)
+@@ -8165,6 +8360,7 @@ Vector CBasePlayer::GetAutoaimVector(float flDelta)
  	{
  		if (m_fOldTargeting != m_fOnTarget)
  			m_pActiveItem->UpdateItemInfo();
@@ -3672,7 +3871,7 @@ index 8a219ea..41d5053 100644
  	}
  	else
  		m_fOnTarget = FALSE;
-@@ -8199,6 +8392,7 @@ Vector CBasePlayer::GetAutoaimVector(float flDelta)
+@@ -8199,6 +8395,7 @@ Vector CBasePlayer::GetAutoaimVector(float flDelta)
  		if (m_vecAutoAim.x != m_lastx || m_vecAutoAim.y != m_lasty)
  		{
  			SET_CROSSHAIRANGLE(ENT(pev), -m_vecAutoAim.x, m_vecAutoAim.y);
@@ -3680,7 +3879,7 @@ index 8a219ea..41d5053 100644
  
  			m_lastx = m_vecAutoAim.x;
  			m_lasty = m_vecAutoAim.y;
-@@ -8217,10 +8411,13 @@ Vector CBasePlayer::AutoaimDeflection(Vector &vecSrc, float flDist, float flDelt
+@@ -8217,10 +8414,13 @@ Vector CBasePlayer::AutoaimDeflection(Vector &vecSrc, float flDist, float flDelt
  
  void CBasePlayer::ResetAutoaim()
  {
@@ -3694,7 +3893,7 @@ index 8a219ea..41d5053 100644
  	}
  	m_fOnTarget = FALSE;
  }
-@@ -8257,6 +8454,7 @@ void CBasePlayer::InitStatusBar()
+@@ -8257,6 +8457,7 @@ void CBasePlayer::InitStatusBar()
  {
  	m_flStatusBarDisappearDelay = 0.0f;
  	m_SbarString0[0] = '\0';
@@ -3702,7 +3901,7 @@ index 8a219ea..41d5053 100644
  }
  
  LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayer, UpdateStatusBar)
-@@ -8284,6 +8482,9 @@ void EXT_FUNC CBasePlayer::__API_HOOK(UpdateStatusBar)()
+@@ -8284,6 +8485,9 @@ void EXT_FUNC CBasePlayer::__API_HOOK(UpdateStatusBar)()
  
  	UTIL_TraceLine(vecSrc, vecEnd, dont_ignore_monsters, edict(), &tr);
  
@@ -3712,7 +3911,7 @@ index 8a219ea..41d5053 100644
  	if (tr.flFraction != 1.0f)
  	{
  		if (!FNullEnt(tr.pHit))
-@@ -8474,17 +8675,26 @@ CBaseEntity *EXT_FUNC CBasePlayer::__API_HOOK(DropPlayerItem)(const char *pszIte
+@@ -8474,17 +8678,26 @@ CBaseEntity *EXT_FUNC CBasePlayer::__API_HOOK(DropPlayerItem)(const char *pszIte
  			return nullptr;
  		}
  
@@ -3742,7 +3941,7 @@ index 8a219ea..41d5053 100644
  		UTIL_MakeVectors(pev->angles);
  
  #ifndef REGAMEDLL_FIXES
-@@ -8530,8 +8740,6 @@ CBaseEntity *EXT_FUNC CBasePlayer::__API_HOOK(DropPlayerItem)(const char *pszIte
+@@ -8530,8 +8743,6 @@ CBaseEntity *EXT_FUNC CBasePlayer::__API_HOOK(DropPlayerItem)(const char *pszIte
  			}
  		}
  
@@ -3751,7 +3950,7 @@ index 8a219ea..41d5053 100644
  		Vector vecOrigin   = pev->origin + gpGlobals->v_forward * 10;
  		Vector vecAngles   = pev->angles;
  		Vector vecVelocity = gpGlobals->v_forward * 300 + gpGlobals->v_forward * 100;
-@@ -8543,6 +8751,7 @@ CBaseEntity *EXT_FUNC CBasePlayer::__API_HOOK(DropPlayerItem)(const char *pszIte
+@@ -8543,6 +8754,7 @@ CBaseEntity *EXT_FUNC CBasePlayer::__API_HOOK(DropPlayerItem)(const char *pszIte
  			bPackAmmo = true;
  #endif
  
@@ -3759,7 +3958,7 @@ index 8a219ea..41d5053 100644
  		CWeaponBox *pWeaponBox = CreateWeaponBox(pWeapon, this,
  			modelname,
  			vecOrigin,
-@@ -8795,28 +9004,36 @@ void CBasePlayer::UpdateShieldCrosshair(bool draw)
+@@ -8795,28 +9007,36 @@ void CBasePlayer::UpdateShieldCrosshair(bool draw)
  
  BOOL CBasePlayer::SwitchWeapon(CBasePlayerItem *pWeapon)
  {
@@ -3796,7 +3995,25 @@ index 8a219ea..41d5053 100644
  
  	if (HasShield())
  	{
-@@ -9671,6 +9888,9 @@ bool IsPrimaryWeaponClass(int classId)
+@@ -9488,7 +9708,7 @@ bool CBasePlayer::NeedsPrimaryAmmo()
+ 		return false;
+ 	}
+ 
+-	return (m_rgAmmo[pPrimary->m_iPrimaryAmmoType] < pPrimary->iMaxAmmo1());
++	return (CSOL_AmmoCount(*this, pPrimary->m_iPrimaryAmmoType) < pPrimary->iMaxAmmo1());
+ }
+ 
+ bool CBasePlayer::NeedsSecondaryAmmo()
+@@ -9498,7 +9718,7 @@ bool CBasePlayer::NeedsSecondaryAmmo()
+ 		return false;
+ 	}
+ 
+-	return (m_rgAmmo[pSecondary->m_iPrimaryAmmoType] < pSecondary->iMaxAmmo1());
++	return (CSOL_AmmoCount(*this, pSecondary->m_iPrimaryAmmoType) < pSecondary->iMaxAmmo1());
+ }
+ 
+ bool CBasePlayer::NeedsArmor()
+@@ -9671,6 +9891,9 @@ bool IsPrimaryWeaponClass(int classId)
  
  bool IsPrimaryWeaponId(int id)
  {
@@ -3806,7 +4023,7 @@ index 8a219ea..41d5053 100644
  	int classId = WEAPONCLASS_NONE;
  	const char *alias = WeaponIDToAlias(id);
  
-@@ -9689,6 +9909,9 @@ bool IsSecondaryWeaponClass(int classId)
+@@ -9689,6 +9912,9 @@ bool IsSecondaryWeaponClass(int classId)
  
  bool IsSecondaryWeaponId(int id)
  {
@@ -3816,7 +4033,7 @@ index 8a219ea..41d5053 100644
  	int classId = WEAPONCLASS_NONE;
  	const char *alias = WeaponIDToAlias(id);
  
-@@ -10123,6 +10346,7 @@ void CBasePlayer::PostAutoBuyCommandProcessing(AutoBuyInfoStruct *commandInfo, b
+@@ -10123,6 +10349,7 @@ void CBasePlayer::PostAutoBuyCommandProcessing(AutoBuyInfoStruct *commandInfo, b
  
  void CBasePlayer::BuildRebuyStruct()
  {
@@ -3824,7 +4041,25 @@ index 8a219ea..41d5053 100644
  	if (m_bIsInRebuy)
  	{
  		// if we are in the middle of a rebuy, we don't want to update the buy struct.
-@@ -10196,6 +10420,7 @@ void CBasePlayer::BuildRebuyStruct()
+@@ -10150,7 +10377,7 @@ void CBasePlayer::BuildRebuyStruct()
+ 	else
+ 	{
+ 		m_rebuyStruct.m_primaryWeapon = pPrimary->m_iId;
+-		m_rebuyStruct.m_primaryAmmo = m_rgAmmo[pPrimary->m_iPrimaryAmmoType];
++		m_rebuyStruct.m_primaryAmmo = CSOL_AmmoCount(*this, pPrimary->m_iPrimaryAmmoType);
+ 	}
+ 
+ 	// do the secondary weapon/ammo stuff.
+@@ -10162,7 +10389,7 @@ void CBasePlayer::BuildRebuyStruct()
+ 	else
+ 	{
+ 		m_rebuyStruct.m_secondaryWeapon = pSecondary->m_iId;
+-		m_rebuyStruct.m_secondaryAmmo = m_rgAmmo[pSecondary->m_iPrimaryAmmoType];
++		m_rebuyStruct.m_secondaryAmmo = CSOL_AmmoCount(*this, pSecondary->m_iPrimaryAmmoType);
+ 	}
+ 
+ 	// HE Grenade
+@@ -10196,6 +10423,7 @@ void CBasePlayer::BuildRebuyStruct()
  
  void CBasePlayer::Rebuy()
  {
@@ -3832,7 +4067,34 @@ index 8a219ea..41d5053 100644
  	char *fileData = m_rebuyString;
  	char *token;
  
-@@ -10569,11 +10794,11 @@ void CBasePlayer::RemoveBomb()
+@@ -10260,7 +10488,7 @@ void CBasePlayer::RebuyPrimaryAmmo()
+ 	if (pPrimary)
+ 	{
+ 		// if we had more ammo before than we have now, buy more.
+-		if (m_rebuyStruct.m_primaryAmmo > m_rgAmmo[pPrimary->m_iPrimaryAmmoType]) {
++		if (m_rebuyStruct.m_primaryAmmo > CSOL_AmmoCount(*this, pPrimary->m_iPrimaryAmmoType)) {
+ 			ClientCommand("primammo");
+ 		}
+ 	}
+@@ -10282,7 +10510,7 @@ void CBasePlayer::RebuySecondaryAmmo()
+ 	CBasePlayerWeapon *pSecondary = static_cast<CBasePlayerWeapon *>(m_rgpPlayerItems[PISTOL_SLOT]);
+ 	if (pSecondary)
+ 	{
+-		if (m_rebuyStruct.m_secondaryAmmo > m_rgAmmo[pSecondary->m_iPrimaryAmmoType]) {
++		if (m_rebuyStruct.m_secondaryAmmo > CSOL_AmmoCount(*this, pSecondary->m_iPrimaryAmmoType)) {
+ 			ClientCommand("secammo");
+ 		}
+ 	}
+@@ -10455,7 +10683,7 @@ void CBasePlayer::ReloadWeapons(CBasePlayerItem *pWeapon, bool bForceReload, boo
+ 			if (pWeapon == nullptr || pWeapon == item)
+ 			{
+ 				if (bCanRefillBPAmmo) {
+-					m_rgAmmo[item->PrimaryAmmoIndex()] = item->iMaxAmmo1();
++					CSOL_SetAmmoCount(*this, item->PrimaryAmmoIndex(), item->iMaxAmmo1());
+ 				}
+ 				if (bCanAutoReload) {
+ 					((CBasePlayerWeapon *)item)->InstantReload(bCanRefillBPAmmo);
+@@ -10569,11 +10797,11 @@ void CBasePlayer::RemoveBomb()
  	}
  
  	if (RemovePlayerItem(pBomb)) {
@@ -3846,7 +4108,7 @@ index 8a219ea..41d5053 100644
  			m_iHideHUD |= HIDEHUD_WEAPONS;
  		}
  #endif
-@@ -10752,7 +10977,7 @@ bool EXT_FUNC CBasePlayer::__API_HOOK(GetIntoGame)()
+@@ -10752,7 +10980,7 @@ bool EXT_FUNC CBasePlayer::__API_HOOK(GetIntoGame)()
  		m_iAccount = 0;
  #endif
  		CheckStartMoney();
@@ -4606,10 +4868,10 @@ index f96be66..5c347fa 100644
  void UTIL_GunshotDecalTrace(TraceResult *pTrace, int decalNumber, bool ClientOnly, entvars_t *pShooter);
  void UTIL_Sparks(const Vector &position);
 diff --git a/regamedll/dlls/weapons.cpp b/regamedll/dlls/weapons.cpp
-index 6663e2e..39c4296 100644
+index 6663e2e..cc1e9ac 100644
 --- a/regamedll/dlls/weapons.cpp
 +++ b/regamedll/dlls/weapons.cpp
-@@ -1,22 +1,39 @@
+@@ -1,22 +1,40 @@
  #include "precompiled.h"
 -
 -short g_sModelIndexLaser;		// holds the index for the laser beam
@@ -4629,6 +4891,7 @@ index 6663e2e..39c4296 100644
 -short int g_sModelIndexCTGhost;
 -short int g_sModelIndexTGhost;
 -short int g_sModelIndexC4Glow;
++#include "../../../../native/csol/server/weapons/ammo_registry.h"
 +#include "../../../../native/csol/server/weapons/guest_cof_host.hpp"
 +#include "../../../../native/csol/server/custom/body_stains.h"
 +#include "../../../../native/csol/server/scenario/monsters/scenario_monster_death.h"
@@ -4667,7 +4930,7 @@ index 6663e2e..39c4296 100644
  
  int giAmmoIndex;
  
-@@ -40,13 +57,16 @@ int MaxAmmoCarry(const char *szName)
+@@ -40,13 +58,16 @@ int MaxAmmoCarry(const char *szName)
  		}
  	}
  
@@ -4685,7 +4948,7 @@ index 6663e2e..39c4296 100644
  }
  
  // All automatic weapons are represented here
-@@ -82,6 +102,8 @@ void EXT_FUNC __API_HOOK(ClearMultiDamage)()
+@@ -82,6 +103,8 @@ void EXT_FUNC __API_HOOK(ClearMultiDamage)()
  	gMultiDamage.hEntity = nullptr;
  	gMultiDamage.amount = 0;
  	gMultiDamage.type = 0;
@@ -4694,7 +4957,7 @@ index 6663e2e..39c4296 100644
  }
  
  LINK_HOOK_VOID_CHAIN(ApplyMultiDamage, (entvars_t *pevInflictor, entvars_t *pevAttacker), pevInflictor, pevAttacker)
-@@ -93,7 +115,11 @@ void EXT_FUNC __API_HOOK(ApplyMultiDamage)(entvars_t *pevInflictor, entvars_t *p
+@@ -93,7 +116,11 @@ void EXT_FUNC __API_HOOK(ApplyMultiDamage)(entvars_t *pevInflictor, entvars_t *p
  	if (!hEnt)
  		return;
  
@@ -4707,7 +4970,7 @@ index 6663e2e..39c4296 100644
  
  	// check again, the entity may be removed after taking damage
  	if (hEnt)
-@@ -123,6 +149,7 @@ void EXT_FUNC __API_HOOK(AddMultiDamage)(entvars_t *pevInflictor, CBaseEntity *p
+@@ -123,6 +150,7 @@ void EXT_FUNC __API_HOOK(AddMultiDamage)(entvars_t *pevInflictor, CBaseEntity *p
  		gMultiDamage.amount = 0;
  	}
  
@@ -4715,7 +4978,7 @@ index 6663e2e..39c4296 100644
  	gMultiDamage.amount += flDamage;
  }
  
-@@ -223,53 +250,74 @@ struct {
+@@ -223,53 +251,74 @@ struct {
  };
  #endif
  
@@ -4730,7 +4993,7 @@ index 6663e2e..39c4296 100644
 -		return -1;
 -	}
 +	const int index = ++giAmmoIndex;
-+	CBasePlayerItem::m_AmmoInfoArray[index] = { name, index };
++	CSOL_RegisterAmmoName(index, name);
 +	return index;
 +}
  
@@ -4776,7 +5039,7 @@ index 6663e2e..39c4296 100644
 -	{
 -		if (Q_stricmp(ammo.name, szAmmoname))
 -			continue;
-+	if (giAmmoIndex >= MAX_AMMO_SLOTS - 1)
++	if (giAmmoIndex >= CSOL_MaxAmmoIndex)
 +		return -1;
  
 -		if (ammo.type != giAmmoIndex) {
@@ -4802,7 +5065,7 @@ index 6663e2e..39c4296 100644
  
 -	// Yes, this info is redundant
 -	CBasePlayerItem::m_AmmoInfoArray[giAmmoIndex].iId = giAmmoIndex;
-+	if (giAmmoIndex + int(addPrimary) + int(addSecondary) >= MAX_AMMO_SLOTS)
++	if (giAmmoIndex + int(addPrimary) + int(addSecondary) > CSOL_MaxAmmoIndex)
 +	{
 +		ALERT(at_warning, "Cannot register weapon '%s': ammo registry is full\n", info.pszName ? info.pszName : "");
 +		return;
@@ -4823,7 +5086,7 @@ index 6663e2e..39c4296 100644
  }
  
  // Precaches the weapon and queues the weapon info for sending to clients
-@@ -290,12 +338,7 @@ void UTIL_PrecacheOtherWeapon(const char *szClassname)
+@@ -290,12 +339,7 @@ void UTIL_PrecacheOtherWeapon(const char *szClassname)
  
  		pItem->Precache();
  		if (pItem->GetItemInfo(&info))
@@ -4837,15 +5100,16 @@ index 6663e2e..39c4296 100644
  	}
  
  	REMOVE_ENTITY(pEdict);
-@@ -304,6 +347,7 @@ void UTIL_PrecacheOtherWeapon(const char *szClassname)
+@@ -304,6 +348,8 @@ void UTIL_PrecacheOtherWeapon(const char *szClassname)
  // Called by worldspawn
  void WeaponsPrecache()
  {
++	CSOL_ClearAmmoRegistry();
 +	CSOL_ResetWeaponRegistry();
  	Q_memset(CBasePlayerItem::m_ItemInfoArray, 0, sizeof(CBasePlayerItem::m_ItemInfoArray));
  	Q_memset(CBasePlayerItem::m_AmmoInfoArray, 0, sizeof(CBasePlayerItem::m_AmmoInfoArray));
  
-@@ -616,6 +660,15 @@ void CBasePlayerItem::DefaultTouch(CBaseEntity *pOther)
+@@ -616,6 +662,15 @@ void CBasePlayerItem::DefaultTouch(CBaseEntity *pOther)
  	}
  
  	CBasePlayer *pPlayer = static_cast<CBasePlayer *>(pOther);
@@ -4861,7 +5125,7 @@ index 6663e2e..39c4296 100644
  
  	if (pPlayer->m_bIsVIP
  		&&
-@@ -636,21 +689,30 @@ void CBasePlayerItem::DefaultTouch(CBaseEntity *pOther)
+@@ -636,21 +691,30 @@ void CBasePlayerItem::DefaultTouch(CBaseEntity *pOther)
  	}
  
  	// can I have this?
@@ -4896,7 +5160,7 @@ index 6663e2e..39c4296 100644
  }
  
  void CBasePlayerWeapon::SetPlayerShieldAnim()
-@@ -931,6 +993,7 @@ bool CBasePlayerWeapon::HasSecondaryAttack()
+@@ -931,6 +995,7 @@ bool CBasePlayerWeapon::HasSecondaryAttack()
  	case WEAPON_DEAGLE:
  	case WEAPON_P228:
  	case WEAPON_P90:
@@ -4904,7 +5168,7 @@ index 6663e2e..39c4296 100644
  	case WEAPON_C4:
  	case WEAPON_GALIL:
  		return false;
-@@ -959,7 +1022,7 @@ void CBasePlayerWeapon::HandleInfiniteAmmo()
+@@ -959,19 +1024,19 @@ void CBasePlayerWeapon::HandleInfiniteAmmo()
  	else if ((nInfiniteAmmo == WPNMODE_INFINITE_BPAMMO
  #ifdef REGAMEDLL_API
  		&&
@@ -4913,7 +5177,21 @@ index 6663e2e..39c4296 100644
  #endif
  		)
  		|| (IsGrenadeWeapon(m_iId) && infiniteGrenades.value == 1.0f))
-@@ -980,9 +1043,13 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayerWeapon, ItemPostFrame)
+ 	{
+ 		if (pszAmmo1())
+ 		{
+-			m_pPlayer->m_rgAmmo[PrimaryAmmoIndex()] = iMaxAmmo1();
++			CSOL_SetAmmoCount(*m_pPlayer, PrimaryAmmoIndex(), iMaxAmmo1());
+ 		}
+ 
+ 		if (pszAmmo2())
+ 		{
+-			m_pPlayer->m_rgAmmo[SecondaryAmmoIndex()] = iMaxAmmo2();
++			CSOL_SetAmmoCount(*m_pPlayer, SecondaryAmmoIndex(), iMaxAmmo2());
+ 		}
+ 	}
+ }
+@@ -980,9 +1045,13 @@ LINK_HOOK_CLASS_VOID_CHAIN2(CBasePlayerWeapon, ItemPostFrame)
  
  void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  {
@@ -4928,7 +5206,7 @@ index 6663e2e..39c4296 100644
  	{
  		usableButtons &= ~IN_ATTACK2;
  	}
-@@ -1029,6 +1096,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1029,6 +1098,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  		if (m_fInReload && (m_pPlayer->pev->button & IN_ATTACK2))
  		{
  			SecondaryAttack();
@@ -4936,7 +5214,21 @@ index 6663e2e..39c4296 100644
  			m_pPlayer->pev->button &= ~IN_ATTACK2;
  			m_fInReload = FALSE;
  			m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase();
-@@ -1053,7 +1121,11 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1038,7 +1108,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+ 	if (m_fInReload && m_pPlayer->m_flNextAttack <= UTIL_WeaponTimeBase())
+ 	{
+ 		// complete the reload.
+-		int j = Q_min(iMaxClip() - m_iClip, m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]);
++		int j = Q_min(iMaxClip() - m_iClip, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType));
+ 
+ 		// Add them to the clip
+ 		m_iClip += j;
+@@ -1049,11 +1119,15 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+ 		if (refill_bpammo_weapons.value < 3.0f)
+ #endif
+ 		{
+-			m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] -= j;
++			CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) - j);
  		}
  
  		m_pPlayer->TabulateAmmo();
@@ -4948,7 +5240,14 @@ index 6663e2e..39c4296 100644
  	}
  
  	if ((usableButtons & IN_ATTACK2) && CanAttack(m_flNextSecondaryAttack, UTIL_WeaponTimeBase(), UseDecrement())
-@@ -1068,6 +1140,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1062,22 +1136,24 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+ #endif
+     )
+ 	{
+-		if (pszAmmo2() && !m_pPlayer->m_rgAmmo[SecondaryAmmoIndex()])
++		if (pszAmmo2() && !CSOL_AmmoCount(*m_pPlayer, SecondaryAmmoIndex()))
+ 		{
+ 			m_fFireOnEmpty = TRUE;
  		}
  
  		SecondaryAttack();
@@ -4956,7 +5255,11 @@ index 6663e2e..39c4296 100644
  		m_pPlayer->pev->button &= ~IN_ATTACK2;
  	}
  	else if ((m_pPlayer->pev->button & IN_ATTACK) && CanAttack(m_flNextPrimaryAttack, UTIL_WeaponTimeBase(), UseDecrement()))
-@@ -1078,6 +1151,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+ 	{
+-		if ((m_iClip == 0 && pszAmmo1()) || (iMaxClip() == WEAPON_NOCLIP && !m_pPlayer->m_rgAmmo[PrimaryAmmoIndex()]))
++		if ((m_iClip == 0 && pszAmmo1()) || (iMaxClip() == WEAPON_NOCLIP && !CSOL_AmmoCount(*m_pPlayer, PrimaryAmmoIndex())))
+ 		{
+ 			m_fFireOnEmpty = TRUE;
  		}
  
  		m_pPlayer->TabulateAmmo();
@@ -4964,7 +5267,7 @@ index 6663e2e..39c4296 100644
  
  		// Can't shoot during the freeze period
  		// Always allow firing in single player
-@@ -1091,11 +1165,13 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1091,11 +1167,13 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  			if (m_pPlayer->pev->waterlevel == 3 && (iFlags() & ITEM_FLAG_NOFIREUNDERWATER))
  			{
  				PlayEmptySound();
@@ -4978,7 +5281,7 @@ index 6663e2e..39c4296 100644
  			}
  		}
  	}
-@@ -1108,6 +1184,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1108,6 +1186,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  			{
  				// reload when reload is pressed, or if no buttons are down and weapon is empty.
  				Reload();
@@ -4986,7 +5289,7 @@ index 6663e2e..39c4296 100644
  			}
  		}
  	}
-@@ -1149,7 +1226,8 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1149,7 +1228,8 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  
  #ifdef REGAMEDLL_FIXES
  				// Reset accuracy
@@ -4996,7 +5299,7 @@ index 6663e2e..39c4296 100644
  				{
  					m_flAccuracy = GetBaseAccuracy((WeaponIdType)m_iId);
  				}
-@@ -1178,6 +1256,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
+@@ -1178,6 +1258,7 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
  					if (m_flFamasShoot == 0 && m_flGlock18Shoot == 0)
  					{
  						Reload();
@@ -5004,7 +5307,7 @@ index 6663e2e..39c4296 100644
  						return;
  					}
  				}
-@@ -1221,10 +1300,10 @@ bool CBasePlayerItem::DestroyItem()
+@@ -1221,10 +1302,10 @@ bool CBasePlayerItem::DestroyItem()
  				m_pPlayer->SetProgressBarTime(0);
  			}
  
@@ -5017,7 +5320,7 @@ index 6663e2e..39c4296 100644
  				m_pPlayer->m_iHideHUD |= HIDEHUD_WEAPONS;
  			}
  
-@@ -1244,6 +1323,7 @@ bool CBasePlayerItem::DestroyItem()
+@@ -1244,6 +1325,7 @@ bool CBasePlayerItem::DestroyItem()
  int CBasePlayerItem::AddToPlayer(CBasePlayer *pPlayer)
  {
  	m_pPlayer = pPlayer;
@@ -5025,7 +5328,7 @@ index 6663e2e..39c4296 100644
  
  	MESSAGE_BEGIN(MSG_ONE, gmsgWeapPickup, nullptr, pPlayer->pev);
  		WRITE_BYTE(m_iId);
-@@ -1323,8 +1403,9 @@ int CBasePlayerWeapon::AddDuplicate(CBasePlayerItem *pOriginal)
+@@ -1323,8 +1405,9 @@ int CBasePlayerWeapon::AddDuplicate(CBasePlayerItem *pOriginal)
  
  int CBasePlayerWeapon::AddToPlayer(CBasePlayer *pPlayer)
  {
@@ -5036,7 +5339,7 @@ index 6663e2e..39c4296 100644
  
  	if (!m_iPrimaryAmmoType)
  	{
-@@ -1377,11 +1458,14 @@ int CBasePlayerWeapon::UpdateClientData(CBasePlayer *pPlayer)
+@@ -1377,11 +1460,14 @@ int CBasePlayerWeapon::UpdateClientData(CBasePlayer *pPlayer)
  
  	if (bSend)
  	{
@@ -5056,7 +5359,7 @@ index 6663e2e..39c4296 100644
  
  		m_iClientClip = m_iClip;
  		m_iClientWeaponState = state;
-@@ -1400,22 +1484,35 @@ LINK_HOOK_CLASS_VOID_CHAIN(CBasePlayerWeapon, SendWeaponAnim, (int iAnim, int sk
+@@ -1400,22 +1486,35 @@ LINK_HOOK_CLASS_VOID_CHAIN(CBasePlayerWeapon, SendWeaponAnim, (int iAnim, int sk
  
  void EXT_FUNC CBasePlayerWeapon::__API_HOOK(SendWeaponAnim)(int iAnim, int skiplocal)
  {
@@ -5095,7 +5398,7 @@ index 6663e2e..39c4296 100644
  
  	if (iMaxClip < 1)
  	{
-@@ -1435,6 +1532,11 @@ BOOL CBasePlayerWeapon::AddPrimaryAmmo(int iCount, char *szName, int iMaxClip, i
+@@ -1435,6 +1534,11 @@ BOOL CBasePlayerWeapon::AddPrimaryAmmo(int iCount, char *szName, int iMaxClip, i
  		iIdAmmo = m_pPlayer->GiveAmmo(iCount, szName, iMaxCarry);
  	}
  
@@ -5107,7 +5410,16 @@ index 6663e2e..39c4296 100644
  	if (iIdAmmo > 0)
  	{
  		m_iPrimaryAmmoType = iIdAmmo;
-@@ -1491,13 +1593,22 @@ LINK_HOOK_CLASS_CHAIN(BOOL, CBasePlayerWeapon, DefaultDeploy, (char *szViewModel
+@@ -1470,7 +1574,7 @@ BOOL CBasePlayerWeapon::IsUseable()
+ {
+ 	if (m_iClip <= 0)
+ 	{
+-		if (m_pPlayer->m_rgAmmo[PrimaryAmmoIndex()] <= 0 && iMaxAmmo1() != -1)
++		if (CSOL_AmmoCount(*m_pPlayer, PrimaryAmmoIndex()) <= 0 && iMaxAmmo1() != -1)
+ 		{
+ 			// clip is empty (or nonexistant) and the player has no more ammo of this type.
+ 			return FALSE;
+@@ -1491,13 +1595,22 @@ LINK_HOOK_CLASS_CHAIN(BOOL, CBasePlayerWeapon, DefaultDeploy, (char *szViewModel
  
  BOOL EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultDeploy)(char *szViewModel, char *szWeaponModel, int iAnim, char *szAnimExt, int skiplocal)
  {
@@ -5133,7 +5445,7 @@ index 6663e2e..39c4296 100644
  #else
  	m_pPlayer->pev->viewmodel = MAKE_STRING(szViewModel);
  	m_pPlayer->pev->weaponmodel = MAKE_STRING(szWeaponModel);
-@@ -1505,6 +1616,7 @@ BOOL EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultDeploy)(char *szViewModel, ch
+@@ -1505,6 +1618,7 @@ BOOL EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultDeploy)(char *szViewModel, ch
  	model_name = m_pPlayer->pev->viewmodel;
  	Q_strlcpy(m_pPlayer->m_szAnimExtention, szAnimExt);
  	SendWeaponAnim(iAnim, skiplocal);
@@ -5141,7 +5453,7 @@ index 6663e2e..39c4296 100644
  
  	m_pPlayer->m_flNextAttack = 0.75f;
  	m_flTimeWeaponIdle = 1.5f;
-@@ -1521,6 +1633,33 @@ BOOL EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultDeploy)(char *szViewModel, ch
+@@ -1521,6 +1635,33 @@ BOOL EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultDeploy)(char *szViewModel, ch
  
  void CBasePlayerWeapon::ReloadSound()
  {
@@ -5175,16 +5487,22 @@ index 6663e2e..39c4296 100644
  	CBasePlayer *pPlayer = nullptr;
  	while ((pPlayer = UTIL_FindEntityByClassname(pPlayer, "player")))
  	{
-@@ -1551,6 +1690,8 @@ LINK_HOOK_CLASS_CHAIN(int, CBasePlayerWeapon, DefaultReload, (int iClipSize, int
+@@ -1551,10 +1692,12 @@ LINK_HOOK_CLASS_CHAIN(int, CBasePlayerWeapon, DefaultReload, (int iClipSize, int
  
  int EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultReload)(int iClipSize, int iAnim, float fDelay)
  {
+-	if (m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
 +	const CSOLWeaponCall call(CSOL_Skull3CallWeapon(this));
 +	if (!call.Current()) return FALSE;
- 	if (m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
++	if (CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
  		return FALSE;
  
-@@ -1563,7 +1704,9 @@ int EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultReload)(int iClipSize, int iAn
+-	int j = Q_min(iClipSize - m_iClip, m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]);
++	int j = Q_min(iClipSize - m_iClip, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType));
+ 	if (!j)
+ 	{
+ 		return FALSE;
+@@ -1563,7 +1706,9 @@ int EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultReload)(int iClipSize, int iAn
  	m_pPlayer->m_flNextAttack = fDelay;
  
  	ReloadSound();
@@ -5194,7 +5512,25 @@ index 6663e2e..39c4296 100644
  
  	m_fInReload = TRUE;
  	m_flTimeWeaponIdle = fDelay + 0.5f;
-@@ -1717,6 +1860,10 @@ int CBasePlayerWeapon::ExtractAmmo(CBasePlayerWeapon *pWeapon)
+@@ -1575,7 +1720,7 @@ LINK_HOOK_CLASS_CHAIN(bool, CBasePlayerWeapon, DefaultShotgunReload, (int iAnim,
+ 
+ bool EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultShotgunReload)(int iAnim, int iStartAnim, float fDelay, float fStartDelay, const char *pszReloadSound1, const char *pszReloadSound2)
+ {
+-	if (m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0 || m_iClip == iMaxClip())
++	if (CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0 || m_iClip == iMaxClip())
+ 		return false;
+ 
+ 	// don't reload until recoil is done
+@@ -1625,7 +1770,7 @@ bool EXT_FUNC CBasePlayerWeapon::__API_HOOK(DefaultShotgunReload)(int iAnim, int
+ 		if (refill_bpammo_weapons.value < 3.0f)
+ #endif
+ 		{
+-			m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]--;
++			CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) - 1);
+ 			m_pPlayer->ammo_buckshot--;
+ 		}
+ 
+@@ -1717,6 +1862,10 @@ int CBasePlayerWeapon::ExtractAmmo(CBasePlayerWeapon *pWeapon)
  // called by the new item's class with the existing item as parameter
  int CBasePlayerWeapon::ExtractClipAmmo(CBasePlayerWeapon *pWeapon)
  {
@@ -5205,7 +5541,33 @@ index 6663e2e..39c4296 100644
  	int iAmmo;
  	if (m_iClip == WEAPON_NOCLIP)
  	{
-@@ -1925,6 +2072,7 @@ void CWeaponBox::Kill()
+@@ -1802,14 +1951,14 @@ void CBasePlayerWeapon::InstantReload(bool bCanRefillBPAmmo)
+ 	//if (m_fInReload)
+ 	//	return;
+ 
+-	if (m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
++	if (CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
+ 		return;
+ 
+ 	m_fInReload = FALSE;
+ 	m_pPlayer->m_flNextAttack = 0;
+ 
+ 	// complete the reload.
+-	int j = Q_min(iMaxClip() - m_iClip, m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]);
++	int j = Q_min(iMaxClip() - m_iClip, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType));
+ 	if (j == 0)
+ 		return;
+ 
+@@ -1817,7 +1966,7 @@ void CBasePlayerWeapon::InstantReload(bool bCanRefillBPAmmo)
+ 	m_iClip += j;
+ 
+ 	if (!bCanRefillBPAmmo) {
+-		m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] -= j;
++		CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) - j);
+ 	}
+ 
+ 	m_pPlayer->TabulateAmmo();
+@@ -1925,6 +2074,7 @@ void CWeaponBox::Kill()
  
  bool CWeaponBox::GiveAmmoToPlayer(CBasePlayer *pPlayer, CBasePlayerWeapon *pWeapon, int iCurrentAmmo, const char *pszAmmo, int iMaxAmmo, CBasePlayerItem **pGivenItem)
  {
@@ -5213,7 +5575,7 @@ index 6663e2e..39c4296 100644
  	if (iCurrentAmmo >= iMaxAmmo)
  		return false; // can't pickup more, these ammo are full in backpack
  
-@@ -1936,7 +2084,7 @@ bool CWeaponBox::GiveAmmoToPlayer(CBasePlayer *pPlayer, CBasePlayerWeapon *pWeap
+@@ -1936,7 +2086,7 @@ bool CWeaponBox::GiveAmmoToPlayer(CBasePlayer *pPlayer, CBasePlayerWeapon *pWeap
  		int iAmmoPickup = min(m_rgAmmo[iAmmoIndex], iMaxAmmo - iCurrentAmmo);
  		if (iAmmoPickup > 0)
  		{
@@ -5222,7 +5584,7 @@ index 6663e2e..39c4296 100644
  			{
  				if (m_rgAmmo[iAmmoIndex] > iMaxAmmo)
  				{
-@@ -2033,6 +2181,9 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
+@@ -2033,6 +2183,9 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
  	if (pPlayer->m_bIsVIP || pPlayer->m_bShieldDrawn)
  		return;
  
@@ -5232,7 +5594,7 @@ index 6663e2e..39c4296 100644
  	pPlayer->OnTouchingWeapon(this);
  
  	bool bRemove = true;
-@@ -2068,6 +2219,41 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
+@@ -2068,6 +2221,41 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
  				return;
  #endif
  
@@ -5274,7 +5636,7 @@ index 6663e2e..39c4296 100644
  			if (FClassnameIs(pItem->pev, "weapon_c4"))
  			{
  #ifdef REGAMEDLL_FIXES
-@@ -2142,7 +2328,7 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
+@@ -2142,7 +2330,7 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
  				}
  			}
  
@@ -5283,7 +5645,16 @@ index 6663e2e..39c4296 100644
  			{
  				// ...
  			}
-@@ -2856,7 +3042,7 @@ LINK_ENTITY_TO_CLASS(armoury_entity, CArmoury, CCSArmoury)
+@@ -2151,7 +2339,7 @@ void CWeaponBox::Touch(CBaseEntity *pOther)
+ 				CBasePlayerWeapon *pGrenade = static_cast<CBasePlayerWeapon *>(pItem);
+ 				if (pGrenade && pGrenade->IsWeapon())
+ 				{
+-					int playerGrenades = pPlayer->m_rgAmmo[pGrenade->m_iPrimaryAmmoType];
++					int playerGrenades = CSOL_AmmoCount(*pPlayer, pGrenade->m_iPrimaryAmmoType);
+ 
+ #ifdef REGAMEDLL_FIXES
+ 					CBasePlayerItem *pNext = pItem->m_pNext;
+@@ -2856,7 +3044,7 @@ LINK_ENTITY_TO_CLASS(armoury_entity, CArmoury, CCSArmoury)
  #ifdef REGAMEDLL_API
  #define m_ItemInfoEx CSPlayerItem()->m_ItemInfo
  #else
@@ -5292,7 +5663,7 @@ index 6663e2e..39c4296 100644
  #endif
  
  const char *CBasePlayerItem::pszAmmo1() const
-@@ -2866,7 +3052,7 @@ const char *CBasePlayerItem::pszAmmo1() const
+@@ -2866,7 +3054,7 @@ const char *CBasePlayerItem::pszAmmo1() const
  
  int CBasePlayerItem::iMaxAmmo1() const
  {
@@ -6095,3 +6466,58 @@ index a7ce4d7..c7e5580 100644
 +static CDummyWeaponClassExtra g_DummyWeaponClassExtra;
 +volatile CDummyWeaponClass *g_pDummyWeaponClass = &g_DummyWeaponClass;
 +volatile CDummyWeaponClassExtra *g_pCDummyWeaponClassExtra = &g_DummyWeaponClassExtra;
+diff --git a/regamedll/game_shared/bot/bot.cpp b/regamedll/game_shared/bot/bot.cpp
+index 52d1f4d..2582128 100644
+--- a/regamedll/game_shared/bot/bot.cpp
++++ b/regamedll/game_shared/bot/bot.cpp
+@@ -1,4 +1,5 @@
+ #include "precompiled.h"
++#include "../../../../../native/csol/server/weapons/ammo_registry.h"
+ 
+ // Nasty Hack.  See client.cpp/ClientCommand()
+ const char *BotArgs[4] = {};
+@@ -238,7 +239,7 @@ bool CBot::IsActiveWeaponOutOfAmmo() const
+ 	if (pCurrentWeapon->m_iClip < 0)
+ 		return false;
+ 
+-	if (pCurrentWeapon->m_iClip == 0 && m_rgAmmo[pCurrentWeapon->m_iPrimaryAmmoType] <= 0)
++	if (pCurrentWeapon->m_iClip == 0 && CSOL_AmmoCount(*this, pCurrentWeapon->m_iPrimaryAmmoType) <= 0)
+ 		return true;
+ 
+ 	return false;
+diff --git a/regamedll/dlls/bot/cs_bot.h b/regamedll/dlls/bot/cs_bot.h
+index 0ba2998..92a0054 100644
+--- a/regamedll/dlls/bot/cs_bot.h
++++ b/regamedll/dlls/bot/cs_bot.h
+@@ -1477,10 +1477,6 @@ inline bool CCSBot::IsNotMoving() const
+ 	return pev->velocity.IsLengthLessThan(stillSpeed);
+ }
+ 
+-inline bool CCSBot::HasAnyAmmo(CBasePlayerWeapon *weapon) const
+-{
+-	return (weapon->m_iClip != 0 || m_rgAmmo[weapon->m_iPrimaryAmmoType] > 0);
+-}
+ 
+ class CollectRetreatSpotsFunctor
+ {
+diff --git a/regamedll/dlls/bot/cs_bot_weapon.cpp b/regamedll/dlls/bot/cs_bot_weapon.cpp
+index ac9b723..cc0693c 100644
+--- a/regamedll/dlls/bot/cs_bot_weapon.cpp
++++ b/regamedll/dlls/bot/cs_bot_weapon.cpp
+@@ -27,6 +27,7 @@
+ */
+ 
+ #include "precompiled.h"
++#include "../../../../../native/csol/server/weapons/ammo_registry.h"
+ 
+ // Fire our active weapon towards our current enemy
+ // NOTE: Aiming our weapon is handled in RunBotUpkeep()
+@@ -890,3 +891,8 @@ float CCSBot::ComputeWeaponSightRange()
+ 
+ 	return (GetGunPosition() - result.vecEndPos).Length();
+ }
++
++bool CCSBot::HasAnyAmmo(CBasePlayerWeapon *weapon) const
++{
++	return weapon->m_iClip != 0 || CSOL_AmmoCount(*this, weapon->m_iPrimaryAmmoType) > 0;
++}

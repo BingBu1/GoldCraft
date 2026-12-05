@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "wpn_balrog7.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -266,7 +267,7 @@ void CBalrog7::PrimaryAttack()
         int(m_pPlayer->pev->punchangle.y * 100), FALSE, FALSE);
     if (!call.Current()) return;
     m_flNextPrimaryAttack = m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + primary.interval;
-    if (!m_iClip && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
+    if (!m_iClip && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
         m_pPlayer->SetSuitUpdate("!HEV_AMO0", SUIT_SENTENCE, SUIT_REPEAT_OK);
     if (!call.Current()) return;
     m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 1.6f;

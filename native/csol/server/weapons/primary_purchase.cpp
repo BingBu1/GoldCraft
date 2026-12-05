@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "goldcraft/inventory_restore.hpp"
 #include "primary_purchase.h"
 #include "../buy_menu.h"
@@ -239,7 +240,7 @@ bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* 
         first?first->m_iPrimaryAmmoType:-1,first?first->m_iSecondaryAmmoType:-1};
     int savedAmmo[4]{};
     for(int i=0;i<4;++i)
-        if(ammoSlots[i]>=0 && ammoSlots[i]<MAX_AMMO_SLOTS)savedAmmo[i]=buyer.m_rgAmmo[ammoSlots[i]];
+        if(ammoSlots[i]>=0 && ammoSlots[i]<CSOL_AmmoSlotCount())savedAmmo[i]=CSOL_AmmoCount(buyer, ammoSlots[i]);
     std::vector<Timers> timers;
     int remaining=gpGlobals->maxEntities;
     for(auto* head:buyer.m_rgpPlayerItems)
@@ -360,7 +361,7 @@ bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* 
         buyer.m_bHasPrimary=buyer.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]!=nullptr;
         buyer.m_flNextAttack=nextAttack;
         buyer.m_iHideHUD=(buyer.m_iHideHUD&~HIDEHUD_WEAPONS)|hidden;
-        for(int i=0;i<4;++i)if(ammoSlots[i]>=0 && ammoSlots[i]<MAX_AMMO_SLOTS)buyer.m_rgAmmo[ammoSlots[i]]=savedAmmo[i];
+        for(int i=0;i<4;++i)if(ammoSlots[i]>=0 && ammoSlots[i]<CSOL_AmmoSlotCount())CSOL_SetAmmoCount(buyer, ammoSlots[i], savedAmmo[i]);
         for(const auto& saved:timers) {
             const bool restored=saved.Restore(buyer);
             if(!current()||!restored)return false;

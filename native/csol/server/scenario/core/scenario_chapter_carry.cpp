@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../weapons/ammo_registry.h"
 #include "scenario_chapter_carry.h"
 #include "game_rules_gate.h"
 #include "scenario_runtime.h"
@@ -26,7 +27,8 @@ struct Snapshot
     int frags{};                    // [280] int(pev->frags)
     int deaths{};                   // [281] +6352
     std::vector<int> weapons;       // [2..4] 44-byte records, id field only
-    std::array<int, MAX_AMMO_SLOTS> ammo{}; // part of the [5..273] block
+    std::array<int, MAX_AMMO_SLOTS> ammo{}; // native save block
+    std::vector<std::pair<std::string, int>> namedAmmo;
     bool upgrades{};                // ZS record 108F6870
     std::array<csol::scenario::UpgradeAttribute, 5> attributes{};
     int experience{};               // record +92
@@ -80,6 +82,14 @@ void CSOL_ChapterCarryCapture(CCSOLScenarioRuntime& runtime)
                 for (auto* item = player->m_rgpPlayerItems[type]; item; item = item->m_pNext)
                     snapshot.weapons.push_back(item->m_iId);
             std::copy(std::begin(player->m_rgAmmo), std::end(player->m_rgAmmo), snapshot.ammo.begin());
+            for (int i = 1; i < CSOL_AmmoSlotCount(); ++i)
+            {
+                const auto* info = CSOL_AmmoInfo(i);
+                if (!info || !info->pszName) continue;
+                const int count = CSOL_AmmoCount(*player, i);
+                if (count) snapshot.namedAmmo.emplace_back(info->pszName, count);
+                if (i < MAX_AMMO_SLOTS) snapshot.ammo[i] = 0;
+            }
         }
         // 108F6870: level, cap, experience and per-attribute level/cap.
         if (const auto state = upgrades ? upgrades->Upgrades(handle) : nullptr;
@@ -151,6 +161,9 @@ void CSOL_ChapterCarryRestore(CCSOLScenarioRuntime& runtime, CBasePlayer& player
             if (!current()) return;
         }
         std::copy(snapshot.ammo.begin(), snapshot.ammo.end(), std::begin(player.m_rgAmmo));
+        CSOL_ClearExtendedAmmo(player);
+        for (const auto& [name, count] : snapshot.namedAmmo)
+            CSOL_SetAmmoCount(player, CBasePlayer::GetAmmoIndex(name.c_str()), count);
         CSOL_UpdateWeaponInventory(&player);
         if (!current()) return;
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../weapons/ammo_registry.h"
 #include "scenario_season5_entities.h"
 #include "scenario_runtime.h"
 #include "scenario_session.h"

@@ -259,6 +259,9 @@ static void StudioDrawPoints()
     CofLightEquipmentPose(studio.GetCurrentEntity(),currentStudioModel,currentStudioHeader);
     ObservePlayerPose();
     ObserveHeldPose();
+    if (GuestCofViewFlashPending())
+        ObserveGuestCofViewMuzzle(studio.GetCurrentEntity(),currentStudioModel,currentStudioHeader,
+            reinterpret_cast<const float (*)[3][4]>(studio.StudioGetBoneTransform()));
     if(GuestCofMuzzleWorldPending())
         GuestCofMuzzleWorldPoints(studio.GetCurrentEntity(),currentStudioModel,currentStudioHeader,
             reinterpret_cast<const float (*)[3][4]>(studio.StudioGetLightTransform()));
@@ -303,10 +306,16 @@ static int StudioDrawModel(int flags)
     PrepareMeleeEffectDraw(entity);
     ObserveViewAnimation(entity,flags);
     ObserveStudioEventSequence(entity,entity?entity->model:nullptr,flags);
-    try { if(entity && DrawModel(entity,flags,originalDrawModel)) return 1; }
+    int drawn = 0;
+    try { drawn = entity && DrawModel(entity,flags,originalDrawModel); }
     catch(const std::exception& e){engine.Con_Printf("CSOLSupport: %s\n",e.what());}
-    NativeHandFrameGrid(entity);
-    return originalDrawModel(flags);
+    if (!drawn)
+    {
+        NativeHandFrameGrid(entity);
+        drawn = originalDrawModel(flags);
+    }
+    if (GuestCofViewFlashPending()) DrawGuestCofViewFlash(entity, flags, drawn);
+    return drawn;
 }
 static int GetStudioInterface(int version,r_studio_interface_t** result,engine_studio_api_t* functions)
 {

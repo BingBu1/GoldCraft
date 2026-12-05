@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../weapons/ammo_registry.h"
 #include "game_rules_gate.h"
 #include "../../custom/body_stains.h"
 #include "scenario_chapter_carry.h"
@@ -1432,18 +1433,18 @@ public:
             return stop("Scenario default K3 was not added to the player's inventory.");
 
         const int ammo = player.GetAmmoIndex("556NatoBox");
-        if (ammo < 0 || ammo >= MAX_AMMO_SLOTS) return stop("Scenario default K3 ammunition is unavailable.");
+        if (ammo < 0 || ammo >= CSOL_AmmoSlotCount()) return stop("Scenario default K3 ammunition is unavailable.");
         // Preserve the original explicit200 cap even though GiveAmmo's
         // Scenario capacity hook permits larger reserves for later purchases.
         // Never use refill_bpammo_weapons or iMaxAmmo1 for this initial grant.
-        const int reserve = player.m_rgAmmo[ammo];
+        const int reserve = CSOL_AmmoCount(player, ammo);
         const int amount = std::clamp(csol::k3::Reserve - reserve, 0, csol::k3::Reserve);
         const int ammoResult = player.GiveAmmo(amount, "556NatoBox", csol::k3::Reserve);
         if (!current()) return stop();
         if (created.Get<CBaseEntity>() != weapon || (weapon->pev->flags & FL_KILLME) ||
             !CSOL_K3EmptyMonsterKillCallbacks(*weapon) || weapon->m_pPlayer != &player ||
             weapon->pev->owner != handle.Get()) return stop();
-        if (!weapons->Current() || (amount && ammoResult != ammo) || player.m_rgAmmo[ammo] != reserve + amount)
+        if (!weapons->Current() || (amount && ammoResult != ammo) || CSOL_AmmoCount(player, ammo) != reserve + amount)
             return stop("Scenario default K3 reserve ammunition could not be applied.");
         return true;
     }

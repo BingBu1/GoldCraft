@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "wpn_skull5.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -138,7 +139,7 @@ void CSkull5::PrimaryAttack()
     m_flNextPrimaryAttack=m_flNextSecondaryAttack=UTIL_WeaponTimeBase()+
         (zoomed?csol::skull5::ZoomInterval:csol::skull5::Interval);
     m_flTimeWeaponIdle=UTIL_WeaponTimeBase()+csol::skull5::FireIdle;
-    if(!m_iClip && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]<=0)
+    if(!m_iClip && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)<=0)
         m_pPlayer->SetSuitUpdate("!HEV_AMO0",SUIT_SENTENCE,SUIT_REPEAT_OK);
     const auto kick=csol::skull5::Recoil(zoomed);
     const float vertical=UTIL_SharedRandomFloat(m_pPlayer->random_seed+4,kick.verticalMin,kick.verticalMax);
@@ -157,7 +158,7 @@ void CSkull5::SecondaryAttack()
 }
 void CSkull5::Reload()
 {
-    if(m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]<=0)return;
+    if(CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)<=0)return;
     if(DefaultReload(iMaxClip(),csol::skull5::Reload,csol::skull5::ReloadTime))
     {
         m_pPlayer->SetAnimation(PLAYER_RELOAD);

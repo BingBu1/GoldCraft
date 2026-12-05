@@ -162,6 +162,8 @@ public:
     // generation must also change; invalidation alone is not an identity token.
     void Invalidate() noexcept override;
     void OwnerModelChanging() noexcept override;
+    bool BurstPending() const noexcept { return burstPending_; }
+    float BurstDeadline() const noexcept { return burstDeadline_; }
     VP70Status Status() const noexcept { return status_; }
     const MagazineActionState& ActionState() const noexcept { return action_; }
     const SpreadState& Spread() const noexcept { return spread_; }

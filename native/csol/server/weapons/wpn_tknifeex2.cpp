@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "../custom/body_stains.h"
 #include "guest_cof_host.hpp"
 #include "guest_cof_light_equipment.hpp"
@@ -604,7 +605,7 @@ void CTKnifeEx2::SecondaryAttack()
 
 void CTKnifeEx2::Reload()
 {
-    if (m_iClip || m_iBurstRemaining || m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0) return;
+    if (m_iClip || m_iBurstRemaining || CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0) return;
     // No reload animation: original CSO transfers one reserve round next frame.
     m_fInReload = TRUE;
     m_pPlayer->m_flNextAttack = 0;
@@ -620,7 +621,7 @@ void CTKnifeEx2::ItemPostFrame()
     }
     // CSO retires an exhausted knife after the last projectile in the burst,
     // even while the attack button remains down.
-    if (!m_iBurstRemaining && !m_iClip && !m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType])
+    if (!m_iBurstRemaining && !m_iClip && !CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType))
     {
         RetireWeapon();
         DestroyItem();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/weapons/ammo_registry.h"
 #include "inventory_recovery.hpp"
 #include "vp70_weapon.hpp"
 #include "../magazine_reload.hpp"
@@ -238,7 +239,7 @@ VP70Status VP70Weapon::Bind(CBasePlayer& owner, const VP70Prepared& p,
         backends.preparedEffects != VP70RequiredEffects || !backends.playerAnimation)
         return status_;
     if (Prepare(p) != VP70Status::Ready) return status_;
-    if (m_iPrimaryAmmoType < 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (m_iPrimaryAmmoType < 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
         return status_ = VP70Status::InvalidInput;
     status_ = VP70Status::MissingBackend;
     for (unsigned i = 0; i < PlayerActionCount; ++i)
@@ -414,7 +415,7 @@ int VP70Weapon::AddToPlayer(CBasePlayer* player)
     const auto ownerLease = lease_;
     const bool added = CBasePlayerWeapon::AddToPlayer(player) != FALSE;
     if (!Current(const_cast<Lease*>(&ownerLease))) return FALSE;
-    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
     { bound_ = false; status_ = VP70Status::Ineligible; return FALSE; }
     return TRUE;
 }
@@ -561,12 +562,12 @@ bool VP70Weapon::View(int sequence) noexcept
 void VP70Weapon::ReadAmmo() noexcept
 {
     action_.clip = m_iClip;
-    action_.reserve = m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+    action_.reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
 }
 void VP70Weapon::WriteAmmo() noexcept
 {
     m_iClip = action_.clip;
-    m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] = action_.reserve;
+    CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, action_.reserve);
     m_fInReload = action_.loading;
 }
 void VP70Weapon::MirrorTimers(bool selected, bool ownerGate) noexcept

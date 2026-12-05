@@ -30,7 +30,15 @@ def main():
     parser.add_argument('--g43-model',type=Path)
     parser.add_argument('--shotgun-model',type=Path)
     parser.add_argument('--vp70-attachment-proof',type=Path)
+    parser.add_argument('--m16-view', type=Path, help='Exercise the hip/ADS render pass with the original V and P pair')
     args = parser.parse_args()
+    view_pair = []
+    if args.m16_view:
+        view_pair = [args.m16_view.resolve(), args.m16_view.resolve().with_name('p_m16.mdl')]
+        if [sha(p) for p in view_pair] != [
+            '8aaa8cc0ce4badc51b2f176752f8a858cddf95b113e011eff97ad912b7aa467b',
+            '69e88ff618b4000e572a067712247f0e5f9f7ea4e886d51080ee0d6dc00a5fd9']:
+            raise ValueError('Expected the original M16 view and player models')
     output = args.output.absolute()
     if output.exists() or not output.resolve().is_relative_to(ROOT/'build') or any(
             p.is_symlink() or os.path.isjunction(p) for p in (output, *output.parents)):
@@ -116,6 +124,7 @@ def main():
     if args.g43_model:inputs.add(args.g43_model.resolve())
     if args.shotgun_model:inputs.add(args.shotgun_model.resolve())
     inputs.update(vp70_inputs)
+    inputs.update(view_pair)
     environment = os.environ|json.loads(args.environment.read_text('utf-8-sig'))
     temp = output/'temp';temp.mkdir();environment.update(TEMP=str(temp),TMP=str(temp))
     commands = []
@@ -136,7 +145,7 @@ def main():
     (output/'compile.log').write_text(built.stdout+built.stderr,'utf-8')
     tested = None
     if not built.returncode:
-        arguments=[str(executable),str(args.model.resolve())]
+        arguments=[str(executable), str(args.model.resolve())]
         if args.p345_model:arguments.append(str(args.p345_model.resolve()))
         if args.revolver_model:arguments.append(str(args.revolver_model.resolve()))
         if args.vp70_model:arguments.append(str(args.vp70_model.resolve()))
@@ -145,7 +154,8 @@ def main():
         if args.m16_model:arguments.append(str(args.m16_model.resolve()))
         if args.g43_model:arguments.append(str(args.g43_model.resolve()))
         if args.shotgun_model:arguments.append(str(args.shotgun_model.resolve()))
-        tested = subprocess.run(arguments,cwd=output,capture_output=True,text=True,timeout=30)
+        field_env = environment | dict(COF_TEST_M16_VIEW=str(view_pair[0]), COF_TEST_M16_PLAYER=str(view_pair[1])) if view_pair else environment
+        tested = subprocess.run(arguments,env=field_env,cwd=output,capture_output=True,text=True,timeout=30)
         (output/'test.log').write_text(tested.stdout+tested.stderr,'utf-8')
     after = {str(p):sha(p) for p in sorted(inputs)}
     success = not built.returncode and tested is not None and not tested.returncode and before==after

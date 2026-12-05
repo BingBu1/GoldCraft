@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "wpn_chainsaw.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -341,7 +342,7 @@ void CChainsaw::SecondaryAttack()
 void CChainsaw::Reload()
 {
     const CSOLWeaponCall call(*this);
-    if(!call.Current()||m_iPrimaryAmmoType<0||m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]<=0)return;
+    if(!call.Current()||m_iPrimaryAmmoType<0||CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)<=0)return;
     if(!DefaultReload(saw::Clip,6,saw::ReloadTime)||!call.Current())return;
     m_pPlayer->SetAnimation(PLAYER_RELOAD);if(!call.Current())return;
     m_bDelayFire=false;m_iShotsFired=m_phase=0;

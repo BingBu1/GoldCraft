@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/weapons/ammo_registry.h"
 #include "inventory_recovery.hpp"
 #include "glock_weapon.hpp"
 #include "../magazine_reload.hpp"
@@ -289,7 +290,7 @@ GlockStatus GlockWeapon::Bind(CBasePlayer& owner, const GlockPrepared& p,
     if (!pev || !owner.pev || !backends.current || !backends.ownerFrame || !backends.effect)
         return status_;
     if (Prepare(p) != GlockStatus::Ready) return status_;
-    if (m_iPrimaryAmmoType < 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (m_iPrimaryAmmoType < 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
         return status_ = GlockStatus::InvalidInput;
     status_ = GlockStatus::MissingBackend;
     const Lease l{owner.edict(), edict(), &owner, this, owner.edict()->serialnumber,
@@ -482,7 +483,7 @@ int GlockWeapon::AddToPlayer(CBasePlayer* player)
     { status_ = GlockStatus::MissingBackend; return FALSE; }
     const bool added = CBasePlayerWeapon::AddToPlayer(player) != FALSE;
     if (!Current(const_cast<Lease*>(&ownerLease))) return FALSE;
-    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
     { bound_ = false; status_ = GlockStatus::Ineligible; return FALSE; }
     return TRUE;
 }
@@ -724,12 +725,12 @@ bool GlockWeapon::View(int sequence) noexcept
 void GlockWeapon::ReadAmmo() noexcept
 {
     action_.clip = m_iClip;
-    action_.reserve = m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+    action_.reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
 }
 void GlockWeapon::WriteAmmo() noexcept
 {
     m_iClip = action_.clip;
-    m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] = action_.reserve;
+    CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, action_.reserve);
     m_fInReload = action_.loading;
 }
 void GlockWeapon::MirrorTimers(bool selected) noexcept

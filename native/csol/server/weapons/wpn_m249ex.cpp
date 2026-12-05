@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "wpn_m249ex.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -160,7 +161,7 @@ void CM249EX::PrimaryAttack()
     m_flNextPrimaryAttack = m_flNextSecondaryAttack = UTIL_WeaponTimeBase() +
         (zoomed ? csol::m249ex::ZoomInterval : csol::m249ex::Interval);
     m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + csol::m249ex::FireIdle;
-    if (!m_iClip && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
+    if (!m_iClip && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
         m_pPlayer->SetSuitUpdate("!HEV_AMO0", SUIT_SENTENCE, SUIT_REPEAT_OK);
     const auto kick = csol::m249ex::Recoil(grounded, speed > 0, zoomed, ducking);
     KickBack(kick.upBase, kick.lateralBase, kick.upModifier, kick.lateralModifier,
@@ -175,7 +176,7 @@ void CM249EX::SecondaryAttack()
 }
 void CM249EX::Reload()
 {
-    if (m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0) return;
+    if (CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0) return;
     if (DefaultReload(iMaxClip(), csol::m249ex::Reload, csol::m249ex::ReloadTime))
     {
         m_pPlayer->SetAnimation(PLAYER_RELOAD);

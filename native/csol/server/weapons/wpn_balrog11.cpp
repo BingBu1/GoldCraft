@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "wpn_balrog11.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -316,7 +317,7 @@ void CBalrog11::PrimaryAttack()
         gained ? .2f : 1.f, .52f, 0, 94 + RANDOM_LONG(0, 15));
     Event(false, gained ? .2f : 1.f);
     Fired(csol::balrog11::Interval);
-    if (!m_iClip && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
+    if (!m_iClip && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
         m_pPlayer->SetSuitUpdate("!HEV_AMO0", SUIT_SENTENCE, SUIT_REPEAT_OK);
     const bool grounded = (m_pPlayer->pev->flags & FL_ONGROUND) != 0;
     m_pPlayer->pev->punchangle.x -= UTIL_SharedRandomLong(m_pPlayer->random_seed + 1,
@@ -348,7 +349,7 @@ void CBalrog11::SecondaryAttack()
 }
 void CBalrog11::Reload()
 {
-    if (m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0 || m_iClip >= iMaxClip() ||
+    if (CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0 || m_iClip >= iMaxClip() ||
         m_flNextPrimaryAttack > UTIL_WeaponTimeBase()) return;
     if (!m_fInSpecialReload)
     {
@@ -371,7 +372,7 @@ void CBalrog11::Reload()
     else
     {
         ++m_iClip;
-        --m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+        --CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
         m_fInSpecialReload = 1;
     }
 }
@@ -381,10 +382,10 @@ void CBalrog11::WeaponIdle()
     ResetEmptySound();
     m_pPlayer->GetAutoaimVector(AUTOAIM_5DEGREES);
     if (m_flTimeWeaponIdle >= UTIL_WeaponTimeBase()) return;
-    if (!m_iClip && !m_fInSpecialReload && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] > 0) Reload();
+    if (!m_iClip && !m_fInSpecialReload && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) > 0) Reload();
     else if (m_fInSpecialReload)
     {
-        if (m_iClip < iMaxClip() && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] > 0) Reload();
+        if (m_iClip < iMaxClip() && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) > 0) Reload();
         else
         {
             SendWeaponAnim(csol::balrog11::AfterReload, UseDecrement());

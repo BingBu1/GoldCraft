@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/weapons/ammo_registry.h"
 #include "famas_weapon.hpp"
 #include "player_think.hpp"
 #include "../famas_reload.hpp"
@@ -222,7 +223,7 @@ FamasStatus FamasWeapon::Bind(CBasePlayer& owner, const FamasPrepared& p,
     bound_=selected_=false; modelRebind_.reset(); status_=FamasStatus::MissingBackend;
     if (!pev || !owner.pev || !backends.current || !backends.ownerFrame) return status_;
     if (Prepare(p)!=FamasStatus::Ready) return status_;
-    if (m_iPrimaryAmmoType<0 || m_iPrimaryAmmoType>=MAX_AMMO_SLOTS)
+    if (m_iPrimaryAmmoType<0 || m_iPrimaryAmmoType>=CSOL_AmmoSlotCount())
         return status_=FamasStatus::InvalidInput;
     const Lease l{owner.edict(),edict(),&owner,this,owner.edict()->serialnumber,
         edict()->serialnumber,owner.pev->modelindex,backends.context,backends.current};
@@ -388,7 +389,7 @@ int FamasWeapon::AddToPlayer(CBasePlayer* player)
     const auto ownerLease = lease_;
     const bool added = CBasePlayerWeapon::AddToPlayer(player) != FALSE;
     if (!Current(const_cast<Lease*>(&ownerLease))) return FALSE;
-    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
     { bound_ = false; status_ = FamasStatus::Ineligible; return FALSE; }
     return TRUE;
 }
@@ -516,7 +517,7 @@ bool FamasWeapon::Check(FamasOwnerFrame& frame, bool active) noexcept
     {status_=FamasStatus::UnsupportedState; return false;}
     if (!backends_.ownerFrame(backends_.context,frame) || !Current(&l))
     {status_=Current(&l)?FamasStatus::MissingBackend:FamasStatus::Cancelled; return false;}
-    if (m_iPrimaryAmmoType<0 || m_iPrimaryAmmoType>=MAX_AMMO_SLOTS)
+    if (m_iPrimaryAmmoType<0 || m_iPrimaryAmmoType>=CSOL_AmmoSlotCount())
     {status_=FamasStatus::InvalidInput; return false;}
     ReadAmmo();
     if ((action_.clip<0 && (active || action_.clip!=-666)) || action_.reserve<0)
@@ -553,12 +554,12 @@ bool FamasWeapon::View(int sequence) noexcept
 void FamasWeapon::ReadAmmo() noexcept
 {
     action_.clip = m_iClip;
-    action_.reserve = m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+    action_.reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
 }
 void FamasWeapon::WriteAmmo() noexcept
 {
     m_iClip = action_.clip;
-    m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] = action_.reserve;
+    CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, action_.reserve);
     m_fInReload = action_.loading;
 }
 void FamasWeapon::MirrorTimers(bool selected, bool ownerGate) noexcept

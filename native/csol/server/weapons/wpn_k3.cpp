@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "wpn_k3.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -214,7 +215,7 @@ void CK3::Fire(float spread)
         static_cast<int>(m_pPlayer->pev->punchangle.y * 100), FALSE, FALSE);
     m_flNextPrimaryAttack = m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + csol::k3::Interval;
     m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + csol::k3::FireIdle;
-    if (!m_iClip && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
+    if (!m_iClip && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
         m_pPlayer->SetSuitUpdate("!HEV_AMO0", SUIT_SENTENCE, SUIT_REPEAT_OK);
 
     if (!(m_pPlayer->pev->flags & FL_ONGROUND))
@@ -229,7 +230,7 @@ void CK3::Fire(float spread)
 
 void CK3::Reload()
 {
-    if (m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0) return;
+    if (CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0) return;
     if (DefaultReload(iMaxClip(), 3, csol::k3::ReloadTime))
     {
         m_pPlayer->SetAnimation(PLAYER_RELOAD);

@@ -8,6 +8,7 @@
 #include "../../../guest/cof/client/resource_groups.hpp"
 #include "../../../include/goldcraft/connection_api.h"
 #include <event_args.h>
+#include "../camera.hpp"
 #include <event_api.h>
 #include <cmath>
 #include <cstring>
@@ -22,6 +23,28 @@ const GoldCraftConnectionAPI* connection{};
 std::uint64_t generation{},preparedGeneration{},serial{1},effectResources{};
 DWORD thread{};
 cl_entity_t localFlash{},worldFlash{};
+bool viewPassAvailable{};
+cl_enginefunc_t localEngine{};
+struct ViewFlash
+{
+    const cl_entity_t* entity{};
+    model_t* model{};
+    int frame{}, sequence{};
+    bool queued{};
+};
+ViewFlash viewFlash{};
+int StudioFrame() noexcept
+{
+    int frame{}; double now{}, old{};
+    studio.GetTimes(&frame, &now, &old);
+    return frame;
+}
+int SubmitViewFlash(int, cl_entity_t* entity)
+{
+    if (entity != &localFlash || !viewFlash.entity || !viewPassAvailable) return 0;
+    viewFlash.queued = true;
+    return 1;
+}
 MuzzleLatch latch;
 struct Attachment {int bone{};std::array<float,3> origin{};};
 struct PreparedWeapon
@@ -38,6 +61,8 @@ bool eventInstalled{},prepared{};
 void Clear() noexcept {
     if(serial)serial=serial==std::numeric_limits<std::uint64_t>::max()?0:serial+1;
     prepared=false;preparedGeneration=0;latch={};weapons={};effectResources=0;
+    viewFlash = {};
+    viewPassAvailable = false;
     // Visible entity storage remains stable until the host retires the frame.
     // Clearing readiness never overwrites an entity already borrowed by it.
 }
@@ -74,6 +99,10 @@ void Event(event_args_s* event) {
     const auto* owner=engine.GetEntityByIndex(event->entindex);
     if(!Current()||serial!=revision)return;
     if(!owner||!owner->player||owner->curstate.weaponmodel!=weapon.playerIndex)return;
+    // Renderer can also draw our own lower body. Its P-model socket is a
+    // third-person position, even when visible below our first-person weapon.
+    if (engine.GetLocalPlayer && owner == engine.GetLocalPlayer() && view.viewentity == owner->index &&
+        !view.spectator && !CameraIsThirdPerson()) return;
     // Original weaponmodel-as-secondary-entity lookup cannot be copied to CS:
     // AttachToPlayer sets the weapon modelindex0, excluding it from networking.
     // The server authenticates iparam2; the current P model authenticates the
@@ -138,6 +167,14 @@ bool PrepareGuestCofMuzzle() noexcept {
        !studio.GetModelByIndex||!engine.pEventAPI||!engine.pEventAPI->EV_FindModelIndex)return false;
     decltype(weapons) cached{};
     bool anyWeapon{};
+    viewPassAvailable = studio.GetTimes != nullptr;
+    if (viewPassAvailable)
+    {
+        auto* effects = GuestCofMuzzleEngine();
+        if (!effects) return false;
+        localEngine = *effects;
+        localEngine.CL_CreateVisibleEntity = SubmitViewFlash;
+    }
     for(const auto& group:FirearmResourceGroups)
     {
         const auto* definition=guest::cof::FindFirearm(group.identity);
@@ -179,7 +216,12 @@ bool GuestCofMuzzleStudioEvent(const mstudioevent_s* event,const cl_entity_s* en
     if(!engine.GetViewModel||entity!=engine.GetViewModel())return false;
     if(!GuestCofMuzzleReady(unsigned(definition->originalId))||!GuestCofEffectsOwnsWeapon(static_cast<Weapon>(definition->originalId))||
        !GuestCofMainStudioView()||entity->model!=weapons[index].view)return true;
-    Lifetime lifetime{serial,generation,effectResources};const auto host=Host(lifetime);
+    Lifetime lifetime{serial,generation,effectResources};auto host=Host(lifetime);
+    if (viewPassAvailable && GuestCofHasViewFlashRenderer())
+    {
+        viewFlash = {entity, entity->model, StudioFrame(), entity->curstate.sequence, false};
+        host.engine = &localEngine;
+    }
     if(definition->identity==guest::cof::Firearm::Revolver)
         RevolverMuzzle(host).Local(*entity,0,1.0F,cheapSmoke->value);
     else if(definition->identity==guest::cof::Firearm::TMP)
@@ -200,6 +242,48 @@ bool GuestCofMuzzleStudioEvent(const mstudioevent_s* event,const cl_entity_s* en
     else return false;
     return true;
 }
+bool GuestCofViewFlashPending() noexcept { return viewFlash.queued; }
+
+void ObserveGuestCofViewMuzzle(cl_entity_t* entity, model_t* model, const void* header,
+                               const float (*bones)[3][4]) noexcept
+{
+    if (!viewFlash.queued || entity != viewFlash.entity || model != viewFlash.model ||
+        !header || !bones) return;
+    const auto* h = static_cast<const studiohdr_t*>(header);
+    if (h->numattachments < 1 || h->attachmentindex < int(sizeof(*h)) ||
+        h->attachmentindex > h->length - int(sizeof(mstudioattachment_t))) return;
+    const auto* a = reinterpret_cast<const mstudioattachment_t*>(static_cast<const char*>(header) + h->attachmentindex);
+    if (a->bone < 0 || a->bone >= h->numbones || a->bone >= MAXSTUDIOBONES) return;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const auto& row = bones[a->bone][axis];
+        entity->attachment[0][axis] = ((a->org[0]*row[0] + a->org[1]*row[1]) + a->org[2]*row[2]) + row[3];
+    }
+}
+
+void DrawGuestCofViewFlash(cl_entity_t* viewModel, int flags, int drawn) noexcept
+{
+    if (!viewFlash.queued || !(flags & STUDIO_RENDER) || viewModel != viewFlash.entity) return;
+    const auto pending = viewFlash;
+    viewFlash = {};
+    if (!drawn || !Ready() || !viewPassAvailable || !GuestCofMainStudioView() ||
+        viewModel->model != pending.model || viewModel->curstate.sequence != pending.sequence ||
+        StudioFrame() != pending.frame) return;
+
+    // The preview pass emits event 5001. Render its visual with the actual
+    // viewmodel projection and pose, after the weapon has written its depth.
+    // The original event still places lights and smoke at the world attachment.
+    std::copy_n(viewModel->attachment[0], 3, localFlash.origin);
+    std::copy_n(localFlash.origin, 3, localFlash.curstate.origin);
+    std::copy_n(localFlash.angles, 3, localFlash.curstate.angles);
+    // A snapshot copied from the player must not interpolate a standalone flash
+    // against the player's previous network position or merge its bones.
+    localFlash.curstate.movetype = MOVETYPE_NONE;
+    localFlash.curstate.aiment = 0;
+    localFlash.index = 0;
+    DrawGuestCofViewEntity(localFlash, *viewModel);
+}
+
 void GuestCofMuzzleWorldPoints(const cl_entity_s* entity,const model_s* model,const void* header,
                               const float (*bones)[3][4]) noexcept {
     // Native CS retains the player render model while merging the active P

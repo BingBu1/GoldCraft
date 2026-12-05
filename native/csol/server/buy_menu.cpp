@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "weapons/ammo_registry.h"
 #include "buy_menu.h"
 #include "custom/damage_refund_account.h"
 #include "custom/gameplay_settings.h"
@@ -162,12 +163,12 @@ CBasePlayerWeapon* Held(CBasePlayer& player,int slot)
 int Reserve(const CBasePlayer& player,const CBasePlayerWeapon& weapon)
 {
     const int index=weapon.m_iPrimaryAmmoType;
-    return index>=0&&index<MAX_AMMO_SLOTS?player.m_rgAmmo[index]:0;
+    return CSOL_AmmoCount(player, index);
 }
 int Grenades(const CBasePlayer& player,const char* name)
 {
     const int index=CBasePlayer::GetAmmoIndex(name);
-    return index>=0&&index<MAX_AMMO_SLOTS?player.m_rgAmmo[index]:0;
+    return CSOL_AmmoCount(player, index);
 }
 int PurchaseIdentity(const CBasePlayerWeapon& weapon)
 {
@@ -284,15 +285,15 @@ bool RefillAmmo(CBasePlayer& player, bool apply, std::array<int, 2> rewards = {}
                 weapon->m_pPlayer != &player || weapon->pev->owner != player.edict() ||
                 (reward && PurchaseIdentity(*weapon) != reward)) continue;
             const int ammo = weapon->m_iPrimaryAmmoType;
-            if (!weapon->pszAmmo1() || ammo <= 0 || ammo >= MAX_AMMO_SLOTS) continue;
+            if (!weapon->pszAmmo1() || ammo <= 0 || ammo >= CSOL_AmmoSlotCount()) continue;
             const int clip = weapon->iMaxClip();
             const int capacity = CSOL_ClipAmmo(weapon) ? 0 : weapon->iMaxAmmo1();
             const bool fillClip = weapon->m_iClip >= 0 && weapon->m_iClip < clip;
-            const bool fillReserve = capacity > 0 && player.m_rgAmmo[ammo] < capacity;
+            const bool fillReserve = capacity > 0 && CSOL_AmmoCount(player, ammo) < capacity;
             if (!fillClip && !fillReserve) continue;
             if (!apply) return true;
             if (fillClip) weapon->m_iClip = clip;
-            if (fillReserve) player.m_rgAmmo[ammo] = capacity;
+            if (fillReserve) CSOL_SetAmmoCount(player, ammo, capacity);
             changed = true;
             reserveChanged |= fillReserve;
         }
@@ -501,11 +502,10 @@ Result Purchase(CBasePlayer& player, Client& state, const Item& item,
     if(IsAmmunition(item.id)){
         const int slot=item.id==2001?PRIMARY_WEAPON_SLOT:PISTOL_SLOT;
         const auto ammoState=[&](){
-            std::array<int,MAX_AMMO_SLOTS+2> ammo{};
-            std::copy_n(player.m_rgAmmo,MAX_AMMO_SLOTS,ammo.begin());
+            auto ammo = CSOL_AmmoSnapshot(player);
             for(int i=0;i<2;++i){
                 const auto* gun=Held(player,i==0?PRIMARY_WEAPON_SLOT:PISTOL_SLOT);
-                ammo[MAX_AMMO_SLOTS+i]=gun?gun->m_iClip:-1;
+                ammo.push_back(gun ? gun->m_iClip : -1);
             }
             return ammo;
         };

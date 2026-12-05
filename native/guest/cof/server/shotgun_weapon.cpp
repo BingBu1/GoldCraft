@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/weapons/ammo_registry.h"
 #include "inventory_recovery.hpp"
 #include "shotgun_weapon.hpp"
 #include "player_think.hpp"
@@ -63,7 +64,7 @@ bool ShotgunWeapon::SaveInventorySnapshot(goldcraft::inventory::Snapshot& output
     // Scenario skills can update native ammo before another weapon frame.
     // A purchase rollback must preserve that grant, not the last mirror.
     s.shot.action.clip = m_iClip;
-    s.shot.action.reserve = m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+    s.shot.action.reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
     s.actionDeadline = actionDeadline_; s.wearDeadline = wearDeadline_;
     s.task = task_; s.taskDeadline = taskDeadline_;
     s.body = pev->body; s.armor = pev->armorvalue; s.think = m_pfnThink; s.nextThink = pev->nextthink;
@@ -236,7 +237,7 @@ ShotgunStatus ShotgunWeapon::Bind(CBasePlayer& owner, const ShotgunPrepared& p,
             backends.playerModelGeneration.mapEpoch, backends.ownerLife)))
         return status_;
     if (Prepare(p) != ShotgunStatus::Ready) return status_;
-    if (m_iPrimaryAmmoType < 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (m_iPrimaryAmmoType < 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
         return status_ = ShotgunStatus::InvalidInput;
     status_ = ShotgunStatus::MissingBackend;
     for (unsigned i = 0; i < PlayerActionCount; ++i)
@@ -386,7 +387,7 @@ int ShotgunWeapon::AddToPlayer(CBasePlayer* player)
     const auto ownerLease = lease_;
     const bool added = CBasePlayerWeapon::AddToPlayer(player) != FALSE;
     if (!Current(const_cast<Lease*>(&ownerLease))) return FALSE;
-    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
     { bound_ = false; status_ = ShotgunStatus::Ineligible; return FALSE; }
     return TRUE;
 }
@@ -536,12 +537,12 @@ bool ShotgunWeapon::View(int sequence) noexcept
 void ShotgunWeapon::ReadAmmo() noexcept
 {
     shot_.action.clip = m_iClip;
-    shot_.action.reserve = m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+    shot_.action.reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
 }
 void ShotgunWeapon::WriteAmmo() noexcept
 {
     m_iClip = shot_.action.clip;
-    m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] = shot_.action.reserve;
+    CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, shot_.action.reserve);
     // Per-shell reload never enters CS's magazine-reload completion path.
     m_fInReload = FALSE;
 }

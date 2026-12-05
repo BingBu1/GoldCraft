@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../weapons/ammo_registry.h"
 #include "../scenario/core/scenario_player_runtime.h"
 #include "../scenario_active_skill.h"
 #include "../scenario/core/scenario_runtime.h"
@@ -185,24 +186,24 @@ bool CCSOLScenarioPlayerRuntime::RefreshSkillAmmo(const EHANDLE& handle,
     }
     const int ammo = weapon->PrimaryAmmoIndex();
     if (!current()) return false;
-    if (ammo < 0 || ammo >= MAX_AMMO_SLOTS) return true;
+    if (ammo < 0 || ammo >= CSOL_AmmoSlotCount()) return true;
     bool enabled = std::any_of(state->buffs.begin(), state->buffs.end(),
         [](const auto& buff) { return buff.Active(gpGlobals->time) && buff.infiniteAmmo; });
-    const int oldReserve = player->m_rgAmmo[ammo];
+    const int oldReserve = CSOL_AmmoCount(*player, ammo);
     if (enabled)
     {
         const int maximum = weapon->iMaxAmmo1(); // Actual scenario-adjusted capacity.
         if (!current()) return false;
-        state->savedSkillAmmo.try_emplace(ammo, player->m_rgAmmo[ammo]);
-        player->m_rgAmmo[ammo] = maximum;
+        state->savedSkillAmmo.try_emplace(ammo, CSOL_AmmoCount(*player, ammo));
+        CSOL_SetAmmoCount(*player, ammo, maximum);
     }
     else if (const auto saved = state->savedSkillAmmo.find(ammo); saved != state->savedSkillAmmo.end())
     {
-        player->m_rgAmmo[ammo] = saved->second;
+        CSOL_SetAmmoCount(*player, ammo, saved->second);
         state->savedSkillAmmo.erase(saved);
     }
     // Original 114D13D7 tests the pre-refresh reserve, even after restoration.
-    if (oldReserve >= 30000) { player->m_rgAmmo[ammo] = 32767; enabled = true; }
+    if (oldReserve >= 30000) { CSOL_SetAmmoCount(*player, ammo, 32767); enabled = true; }
     state->skillAmmoWeapon = weaponHandle;
     if (enabled == state->skillInfiniteAmmo && !forcePublish) return true;
     state->skillInfiniteAmmo = enabled;
@@ -300,7 +301,7 @@ bool CCSOLScenarioPlayerRuntime::ResetCharacterSkillState(const EHANDLE& handle,
         else ++index;
     }
     for (const auto& [index, ammo] : state->savedSkillAmmo)
-        if (index >= 0 && index < MAX_AMMO_SLOTS) player->m_rgAmmo[index] = ammo;
+        if (index >= 0 && index < CSOL_AmmoSlotCount()) CSOL_SetAmmoCount(*player, index, ammo);
     state->savedSkillAmmo.clear();
     state->expandedSkillWeapons.clear();
     state->skillAmmoWeapon = {};

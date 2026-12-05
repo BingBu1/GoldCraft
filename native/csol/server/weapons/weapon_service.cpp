@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "weapons.h"
 #include "wpn_chainsaw.h"
 #include "wpn_sfsniper.h"
@@ -548,7 +549,7 @@ public:
         auto* player = Player(index);
         if (!player || !player->IsAlive() || !CSOL_ZombieHuman(player) ||
             !CSOL_WeaponsReady() || !CSOL_CanUseExtendedWeapons(player)) return 0;
-        std::array<bool, MAX_AMMO_SLOTS> filled{};
+        std::vector<bool> filled(CSOL_AmmoSlotCount());
         int added = 0;
         for (int slot = 0; slot < MAX_ITEM_TYPES; ++slot)
             for (auto* item = player->m_rgpPlayerItems[slot]; item; item = item->m_pNext) {
@@ -558,16 +559,16 @@ public:
                 const auto* info = CSOL_ItemInfo(weapon->m_iId);
                 const int ammo = weapon->m_iPrimaryAmmoType;
                 int price = 0, count = 0;
-                if (!info || !info->pszAmmo1 || ammo < 0 || ammo >= MAX_AMMO_SLOTS || filled[ammo] ||
+                if (!info || !info->pszAmmo1 || ammo < 0 || static_cast<std::size_t>(ammo) >= filled.size() || filled[ammo] ||
                     !CSOL_AmmoPurchase(weapon->m_iId, price, count)) continue;
                 filled[ammo] = true;
                 if (CSOL_ClipAmmo(weapon)) {
                     added += CSOL_GiveClipAmmo(player, weapon, count);
                     continue;
                 }
-                const int before = player->m_rgAmmo[ammo];
+                const int before = CSOL_AmmoCount(*player, ammo);
                 player->GiveAmmo(count, const_cast<char*>(info->pszAmmo1), info->iMaxAmmo1);
-                added += Q_max(0, player->m_rgAmmo[ammo] - before);
+                added += Q_max(0, CSOL_AmmoCount(*player, ammo) - before);
             }
         if (added) CSOL_UpdateWeaponInventory(player);
         return added;

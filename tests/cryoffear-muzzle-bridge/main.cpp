@@ -16,7 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
-namespace csol::client {cl_enginefunc_t engine{};engine_studio_api_t studio{};}
+namespace csol::client {cl_enginefunc_t engine{};engine_studio_api_t studio{};ref_params_t view{};}
 namespace
 {
 using namespace csol::client;
@@ -24,7 +24,25 @@ using namespace guest::cof::client;
 using namespace guest::cof::resources;
 unsigned checks{},failures{},modelQueries{},visible{},shells{},engineLights{},customLights{},randoms{},lightReads{},boneReads{},nativeDraws{};
 unsigned attachmentObservations{}, equipmentPoses{};
-bool drawWrappedSkin{};
+bool drawWrappedSkin{}, firstPersonPass{};
+int studioFrame{20}, viewDraws{};
+cl_entity_t drawnFlash{};
+std::vector<std::byte> ReadModel(const char* path)
+{
+    auto* file = std::fopen(path, "rb");
+    if (!file) return {};
+    std::fseek(file, 0, SEEK_END);
+    const long size = std::ftell(file);
+    std::rewind(file);
+    std::vector<std::byte> bytes(size > 0 ? size : 0);
+    if (bytes.empty() || std::fread(bytes.data(), 1, bytes.size(), file) != bytes.size()) bytes.clear();
+    std::fclose(file);
+    return bytes;
+}
+void Times(int* frame, double* now, double* old)
+{
+    *frame = studioFrame; *now = studioFrame * .01; *old = *now - .01;
+}
 std::uint64_t generation{1};
 std::uint64_t effectResources{1};
 bool effectsReady{true},pointReady{true},mainView{true},retireVisible{},retireEffects{},retireModel{},localOwned{true};
@@ -109,6 +127,14 @@ std::array<float,3> Transform(const mstudioattachment_t& a){
 }
 namespace csol::client
 {
+int CameraIsThirdPerson() { return 0; }
+bool GuestCofHasViewFlashRenderer() noexcept { return firstPersonPass; }
+void DrawGuestCofViewEntity(cl_entity_t& entity, cl_entity_t& weapon) noexcept
+{
+    CHECK(&weapon == &viewEntity);
+    drawnFlash = entity;
+    ++viewDraws;
+}
 bool GuestCofEffectsReady() noexcept{return effectsReady;}
 std::uint64_t GuestCofEffectsResourceSerial() noexcept{return effectsReady?effectResources:0;}
 bool GuestCofEffectsOwnsWeapon(Weapon value) noexcept{return effectsReady&&localOwned&&(shotgunOwned?value==Weapon::Shotgun:g43Owned?value==Weapon::G43:m16Owned?value==Weapon::M16:mp5Owned?value==Weapon::Mp5:tmpOwned?value==Weapon::Tmp:vp70Owned?value==Weapon::Vp70:revolverOwned?value==Weapon::Revolver:p345Owned?value==Weapon::P345:value==Weapon::Glock);}
@@ -430,6 +456,70 @@ int main(int argc,char** argv)
   mp5FlashReady=true;eventCallback(&event);++generation;
   GuestCofMuzzleWorldPoints(&remote,&bodyModel,sh,bones);CHECK(visible==initial+3&&!GuestCofMuzzleReady(4));
   ShutdownGuestCofMuzzle();shotgunOwned=false;
+ }
+ if (const auto* path = std::getenv("COF_TEST_M16_VIEW"))
+ {
+    const auto viewBytes = ReadModel(path);
+    m16PlayerBytes = ReadModel(std::getenv("COF_TEST_M16_PLAYER"));
+    if (viewBytes.empty() || m16PlayerBytes.empty()) return 3;
+    const auto* vh = reinterpret_cast<const studiohdr_t*>(viewBytes.data());
+    CHECK(vh->numattachments == 1 && vh->length == static_cast<int>(viewBytes.size()));
+    const auto* socket = reinterpret_cast<const mstudioattachment_t*>(viewBytes.data() + vh->attachmentindex);
+    m16Available = m16Owned = firstPersonPass = true;
+    std::strcpy(m16ViewModel.name, M16Models[0].host);
+    std::strcpy(m16PlayerModel.name, M16Models[2].host);
+    m16PlayerModel.type = m16ViewModel.type = mp5FlashModel.type = mod_studio;
+    viewEntity.model = &m16ViewModel;
+    local.curstate.weaponmodel = remote.curstate.weaponmodel = 72;
+    local.curstate.movetype = MOVETYPE_STEP;
+    local.curstate.aiment = 2;
+    view.viewentity = local.index;
+    studio.GetTimes = Times;
+    InitializeGuestCofMuzzle(&provider);
+    CHECK(PrepareGuestCofMuzzle() && GuestCofMuzzleReady(9));
+    const auto worldBefore = visible;
+    for (int seq : {9, 21})
+    {
+        ++studioFrame;
+        viewEntity.curstate.sequence = seq;
+        const int start = viewDraws;
+        const auto lights = engineLights;
+        std::fill_n(viewEntity.attachment[0], 3, 999.f);
+        CHECK(GuestCofMuzzleStudioEvent(&studioEvent, &viewEntity));
+        CHECK(GuestCofViewFlashPending() && visible == worldBefore && engineLights == lights + 1);
+        DrawGuestCofViewFlash(&viewEntity, STUDIO_EVENTS, 1);
+        CHECK(viewDraws == start && GuestCofViewFlashPending());
+        for (int axis = 0; axis < 3; ++axis)
+            bones[socket->bone][axis][3] = float(10 * seq + axis);
+        const auto expected = Transform(*socket);
+        ObserveGuestCofViewMuzzle(&viewEntity, &m16ViewModel, vh, bones);
+        DrawGuestCofViewFlash(&viewEntity, STUDIO_RENDER, 1);
+        CHECK(viewDraws == start + 1 && !GuestCofViewFlashPending());
+        CHECK(drawnFlash.model == &mp5FlashModel && drawnFlash.index == 0);
+        CHECK(drawnFlash.curstate.movetype == MOVETYPE_NONE && drawnFlash.curstate.aiment == 0);
+        CHECK(std::equal(expected.begin(), expected.end(), drawnFlash.origin));
+        CHECK(std::equal(expected.begin(), expected.end(), drawnFlash.curstate.origin));
+        DrawGuestCofViewFlash(&viewEntity, STUDIO_RENDER, 1);
+        CHECK(viewDraws == start + 1);
+    }
+    const auto drawn = viewDraws;
+    for (int change : {0, 1, 2, 3})
+    {
+        viewEntity.model = &m16ViewModel;
+        viewEntity.curstate.sequence = 9;
+        GuestCofMuzzleStudioEvent(&studioEvent, &viewEntity);
+        if (change == 0) ++studioFrame;
+        if (change == 1) ++viewEntity.curstate.sequence;
+        if (change == 2) viewEntity.model = &otherModel;
+        DrawGuestCofViewFlash(&viewEntity, STUDIO_RENDER, change != 3);
+        CHECK(viewDraws == drawn && !GuestCofViewFlashPending());
+    }
+    event.iparam1 = 9; event.iparam2 = 777;
+    event.entindex = 1; eventCallback(&event); CHECK(!GuestCofMuzzleWorldPending());
+    event.entindex = 2; eventCallback(&event); CHECK(GuestCofMuzzleWorldPending());
+    GuestCofMuzzleWorldPoints(&remote, &m16PlayerModel, m16PlayerBytes.data(), bones);
+    CHECK(visible == worldBefore + 1 && viewDraws == drawn && !GuestCofMuzzleWorldPending());
+    ShutdownGuestCofMuzzle();
  }
  std::printf("checks=%u failures=%u actualGlockPlayerModel=yes sceneServices=controlled live=no performance=no\n",checks,failures);
  return failures?1:0;

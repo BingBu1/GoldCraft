@@ -869,6 +869,20 @@ bool DrawWorldWeaponPoints(void (*drawStudio)())
     catch(const std::exception& error){failures.insert(model);engine.Con_Printf("CSOLSupport: world weapon %s: %s\n",model->name,error.what());return false;}
 }
 
+bool GuestCofHasViewFlashRenderer() noexcept { return renderer != nullptr; }
+
+void DrawGuestCofViewEntity(cl_entity_t& flash, cl_entity_t& viewModel) noexcept
+{
+    if (!renderer) return;
+    auto* previousHeader = currentStudioHeader;
+    auto* previousModel = currentStudioModel;
+    renderer->SetCurrentEntity(&flash);
+    renderer->DrawCurrentEntity(true);
+    renderer->SetCurrentEntity(&viewModel);
+    studio.StudioSetHeader(previousHeader);
+    studio.SetRenderModel(previousModel);
+}
+
 bool DrawModel(cl_entity_t* ent,int flags,int (*original)(int))
 {
     if(!ent->model || !enabled || !enabled->value)return false;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "guest_cof_arsenal.hpp"
 #include "native/guest/cof/shot_prediction.hpp"
 #include "guest_cof_melee.hpp"
@@ -525,7 +526,7 @@ protected:
     }
     bool HasReserve() const
     {
-        return m_iPrimaryAmmoType>0 && m_iPrimaryAmmoType<MAX_AMMO_SLOTS && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]>0;
+        return m_iPrimaryAmmoType>0 && m_iPrimaryAmmoType<CSOL_AmmoSlotCount() && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)>0;
     }
 };
 
@@ -576,10 +577,10 @@ public:
             magazineIn=0;
             CSOLWeaponCall call(*this);
             if (m_iClip < Info().clip && HasReserve()) {
-                auto& reserve = m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+                const int reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
                 const int loaded = std::min(Info().clip - m_iClip, reserve);
                 m_iClip += loaded;
-                reserve -= loaded;
+                CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, reserve - loaded);
                 if (!CSOL_ScenarioSkillReload(*this) || !call.Current()) return;
             }
             Lock(1);SendWeaponAnim(0,0);
@@ -653,7 +654,7 @@ class HuntingRifle final : public Gun
             break;
         case Action::Insert:
             if(m_iClip<Info().clip && HasReserve()){
-                ++m_iClip;--m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+                ++m_iClip;CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) - 1);
                 Sound(*m_pPlayer,RifleSounds[3],95+RANDOM_LONG(0,10));
             }
             if(call.Current())Schedule(Action::Reload,.5F);

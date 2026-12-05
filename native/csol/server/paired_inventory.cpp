@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "weapons/ammo_registry.h"
 #include "paired_inventory.h"
 #include "weapons/wpn_skull3.h"
 #include "scenario/core/game_rules_gate.h"
@@ -110,7 +111,7 @@ struct PickupState
         clientActive(p.m_pClientActiveItem), nextAttack(p.m_flNextAttack), maxSpeed(p.pev->maxspeed), hide(p.m_iHideHUD),
         view(p.pev->viewmodel), world(p.pev->weaponmodel), animation(p.pev->weaponanim), fov(p.m_iFOV),
         lastZoom(p.m_iLastZoom), resumeZoom(p.m_bResumeZoom), clip(CSOL_SaveSkull3PurchaseState(item)),
-        ammoIndex(item.m_iPrimaryAmmoType), reserve(ammoIndex >= 0 && ammoIndex < MAX_AMMO_SLOTS ? p.m_rgAmmo[ammoIndex] : 0)
+        ammoIndex(item.m_iPrimaryAmmoType), reserve(ammoIndex >= 0 && ammoIndex < CSOL_AmmoSlotCount() ? CSOL_AmmoCount(p, ammoIndex) : 0)
     {
         std::copy_n(p.m_csolSlotPos, MAX_ITEM_TYPES, position.begin());
         std::copy_n(p.m_csolValidSlotPos, MAX_ITEM_TYPES, valid.begin());
@@ -129,7 +130,7 @@ struct PickupState
     }
     void Restore(CBasePlayer& player) const
     {
-        if (ammoIndex >= 0 && ammoIndex < MAX_AMMO_SLOTS) player.m_rgAmmo[ammoIndex] = reserve;
+        if (ammoIndex >= 0 && ammoIndex < CSOL_AmmoSlotCount()) CSOL_SetAmmoCount(player, ammoIndex, reserve);
         // Only restore pointers still actually owned by this player. A plugin
         // transfer never gives this failed pickup permission to reclaim them.
         const auto owned = [&](const EHANDLE& handle) -> CBasePlayerItem* {
@@ -192,7 +193,7 @@ bool CSOL_PackWeaponGroup(CWeaponBox& box, CBasePlayer& owner, CBasePlayerItem& 
             std::swap(items[0], items[1]);
     }
     const int ammoIndex = selected.PrimaryAmmoIndex();
-    const int reserve = ammoIndex >= 0 && ammoIndex < MAX_AMMO_SLOTS ? owner.m_rgAmmo[ammoIndex] : 0;
+    const int reserve = ammoIndex >= 0 && ammoIndex < CSOL_AmmoSlotCount() ? CSOL_AmmoCount(owner, ammoIndex) : 0;
     const auto current = [&]() {
         return round.Current(scope) && ownerHandle.Get<CBaseEntity>() == &owner && boxHandle.Get<CBaseEntity>() == &box &&
             !(box.pev->flags & FL_KILLME) && !(owner.pev->flags & (FL_KILLME | FL_DORMANT)) &&
@@ -227,7 +228,7 @@ bool CSOL_PackWeaponGroup(CWeaponBox& box, CBasePlayer& owner, CBasePlayerItem& 
     // Host ammodrop's explicit override also reaches this branch. Ordinary
     // manual CSO drop has flags0 and does not move reserves; death clears them
     // immediately afterward in RemoveAllItems.
-    if (packAmmo && ammoIndex >= 0 && ammoIndex < MAX_AMMO_SLOTS) owner.m_rgAmmo[ammoIndex] = 0;
+    if (packAmmo && ammoIndex >= 0 && ammoIndex < CSOL_AmmoSlotCount()) CSOL_SetAmmoCount(owner, ammoIndex, 0);
     return true;
 }
 

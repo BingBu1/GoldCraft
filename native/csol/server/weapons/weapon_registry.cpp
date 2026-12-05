@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "weapon_slots.h"
 #include "weapon_slot_position.h"
 #include "weapon_service.h"
@@ -256,7 +257,7 @@ void CSOL_UpdateWeaponInventory(CBasePlayer* player)
         if(weapon && csol::ValidWeaponId(weapon->m_iId))
         {
             current.id=weapon->m_iId;current.state=1;current.clip=weapon->m_iClip;
-            const auto ammo=[source](int id){return id>=0&&id<MAX_AMMO_SLOTS?source->m_rgAmmo[id]:0;};
+            const auto ammo=[source](int id){return CSOL_AmmoCount(*source, id);};
             current.reserve=ammo(weapon->m_iPrimaryAmmoType);current.secondary=ammo(weapon->m_iSecondaryAmmoType);
             // Earned flame shots belong to the weapon, not buckbcs reserve.
             if (CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon)) current.secondary=CSOL_Balrog11Charges(weapon);

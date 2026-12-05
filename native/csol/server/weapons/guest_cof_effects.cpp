@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "guest_cof_effects.hpp"
 #include "guest_cof_recoil.hpp"
 #include "weapons.h"
@@ -719,8 +720,13 @@ bool GlockEffects::Dispatch(const RevolverResources& resources,const OwnerBindin
     }
     case RevolverEffect::AmmoX:
     {
-        if(event.value<0||event.value>=MAX_AMMO_SLOTS||event.value>255||event.value!=weapon.m_iPrimaryAmmoType||
-            event.other!=std::clamp(player.m_rgAmmo[event.value],0,254))return false;
+        if(event.value<0||event.value>=CSOL_AmmoSlotCount()||event.value!=weapon.m_iPrimaryAmmoType||
+            event.other!=std::clamp(CSOL_AmmoCount(player, event.value),0,254))return false;
+        if (event.value >= MAX_AMMO_SLOTS)
+        {
+            CSOL_UpdateWeaponInventory(&player);
+            return Active(&lease);
+        }
         guest::cof::detail::MessagePacket packet;
         MESSAGE_BEGIN(MSG_ONE,ammoX_,nullptr,owner);
         WRITE_BYTE(event.value);WRITE_BYTE(event.other);MESSAGE_END();
@@ -784,8 +790,8 @@ bool GlockEffects::DispatchWeapon(const WeaponResources& resources,const OwnerBi
         // or messages. This is the proven multiplayer branch only.
         return policy_.nativeMultiplayer && g_pGameRules && g_pGameRules->IsMultiplayer() && Active(&lease);
     case GlockEffect::ReserveHud:
-        if (weapon.m_iPrimaryAmmoType < 0 || weapon.m_iPrimaryAmmoType >= MAX_AMMO_SLOTS ||
-            event.value != player.m_rgAmmo[weapon.m_iPrimaryAmmoType]) return false;
+        if (weapon.m_iPrimaryAmmoType < 0 || weapon.m_iPrimaryAmmoType >= CSOL_AmmoSlotCount() ||
+            event.value != CSOL_AmmoCount(player, weapon.m_iPrimaryAmmoType)) return false;
         [[fallthrough]];
     case GlockEffect::InventoryChanged:
         player.TabulateAmmo();

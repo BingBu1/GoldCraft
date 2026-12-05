@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "wpn_skull2.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -183,7 +184,9 @@ void CSkull2::Holster(int skiplocal)
 }
 void CSkull2::BeforeWeaponDrop()
 {
-    csol::skull2::PrepareDrop(m_modeFlags,m_iClip,m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]);
+    int* reserve = CSOL_AmmoSlot(*m_pPlayer, m_iPrimaryAmmoType);
+    if (!reserve) return;
+    csol::skull2::PrepareDrop(m_modeFlags,m_iClip,*reserve);
     SyncCapacity();
 }
 void CSkull2::WeaponReloadCompleted(int)
@@ -214,7 +217,8 @@ void CSkull2::ItemPostFrame()
     if(m_pPlayer!=owner || owner->m_pActiveItem!=this || owner->m_iNumSpawns!=life ||
         owner->has_disconnected || (pev->flags&FL_KILLME) ||
         (owner->pev->flags&(FL_KILLME|FL_DORMANT)) || !owner->IsAlive())return;
-    if(csol::skull2::CompleteSwitch(m_modeFlags,m_iClip,owner->m_rgAmmo[m_iPrimaryAmmoType],
+    int* reserve = CSOL_AmmoSlot(*owner, m_iPrimaryAmmoType);
+    if (reserve && csol::skull2::CompleteSwitch(m_modeFlags,m_iClip,*reserve,
         gpGlobals->time,m_switchDeadline))
     {
         SyncCapacity();UpdatePlayerModel();

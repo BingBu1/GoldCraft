@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "wpn_balrog3.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -198,7 +199,7 @@ void CBalrog3::PrimaryAttack()
         m_flAccuracy, conditions->deadline, conditions->forceStand,
         (m_pPlayer->pev->flags & FL_ONGROUND) != 0);
     bg::Balrog3State state{m_iShotsFired, (m_iWeaponState & gun::BcsFlag) != 0};
-    auto& reserve = m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+    auto& reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
     const auto shot = state.BeginTrigger(m_iClip, reserve);
     m_iShotsFired = state.shots;
     m_iWeaponState = state.bcs ? gun::BcsFlag : 0;

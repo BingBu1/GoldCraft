@@ -1,0 +1,54 @@
+diff --git a/native/csol/server/scenario/core/game_rules_gate.cpp b/native/csol/server/scenario/core/game_rules_gate.cpp
+--- a/native/csol/server/scenario/core/game_rules_gate.cpp
++++ b/native/csol/server/scenario/core/game_rules_gate.cpp
+@@ -1616,3 +1616,3 @@
+             const int ammo = gun->m_iPrimaryAmmoType;
+-            if (ammo <= 0 || ammo >= MAX_AMMO_SLOTS || ammo == primaryAmmo) continue;
++            if (ammo <= 0 || ammo >= CSOL_AmmoSlotCount() || ammo == primaryAmmo) continue;
+             const EHANDLE item(gun);
+@@ -1629,3 +1629,3 @@
+                 reserve < lower || reserve > upper) continue;
+-            player.m_rgAmmo[ammo] = static_cast<int>(reserve);
++            CSOL_SetAmmoCount(player, ammo, static_cast<int>(reserve));
+             if (slot == PRIMARY_WEAPON_SLOT) primaryAmmo = ammo;
+diff --git a/native/csol/server/scenario/core/scenario_season5_entities.cpp b/native/csol/server/scenario/core/scenario_season5_entities.cpp
+--- a/native/csol/server/scenario/core/scenario_season5_entities.cpp
++++ b/native/csol/server/scenario/core/scenario_season5_entities.cpp
+@@ -891,4 +891,3 @@
+         {
+-            std::array<int, MAX_AMMO_SLOTS> before{};
+-            std::copy_n(player->m_rgAmmo, MAX_AMMO_SLOTS, before.begin());
++            const auto before = CSOL_AmmoSnapshot(*player);
+             const bool bought = BuyAmmo(player, PRIMARY_WEAPON_SLOT, first);
+@@ -896,3 +895,3 @@
+             if (player->m_iAccount != account) player->AddAccount(account - player->m_iAccount, RT_NONE, false);
+-            if (!bought || std::equal(before.begin(), before.end(), player->m_rgAmmo)) break;
++            if (!bought || before == CSOL_AmmoSnapshot(*player)) break;
+         }
+diff --git a/native/csol/server/weapons/wpn_mountgun.cpp b/native/csol/server/weapons/wpn_mountgun.cpp
+--- a/native/csol/server/weapons/wpn_mountgun.cpp
++++ b/native/csol/server/weapons/wpn_mountgun.cpp
+@@ -7,2 +7,3 @@
+ #include "precompiled.h"
++#include "ammo_registry.h"
+ #include "wpn_mountgun.h"
+@@ -162,4 +163,4 @@
+     ++counters.holsters;
+-    if (m_iPrimaryAmmoType > 0 && m_iPrimaryAmmoType < MAX_AMMO_SLOTS)
+-        player->m_rgAmmo[m_iPrimaryAmmoType] = m_iClip;
++    if (m_iPrimaryAmmoType > 0 && m_iPrimaryAmmoType < CSOL_AmmoSlotCount())
++        CSOL_SetAmmoCount(*player, m_iPrimaryAmmoType, m_iClip);
+     player->RemovePlayerItem(this);
+@@ -271,4 +272,4 @@
+     if (player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] != weapon || weapon->m_pPlayer != &player) return nullptr;
+-    if (weapon->m_iPrimaryAmmoType > 0 && weapon->m_iPrimaryAmmoType < MAX_AMMO_SLOTS)
+-        weapon->m_iClip = player.m_rgAmmo[weapon->m_iPrimaryAmmoType];
++    if (weapon->m_iPrimaryAmmoType > 0 && weapon->m_iPrimaryAmmoType < CSOL_AmmoSlotCount())
++        weapon->m_iClip = CSOL_AmmoCount(player, weapon->m_iPrimaryAmmoType);
+     weapon->AttachSeat(seat);
+@@ -302,3 +303,3 @@
+     const int index = CBasePlayer::GetAmmoIndex(mg::AmmoName);
+-    if (index > 0 && index < MAX_AMMO_SLOTS) player.m_rgAmmo[index] = mg::Reserve;
+-}
++    if (index > 0 && index < CSOL_AmmoSlotCount()) CSOL_SetAmmoCount(player, index, mg::Reserve);
++}

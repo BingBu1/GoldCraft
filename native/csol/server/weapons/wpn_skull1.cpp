@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "wpn_skull1.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -157,7 +158,7 @@ void CSkull1::Fire(bool rapid)
         direction.x,direction.y,int(m_pPlayer->pev->punchangle.x*100),int(m_pPlayer->pev->punchangle.y*100),m_iClip==0,FALSE);
     m_flNextPrimaryAttack=m_flNextSecondaryAttack=UTIL_WeaponTimeBase()+mode.interval;
     m_flTimeWeaponIdle=UTIL_WeaponTimeBase()+csol::skull1::FireIdle;
-    if(!m_iClip&&m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]<=0)m_pPlayer->SetSuitUpdate("!HEV_AMO0",SUIT_SENTENCE,SUIT_REPEAT_OK);
+    if(!m_iClip&&CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)<=0)m_pPlayer->SetSuitUpdate("!HEV_AMO0",SUIT_SENTENCE,SUIT_REPEAT_OK);
     if(!rapid){m_pPlayer->pev->punchangle.x-=2;return;}
     std::array<int,6> random{};for(auto& value:random)value=std::rand();
     const auto punch=csol::skull1::RapidRecoil(csol::skull1::Recoil(ground,speed>0,duck),m_iShotsFired,

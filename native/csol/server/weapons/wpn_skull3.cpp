@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_registry.h"
 #include "wpn_skull3.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -166,8 +167,10 @@ BOOL CSkull3::Deploy()
     m_deployed = false;
     const bool dual = Dual();
     m_flAccuracy = 0; m_iShotsFired = 0; m_bDelayFire = false;
+    int* reserve = CSOL_AmmoSlot(*m_pPlayer, m_iPrimaryAmmoType);
+    if (!reserve) return FALSE;
     const auto deployment = csol::skull3::Deploy(dual, m_pPlayer->m_csolSlotPos[PRIMARY_WEAPON_SLOT - 1],
-        m_iClip, m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType], m_modeFlags);
+        m_iClip, *reserve, m_modeFlags);
     if (!DefaultDeploy(const_cast<char*>(csol::skull3::ViewModel),
         const_cast<char*>(dual ? csol::skull3::DualPlayerModel : csol::skull3::PlayerModel),
         deployment.sequence, const_cast<char*>(dual ? "dualpistols" : "carbine"), UseDecrement()) || !call.Current()) return FALSE;
@@ -225,7 +228,7 @@ void CSkull3::Fire(float spread, const WeaponCall& call)
     if (!dual) { m_pPlayer->m_iWeaponVolume = 600; m_pPlayer->m_iWeaponFlash = 128; }
     m_flNextPrimaryAttack = m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + mode.interval;
     m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + csol::skull3::FireIdle;
-    if (!m_iClip && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
+    if (!m_iClip && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
         m_pPlayer->SetSuitUpdate("!HEV_AMO0", SUIT_SENTENCE, SUIT_REPEAT_OK);
     if (!call.Current()) return;
     const auto kick = csol::skull3::Recoil(dual, (m_pPlayer->pev->flags & FL_ONGROUND) != 0,

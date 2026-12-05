@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../weapons/ammo_registry.h"
 #include "goldcraft/scenario_guest_weapon.hpp"
 #include "../monsters/scenario_monster_skills.h"
 #include "scenario_player_runtime.h"
@@ -165,7 +166,7 @@ std::vector<CSOLScenarioStatBuff> ReleaseProtection(CSOLScenarioPlayerRuntimeSta
     state.expandedSkillWeapons.clear();
     if (player)
         for (const auto& [index, ammo] : state.savedSkillAmmo)
-            if (index >= 0 && index < MAX_AMMO_SLOTS) player->m_rgAmmo[index] = ammo;
+            if (index >= 0 && index < CSOL_AmmoSlotCount()) CSOL_SetAmmoCount(*player, index, ammo);
     state.savedSkillAmmo.clear();
     state.skillInfiniteAmmo = false;
     bool held{};

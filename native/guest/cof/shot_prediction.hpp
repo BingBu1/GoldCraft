@@ -11,7 +11,19 @@ namespace guest::cof::prediction
 inline constexpr char Message[] = "CofFireV1";
 inline constexpr char Capability[] = "cof_pred";
 inline constexpr int Marker = 73;
+inline constexpr int BurstMarker = 74;
+inline constexpr char BurstCapability[] = "cof_pr2";
+// The high sequence bit distinguishes the new shot ordinal from a V1 command seed.
+inline constexpr int OrdinalBit = 0x80;
+inline constexpr unsigned NextShot(unsigned last) { return (last + 1u) & 1023u; }
 enum Flags { Ready = 1, Aimed = 2, Alternate = 4, InfiniteAmmo = 8 };
+
+constexpr float BurstInterval(int id, int flags)
+{
+    if (id == 899) return .027f;
+    if (id == 902 && (flags & Alternate)) return .04f;
+    return 0.f;
+}
 
 struct Shot
 {

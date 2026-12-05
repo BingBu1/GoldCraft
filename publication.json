@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261205-r7.md",
+    "patches/cof-extended-ammo-integrations.patch",
     "docs/release-20261204-r6.md",
     "patches/csol-at-attack-grapple-timing.patch",
     "docs/2026-12-04_修复-特感上坡与警笛头姿态-report.md",

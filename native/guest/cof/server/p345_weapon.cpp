@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/weapons/ammo_registry.h"
 #include "inventory_recovery.hpp"
 #include "p345_weapon.hpp"
 #include "../magazine_reload.hpp"
@@ -198,7 +199,7 @@ P345Status P345Weapon::Bind(CBasePlayer& owner, const P345Prepared& p,
         backends.preparedEffects != P345RequiredEffects || !backends.playerAnimation)
         return status_;
     if (Prepare(p) != P345Status::Ready) return status_;
-    if (m_iPrimaryAmmoType < 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (m_iPrimaryAmmoType < 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
         return status_ = P345Status::InvalidInput;
     status_ = P345Status::MissingBackend;
     for (unsigned i = 0; i < PlayerActionCount; ++i)
@@ -373,7 +374,7 @@ int P345Weapon::AddToPlayer(CBasePlayer* player)
     const auto ownerLease = lease_;
     const bool added = CBasePlayerWeapon::AddToPlayer(player) != FALSE;
     if (!Current(const_cast<Lease*>(&ownerLease))) return FALSE;
-    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= MAX_AMMO_SLOTS)
+    if (!added || m_iPrimaryAmmoType <= 0 || m_iPrimaryAmmoType >= CSOL_AmmoSlotCount())
     { bound_ = false; status_ = P345Status::Ineligible; return FALSE; }
     return TRUE;
 }
@@ -519,12 +520,12 @@ bool P345Weapon::View(int sequence) noexcept
 void P345Weapon::ReadAmmo() noexcept
 {
     action_.clip = m_iClip;
-    action_.reserve = m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+    action_.reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
 }
 void P345Weapon::WriteAmmo() noexcept
 {
     m_iClip = action_.clip;
-    m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] = action_.reserve;
+    CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, action_.reserve);
     m_fInReload = action_.loading;
 }
 void P345Weapon::MirrorTimers(bool selected) noexcept
