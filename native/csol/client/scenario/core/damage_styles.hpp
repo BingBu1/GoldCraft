@@ -6,6 +6,7 @@
 namespace csol::damage
 {
 inline constexpr char StyleResource[] = "resource/FloatingDamage/FloatingDamageInfo.jsoo";
+inline constexpr char DownloadStyleResource[] = "models/csol/damage_skins.json";
 struct Part
 {
     unsigned type{};

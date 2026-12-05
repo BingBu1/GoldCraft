@@ -1,0 +1,56 @@
+--- a/native/csol/client/resource_refresh.cpp
++++ b/native/csol/client/resource_refresh.cpp
+@@ -29,7 +29,7 @@
+ std::uint64_t latestToken{},activeToken{};
+ unsigned long long fontToken{};
+ DWORD ownerThread{};
+-bool attempted{},reloadDamage{},restoreDamage{},dormantDamage{};
++bool attempted{},restoreDamage{};
+ std::vector<ResourceFontMemory> oldFonts,currentFonts,dormantFonts;
+ void AppendMissingFonts(std::vector<ResourceFontMemory>& target,const std::vector<ResourceFontMemory>& source)
+ {
+@@ -76,7 +76,7 @@
+ };
+ void Finish()
+ {
+-    fontToken=0;activeToken=0;attempted=reloadDamage=restoreDamage=false;oldFonts.clear();currentFonts.clear();
++    fontToken=0;activeToken=0;attempted=restoreDamage=false;oldFonts.clear();currentFonts.clear();
+     resource_refresh_detail::readsAllowed=true;
+ }
+ int __cdecl Before(std::uint64_t token,char* error,std::uint32_t capacity)
+@@ -102,7 +102,7 @@
+             return Failure(fontRefresh->LastError(),error,capacity);
+         ownerThread=GetCurrentThreadId();latestToken=activeToken=token;fontToken=candidate;
+         resource_refresh_detail::readsAllowed=false;
+-        oldFonts=std::move(snapshot);currentFonts=std::move(working);restoreDamage=!DamageSkins().empty();reloadDamage=restoreDamage||dormantDamage;
++        oldFonts=std::move(snapshot);currentFonts=std::move(working);restoreDamage=!DamageSkins().empty();
+         // Begin may fail after retiring some font objects. A nonzero token
+         // therefore owns rollback even when its return code is not Success.
+         if(begun!=Result::Success)return Failure(fontRefresh->LastError(),error,capacity);
+@@ -137,13 +137,15 @@
+             }
+             for(const auto& font:currentFonts)if(!font.resource.empty()&&!updated.contains(font.resource))
+                 updated.emplace(font.resource,std::make_shared<const std::vector<std::byte>>(ReadResource(font.resource.c_str())));
+-            if(reloadDamage){std::string reason;if(!ReloadDamageResources(reason))return Failure(reason,error,capacity);}
++            // The first mounted server can supply a catalog that did not exist at HUD_Init.
++            std::string reason;
++            if(!ReloadDamageResources(reason, true))return Failure(reason,error,capacity);
+         }
+         std::string reason;
+         for(auto& font:currentFonts)
+             if(!InstallResourceFont(font,font.resource.empty()?font.bytes:updated.at(font.resource),reason))return Failure(reason,error,capacity);
+         if(fontRefresh->CommitUpdate(fontToken)!=Result::Success)return Failure(fontRefresh->LastError(),error,capacity);
+-        dormantFonts.clear();dormantDamage=false;
++        dormantFonts.clear();
+         Finish();return 1;
+     }catch(const std::exception& failure){return Failure(failure.what(),error,capacity);}
+ }
+@@ -181,7 +183,7 @@
+         InvalidateOwners();
+         ResetResourceSession();
+         if(fontRefresh->CommitRemoval(fontToken)!=Result::Success)return Failure(fontRefresh->LastError(),error,capacity);
+-        dormantFonts=std::move(dormant);dormantDamage=reloadDamage;
++        dormantFonts=std::move(dormant);
+         Finish();return 1;
+     }catch(const std::exception& failure){return Failure(failure.what(),error,capacity);}
+ }

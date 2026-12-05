@@ -31,6 +31,7 @@ extern int* hostTextureCache;
 using Bones = std::array<std::array<std::array<float,4>,3>,MAXSTUDIOBONES>;
 std::vector<std::byte> ReadResource(const char* path);
 bool Exists(const char* path);
+bool ResourceContentExists(const char* path);
 model_t* LoadEngineModel(const char* path);
 void MountResources();
 void InstallLoaders();

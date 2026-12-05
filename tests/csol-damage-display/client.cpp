@@ -57,7 +57,12 @@ void ResetPlayerClips(){}
 void ResetSpray(){}
 void PrepareDamageGraphics(int){++fixture::prepared;}
 void ResetDamageGraphics(){++fixture::graphicsResets;}
+void InvalidateDamageOptionResources(){ResetDamageGraphics();}
 void ShutdownDamageOptions(){}
+bool ResourceContentExists(const char* name)
+{
+    return !fixture::missingCatalog && std::filesystem::is_regular_file(fixture::common / name);
+}
 std::vector<std::byte> ReadResource(const char* name)
 {
     ++fixture::catalogReads;
@@ -92,9 +97,9 @@ int wmain(int argc,wchar_t** argv)
         Check(DamageSkins().empty() && receiver==nullptr && mounts==1);
         selected.value=7;missingCatalog=false;InitializeDamagePreferences();
         Check(DamageSkins().size()==46 && receiver==nullptr && DamageSelectedSkin()==7);
-        Check(catalogReads==2 && mounts==2);
-        InitializeDamagePreferences();Check(catalogReads==2 && DamageSelectedSkin()==7);
-        selected.value=1;InitializeDamageDisplay();Frame();Check(DamageSkins().size()==46 && catalogReads==2);
+        Check(catalogReads==1 && mounts==2);
+        InitializeDamagePreferences();Check(catalogReads==1 && DamageSelectedSkin()==7);
+        selected.value=1;InitializeDamageDisplay();Frame();Check(DamageSkins().size()==46 && catalogReads==1);
         Check(Send()==1 && DamageEntries().size()==1);Check(Send()==1 && DamageEntries().size()==2);
         Check(!DamageEntries()[0].newest && DamageEntries()[1].newest);
         Check(DamageEntries()[0].anchor.x==100 && DamageEntries()[0].anchor.z==100);

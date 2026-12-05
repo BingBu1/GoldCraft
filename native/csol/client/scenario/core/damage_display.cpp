@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../runtime.hpp"
+#include "../../resource_refresh.hpp"
 #include "damage_display.hpp"
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,7 @@ cvar_t* selected{};
 cvar_t* enabled{};
 pfnUserMsgHook previous{};
 int activeSkin{-1};
+std::uint64_t catalogRevision{};
 
 int ReceiveDamage(const char* name, int size, void* data)
 {
@@ -77,12 +79,13 @@ void InitializeDamagePreferences()
     if (!selected) selected = engine.pfnRegisterVariable("cl_dmg_skin", "1", FCVAR_ARCHIVE);
     enabled = engine.pfnGetCvarPointer("csol_damage_numbers");
     if (!enabled) enabled = engine.pfnRegisterVariable("csol_damage_numbers", "1", FCVAR_ARCHIVE);
-    if (!skins.empty()) return;
+    if (!ResourceReadsAllowed() || !skins.empty()) return;
     // Options is available without joining a server. Its catalog and archived
     // cvars must not depend on the client DLL's later HUD_Init callback.
     MountResources();
-    try { skins = damage::ReadSkins(ReadResource(damage::StyleResource)); }
-    catch (const std::exception& e) { engine.Con_Printf("CSOLSupport damage: %s\n", e.what()); }
+    std::string error;
+    if (!ReloadDamageResources(error, true))
+        engine.Con_Printf("CSOLSupport damage: %s\n", error.c_str());
 }
 void InitializeDamageDisplay()
 {
@@ -100,5 +103,26 @@ void DamageDisplayFrame()
 }
 std::span<const damage::Number> DamageEntries() { return numbers.Entries(); }
 void DamageDisplayVideoInit() { ResetDamageDisplay(); ResetDamageGraphics(); }
+std::uint64_t DamageCatalogRevision(){return catalogRevision;}
+void InvalidateDamageResources()
+{
+    ResetDamageDisplay();skins.clear();++catalogRevision;InvalidateDamageOptionResources();
+}
+bool ReloadDamageResources(std::string& error, bool optional)
+{
+    try
+    {
+        const char* path = damage::DownloadStyleResource;
+        if (!ResourceContentExists(path))
+        {
+            path = damage::StyleResource;
+            if (optional && !ResourceContentExists(path)) return true;
+        }
+        skins = damage::ReadSkins(ReadResource(path));
+        ++catalogRevision;
+        return true;
+    }
+    catch (const std::exception& failure) { error = failure.what(); return false; }
+}
 void ShutdownDamageDisplay() { ResetDamageDisplay(); ShutdownDamageOptions(); skins.clear(); }
 }

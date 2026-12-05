@@ -424,6 +424,10 @@ void ResetDamageGraphics()
     textures.clear();
     ++graphicsGeneration;
 }
+void InvalidateDamageOptionResources()
+{
+    ResetDamageGraphics();
+}
 void ShutdownDamageOptions()
 {
     if(extension){extension->UnregisterGameUICallbacks(&gameCallbacks);extension->UnregisterGameUIOptionDialogCallbacks(&optionCallbacks);

@@ -48,7 +48,7 @@ void InvalidateMusicResources();
 void InvalidateModelReferences();
 const char* ActiveHudResourceScheme();
 std::uint64_t DamageCatalogRevision();
-bool ReloadDamageResources(std::string& error);
+bool ReloadDamageResources(std::string& error, bool optional = false);
 void ResetResourceSession();
 struct ResourceFontRecipe {
     std::uint32_t handle{};

@@ -174,6 +174,11 @@ void LoadSprite(model_t* model,void* bytes)
 }
 bool Exists(const char* path)
 {
+    return ResourceReadsAllowed() && ResourceContentExists(path);
+}
+bool ResourceContentExists(const char* path)
+{
+    if(!ResourceContentReadsAllowed())return false;
     return interfaces->FileSystem ? interfaces->FileSystem->FileExists(path) : interfaces->FileSystem_HL25->FileExists(path);
 }
 model_t* LoadEngineModel(const char* path)

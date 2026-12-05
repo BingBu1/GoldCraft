@@ -1,6 +1,13 @@
 {
   "format": 1,
   "files": [
+    "amxx/scenario/configs/plugins-scenario-damage-resources.ini",
+    "amxx/scenario/scenario_damage_resources.sma",
+    "docs/release-20261205-r9.md",
+    "patches/csol-damage-first-mount.patch",
+    "resources/csol/damage-resources.json",
+    "tools/csol_damage_resources.py",
+    "tools/csol_table_codec.py",
     "docs/2026-12-05_特感近战加强实测.md",
     "docs/release-20261205-r8.md",
     "docs/release-20261205-r7.md",
