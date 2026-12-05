@@ -197,7 +197,10 @@ private:
     std::optional<Vector> portal_;
     struct BrushPath { EHANDLE brush; Vector lo, hi, entry, exit; int axis; float sign; bool pastEnd; };
     std::optional<BrushPath> brushPath_;
-    float nextBrushCheck_{};
+    float nextBrushCheck_{}, nextCorridorCheck_{};
+    Vector corridorGoal_{};
+    std::optional<Vector> corner_, stance_;
+    bool directPursuit_{};
     std::array<CSOLNavBlockedEdge, 4> excluded_{};
     std::size_t excludeCount_{}, nextEdge_{};
     Pose pose_{Walk};
@@ -227,7 +230,14 @@ void SirenBehavior::Begin(CCSOLScenarioMonster& self, Pose pose, float now, floa
     struck_ = false;
     self.pev->sequence = model_.clips[pose].sequence;
     const bool gait = pose == Walk || pose == Crouch;
-    if (!gait) brushPath_.reset();
+    if (!gait)
+    {
+        brushPath_.reset();
+        corner_.reset();
+        stance_.reset();
+        directPursuit_ = false;
+        nextCorridorCheck_ = now;
+    }
     if (!gait && pose != Sit) recovery_.Resume();
     float rate = gait ? 0.f : 1.f;
     const auto& clip = model_.clips[pose];
@@ -304,7 +314,10 @@ CBasePlayer* SirenBehavior::Select(CSOLMonsterSpawnCall& call, const CCSOLScenar
         recovery_.Resume();
         lowPassage_.reset();
         brushPath_.reset();
-        nextBrushCheck_ = now;
+        nextBrushCheck_ = nextCorridorCheck_ = now;
+        corner_.reset();
+        stance_.reset();
+        directPursuit_ = false;
         path_.Reset();
         portal_.reset();
         nextRoute_ = now;
@@ -317,6 +330,16 @@ CBasePlayer* SirenBehavior::Select(CSOLMonsterSpawnCall& call, const CCSOLScenar
 void SirenBehavior::Blocked(const CCSOLScenarioNavWorld& world, const Vector& feet, float now,
                             const CSOLNavBlockedEdge* failed)
 {
+    if (directPursuit_)
+    {
+        corner_.reset();
+        stance_.reset();
+        directPursuit_ = false;
+        nextCorridorCheck_ = now + .45f;
+        nextRoute_ = now;
+        recovery_.Blocked(feet,now);
+        return;
+    }
     recovery_.Blocked(feet,now);
     CSOLNavBlockedEdge edge{};
     Vector portal;
@@ -476,6 +499,118 @@ bool SirenBehavior::FollowBrushEnd(CSOLMonsterSpawnCall& call, CCSOLScenarioMons
     return true;
 }
 
+// Validate the standing body, a supported floor and the final line of reach.
+// A survivor against a wall can be reached from in front of that wall.
+bool OpenWalkCorridor(const Terrain<CSOLMonsterSpawnCall>& terrain, const Vector& feet,
+                      const Vector& goal, bool approachPlayer)
+{
+    const Vector travel(goal.x-feet.x,goal.y-feet.y,0);
+    const float distance = travel.Length2D();
+    if (distance < 1 || distance > 960 || std::abs(goal.z-feet.z) > StepHeight) return false;
+    const Vector direction = travel / distance;
+    const float walked = approachPlayer ? std::max(0.f,distance-GrabRange*.75f) : distance;
+    const Vector end = feet + direction*walked;
+    if (approachPlayer)
+    {
+        TraceResult reach{};
+        const Vector ankle(0,0,StepHeight);
+        UTIL_TraceLine(end+ankle,goal+ankle,ignore_monsters,terrain.skip,&reach);
+        if (!terrain.guard.Current() || reach.fStartSolid || reach.fAllSolid || reach.flFraction < 1) return false;
+    }
+    if (!terrain.Duck(feet,end,false) || !terrain.Standing(feet,direction,end-feet)) return false;
+    const int intervals = std::max(1,int(std::ceil(walked/32.f)));
+    const Vector step = (end-feet) / float(intervals);
+    for (int i = 1; i <= intervals; ++i)
+    {
+        const Vector p = feet + step*float(i);
+        TraceResult floor{};
+        UTIL_TraceLine(p+Vector(0,0,StepHeight),p-Vector(0,0,StepHeight+1),
+                       ignore_monsters,terrain.skip,&floor);
+        if (!terrain.guard.Current() || floor.fStartSolid || floor.fAllSolid ||
+            floor.flFraction >= 1 || floor.vecPlaneNormal.z <= .7f ||
+            (floor.pHit && floor.pHit->v.solid != SOLID_BSP)) return false;
+    }
+    return true;
+}
+
+std::optional<Vector> WalkAroundCorner(const Terrain<CSOLMonsterSpawnCall>& terrain,
+                                       const Vector& feet, const Vector& goal, bool approachPlayer)
+{
+    const float distance = (goal-feet).Length2D();
+    if (distance < GrabRange || distance > 960 || std::abs(goal.z-feet.z) > StepHeight) return {};
+    const Vector travel(goal.x-feet.x,goal.y-feet.y,0), ankle(0,0,StepHeight);
+    TraceResult hit{};
+    UTIL_TraceLine(feet+ankle,goal+ankle,ignore_monsters,terrain.skip,&hit);
+    if (!terrain.guard.Current()) return {};
+    // Follow the blocking face. NAV's cardinal axes also give two candidate
+    // turns when the foot ray is clear but the shoulders did not fit.
+    Vector normal(1,0,0);
+    const auto& plane = hit.vecPlaneNormal;
+    if (hit.flFraction < 1 && std::abs(plane.z) < .2f)
+    {
+        normal = Vector(plane.x,plane.y,0);
+        const float length = normal.Length2D();
+        if (length < .5f) return {};
+        normal /= length;
+    }
+    const Vector across = normal*DotProduct(travel,normal);
+    const Vector along = travel-across;
+    const auto fits = [&](const Vector& via) {
+        return OpenWalkCorridor(terrain,feet,via,false) && terrain.guard.Current() &&
+               OpenWalkCorridor(terrain,via,goal,approachPlayer);
+    };
+    if (along.LengthSquared() > StepHeight*StepHeight && across.LengthSquared() > StepHeight*StepHeight)
+    {
+        if (fits(feet+along)) return feet+along;
+        if (!terrain.guard.Current()) return {};
+        if (fits(feet+across)) return feet+across;
+        if (!terrain.guard.Current()) return {};
+    }
+    if (std::abs(normal.x) > .01f && std::abs(normal.y) > .01f)
+    {
+        const Vector cornerX(goal.x,feet.y,feet.z), cornerY(feet.x,goal.y,feet.z);
+        if (fits(cornerX)) return cornerX;
+        if (!terrain.guard.Current()) return {};
+        if (fits(cornerY)) return cornerY;
+        if (!terrain.guard.Current()) return {};
+    }
+    // A short obstacle in the middle of the lane can require two oblique
+    // segments even when both endpoints are almost on the same axis.
+    const Vector side(-travel.y/distance,travel.x/distance,0);
+    const Vector middle = feet+travel*.5f;
+    const float width = terrain.model.hullMax.y-terrain.model.hullMin.y;
+    for (float offset : {width*1.5f,-width*1.5f})
+    {
+        const Vector via = middle+side*offset;
+        if (fits(via)) return via;
+        if (!terrain.guard.Current()) return {};
+    }
+    return {};
+}
+
+
+// NAV areas fit people. When the survivor hugs a solid side, route the
+// standing monster to a supported position from which its hand can reach.
+Vector ApproachGoal(const Terrain<CSOLMonsterSpawnCall>& terrain, const Vector& feet, const Vector& goal)
+{
+    Vector toward(feet.x-goal.x,feet.y-goal.y,0);
+    const float distance = toward.Length2D();
+    if (distance < 1 || distance > 960) return goal;
+    toward /= distance;
+    if (terrain.Passage(goal+Vector(0,0,1),toward) != Clearance::SideBlocked) return goal;
+    const Vector side(-toward.y,toward.x,0);
+    constexpr float diagonal = .70710678f;
+    const Vector directions[]{toward,(toward+side)*diagonal,(toward-side)*diagonal,
+        side,-side,(-toward+side)*diagonal,(-toward-side)*diagonal,-toward};
+    for (const auto& offset : directions)
+    {
+        if (!terrain.guard.Current()) break;
+        Vector stance = goal + offset*(GrabRange*.8f);
+        if (terrain.Footing(stance) && OpenWalkCorridor(terrain,stance,goal,true)) return stance;
+    }
+    return goal;
+}
+
 void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     const CCSOLScenarioNavigation& nav, CBasePlayer& target, float now, float dt)
 {
@@ -502,7 +637,7 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     const bool waveRange = distance >= 250 && distance <= wave::Range && now >= nextShock_;
     const float targetGap = std::remainder(bearing-self.pev->angles.y,360.f);
     const bool inChaseRange = distance <= 300.f && std::abs(targetGap) <= 55.f;
-    bool turnForAttack = false, closeChase = false;
+    bool turnForAttack = false, closeChase = false, aimWave = false;
     if (gait == Walk && (inStompRange || waveRange || inChaseRange))
     {
         const auto origin = feet + Vector(0,0,waveRange && !inStompRange ? wave::SourceHeight : 48.f);
@@ -533,12 +668,69 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
                 return;
             }
             else if (!portal_ && now >= forgetEdges_ && now >= nextRoute_)
-                turnForAttack = true;
+            {
+                turnForAttack = inStompRange;
+                aimWave = !inStompRange;
+            }
         }
     }
     float heading = bearing;
     const float stride = dt * (gait == Crouch ? 105.f : closeChase ? 285.f : 240.f);
-    if (!turnForAttack)
+    const bool atCorner = corner_ && (*corner_-feet).Length2D() <= 1.f;
+    const bool goalMoved = (goal-corridorGoal_).LengthSquared() > 48*48;
+    if (gait == Walk && !turnForAttack &&
+        (now >= nextCorridorCheck_ || atCorner || (directPursuit_ && goalMoved)))
+    {
+        const bool straight = OpenWalkCorridor(terrain,feet,goal,true);
+        if (!current()) return;
+        bool local = straight;
+        if (straight)
+        {
+            corridorGoal_ = goal;
+            corner_.reset();
+            stance_.reset();
+        }
+        else if (!corner_ || atCorner || goalMoved)
+        {
+            // The second leg must reach the same fitting attack stance that
+            // NAV would use. The player's centre may lie against a solid wall.
+            if (!stance_ || goalMoved)
+            {
+                corridorGoal_ = goal;
+                const Vector at = ApproachGoal(terrain,feet,goal);
+                if (!current()) return;
+                if (at != goal) stance_ = at;
+                else stance_.reset();
+            }
+            const Vector to = stance_.value_or(goal);
+            corner_.reset();
+            if (stance_ && (to-feet).Length2D() > 1.f)
+                local = OpenWalkCorridor(terrain,feet,to,false);
+            if (!current()) return;
+            if (!local)
+            {
+                corner_ = WalkAroundCorner(terrain,feet,to,!stance_);
+                if (!current()) return;
+                local = corner_.has_value();
+            }
+        }
+        else local = true;
+        if (local && !directPursuit_)
+        {
+            brushPath_.reset();
+            portal_.reset();
+            path_.Reset();
+            recovery_.Resume();
+        }
+        if (!local && directPursuit_) nextRoute_ = now;
+        directPursuit_ = local;
+        nextCorridorCheck_ = now + (local ? .3f : .65f);
+    }
+    if (aimWave && !directPursuit_) turnForAttack = true;
+    const Vector* waypoint = directPursuit_ && !turnForAttack ?
+        (corner_ ? &*corner_ : stance_ ? &*stance_ : nullptr) : nullptr;
+    if (waypoint) heading = UTIL_VecToYaw(*waypoint-feet);
+    if (!turnForAttack && !directPursuit_)
     {
         if (now >= forgetEdges_) excludeCount_ = nextEdge_ = 0;
         if (gait == Walk && (brushPath_ || recovery_.Active()))
@@ -563,7 +755,9 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
             portal_.reset();
             routeEnd_ = goal;
             nextRoute_ = now + .65f;
-            path_.Build(call,world,feet,goal,false,{},false,{excluded_.data(),excludeCount_});
+            const Vector endpoint = gait == Walk ? stance_.value_or(goal) : goal;
+            if (!current()) return;
+            path_.Build(call,world,feet,endpoint,false,{},false,{excluded_.data(),excludeCount_});
             if (!current()) return;
         }
         CSOLMonsterFollowInput input{};
@@ -590,8 +784,8 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
         heading = UTIL_VecToYaw((portal_ ? *portal_ : step.goal)-feet);
     }
     const float gap = std::remainder(heading-self.pev->angles.y,360.f);
-    const float yaw = std::remainder(self.pev->angles.y+std::clamp(gap,-110.f*dt,110.f*dt),360.f);
-    const Vector facing = Facing(yaw);
+    float yaw = std::remainder(self.pev->angles.y+std::clamp(gap,-110.f*dt,110.f*dt),360.f);
+    Vector facing = Facing(yaw);
     const auto canWalk = [&](const Vector& at)
     {
         if (gait != Walk) return true;
@@ -605,12 +799,37 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
         if (passage == Clearance::SideBlocked) Blocked(world,feet,now);
         return passage == Clearance::Open;
     };
-    if (std::abs(gap) > .1f && !canWalk(feet)) return;
+    bool turnBlocked = false;
+    if (gait == Walk && std::abs(gap) > .1f)
+    {
+        const auto passage = terrain.Passage(feet,facing);
+        if (!current()) return;
+        if (passage == Clearance::LowCeiling)
+        {
+            lowPassage_ = LowPassage{feet,facing};
+            Begin(self,Sit,now);
+            return;
+        }
+        if (passage == Clearance::SideBlocked)
+        {
+            // Keep the last fitting pose and take a supported step away
+            // from the corner before turning those shoulders farther.
+            turnBlocked = true;
+            yaw = self.pev->angles.y;
+            facing = Facing(yaw);
+        }
+    }
     if (!current()) return;
     self.pev->angles.y = yaw;
     Resize(self, gait == Walk ? 1.f : 0.f);
-    if (!current() || turnForAttack || std::abs(gap) > 40) return;
-    Vector next = feet + facing*stride;
+    if (!current() || (turnForAttack && !turnBlocked)) return;
+    // Turn the model at its pursuit rate while following the actual
+    // route with shorter steps on sharp bends. Pivot for a reversal.
+    const Vector direction = Facing(heading);
+    const float alignment = std::clamp(DotProduct(facing,direction)+.25f,turnBlocked ? .5f : 0.f,1.f);
+    if (alignment <= 0) return;
+    const float advance = waypoint ? std::min(stride,(*waypoint-feet).Length2D()) : stride;
+    Vector next = feet + direction*(advance*alignment);
     edict_t* contact{};
     const auto step = [&] { return terrain.Step(feet,next,&contact); };
     bool clear = terrain.Footing(next) && current() && step();
@@ -618,13 +837,13 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     if (!clear && contact)
     {
         if (!canWalk(next)) return;
-        clear = ClearBodyBlocker(call, contact, facing, now, current, step);
+        clear = ClearBodyBlocker(call, contact, direction, now, current, step);
         if (!current()) return;
     }
     if (!clear)
     {
         if (!current()) return;
-        const auto obstacle = Encounter(call, facing, gait == Walk ? 100.f : 82.f, now);
+        const auto obstacle = Encounter(call, direction, gait == Walk ? 100.f : 82.f, now);
         if (!current()) return;
         if (obstacle == Obstacle::Wall)
         {
@@ -635,7 +854,11 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
         if (!TryRise(call,self,now) && current()) Blocked(world,feet,now);
         return;
     }
-    if (!canWalk(next)) return;
+    if (gait == Walk && !terrain.Standing(feet,facing,next-feet))
+    {
+        if (current() && canWalk(next) && current()) Blocked(world,feet,now);
+        return;
+    }
     if (!current()) return;
     if (gait == Walk)
     {
@@ -648,7 +871,7 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
             shoulder.pHit->v.solid == SOLID_SLIDEBOX)
         {
             std::uint64_t lease{};
-            if (PushAside(call, CBaseEntity::Instance(shoulder.pHit), facing, now, &lease) || !current()) return;
+            if (PushAside(call, CBaseEntity::Instance(shoulder.pHit), direction, now, &lease) || !current()) return;
         }
     }
     UTIL_SetOrigin(self.pev,next);
