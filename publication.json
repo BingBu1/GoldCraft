@@ -3,6 +3,7 @@
   "files": [
     "amxx/scenario/configs/plugins-scenario-damage-resources.ini",
     "amxx/scenario/scenario_damage_resources.sma",
+    "docs/release-20261205-r10.md",
     "docs/release-20261205-r9.md",
     "patches/csol-damage-first-mount.patch",
     "resources/csol/damage-resources.json",
