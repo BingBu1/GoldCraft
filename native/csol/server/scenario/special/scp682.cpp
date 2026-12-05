@@ -1192,10 +1192,18 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     const float leftError  = std::remainder(targetYaw - yaw - left.heading, 360.f);
     const Pose preferred = std::abs(rightError) <= std::abs(leftError) ? Right : Left;
     const auto& jaw = assets.jaws[preferred - Right];
-    if ((!door_ || door_->waypoint == 2) && Pounce(call,*target,preferred,now,dt)) return;
+    // PM can retain groundentity after takeoff. Only an actual rider needs the body
+    // to step out from under them before the teeth can reach them.
+    const bool carryingTarget = (target->pev->flags & FL_ONGROUND) && target->pev->groundentity == monster->edict();
+    if (carryingTarget)
+    {
+        charge_ = Charge::Ready;
+        retreatTime_ = 0;
+    }
+    else if ((!door_ || door_->waypoint == 2) && Pounce(call,*target,preferred,now,dt)) return;
     if (!current()) return;
-    bool local = false;
-    if ((!door_ || door_->waypoint == 2) && distance < jaw.center.Length2D() + jaw.radius + 52 + BiteLunge &&
+    bool local = carryingTarget;
+    if (!local && (!door_ || door_->waypoint == 2) && distance < jaw.center.Length2D() + jaw.radius + 52 + BiteLunge &&
         std::abs(separation.z) < 62)
     {
         for (Pose side : {preferred, preferred == Right ? Left : Right})
@@ -1269,8 +1277,8 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         }
     }
     if (now < retryAt_ && (goal-routeGoal_).LengthSquared() < 48*48) { idle(); return; }
-    const bool retreat = local && distance < jaw.center.Length2D() - 4;
-    float heading = targetYaw - jaw.heading;
+    const bool retreat = carryingTarget || (local && distance < jaw.center.Length2D() - 4);
+    float heading = carryingTarget ? yaw : targetYaw - jaw.heading;
     if (door_ && door_->waypoint < 2 && (door_->around[door_->waypoint] - feet).Length2D() < 4)
         ++door_->waypoint;
     const bool bypass = !local && door_ && door_->waypoint < 2;
@@ -1393,12 +1401,18 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         if (fits && monster->pev->origin != feet) { idle(); return; }
         if (!fits)
         {
-            if (now >= nextTurnStep_ && (!local || actorInTurn) && dt > 0)
+            if (now >= nextTurnStep_ && (!local || actorInTurn || retreat) && dt > 0)
             {
                 nextTurnStep_ = now + .4f;
                 const float stride = std::min(StepHeight, speed_ * dt);
                 float travelled = MakeTurningRoom(call, facing, lo, hi, stride);
                 if (!current()) return;
+                if (retreat && travelled == 0 && stride >= 1)
+                {
+                    // Move the tail away from an obstruction before widening the hull to turn.
+                    travelled = WalkSupported(call, ForwardAt(yaw), stride);
+                    if (!current()) return;
+                }
                 if (travelled == 0 && stride >= 1 && !local && !bypass && !actorInTurn &&
                     (monster->pev->flags & (FL_ONGROUND | FL_PARTIALGROUND)) == FL_ONGROUND)
                 {
@@ -1438,7 +1452,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     const float a = facing * (3.14159265f / 180);
     const Vector direction(std::cos(a), std::sin(a), 0);
     float stride = speed_ * dt;
-    if (local) stride = std::min(stride, std::abs(distance - jaw.center.Length2D()));
+    if (local && !carryingTarget) stride = std::min(stride, std::abs(distance - jaw.center.Length2D()));
     if (bypass) stride = std::min(stride, waypointDistance);
     if (stride < minStride) { idle(); return; }
     if (retreat) stride = -stride;
@@ -1498,9 +1512,9 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
         if (!current()) return;
         onSlope = clear && tr.vecPlaneNormal.z < 1.f;
     }
-    if (clear && (monster->pev->flags & FL_ONGROUND))
+    if ((clear || retreat) && (monster->pev->flags & FL_ONGROUND))
     {
-        const bool walked = WALK_MOVE(monster->edict(), facing, stride, WALKMOVE_NORMAL) != 0;
+        const bool walked = clear && WALK_MOVE(monster->edict(), facing, stride, WALKMOVE_NORMAL) != 0;
         if (!current()) return;
         if (auto* wall = touchBarrier.Get(); walked && wall && IsMonsterTouchBarrier(wall) &&
             (monster->pev->flags & (FL_ONGROUND | FL_PARTIALGROUND)) == FL_ONGROUND)
@@ -1522,6 +1536,22 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             }
         }
         float travelled = DotProduct(monster->pev->origin - feet, direction) * (retreat ? -1.f : 1.f);
+        if (retreat && travelled <= .25f)
+        {
+            // A wall can stop the retreat just short of tooth range. Follow its side
+            // with the current hull. A rider can also drop off the tail on a forward step.
+            const Vector side(-direction.y, direction.x, 0);
+            const float length = std::abs(stride);
+            const std::array exits{side, -side, direction};
+            for (const Vector& escape : std::span(exits).first(carryingTarget ? 3 : 2))
+            {
+                if (sweep(feet, feet + escape * length, tr))
+                    WALK_MOVE(monster->edict(), UTIL_VecToYaw(escape), length, WALKMOVE_NORMAL);
+                if (!current()) return;
+                travelled = (monster->pev->origin - feet).Length2D();
+                if (travelled > .25f) break;
+            }
+        }
         // A clear sweep can still end with one foot over the edge of a level walkway.
         // Try the supported width of the crossing before excluding its NAV connection.
         if ((onSlope || (openApproach && !walked)) && !local && !bypass &&
