@@ -1,6 +1,9 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261206-r11.md",
+    "patches/csol-classic-survival.patch",
+    "tools/Prepare-CSOLClassicSurvival.py",
     "amxx/scenario/configs/plugins-scenario-damage-resources.ini",
     "amxx/scenario/scenario_damage_resources.sma",
     "docs/release-20261205-r10.md",

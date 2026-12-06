@@ -22,6 +22,30 @@ kv_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kv_module)
 
 
+def classic_survival_cards(maps):
+    """Keep the current maps in their original slots and append their classic rulesets."""
+    variants = {74: ('zs_lostcity', 50), 75: ('zs_2gate', 20), 76: ('zs_trap', 50)}
+    output = []
+    classic = []
+    for card in maps:
+        if card['id'] not in variants:
+            output.append(card)
+            continue
+        bsp, rounds = variants[card['id']]
+        if card['map'] != bsp:
+            raise ValueError('Unexpected survival map for ID ' + str(card['id']))
+        name = card['name'].removesuffix('[求生]')
+        output.append(dict(card, name=name + '·现行5关'))
+        classic.append(dict(card, id=16000 + card['id'], map=bsp + '_classic',
+                            name=f'{name}·经典{rounds}关'))
+    merged = output + classic
+    if (len(classic) != len(variants) or len(merged) > 16
+            or len({card['id'] for card in merged}) != len(merged)
+            or len({card['map'] for card in merged}) != len(merged)):
+        raise ValueError('Classic survival map selection conflicts with the vote catalog')
+    return merged
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
@@ -133,7 +157,7 @@ def main():
                 card=[0, 0, 200, 134], cardImage=[0, 0, 200, 97], cardLabel=[10, 105, 170, 21],
                 confirm=[715, 352, 172, 41], close=[908, 1, 20, 20],
                 cards=cards, frame=frame, infoBackground=cards[0], buttons=buttons,
-                closeImages=close, scrollThumb=scroll, maps=maps)
+                closeImages=close, scrollThumb=scroll, maps=classic_survival_cards(maps))
     generated['models/csol/mapvote_v1.json'] = json.dumps(menu, ensure_ascii=False,
                                                        separators=(',', ':')).encode('utf8')
     output.mkdir(parents=True)
@@ -150,7 +174,7 @@ def main():
                                  'close control and countdown'],
                     doesNotEnableMaps=True)
     output.with_suffix('.manifest.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf8')
-    print(json.dumps(dict(files=len(files), bytes=sum(item['bytes'] for item in files), maps=len(maps))))
+    print(json.dumps(dict(files=len(files), bytes=sum(item['bytes'] for item in files), maps=len(menu['maps']))))
 
 
 if __name__ == '__main__':

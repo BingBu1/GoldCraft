@@ -1,0 +1,336 @@
+diff --git a/native/csol/scenario/core/map_resources.cpp b/native/csol/scenario/core/map_resources.cpp
+--- a/native/csol/scenario/core/map_resources.cpp
++++ b/native/csol/scenario/core/map_resources.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #include "map_resources.hpp"
+ #include "map_catalog.hpp"
++#include "classic_survival.hpp"
+ #include "../monsters/difficulty_monsters.hpp"
+ #include "spawn_file.hpp"
+ #include "../../config_codec.hpp"
+@@ -280,7 +281,10 @@
+         if (read) AppendHostEventMaps(catalog); // user-approved event-map identity
+         // A numeric selection applies only to the file it names. A value left
+         // over from an earlier map falls back to the unique-name lookup.
+-        const auto* selectedRow = read && selectedMapId ? catalog.Find(*selectedMapId) : nullptr;
++        const auto* classic = FindClassicSurvival(selectedMapId.value_or(0));
++        const auto* selectedRow = read && selectedMapId
++            ? catalog.Find(classic ? classic->mapId : *selectedMapId) : nullptr;
++        if (classic && mapName_ != classic->bsp) selectedRow = nullptr;
+         if (selectedRow && selectedRow->fileName != mapName_) selectedRow = nullptr;
+         if (!selectedRow) selectedMapId.reset();
+         if (selectedRow) scenarioType = selectedRow->scenarioType;
+@@ -298,7 +302,8 @@
+     {
+         int limit{};
+         ConfigError detail;
+-        if (!catalog.DifficultyLimit(*mapId_, limit, detail))
++        const auto* classic = FindClassicSurvival(*mapId_);
++        if (!catalog.DifficultyLimit(classic ? classic->mapId : *mapId_, limit, detail))
+         { error = {path, std::move(detail)}; return false; }
+         difficultyLimit_ = limit;
+     }
+@@ -367,7 +372,14 @@
+     MapTables candidate;
+     candidate.mapName = mapName_;
+     candidate.scenarioType = *scenarioType_;
+-    candidate.mapId = mapId_;
++    const auto* classic = FindClassicSurvival(mapId_.value_or(0));
++    if (classic && mapName_ != classic->bsp)
++    {
++        error.detail.message = "classic survival selection does not match this BSP";
++        return false;
++    }
++    const std::string tableName = classic ? classic->tableName : mapName_;
++    candidate.mapId = classic ? std::optional<int>(classic->mapId) : mapId_;
+     candidate.difficultyLimit = difficultyLimit_;
+     candidate.rulesProfile = rulesProfile_;
+     const auto readRounds = [profile = rulesProfile_](std::span<const std::byte> encoded,
+@@ -380,11 +392,11 @@
+         if (!mode) { detail.message = "unsupported original scenario rules profile"; return false; }
+         return ReadPositionalRoundResource(encoded, *mode, table, detail);
+     };
+-    if (!ReadFile("maps/zbs_wave_" + mapName_ + ".cso", files,
++    if (!ReadFile("maps/zbs_wave_" + tableName + ".cso", files,
+         candidate.waves, ReadWaveResource, error) ||
+-        !ReadFile("maps/zbs_" + mapName_ + ".cso", files,
++        !ReadFile("maps/zbs_" + tableName + ".cso", files,
+         candidate.rounds, readRounds, error) ||
+-        !ReadFile("maps/ZBS_ZT_" + mapName_ + ".cso", files,
++        !ReadFile("maps/ZBS_ZT_" + tableName + ".cso", files,
+         candidate.monsterTypes, ReadMonsterTypeResource, error)) return false;
+     if (scenarioType_ == 1 || scenarioType_ == 3 || scenarioType_ == 4 || scenarioType_ == 10)
+     {
+diff --git a/native/csol/server/scenario/core/game_rules_gate.cpp b/native/csol/server/scenario/core/game_rules_gate.cpp
+--- a/native/csol/server/scenario/core/game_rules_gate.cpp
++++ b/native/csol/server/scenario/core/game_rules_gate.cpp
+@@ -62,6 +62,7 @@
+ #include "../../../scenario/core/automatic_respawn.hpp"
+ #include "../../../scenario/core/continuation.hpp"
+ #include "../../../scenario/core/map_catalog.hpp"
++#include "../../../scenario/core/classic_survival.hpp"
+ #include "../../../scenario/core/player_defense.hpp"
+ #include "interface.h"
+ #include "../../../../include/goldcraft/csol_scenario_admin_api.hpp"
+@@ -2295,12 +2296,15 @@
+         csol::scenario::AppendHostEventMaps(catalog); // user-approved event-map identity
+         const auto mapId = selectedId ? selectedId : catalog.UniqueMapId(name);
+         if (!mapId) return false;
+-        const auto* row = catalog.Find(*mapId);
+-        if (!row || row->fileName != name || !CCSOLScenarioGameplay::SupportsMap(name, row->scenarioType))
++        const auto* classic = csol::scenario::FindClassicSurvival(*mapId);
++        if (classic && std::string_view(name) != classic->tableName) return false;
++        const char* bsp = classic ? classic->bsp : name;
++        const auto* row = catalog.Find(classic ? classic->mapId : *mapId);
++        if (!row || row->fileName != bsp || !CCSOLScenarioGameplay::SupportsMap(bsp, row->scenarioType))
+             return false;
+         bytes.reset();
+         if (!current()) return false;
+-        const bool exists = IS_MAP_VALID(const_cast<char*>(name)) != FALSE;
++        const bool exists = IS_MAP_VALID(const_cast<char*>(bsp)) != FALSE;
+         if (!current() || !exists) return false;
+         // Consume the request before entering the engine, which can invoke
+         // hooks and retire these rules. A void return is not map-load success.
+@@ -2310,7 +2314,7 @@
+         // The next map's catalog lookup reads this selection.
+         CVAR_SET_STRING("csol_scenario_map_id", std::to_string(*mapId).c_str());
+         if (!current()) return false;
+-        CHANGE_LEVEL(const_cast<char*>(name), nullptr);
++        CHANGE_LEVEL(const_cast<char*>(bsp), nullptr);
+         return true;
+     }
+     bool UpdateAdminMapVote()
+diff --git a/native/csol/server/scenario/core/scenario_map_vote.cpp b/native/csol/server/scenario/core/scenario_map_vote.cpp
+--- a/native/csol/server/scenario/core/scenario_map_vote.cpp
++++ b/native/csol/server/scenario/core/scenario_map_vote.cpp
+@@ -3,6 +3,7 @@
+ #include "scenario_map_vote.h"
+ #include "scenario_gameplay.h"
+ #include "../../../scenario/core/map_catalog.hpp"
++#include "../../../scenario/core/classic_survival.hpp"
+ #include "../../../scenario/core/map_vote_presentation.hpp"
+ #include <algorithm>
+ #include <bitset>
+@@ -25,11 +26,14 @@
+ struct Recipient { std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1}; };
+ std::array<Recipient,MaxPlayers> recipients{};
+ // Candidates also require a matching presentation card, BSP and scenario tables.
+-constexpr std::array<std::pair<std::uint16_t,const char*>,11> voteMaps{{
++constexpr std::array<std::pair<std::uint16_t,const char*>,14> voteMaps{{
+     {74,"zs_lostcity"},{75,"zs_2gate"},{76,"zs_trap"},{77,"zs_lastclue"},
+     {85,"zs_chaos"},{98,"zs_deadend"},{101,"zs_nightmare"},{106,"zs_trace"},{113,"zs_decoy"},
+     // Season 5 chapter 1; chapters 2/3 follow through trigger_nextmap.
+-    {146,"zs_evacuate1"},{255,"at_attack"}}};
++    {146,"zs_evacuate1"},{255,"at_attack"},
++    {ClassicSurvivalMaps[0].voteId, ClassicSurvivalMaps[0].tableName},
++    {ClassicSurvivalMaps[1].voteId, ClassicSurvivalMaps[1].tableName},
++    {ClassicSurvivalMaps[2].voteId, ClassicSurvivalMaps[2].tableName}}};
+ static_assert(voteMaps.size() <= MaxChoices);
+ 
+ std::uint32_t Identity(edict_t* entity)
+@@ -128,17 +132,19 @@
+     {
+         if (!availableCards.test(index)) continue;
+         const auto& [id, name] = voteMaps[index];
+-        const auto* entry=catalog.Find(id);
++        const auto* classic = FindClassicSurvival(id);
++        const char* bsp = classic ? classic->bsp : name;
++        const auto* entry=catalog.Find(classic ? classic->mapId : id);
+         // The vote selects a row by numeric ID (the winner carries it to the
+         // level change), so a file name listed twice is still selectable.
+-        if (!entry || entry->fileName!=name) continue;
++        if (!entry || entry->fileName!=bsp) continue;
+         const int subtype=entry->scenarioType;
+-        if (!CCSOLScenarioGameplay::SupportsMap(name,subtype)) continue;
+-        const bool exists=IS_MAP_VALID(const_cast<char*>(name))!=FALSE;
++        if (!CCSOLScenarioGameplay::SupportsMap(bsp,subtype)) continue;
++        const bool exists=IS_MAP_VALID(const_cast<char*>(bsp))!=FALSE;
+         if (epoch!=startEpoch) return false;
+         if (!exists) continue;
+         MapResources map;ResourceError loadError;
+-        const bool loaded=map.BeginMapFromCatalog(profile,name,
++        const bool loaded=map.BeginMapFromCatalog(profile,bsp,
+             {g_engfuncs.pfnLoadFileForMe,g_engfuncs.pfnFreeFile},loadError,id);
+         if (epoch!=startEpoch) return false;
+         if (loaded) candidates.push_back({id,name});
+diff --git a/tests/csol-scenario-map-vote/startup.cpp b/tests/csol-scenario-map-vote/startup.cpp
+--- a/tests/csol-scenario-map-vote/startup.cpp
++++ b/tests/csol-scenario-map-vote/startup.cpp
+@@ -3,6 +3,7 @@
+ // objects, controlled engine callbacks and read-only server filesystem.
+ #include "../../native/csol/scenario/core/map_resources.hpp"
+ #include "../../native/csol/scenario/core/map_catalog.hpp"
++#include "../../native/csol/scenario/core/classic_survival.hpp"
+ #include "../../native/csol/scenario/core/map_support.hpp"
+ #include "../../native/csol/scenario/core/map_vote.hpp"
+ #include "../../native/csol/scenario/core/map_vote_presentation.hpp"
+@@ -189,7 +190,7 @@
+     };
+ }
+ 
+-void CardClosure()
++void CardClosure(bool classics)
+ {
+     const auto twoMaps = [](char* name) {
+         const std::string_view map = name;
+@@ -199,7 +200,8 @@
+     g_engfuncs.pfnIsMapValid = twoMaps;
+     Check(CSOL_PrecacheScenarioMapVote() && Start(), "two maps with matching cards can start");
+     const auto initial = vote.View(0, 0, globals.time);
+-    Check(initial.count == 2 && HasChoice(initial, 98) && HasChoice(initial, 74),
++    Check(initial.count == (classics ? 3 : 2) && HasChoice(initial, 98) && HasChoice(initial, 74) &&
++        HasChoice(initial, 16074) == classics,
+         "both validated cards enter the real server ballot");
+ 
+     for (const auto name : {std::optional<std::string_view>{}, std::optional<std::string_view>{"wrong_map"}}) {
+@@ -208,7 +210,8 @@
+         ChangeCard(name);
+         Check(CSOL_PrecacheScenarioMapVote() && Start(), "another complete card can still start a ballot");
+         const auto ballot = vote.View(0, 0, globals.time);
+-        Check(ballot.count == 1 && HasChoice(ballot, 74) && !HasChoice(ballot, 98),
++        Check(ballot.count == (classics ? 2 : 1) && HasChoice(ballot, 74) && !HasChoice(ballot, 98) &&
++            HasChoice(ballot, 16074) == classics,
+             name ? "same ID on a different map is excluded" : "missing card is excluded");
+         Check(std::none_of(requested.begin(), requested.end(),
+             [](const auto& path) { return path.ends_with("zs_deadend.cso"); }),
+@@ -220,6 +223,59 @@
+     ChangeCard(std::nullopt);
+     Check(CSOL_PrecacheScenarioMapVote() && !Start() && vote.State() == Phase::Idle,
+         "a map reset drops the cached card and no invisible map can enter a ballot");
++}
++
++void ClassicSurvival()
++{
++    const ResourceFileApi files{Load, Release};
++    const auto profile = RulesProfile::StandardVer2;
++    ResourceError error;
++    MapResources resources;
++    for (const auto& map : ClassicSurvivalMaps) {
++        const auto rounds = map.mapId == 75 ? 20 : 50;
++        for (const bool classic : {true, false}) {
++            Reset(map.bsp);
++            Check(CSOL_PrecacheScenarioMapVote() && Start(), "complete classic installation starts a ballot");
++            const auto snapshot = vote.View(0, 0, globals.time);
++            const auto id = classic ? map.voteId : std::uint16_t(map.mapId);
++            Check(HasChoice(snapshot, map.mapId) && HasChoice(snapshot, map.voteId),
++                "both versions on the same BSP have distinct ballot entries");
++            Check(vote.Connect(1, 101) && vote.Cast(1, 101, generation, id, globals.time) == Ballot::Accepted,
++                "vote accepts either version");
++            const auto winner = vote.Finish(globals.time + DefaultSeconds, 0);
++            Check(winner && winner->id == id && winner->mapName == (classic ? map.tableName : map.bsp),
++                "winner retains the chosen version");
++            const bool loaded = resources.BeginMapFromCatalog(profile, map.bsp, files, error, id);
++            Check(loaded, "selected rules load from the real installation");
++            if (!loaded) { std::cerr << error.path << ' ' << error.detail.message << '\n'; continue; }
++            const auto& tables = *resources.Tables();
++            const auto total = classic ? rounds : 5;
++            Check(tables.mapId == map.mapId && tables.mapName == map.bsp && tables.difficultyLimit.has_value(),
++                "combat and difficulty retain the physical map identity");
++            Check(tables.rounds.rows.size() == total, "correct number of playable rounds");
++            for (std::size_t i = 0; i < tables.rounds.rows.size(); ++i) {
++                const auto& row = tables.rounds.rows[i];
++                Check(tables.rounds.source.records.at(row.recordIndex).fields.at(0) == std::to_string(i + 1),
++                    "positional loader points each playable round at its original record");
++            }
++            Check(tables.rounds.source.records.at(1).fields.at(1) ==
++                (classic && map.mapId == 76 ? "120" : "180"), "original round duration");
++            Check(resources.Reload(files, error) && resources.Tables()->rounds.rows.size() == total,
++                "in-map reload retains the chosen version");
++        }
++        for (const auto* prefix : {"maps/zbs_", "maps/zbs_wave_", "maps/ZBS_ZT_"}) {
++            Reset(map.bsp);
++            missingFile = std::string(prefix) + map.tableName + ".cso";
++            Check(CSOL_PrecacheScenarioMapVote() && Start(), "another version remains votable with a missing classic table");
++            const auto snapshot = vote.View(0, 0, globals.time);
++            Check(!HasChoice(snapshot, map.voteId) && HasChoice(snapshot, map.mapId),
++                "a missing classic table excludes only that card");
++        }
++    }
++    Reset("zs_trap");
++    Check(resources.BeginMapFromCatalog(profile, "zs_trap", files, error, 16074) &&
++        resources.Tables()->mapId == 76 && resources.Tables()->rounds.rows.size() == 5,
++        "stale classic selection for another BSP falls back to the current physical map");
+ }
+ 
+ void SingleCurrentMap()
+@@ -251,9 +307,11 @@
+     if (argc < 2 || argc > 3) return 2;
+     root = argv[1];
+     const bool cardsOnly = argc == 3 && std::string_view(argv[2]) == "--cards-only";
+-    if (argc == 3 && !cardsOnly) return 2;
+-    CardClosure();
+-    if (!cardsOnly) { RealFiles(); Failures(); SingleCurrentMap(); }
++    const bool classic = argc == 3 && std::string_view(argv[2]) == "--classic";
++    if (argc == 3 && !classic && !cardsOnly) return 2;
++    CardClosure(std::filesystem::is_regular_file(root / "maps/zbs_zs_lostcity_classic.cso"));
++    if (classic) ClassicSurvival();
++    else if (!cardsOnly) { RealFiles(); Failures(); SingleCurrentMap(); }
+     std::cout<<checks<<" checks, "<<failures<<" failures\n";
+     return failures?1:0;
+ }
+diff --git a/tests/csol-scenario-map-vote/rules.cpp b/tests/csol-scenario-map-vote/rules.cpp
+--- a/tests/csol-scenario-map-vote/rules.cpp
++++ b/tests/csol-scenario-map-vote/rules.cpp
+@@ -3,6 +3,7 @@
+ // Adapter startup is covered separately by startup.cpp; the real vote core is
+ // used here to advance deadlines without constructing a game process.
+ #include "../../native/csol/scenario/core/map_catalog.hpp"
++#include "../../native/csol/scenario/core/classic_survival.hpp"
+ #include "../../native/csol/scenario/core/map_support.hpp"
+ #include "../../native/csol/scenario/core/map_vote.hpp"
+ #include "../../native/csol/scenario/core/rules_profile.hpp"
+@@ -263,6 +264,19 @@
+         gate.ScenarioThink();Check(changes==1,"same-map ChangeLevel request is consumed exactly once");
+     }
+ }
++void ClassicWinners()
++{
++    for (const auto& map : ClassicSurvivalMaps) {
++        Reset();
++        Gate gate;
++        Check(!gate.ChangeScenarioMap(map.bsp, map.voteId) && changes == 0 && nextMapId == 0,
++            "classic vote ID cannot be paired with another card name");
++        Check(gate.ChangeScenarioMap(map.tableName, map.voteId), "classic winner is accepted");
++        Check(changedMaps == std::vector<std::string>{map.bsp} && changedMapId == map.voteId,
++            "changelevel uses the installed BSP and retains the classic rules selection");
++    }
++}
++
+ void AutomaticWinnerWithSharedFilename()
+ {
+     Reset();
+@@ -284,6 +298,6 @@
+ {
+     if(argc!=2)return 2;resourceRoot=argv[1];
+     NormalLifecycle();ReplayPriority();CallbackCancellation();AutomaticOverlap();Rejections();CurrentMapReload();
+-    AutomaticWinnerWithSharedFilename();
++    AutomaticWinnerWithSharedFilename(); ClassicWinners();
+     std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;
+ }
+diff --git a/native/csol/server/scenario/core/scenario_map.cpp b/native/csol/server/scenario/core/scenario_map.cpp
+--- a/native/csol/server/scenario/core/scenario_map.cpp
++++ b/native/csol/server/scenario/core/scenario_map.cpp
+@@ -3,6 +3,7 @@
+ #include "scenario_map.h"
+ #include "../../custom/gameplay_settings.h"
+ #include "../../../scenario/core/difficulty.hpp"
++#include "../../../scenario/core/classic_survival.hpp"
+ #include "../../game_mode.h"
+ 
+ #include <algorithm>
+@@ -130,6 +131,14 @@
+         return false;
+     }
+     if (!EntityAccessAllowed()) return false;
++    // The tables already own this vote selection for the whole challenge,
++    // including replay. A later console changelevel starts a fresh selection.
++    if (csol::scenario::FindClassicSurvival(selectedMapId.value_or(0)))
++    {
++        const auto* loaded = m_resources.Tables();
++        CVAR_SET_STRING("csol_scenario_map_id", std::to_string(loaded->mapId.value_or(0)).c_str());
++        if (!EntityAccessAllowed()) return false;
++    }
+     const auto* tables = m_resources.Tables();
+     if (tables->scenarioType != 0 && tables->scenarioType != 1 && tables->scenarioType != 4)
+         return Fail("scenario map lifecycle currently supports subtypes 0, 1 and 4 only");
