@@ -1799,7 +1799,7 @@ index db8b533..2e8c3ad 100644
      {
          ReleaseFrame(it);
 diff --git a/src/gl_rmain.cpp b/src/gl_rmain.cpp
-index d59b139..784112d 100644
+index d59b139..e465b99 100644
 --- a/src/gl_rmain.cpp
 +++ b/src/gl_rmain.cpp
 @@ -1,5 +1,12 @@
@@ -1969,7 +1969,20 @@ index d59b139..784112d 100644
      /*
  		if (gl_vsync.value != g_IsVSyncEnabled)
  		{
-@@ -3133,10 +3192,16 @@ void R_PreRenderView()
+@@ -3093,9 +3152,11 @@ void GL_BeginRendering(int* x, int* y, int* width, int* height)
+ 
+     R_RenderFrameStart();
+ 
+-    //No V_RenderView calls when level changes so don't GL_FlushFinalBuffer, this replicates vanilla engine's behavior
+     if (SCR_IsLoadingVisible())
+     {
++        // Loading frames have no scene pass. Draw GameUI into the buffer
++        // presented by GL_EndRendering, preserving the last scene behind it.
++        GL_BindFrameBuffer(&s_FinalBufferFBO);
+     }
+     else
+     {
+@@ -3133,10 +3194,16 @@ void R_PreRenderView()
      }
  
      R_RenderViewStart();
@@ -1989,7 +2002,7 @@ index d59b139..784112d 100644
  
      //Restore states because it might be corrupted by R_RenderWaterPass.
      if (R_IsGammaBlendEnabled())
-@@ -3391,9 +3456,68 @@ void R_ClearPortalClipPlanes(void)
+@@ -3391,9 +3458,68 @@ void R_ClearPortalClipPlanes(void)
      }
  }
  
@@ -2058,7 +2071,7 @@ index d59b139..784112d 100644
      g_bIsRenderingView          = true;
  
      GL_BeginDebugGroup("R_RenderView");
-@@ -3434,14 +3558,25 @@ void R_RenderView_SvEngine(int viewIdx)
+@@ -3434,14 +3560,25 @@ void R_RenderView_SvEngine(int viewIdx)
              R_PreDrawViewModel();
          }
  
@@ -2086,7 +2099,7 @@ index d59b139..784112d 100644
  
          //This will switch to final framebuffer (RGBA8)
          if (GL_GetCurrentSceneFBO() == &s_BackBufferFBO)
-@@ -3479,6 +3614,7 @@ void R_RenderView_SvEngine(int viewIdx)
+@@ -3479,6 +3616,7 @@ void R_RenderView_SvEngine(int viewIdx)
      GL_EndDebugGroup();
  
      g_bIsRenderingView = wasRenderingView;
@@ -2094,7 +2107,7 @@ index d59b139..784112d 100644
  }
  
  void R_RenderView(void)
-@@ -3506,7 +3642,10 @@ float GetYMouseAspectRatioAdjustment(void)
+@@ -3506,7 +3644,10 @@ float GetYMouseAspectRatioAdjustment(void)
  
  void GL_EndRendering(void)
  {
@@ -2106,7 +2119,7 @@ index d59b139..784112d 100644
  
      int srcWide = s_FinalBufferFBO.iWidth, srcTall = s_FinalBufferFBO.iHeight;
  
-@@ -3550,7 +3689,11 @@ void GL_EndRendering(void)
+@@ -3550,7 +3691,11 @@ void GL_EndRendering(void)
      glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
  
      //Let engine call VID_FlipScreen for us.
@@ -2119,7 +2132,7 @@ index d59b139..784112d 100644
  }
  
  #if 0
-@@ -3615,6 +3758,7 @@ void R_InitCvars(void)
+@@ -3615,6 +3760,7 @@ void R_InitCvars(void)
  
  
      developer = gEngfuncs.pfnGetCvarPointer("developer");
@@ -2127,7 +2140,7 @@ index d59b139..784112d 100644
  
      sv_cheats = gEngfuncs.pfnGetCvarPointer("sv_cheats");
  
-@@ -3734,6 +3878,7 @@ void R_InitCvars(void)
+@@ -3734,6 +3880,7 @@ void R_InitCvars(void)
      r_studio_parallel_load = gEngfuncs.pfnRegisterVariable("r_studio_parallel_load", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
  
      r_wsurf_parallax_scale = gEngfuncs.pfnRegisterVariable("r_wsurf_parallax_scale", "-0.02", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
@@ -2135,7 +2148,7 @@ index d59b139..784112d 100644
      r_wsurf_sky_fog        = gEngfuncs.pfnRegisterVariable("r_wsurf_sky_fog", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
  
      /*
-@@ -3764,9 +3909,11 @@ void R_InitCvars(void)
+@@ -3764,9 +3911,11 @@ void R_InitCvars(void)
  
  void R_Init(void)
  {
@@ -2147,7 +2160,7 @@ index d59b139..784112d 100644
  
      R_InitWater();
      R_InitStudio();
-@@ -3783,6 +3930,9 @@ void R_Init(void)
+@@ -3783,6 +3932,9 @@ void R_Init(void)
  
  void R_Shutdown(void)
  {
@@ -2157,7 +2170,7 @@ index d59b139..784112d 100644
      g_RenderCallbacks.clear();
  
      R_ShutdownWater();
-@@ -3832,6 +3982,7 @@ void R_ForceCVars(qboolean mp)
+@@ -3832,6 +3984,7 @@ void R_ForceCVars(qboolean mp)
  void R_NewMap(void)
  {
      memset(&r_params, 0, sizeof(r_params));
@@ -2165,7 +2178,7 @@ index d59b139..784112d 100644
  
      R_GenerateSceneUBO();
      R_FreeWorldResources();
-@@ -4114,6 +4265,13 @@ float R_GetDefaultFOV()
+@@ -4114,6 +4267,13 @@ float R_GetDefaultFOV()
  
  void R_AdjustScopeFOVForViewModel(float& fov)
  {
@@ -2179,7 +2192,7 @@ index d59b139..784112d 100644
      if (viewmodel_fov->value > 0)
      {
          if (!g_bIsCounterStrike)
-@@ -4367,6 +4525,8 @@ void R_SetupGL(void)
+@@ -4367,6 +4527,8 @@ void R_SetupGL(void)
          }
      }
  
@@ -2188,7 +2201,7 @@ index d59b139..784112d 100644
      glCullFace(GL_FRONT);
  
      if (!gl_cull->value)
-@@ -4650,7 +4810,10 @@ void ClientDLL_DrawNormalTriangles(void)
+@@ -4650,7 +4812,10 @@ void ClientDLL_DrawNormalTriangles(void)
      //Call ClientDLL_DrawNormalTriangles instead of HUD_DrawNormalTriangles
      if (r_draw_classify & DRAW_CLASSIFY_OPAQUE_ENTITIES)
      {
@@ -2199,7 +2212,7 @@ index d59b139..784112d 100644
      }
  
      //Clear texture id cache since SC client dll bind texture id 0 but leave texture id cache non-zero
-@@ -4667,6 +4830,10 @@ void R_RenderScene(void)
+@@ -4667,6 +4832,10 @@ void R_RenderScene(void)
  {
      GL_BeginDebugGroup("R_RenderScene");
  
@@ -2210,7 +2223,7 @@ index d59b139..784112d 100644
      if (CL_IsDevOverviewMode())
          CL_SetDevOverView(R_GetRefDef());
  
-@@ -4682,9 +4849,15 @@ void R_RenderScene(void)
+@@ -4682,9 +4851,15 @@ void R_RenderScene(void)
      if (!(*r_refdef.onlyClientDraws))
      {
          R_DrawWorld();
@@ -2226,7 +2239,7 @@ index d59b139..784112d 100644
      R_EndRenderOpaque();
  
      R_InhibitRenderingFog();
-@@ -4720,13 +4893,17 @@ int EngineGetMaxGLTextures()
+@@ -4720,13 +4895,17 @@ int EngineGetMaxGLTextures()
      return MAX_GLTEXTURES;
  }
  
@@ -2244,7 +2257,7 @@ index d59b139..784112d 100644
      if (g_iEngineType == ENGINE_SVENGINE)
          return MAX_KNOWN_MODELS_SVENGINE;
  
-@@ -4735,6 +4912,7 @@ int EngineGetMaxKnownModel(void)
+@@ -4735,6 +4914,7 @@ int EngineGetMaxKnownModel(void)
  
  int EngineGetModelIndex(model_t* mod)
  {
@@ -2252,7 +2265,7 @@ index d59b139..784112d 100644
      int index = (mod - (model_t*)(mod_known));
  
      if (index >= 0 && index < *mod_numknown)
-@@ -4745,6 +4923,7 @@ int EngineGetModelIndex(model_t* mod)
+@@ -4745,6 +4925,7 @@ int EngineGetModelIndex(model_t* mod)
  
  model_t* EngineGetModelByIndex(int index)
  {
@@ -2260,7 +2273,7 @@ index d59b139..784112d 100644
      auto pmod_known = (model_t*)(mod_known);
  
      if (index >= 0 && index < *mod_numknown)
-@@ -4798,12 +4977,50 @@ int EngineGetMaxLightmapTextures(void)
+@@ -4798,12 +4979,50 @@ int EngineGetMaxLightmapTextures(void)
  
  int EngineGetMaxClientModels(void)
  {
@@ -2311,7 +2324,7 @@ index d59b139..784112d 100644
  //const int skytexorder_svengine[6] = { 0, 1, 2, 3, 4, 5 };
  //const int skytexorder_goldsrc[6] = { 0, 2, 1, 3, 4, 5 };
  
-@@ -5400,23 +5617,14 @@ void R_Reload_f(void)
+@@ -5400,23 +5619,14 @@ void R_Reload_f(void)
          delete ent;
      }
  
@@ -2340,7 +2353,7 @@ index d59b139..784112d 100644
  
      gEngfuncs.Con_Printf("Map entities reloaded\n");
  }
-@@ -5464,6 +5672,10 @@ void Mod_ClearModel(void)
+@@ -5464,6 +5674,10 @@ void Mod_ClearModel(void)
  
  void Host_ClearMemory(qboolean bQuite)
  {
@@ -2351,7 +2364,7 @@ index d59b139..784112d 100644
      Mod_ClearModel();
  
      gPrivateFuncs.Host_ClearMemory(bQuite);
-@@ -6601,6 +6813,214 @@ uint32_t R_GetSwapChainHeight()
+@@ -6601,6 +6815,214 @@ uint32_t R_GetSwapChainHeight()
      return glheight;
  }
  

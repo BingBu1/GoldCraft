@@ -31,6 +31,8 @@ extern cl_enginefunc_t gEngfuncs;
 namespace goldcraft::client_precache {
 namespace {
 static_assert(sizeof(model_t) == 392);
+static_assert(offsetof(model_t, submodels) == 124 && offsetof(model_t, texinfo) == 172);
+static_assert(offsetof(model_t, numsurfaces) == 176 && offsetof(model_t, surfaces) == 180);
 static_assert(sizeof(resource_t) == 136 && offsetof(resource_t, pNext) == 128);
 struct Sound { char name[64]{}; cache_user_t cache{}; int servercount = 0; };
 struct CRC { int enabled = 0, checked = 0; unsigned initial = 0; };
@@ -64,9 +66,23 @@ bool precache_retired_dispatching = false;
 void* precache_ready_context = nullptr;
 std::uint64_t precache_ready_subscription = 0, precache_ready_next = 1;
 std::uint64_t precache_ready_delivered = 0;
+using PrecacheClock = std::chrono::steady_clock;
+constexpr auto NativeSliceBudget = std::chrono::milliseconds(40);
+enum class NativePrecachePhase { idle, arming, checkingFiles, loading, running, registering };
+struct NativePrecache {
+    NativePrecachePhase phase{};
+    PrecacheClock::time_point deadline{};
+    unsigned completed{}, total{}, slices{};
+    unsigned fileOrdinal{}, fileSlices{};
+    bool firstFile{}, started{}, yielded{};
+    resource_timing::Counter fileChecks;
+} native_precache;
+bool slicing_precache{}, slicing_file_checks{};
 void notify_precache_retired(std::uint64_t generation) noexcept;
 void retire_connection() noexcept {
     const auto retired_generation = connection_generation_value;
+    native_precache = {};
+    slicing_precache = slicing_file_checks = false;
     sound_query_retiring = true;
     pending_manifest_send = 0;
     precache_ready_delivered = 0;
@@ -366,6 +382,251 @@ bool is_call_to(const byte* site, const void* target) {
     return *site == 0xe8 && DWORD(site) + 5 + displacement == DWORD(target);
 }
 
+resource_t* resources_on_hand{};
+int (__cdecl* precache_resources_original)(){};
+void (__cdecl* batch_resource_request)(){};
+const byte* precache_after_loading_ui{};
+const byte* precache_loop_body{};
+const byte* precache_return_incomplete{};
+int (__cdecl* native_file_check)(const char*){};
+
+const byte* file_dispatch_body{};
+const byte* file_cookie_return{};
+
+bool can_slice_files() noexcept {
+    return extended && sync_verified && !receiving && manifest_network.state &&
+        manifest_network.loading() && GetCurrentThreadId() == connection_owner_thread;
+}
+
+// The original downloader owns every lookup and RES_WASMISSING update. Yield
+// only between nodes of its all-present prefix. Once a missing item is found,
+// the native stack keeps its byte sum and completes the transfer decision.
+resource_t* __cdecl next_file_in_slice(resource_t* node, unsigned missingBytes) noexcept {
+    const bool first = std::exchange(native_precache.firstFile, false);
+    const unsigned ordinal = native_precache.fileOrdinal;
+    if (ordinal >= resources.size() || missingBytes) {
+        slicing_file_checks = false;
+        return node;
+    }
+    auto* current = node;
+    if (first) {
+        // Never retain the native iterator across frames. If a callback has
+        // relinked the prefix, run the stock pass from its actual head.
+        for (unsigned i = 0; i < ordinal; ++i) {
+            if (current != resources[i] || !current || current == needed) {
+                slicing_file_checks = false;
+                return node;
+            }
+            current = current->pNext;
+        }
+    }
+    if (current != resources[ordinal] || !current || current == needed ||
+        (ordinal && (resources[ordinal - 1]->ucFlags & RES_WASMISSING))) {
+        slicing_file_checks = false;
+        return node;
+    }
+    if (!first && PrecacheClock::now() >= native_precache.deadline) {
+        native_precache.phase = NativePrecachePhase::checkingFiles;
+        slicing_file_checks = false;
+        return nullptr;
+    }
+    ++native_precache.fileOrdinal;
+    return current;
+}
+
+// At 101A8E62 ESI is the next live node, EDI the native missing-byte sum.
+// The prologue/cookie belong to CL_StartResourceDownloading on every entry.
+__declspec(naked) void file_budget_thunk() {
+    __asm {
+        cmp byte ptr [slicing_file_checks], 0
+        je dispatch_file
+        cmp dword ptr [ebp+0Ch], 0
+        jne dispatch_file
+        push edi
+        push esi
+        call next_file_in_slice
+        add esp, 8
+        test eax, eax
+        jz yield_files
+        mov esi, eax
+    dispatch_file:
+        mov eax, [esi+40h]
+        cmp eax, 5
+        jmp dword ptr [file_dispatch_body]
+    yield_files:
+        pop edi
+        pop esi
+        jmp dword ptr [file_cookie_return]
+    }
+}
+
+void run_file_slice(const char* message) {
+    native_precache.phase = NativePrecachePhase::arming;
+    native_precache.firstFile = true;
+    native_precache.deadline = PrecacheClock::now() + NativeSliceBudget;
+    ++native_precache.fileSlices;
+    slicing_file_checks = true;
+    start_download_original(message, 0);
+    slicing_file_checks = false;
+}
+
+int __cdecl timed_file_check(const char* name) {
+    const auto start = PrecacheClock::now();
+    const int result = native_file_check(name);
+    native_precache.fileChecks.Add(std::chrono::duration<double, std::milli>(PrecacheClock::now() - start).count());
+    return result;
+}
+
+bool current_native_precache() noexcept {
+    return extended && sync_verified && connection_generation() &&
+        !sound_query_retiring && manifest_network.state && *manifest_network.state == 4 &&
+        !*manifest_network.uploading && !*manifest_network.demo && !*manifest_network.local_server;
+}
+
+int __cdecl defer_native_precache() {
+    auto& phase = native_precache.phase;
+    if (phase == NativePrecachePhase::idle || !current_native_precache())
+        return precache_resources_original();
+    if (phase != NativePrecachePhase::arming)
+        return 0;
+
+    // Both native callers register only on a nonzero result. Use the batch
+    // continuation after the entire on-hand list is ready. The stock path
+    // still handles a native transfer that has outstanding files.
+    if (needed->pNext == needed) {
+        unsigned remaining = 0, visited = 0;
+        auto* resource = resources_on_hand->pNext;
+        for (; resource && resource != resources_on_hand && visited < 32768; resource = resource->pNext, ++visited)
+            remaining += (resource->ucFlags & RES_PRECACHED) == 0;
+        if (resource == resources_on_hand && remaining) {
+            native_precache.completed = 0;
+            native_precache.total = remaining;
+            phase = NativePrecachePhase::loading;
+            return 0;
+        }
+        phase = NativePrecachePhase::idle;
+    }
+    return precache_resources_original();
+}
+
+bool __cdecl precache_slice_expired() noexcept {
+    if (!native_precache.started) {
+        native_precache.started = true;
+        return false;
+    }
+    // A second unprocessed node means the last item reached the original
+    // RES_PRECACHED write. Nothing is borrowed from the engine between frames.
+    ++native_precache.completed;
+    native_precache.yielded = PrecacheClock::now() >= native_precache.deadline;
+    return native_precache.yielded;
+}
+
+// HL10210 CL_PrecacheResources prologue, entering after the two loading UI
+// calls. The continuation removes their 12 argument bytes. GameUI is updated
+// at the frame boundary, before the native list traversal.
+__declspec(naked) int __cdecl precache_resources_slice() {
+    __asm {
+        push ebp
+        mov ebp, esp
+        push ecx
+        sub esp, 12
+        jmp dword ptr [precache_after_loading_ui]
+    }
+}
+
+// The preceding RES_PRECACHED check skips this site for completed entries.
+// The early epilogue returns zero using the same saved registers and frame.
+__declspec(naked) void precache_budget_thunk() {
+    __asm {
+        cmp byte ptr [slicing_precache], 0
+        je load_resource
+        push ecx
+        push edx
+        call precache_slice_expired
+        pop edx
+        pop ecx
+        test al, al
+        jnz yield_slice
+        xorps xmm1, xmm1
+    load_resource:
+        mov eax, [esi+40h]
+        cmp eax, 5
+        jmp dword ptr [precache_loop_body]
+    yield_slice:
+        jmp dword ptr [precache_return_incomplete]
+    }
+}
+
+void prepare_native_precache(const byte* model_call) {
+    if (!manifest_network.state) return;
+    // The catalog already verified this exact hw.dll and the model call at
+    // 0x1a4662. Keep its shipped symbol data compatible with the new DLL.
+    auto* const base = static_cast<byte*>(engine);
+    if (model_call != base + 0x1a4662) return;
+    auto* const precache = base + 0x1a44c0;
+    auto* const batch = base + 0x1a62c0;
+    auto* const batch_call = base + 0x1a645d;
+    auto* const file_call = base + 0x1a4aec;
+    auto* const ui_end = base + 0x1a44e1;
+    auto* const loop = base + 0x1a456e;
+    auto* const early_return = base + 0x1a4600;
+    auto* const on_hand = reinterpret_cast<resource_t*>(base + 0x1257f64);
+    auto* const file_check = base + 0x1c7d20;
+    const std::array<byte*, 3> probes{base + 0x1a8e82, base + 0x1a8ea3, base + 0x1a8ec7};
+    const byte prologue[]{0x55, 0x8b, 0xec, 0x51, 0x68};
+    const byte ui_resume[]{0xf3, 0x0f, 0x10, 0x05};
+    const byte remove_arguments[]{0x83, 0xc4, 0x0c};
+    const byte check_result[]{0x85, 0xc0, 0x74, 0x0f};
+    const byte epilogue[]{0x5f, 0x5e, 0x33, 0xc0, 0x5b, 0x8b, 0xe5, 0x5d, 0xc3};
+    const byte check_resource[]{0x8a, 0x4e, 0x4c, 0x8b, 0xbe, 0x80, 0x00, 0x00, 0x00,
+        0xf6, 0xc1, 0x10, 0x0f, 0x85, 0xb9, 0x01, 0x00, 0x00, 0x8b, 0x46, 0x40, 0x83, 0xf8, 0x05};
+    DWORD on_hand_link{};
+    std::memcpy(&on_hand_link, base + 0x1a4539, sizeof(on_hand_link));
+    if (std::memcmp(precache, prologue, sizeof(prologue)) ||
+        std::memcmp(ui_end, ui_resume, sizeof(ui_resume)) ||
+        std::memcmp(ui_end + 8, remove_arguments, sizeof(remove_arguments)) ||
+        std::memcmp(loop - 18, check_resource, sizeof(check_resource)) ||
+        std::memcmp(early_return, epilogue, sizeof(epilogue)) ||
+        on_hand_link != DWORD(&on_hand->pNext) ||
+        !is_call_to(base + 0x1a8f8f, batch) || !is_call_to(batch_call, precache) || !is_call_to(file_call, precache) ||
+        std::memcmp(batch_call + 5, check_result, sizeof(check_result)) ||
+        std::memcmp(file_call + 5, check_result, sizeof(check_result))) return;
+
+    auto* const file_dispatch = base + 0x1a8e62;
+    auto* const file_return = base + 0x1a8f94;
+    const byte file_cases[]{0x8b,0x46,0x40,0x83,0xf8,0x05,0x77,0x77};
+    const byte cookie_check[]{0x8b,0x4d,0xfc,0x33,0xcd,0xe8,0x69,0x27,0x10,0,0x8b,0xe5,0x5d,0xc3};
+    if (std::memcmp(file_dispatch, file_cases, sizeof(file_cases)) ||
+        std::memcmp(file_return, cookie_check, sizeof(cookie_check)) ||
+        base[0x1a8f7a] != 0x5f || base[0x1a8f7b] != 0x5e) return;
+    for (const auto* probe : probes) if (!is_call_to(probe, file_check)) return;
+    file_dispatch_body = file_dispatch + 6;
+    file_cookie_return = file_return;
+    const DWORD file_relative = DWORD(file_budget_thunk) - DWORD(file_dispatch) - 5;
+    byte file_jump[]{0xe9, 0, 0, 0, 0, 0x90};
+    std::memcpy(file_jump + 1, &file_relative, sizeof(file_relative));
+    prepare_patch(file_dispatch, file_jump, sizeof(file_jump));
+    native_file_check = reinterpret_cast<decltype(native_file_check)>(file_check);
+    for (auto* probe : probes) {
+        const DWORD relative = DWORD(timed_file_check) - DWORD(probe) - 5;
+        prepare_patch(probe + 1, &relative, sizeof(relative));
+    }
+    precache_resources_original = reinterpret_cast<decltype(precache_resources_original)>(precache);
+    batch_resource_request = reinterpret_cast<decltype(batch_resource_request)>(batch);
+    resources_on_hand = on_hand;
+    precache_after_loading_ui = ui_end;
+    precache_loop_body = loop + 6;
+    precache_return_incomplete = early_return;
+    for (auto* site : {batch_call, file_call}) {
+        const DWORD relative = DWORD(defer_native_precache) - DWORD(site) - 5;
+        prepare_patch(site + 1, &relative, sizeof(relative));
+    }
+    const DWORD relative = DWORD(precache_budget_thunk) - DWORD(loop) - 5;
+    byte jump[]{0xe9, 0, 0, 0, 0, 0x90};
+    std::memcpy(jump + 1, &relative, sizeof(relative));
+    prepare_patch(loop, jump, sizeof(jump));
+}
+
 void __cdecl send_before_packets(void* channel, int length, byte* data) {
     // Move one existing state-3 send past CL_ReadPackets while receiving v4.
     if (GetCurrentThreadId() == connection_owner_thread) {
@@ -457,6 +718,12 @@ void __cdecl start_download(const char* message, int upload) {
         catch (const std::bad_alloc&) { malformed("cannot retain native download request"); }
         native_download_has_message = message != nullptr;
         native_download_waiting = true;
+        return;
+    }
+    if (!upload && native_precache.phase == NativePrecachePhase::arming &&
+        !native_precache.fileSlices && can_slice_files() && !resources.empty() &&
+        needed && needed->pNext == resources.front()) {
+        run_file_slice(message);
         return;
     }
     start_download_original(message, upload);
@@ -559,6 +826,10 @@ model_t* __cdecl find_model(int crc, const char* name) {
     if (original_count < 1024 || reusable) {
         // Remove the old key if Mod_FindName reuses an original cache object.
         auto* result = find_model_original(crc, name);
+        // Native Mod_FindName changes the recycled slot's name and CRC. A
+        // subsequent sprite or Studio load leaves its old BSP fields intact.
+        result->numsurfaces = 0;
+        result->surfaces = nullptr;
         for (auto it = models_by_name.begin(); it != models_by_name.end(); )
             if (it->second == result) it = models_by_name.erase(it); else ++it;
         return models_by_name[key] = result;
@@ -640,6 +911,17 @@ __declspec(naked) void skin_thunk() {
     }
 }
 
+void clear_brush_bindings(model_t& model) noexcept {
+    // Mod_FindName can reuse this brush slot without clearing its fields.
+    // Studio treats submodels as sequence caches and texinfo as a model.
+    model.numsubmodels = 0;
+    model.submodels = nullptr;
+    model.numtexinfo = 0;
+    model.texinfo = nullptr;
+    model.numsurfaces = 0;
+    model.surfaces = nullptr;
+}
+
 void __cdecl clear_models() {
     models_by_name.clear();
     reusable_models.clear();
@@ -650,14 +932,16 @@ void __cdecl clear_models() {
         auto& model = entry->model;
         if (model.type == mod_alias || model.needload == 3) continue;
         if (model.needload != 2) {
-            for (int i = 0; i < model.numsurfaces; ++i) {
-                // HL25 adds16 bytes to msurface_t; the SDK's92-byte stride is
-                // not this engine ABI. Exact10210 disassembly verified both.
-                auto* list = reinterpret_cast<GLuint*>(reinterpret_cast<byte*>(model.surfaces) + i * 108 + 92);
-                if (*list) { glDeleteLists(*list, 1); *list = 0; }
+            if (model.type == mod_brush) {
+                for (int i = 0; i < model.numsurfaces; ++i) {
+                    // Host 10210 uses a 108-byte surface and a list at +92.
+                    auto* list = reinterpret_cast<GLuint*>(reinterpret_cast<byte*>(model.surfaces) + i * 108 + 92);
+                    if (*list) { glDeleteLists(*list, 1); *list = 0; }
+                }
             }
             model.needload = 2;
         }
+        if (model.type == mod_brush) clear_brush_bindings(model);
         if (model.type == mod_sprite) model.cache.data = nullptr;
         if (reusable_model_slot(model)) reusable_models.push_back(entry.get());
         std::string key(model.name);
@@ -669,7 +953,22 @@ void __cdecl clear_models() {
         for (auto& c : key) c = char(std::tolower(static_cast<unsigned char>(c)));
         models_by_name[key] = &entry->model;
     }
+    // Host 10210 Mod_ClearAll (RVA 0x23e500) walks these fields on
+    // loaded sprites and Studio models too. Retire BSP references that
+    // survived native slot reuse, including before extension negotiation.
+    const auto native_models = std::span(original_models, static_cast<std::size_t>(*original_model_count));
+    for (auto& model : native_models) {
+        if (model.type != mod_brush && model.numsurfaces != 0) {
+            model.numsurfaces = 0;
+            model.surfaces = nullptr;
+        }
+    }
     clear_models_original();
+    // Host_ClearMemory releases the old map hunk after Mod_ClearAll returns.
+    // Keep the brush fields intact until the native GL-list cleanup has used them.
+    for (auto& model : native_models) {
+        if (model.type == mod_brush && model.needload == 2) clear_brush_bindings(model);
+    }
 }
 
 Sound* __cdecl find_sound(const char* name, int* cached) {
@@ -1084,6 +1383,8 @@ ManifestProgress manifest_progress() noexcept {
 void invalidate_connection_observer() noexcept {
     connection_hooks_ready = false;
     connection_generation_value = 0;
+    native_precache = {};
+    slicing_precache = slicing_file_checks = false;
 }
 void set_clear_state_observer(void (*callback)()) { clear_state_observer = callback; }
 
@@ -1176,6 +1477,7 @@ bool install(metahook_api_t* value) {
         if (*static_cast<void**>(static_parser_slot) != resolve("CL_ParseStatic", MH_GAMESYMBOL_KIND_FUNCTION))
             throw std::runtime_error("changed static entity parser");
         prepare_manifest_network();
+        prepare_native_precache(precache_call);
         std::memcpy(models.data(), old_models, model_slots() * sizeof(model_t*));
         std::memcpy(sounds.data(), old_sounds, sounds.size() * sizeof(Sound*));
     } catch (const std::exception& error) {
@@ -1294,8 +1596,50 @@ bool resume_resource_sync() {
     // The bridge resumes only after every manifest file passed SHA-256.
     sync_verified = true;
     model_load_timing = {};
+    if (batch_resource_request) native_precache.phase = NativePrecachePhase::arming;
     start_download("Verifying and downloading resources...\n", 0);
     return true;
+}
+
+NativePrecacheProgress native_precache_progress() noexcept {
+    const auto& progress = native_precache;
+    if (progress.phase == NativePrecachePhase::checkingFiles && can_slice_files())
+        return {connection_generation_value, progress.fileOrdinal, unsigned(resources.size()), false, true};
+    const bool registering = progress.phase == NativePrecachePhase::registering;
+    if ((!registering && progress.phase != NativePrecachePhase::loading) || !current_native_precache())
+        return {};
+    return {connection_generation_value, std::min(progress.completed, progress.total), progress.total, registering};
+}
+
+void advance_native_precache() {
+    const auto progress = native_precache_progress();
+    if (!progress.connection) return;
+    if (progress.checkingFiles) {
+        run_file_slice(nullptr);
+        return;
+    }
+    if (progress.registering) {
+        // Make the original caller's stack-owned registration buffer again.
+        // This also handles a native resource appended between two frames.
+        native_precache.phase = NativePrecachePhase::arming;
+        batch_resource_request();
+        return;
+    }
+
+    native_precache.phase = NativePrecachePhase::running;
+    native_precache.deadline = PrecacheClock::now() + NativeSliceBudget;
+    native_precache.started = native_precache.yielded = false;
+    ++native_precache.slices;
+    slicing_precache = true;
+    const int ready = precache_resources_slice();
+    slicing_precache = false;
+    if (progress.connection != connection_generation() || !current_native_precache()) return;
+    if (ready) {
+        native_precache.completed = native_precache.total;
+        native_precache.phase = NativePrecachePhase::registering;
+    } else {
+        native_precache.phase = native_precache.yielded ? NativePrecachePhase::loading : NativePrecachePhase::idle;
+    }
 }
 
 resource_model_cache::Result retire_resource_caches(bool retire_models, bool retire_sounds,
@@ -1359,6 +1703,12 @@ void write_status(std::ostream& out) {
         << ",\"manifestAckAvailable\":" << (manifest_network.transmit != nullptr)
         << ",\"manifestAckSends\":" << manifest_ack_sends
         << ",\"receiving\":" << receiving << ",\"resources\":" << (extended ? resources.size() : manifest_total)
+        << ",\"nativeFileCheckCalls\":" << native_precache.fileChecks.calls
+        << ",\"nativeFileCheckMs\":" << native_precache.fileChecks.totalMs
+        << ",\"nativeFileCheckMaxMs\":" << native_precache.fileChecks.maxMs
+        << ",\"nativeFileSlices\":" << native_precache.fileSlices
+        << ",\"nativePrecacheSlices\":" << native_precache.slices
+        << ",\"nativePrecacheCompleted\":" << native_precache.completed << ",\"nativePrecacheTotal\":" << native_precache.total
         << ",\"total\":" << manifest_total << ",\"models\":" << model_capacity() << ",\"sounds\":" << (extended ? sounds.size() : 512)
         << ",\"cachedModels\":" << (enabled ? model_count() : 0)
         << ",\"cachedSounds\":" << (enabled ? *original_sound_count + (extended ? extra_sounds.size() : 0) : 0)

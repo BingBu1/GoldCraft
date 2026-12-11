@@ -127,7 +127,8 @@ const char* Reload(const Binding&,const std::vector<Handle>&){fixture::Call("rel
 }
 namespace goldcraft::resource_overlay {
 bool Install(metahook_api_s*,mh_interface_s*){return true;}
-Snapshot Capture(){return fixture::overlay;}
+bool HasPaths(){return !fixture::overlay.paths.empty();}
+Snapshot Capture(){fixture::Call("snapshot-overlay");return fixture::overlay;}
 bool Restore(const Snapshot& value){fixture::Call("restore-overlay");fixture::overlay=value;return true;}
 void Clear(){fixture::Call("clear-overlay");fixture::overlay={};}
 void Shutdown(){}
@@ -138,6 +139,8 @@ std::unique_ptr<Reader> OpenReader(const char*, Search){return fixture::sprite_r
 namespace goldcraft::client_precache {
 bool waiting{};
 ManifestProgress manifest_progress() noexcept { return fixture::manifest; }
+NativePrecacheProgress native_precache_progress() noexcept { return {}; }
+void advance_native_precache(){fixture::Expect(false,"unexpected native precache slice");}
 void set_resource_sync(ResourceSyncCallbacks){}
 void refresh_resource_capability(){}
 void set_native_download_gate(bool(*)()){}
@@ -200,6 +203,8 @@ int main(int argc,char** argv){
         else{Expect(DeferNativeDownload(),"ordinary download did not wait");client_precache::waiting=true;}
         fixture::fail_reload=name=="base-failure";
         Frame(0);
+        Expect(std::count(fixture::calls.begin(),fixture::calls.end(),"snapshot-overlay")==1,
+            "base recovery must capture the previous mounted view once");
         if(name=="base-failure"){
             Expect(!Has("resume-native"),"failed base refresh resumed");fixture::fail_reload=false;Frame(0);
             Expect(fixture::overlay.root=="old","base refresh did not restore prior overlay");
@@ -209,6 +214,8 @@ int main(int argc,char** argv){
             if(name=="disconnect-base"){Expect(paused(),"old disconnected HUD exposed");Expect(NativeInitialize(nullptr,natural)==1,"natural base recovery failed");Expect(!paused(),"natural base recovery stayed paused");}
         }
     }else if(name.starts_with("manifest-progress")){
+        fixture::overlay={"previous",{{"sprites/test.spr","verified-object"}}};
+        base_needed=true;
         fixture::manifest = {1, 128, 512};
         if (name.ends_with("-start-cancel")) fixture::progress_action = "progress-start-cancel";
         if (name.ends_with("-text-cancel")) fixture::progress_action = "progress-text-cancel";
@@ -233,6 +240,7 @@ int main(int argc,char** argv){
             Frame(0);
             Expect(std::count(fixture::calls.begin(), fixture::calls.end(), "progress-advance") == 2,
                 "unchanged manifest progress dispatched a redundant callback");
+            Expect(!Has("snapshot-overlay"), "manifest polling copied the previous mounted view");
             fixture::manifest = {};
             Expect(Begin(1, request) == nullptr, "completed manifest could not begin verification");
             Frame(0);

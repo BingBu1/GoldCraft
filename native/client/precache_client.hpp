@@ -26,6 +26,13 @@ struct ResourceSyncCallbacks {
 };
 void set_resource_sync(ResourceSyncCallbacks callbacks);
 bool resume_resource_sync();
+struct NativePrecacheProgress {
+    std::uint64_t connection{};
+    unsigned completed{}, total{};
+    bool registering{}, checkingFiles{};
+};
+NativePrecacheProgress native_precache_progress() noexcept;
+void advance_native_precache();
 // Precache policy for an admission whose complete manifest was SHA-verified:
 // models/player/<directory>/<file>.mdl is registered by name and loaded on its
 // first use, as the host engine's own fs_lazy_precache branch does.

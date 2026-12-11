@@ -425,6 +425,10 @@ bool StageForVerification(const std::string& directory, const std::string& histo
                           const Paths& verifiedPaths) {
     return Mount(directory, historic, downloads, verifiedPaths, ReadCheck::finalPass);
 }
+bool HasPaths() {
+    ReadAccess lock;
+    return !paths.empty();
+}
 Snapshot Capture() {
     ReadAccess lock;
     Snapshot value{root, {}, oldRoot, downloadRoot};

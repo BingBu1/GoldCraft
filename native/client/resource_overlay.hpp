@@ -24,6 +24,7 @@ bool Begin(const std::string& root, const Paths& verifiedPaths);
 // verifies the staged paths. Restore keeps the synchronous readability check.
 bool StageForVerification(const std::string& root, const std::string& oldRoot, const std::string& downloadRoot,
                           const Paths& verifiedPaths);
+bool HasPaths();
 Snapshot Capture();
 // Restore before consumers recreate their old resources after a cancelled
 // update. A false result is fatal to that admission, never a successful abort.

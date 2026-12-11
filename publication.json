@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261211-r12.md",
     "docs/release-20261206-r11.md",
     "patches/csol-classic-survival.patch",
     "tools/Prepare-CSOLClassicSurvival.py",

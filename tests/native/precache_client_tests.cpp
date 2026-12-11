@@ -524,10 +524,15 @@ void model_slot_identity_tests() {
     auto& sprite = originals[1];
     sprite.type = mod_sprite;
     sprite.needload = 2;
+    msurface_t prior_surface{};
+    sprite.numsurfaces = 1;
+    sprite.surfaces = &prior_surface;
     std::strcpy(sprite.name, "sprites/old.spr");
     check_sentinel(find_model(0, sprite.name) == &sprite, "original sprite name is indexed");
     check_sentinel(find_model(1, "sprites/new.spr") == &sprite &&
                    native_calls == (fresh == &studio ? 2u : 1u), "safe native recycling remains available");
+    check_sentinel(sprite.numsurfaces == 0 && !sprite.surfaces,
+                   "native recycling discards the former BSP surface reference");
     check_sentinel(find_model(1, "sprites/old.spr") != &sprite ||
                    !std::strcmp(sprite.name, "sprites/old.spr"), "recycled name mapping is erased");
 
@@ -548,20 +553,86 @@ void model_slot_identity_tests() {
 
     auto* extra = find_model(1, "models/network-lazy.mdl");
     check_sentinel(model_index(extra) >= 1024, "extended slot was allocated");
+    auto& brush = originals[3];
+    std::strcpy(brush.name, "*301");
+    dmodel_t submodel{};
+    mtexinfo_t texinfo{};
+    brush.numsubmodels = brush.numtexinfo = 1;
+    brush.submodels = &submodel;
+    brush.texinfo = &texinfo;
+    brush.numsurfaces = 1;
+    brush.surfaces = &prior_surface;
+    studio.submodels = &submodel;
+    studio.texinfo = &texinfo;
+    auto& permanent = originals[4];
+    permanent = brush;
+    permanent.needload = 3;
+    sprite.needload = 0;
+    sprite.numsurfaces = studio.numsurfaces = 1;
+    sprite.surfaces = studio.surfaces = &prior_surface;
+    sprite.cache.data = &sprite;
+    studio.needload = 0;
+    auto* extra_sprite = find_model(1, "sprites/extended.spr");
+    extra_sprite->needload = 0;
+    extra_sprite->type = mod_sprite;
+    extra_sprite->numsurfaces = 1;
+    std::array<GLuint, 27> retired_surface{};
+    retired_surface[23] = 123;
+    extra_sprite->surfaces = reinterpret_cast<msurface_t*>(retired_surface.data());
+    extra_sprite->cache.data = &retired_surface;
+    auto* extra_brush = find_model(1, "*extended");
+    *extra_brush = brush;
+    std::strcpy(extra_brush->name, "*extended");
+    std::array<GLuint, 27> brush_surface{};
+    extra_brush->surfaces = reinterpret_cast<msurface_t*>(brush_surface.data());
+
     const auto original_clear = clear_models_original;
-    clear_models_original = [] {};
+    clear_models_original = [] {
+        check_sentinel(originals[1].numsurfaces == 0 && !originals[1].surfaces &&
+                       originals[1].cache.data == &originals[1] && originals[1].needload == 0,
+                       "native clear receives the live sprite without its old BSP fields");
+        check_sentinel(originals[0].numsurfaces == 0 && !originals[0].surfaces &&
+                       originals[0].cache.data == &originals[0] && originals[0].needload == 0,
+                       "native clear retains the Studio cache and load state");
+        check_sentinel(originals[3].numsurfaces == 1 && originals[3].surfaces &&
+                       originals[3].submodels && originals[3].texinfo,
+                       "native clear receives the live BSP bindings");
+        // Native Mod_ClearAll marks a loaded non-permanent brush unreferenced.
+        originals[3].needload = 2;
+    };
     clear_models();
     clear_models_original = original_clear;
+    check_sentinel(!brush.submodels && !brush.texinfo && !brush.surfaces &&
+                   brush.numsubmodels == 0 && brush.numtexinfo == 0 && brush.numsurfaces == 0,
+                   "native brush bindings retire after the native clear");
+    check_sentinel(extra_brush->needload == 2 && !extra_brush->submodels && !extra_brush->texinfo &&
+                   !extra_brush->surfaces, "extended brush bindings retire after GL cleanup");
+    check_sentinel(studio.submodels == &submodel && studio.texinfo == &texinfo && studio.cache.data == &studio,
+                   "live Studio sequence, texture and primary cache ownership survive clear");
+    check_sentinel(permanent.submodels == &submodel && permanent.texinfo == &texinfo && permanent.needload == 3,
+                   "native permanent brush bindings survive clear");
+    check_sentinel(retired_surface[23] == 123 && extra_sprite->needload == 2 && !extra_sprite->cache.data,
+                   "extended sprite retirement does not read or write BSP display lists");
     check_sentinel(extra->needload == 2 && bind_lazy_model(1, extra->name) == extra && extra->needload == 1,
                    "native lazy branch reserves a reconnected extension slot");
     const auto* next = find_model(1, "models/after-binding.mdl");
     check_sentinel(next != extra && !std::strcmp(extra->name, "models/network-lazy.mdl"),
                    "extension recycling skips the bound slot");
+    check_sentinel(next == &brush && !next->submodels && !next->texinfo && !next->surfaces,
+                   "extended registration reuses the native brush slot without stale BSP data");
     extra->needload = 0;
     check_sentinel(bind_lazy_model(1, extra->name) == extra && extra->needload == 0,
                    "lazy registration preserves a loaded model");
 
     reset_client();
+    brush = permanent;
+    brush.needload = 0;
+    clear_models_original = [] { originals[3].needload = 2; };
+    clear_models();
+    clear_models_original = original_clear;
+    check_sentinel(find_model(1, "models/stock.mdl") == &brush &&
+                   !brush.submodels && !brush.texinfo && !brush.surfaces,
+                   "legacy allocator can recycle a retired brush for Studio without borrowing BSP data");
     sprite.needload = 2;
     check_sentinel(find_model(1, "sprites/stock.spr") == &sprite,
                    "ordinary connections use the original allocator");
@@ -787,6 +858,103 @@ void manifest_ack_tests() {
     std::cout << "resource manifest send order: " << checks << " checks, 0 failures\n";
 }
 
+void native_file_slice_tests() {
+    static unsigned calls, finishes, queries;
+    static bool miss, empty, cancelled;
+    static int state;
+    static resource_t head, nodes[5];
+    int zero{};
+    const auto original = start_download_original;
+    manifest_network.state = &state;
+    manifest_network.uploading = manifest_network.demo = manifest_network.local_server = &zero;
+    connection_owner_thread = GetCurrentThreadId();
+    connection_hooks_ready = true;
+    const auto begin = [&] {
+        native_precache = {};
+        native_precache.phase = NativePrecachePhase::arming;
+        sound_query_retiring = false;
+        extended = sync_verified = true;
+        receiving = false;
+        state = 3;
+        calls = finishes = queries = 0;
+        miss = empty = cancelled = false;
+        needed = &head;
+        resources.clear();
+        head.pNext = nodes;
+        for (unsigned i = 0; i < 5; ++i) {
+            nodes[i] = {};
+            nodes[i].pNext = i < 4 ? nodes + i + 1 : &head;
+            resources.push_back(nodes + i);
+        }
+    };
+    start_download_original = [](const char*, int) {
+        ++calls;
+        unsigned missingBytes{};
+        for (auto* p = head.pNext; p != &head; p = p->pNext) {
+            if (slicing_file_checks) {
+                p = next_file_in_slice(p, missingBytes);
+                if (!p) return;
+            }
+            ++queries;
+            if (cancelled) { retire_connection(); return; }
+            if (p == nodes+2 && (miss || empty)) {
+                p->ucFlags |= RES_WASMISSING;
+                missingBytes += empty ? 0u : 128u;
+            }
+            // Deterministically expire after one native decision.
+            native_precache.deadline = PrecacheClock::time_point::min();
+        }
+        state = 4;
+        ++finishes;
+    };
+    begin();
+    start_download(nullptr, 0);
+    assert(queries == 1 && calls == 1 && !finishes);
+    auto progress = native_precache_progress();
+    assert(progress.connection && progress.checkingFiles && progress.completed == 1 && progress.total == 5);
+    for (unsigned i = 1; i < 5; ++i) advance_native_precache();
+    assert(calls == 5 && queries == 5 && finishes == 1 && !native_precache_progress().connection);
+    for (int zeroSize = 0; zeroSize < 2; ++zeroSize) {
+        begin();
+        start_download(nullptr, 0);
+        miss = !zeroSize;
+        empty = zeroSize;
+        advance_native_precache();
+        advance_native_precache();
+        assert(calls == 3 && queries == 5 && finishes == 1 && (nodes[2].ucFlags & RES_WASMISSING));
+    }
+    begin();
+    start_download(nullptr, 0);
+    head.pNext = nodes + 2; // Relinked list takes the complete native path from its current head.
+    advance_native_precache();
+    assert(queries == 4 && calls == 2 && finishes == 1);
+    begin();
+    start_download(nullptr, 0);
+    cancelled = true;
+    advance_native_precache();
+    assert(queries == 2 && !finishes && !native_precache_progress().connection);
+    advance_native_precache();
+    assert(calls == 2);
+    begin();
+    start_download(nullptr, 0);
+    while (native_precache_progress().connection) advance_native_precache();
+    assert(queries == 5 && finishes == 1); // Reconnect starts with the first node.
+    begin();
+    extended = sync_verified = false;
+    start_download(nullptr, 0);
+    assert(calls == 1 && queries == 5 && finishes == 1 && !native_precache.fileSlices);
+    begin();
+    start_download(nullptr, 1);
+    assert(calls == 1 && queries == 5 && finishes == 1 && !native_precache.fileSlices);
+    resources.clear();
+    extended = sync_verified = false;
+    needed = nullptr;
+    manifest_network = {};
+    native_precache = {};
+    start_download_original = original;
+    std::cout << "native file slices: present, missing, empty, relink, cancel, reconnect, stock, upload passed" << std::endl;
+}
+
 int main(int argc, char** argv) {
     metahook_api_t fake_api{};
     fake_api.WriteDWORD = [](void* address, DWORD value) { std::memcpy(address, &value, 4); };
@@ -898,5 +1066,6 @@ int main(int argc, char** argv) {
     lazy_precache_tests();
     std::cout << "lazy precache: total " << sentinel_checks << " checks, " << sentinel_failures << " failures\n";
     manifest_ack_tests();
+    native_file_slice_tests();
     return sentinel_failures ? 1 : 0;
 }

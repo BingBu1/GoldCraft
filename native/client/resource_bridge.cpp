@@ -59,6 +59,7 @@ bool verified_download{};
 bool abort_pending{}, abort_queued{};
 bool loading_dispatch{};
 client_precache::ManifestProgress displayed_manifest;
+client_precache::NativePrecacheProgress displayed_precache;
 std::uint64_t abort_epoch{}, abort_initial{};
 resource_update::Phase loading_phase{resource_update::Phase::idle};
 unsigned loading_total{}, loading_completed{};
@@ -71,15 +72,21 @@ DWORD thread{};
 std::uint64_t frames{};
 struct Profile {
     resource_timing::Counter pauseOwners, rendererValidate, rendererRelease, retire, reload;
-    resource_timing::Counter hudPrepare, hudRebuild, hudCommit, csolRebuild, nativeResume;
+    resource_timing::Counter hudPrepare, hudRebuild, hudCommit, csolRebuild, nativeResume, nativeFiles, nativePrecache, nativeRegister;
 } profile;
 using resource_timing::Measure;
 
 bool ReadProgress(resource_progress::Snapshot* output) {
-    if (!output || !installed || GetCurrentThreadId() != thread || !session ||
-        (stage != Stage::checking && stage != Stage::refreshing)) return false;
-    const auto& value = session->GetStatus();
+    if (!output || !installed || GetCurrentThreadId() != thread || !session) return false;
     using Phase = resource_progress::Phase;
+    const auto precache = client_precache::native_precache_progress();
+    if (stage == Stage::idle && precache.connection) {
+        *output = {precache.checkingFiles ? Phase::verifying : Phase::refreshing,
+                   precache.completed, precache.total, 0};
+        return true;
+    }
+    if (stage != Stage::checking && stage != Stage::refreshing) return false;
+    const auto& value = session->GetStatus();
     const bool downloading = value.phase == resource_update::Phase::downloading ||
         session->GetDownloadProgress().size != 0;
     output->phase = stage == Stage::refreshing ? Phase::refreshing :
@@ -222,7 +229,7 @@ Admission Admit(bool base_view = false) {
     result.consumers_paused = paused() && owner_started && in_frame;
     if (base_view) {
         result.view_proof = resource_native_hud::ResourceViewProof::restored_base;
-        result.base_view_verified = resource_overlay::Capture().paths.empty() && caches_changed;
+        result.base_view_verified = !resource_overlay::HasPaths() && caches_changed;
     }
     return result;
 }
@@ -247,6 +254,7 @@ void Cancel() {
     verified_download = false;
     loading_dispatch = false;
     displayed_manifest = {};
+    displayed_precache = {};
     abort_pending = abort_queued = false;
     if (stage != Stage::idle) {
         cancelled = true;
@@ -265,7 +273,7 @@ bool DeferNativeDownload() {
             return false;
     }
     if (stage != Stage::idle || native_reset || hud.pending()) return true;
-    base_needed = !resource_overlay::Capture().paths.empty();
+    base_needed = resource_overlay::HasPaths();
     if (!base_needed) return false;
     const auto observed = resource_lifecycle::observe();
     initial = observed.initial_vidinit; epoch = observed.clear_epoch;
@@ -450,6 +458,37 @@ bool RestoreNativeLoadingProgress() {
     loading_dispatch = false;
     return CurrentAdmission() && owner == token && stage == Stage::refreshing;
 }
+
+bool UpdatePrecacheLoadingProgress(const client_precache::NativePrecacheProgress& progress) {
+    const auto dispatch = [&progress](auto callback, auto... args) {
+        loading_dispatch = true;
+        callback(args...);
+        loading_dispatch = false;
+        const auto current = client_precache::native_precache_progress();
+        return stage == Stage::idle && current.connection == progress.connection &&
+            current.registering == progress.registering && current.checkingFiles == progress.checkingFiles;
+    };
+    if (progress.registering) {
+        displayed_precache = {};
+        // Restore the native range for the original registration's steps 8/9.
+        return dispatch(loading_start, "Connecting", 12) &&
+            dispatch(loading_text, "#GameUI_PrecachingResources") &&
+            dispatch(loading_advance, "ClientConnect", 7, 0.f);
+    }
+    const bool restart = displayed_precache.connection != progress.connection ||
+        displayed_precache.total != progress.total || displayed_precache.checkingFiles != progress.checkingFiles;
+    if (!restart && displayed_precache.completed == progress.completed) return true;
+    const auto now = std::chrono::steady_clock::now();
+    if (!restart && now < next_loading_update) return true;
+    const char* label = progress.checkingFiles ? "#GameUI_VerifyingResources" : "#GameUI_PrecachingResources";
+    if (restart && (!dispatch(loading_start, "GoldCraftResources", int(progress.total)) ||
+        !dispatch(loading_text, label))) return false;
+    if (!dispatch(loading_advance, "GoldCraftResources", int(progress.completed), 0.f)) return false;
+    displayed_precache = progress;
+    next_loading_update = now + std::chrono::milliseconds(33);
+    return true;
+}
+
 void Pump() {
     if (!installed || stage == Stage::failed) return;
     const auto observed = resource_lifecycle::observe();
@@ -464,7 +503,7 @@ void Pump() {
         if (abort_pending) { QueueAbort(); return; }
     }
     if (stage == Stage::idle && base_needed && !native_reset && !hud.pending()) {
-        base_needed = !resource_overlay::Capture().paths.empty();
+        base_needed = resource_overlay::HasPaths();
         if (base_needed && *client_state < 3) stage = Stage::base;
     }
     if (stage == Stage::base) { RestoreBase(); return; }
@@ -472,6 +511,12 @@ void Pump() {
         if (retry_after_reset) {
             retry_after_reset = false;
             engine->pfnClientCmd(const_cast<char*>("retry\n"));
+        } else if (const auto precache = client_precache::native_precache_progress(); precache.connection) {
+            if (UpdatePrecacheLoadingProgress(precache)) {
+                auto& timing = precache.checkingFiles ? profile.nativeFiles :
+                    (precache.registering ? profile.nativeRegister : profile.nativePrecache);
+                Measure(timing, client_precache::advance_native_precache);
+            }
         } else {
             UpdateManifestLoadingProgress();
         }
@@ -616,6 +661,9 @@ void write_status(std::ostream& out) {
     counter("hudCommit", profile.hudCommit);
     counter("csolRebuild", profile.csolRebuild);
     counter("nativeResume", profile.nativeResume);
+    counter("nativeFiles", profile.nativeFiles);
+    counter("nativePrecache", profile.nativePrecache);
+    counter("nativeRegister", profile.nativeRegister);
     if (session) {
         const auto& p = session->GetStatus().profile;
         counter("openReader", p.openReader);
