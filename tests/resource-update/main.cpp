@@ -252,9 +252,10 @@ int Scale(const fsys::path& binary,const fsys::path& base,const std::string& url
             const auto& s=session.GetStatus();
             Check(s.hashedBytes==bytes,"scale only changed source bodies are hashed");
             Check(s.downloaded==0&&s.checked==count,"scale complete without HTTP");
-            const bool known = std::string_view(label) == "warm";
-            Check(s.profile.openReader.calls==(known ? 1 : 2)*count,"scale resolves the whole final view");
-            Check(s.leased==(known ? 0 : count)&&s.profile.leaseOpen.calls==count,"scale keeps verified leases");
+            const auto preliminary = std::string_view(label) == "warm" ? 0u :
+                std::string_view(label) == "one-change" ? 1u : count;
+            Check(s.profile.openReader.calls==count+preliminary,"scale resolves the whole final view");
+            Check(s.leased==preliminary&&s.profile.leaseOpen.calls==count,"scale keeps verified leases");
             std::cout<<"{\"files\":"<<count<<",\"run\":\""<<label<<"\",\"elapsedMs\":"<<s.elapsedMs
                 <<",\"pumpWorkMs\":"<<s.pumpWorkMs<<",\"hashedBytes\":"<<s.hashedBytes
                 <<",\"openCalls\":"<<s.profile.openReader.calls<<",\"openMs\":"<<s.profile.openReader.totalMs
@@ -688,6 +689,43 @@ int main(int argc,char** argv){
                 Check(session.Commit(),"commit collision mapping");
             }
             Check(Disk(stored[0])!=Disk(stored[1]),"both committed versions remain available");
+        }else if(mode=="map-delta"){
+            const std::string common="sprites/common.spr", extra="models/extra.mdl";
+            const auto shared=base/"game"/common;
+            fsys::create_directories(shared.parent_path());
+            fsys::copy_file(base/"new.bin",shared);
+            fsys::copy_file(base/"new.bin",base/"game"/extra);
+            Check(session.Begin(1,url,{{common,next}}),"initial shared file");Ready(session);
+            Check(session.Commit(),"commit shared file");
+            Check(session.Begin(2,url,{{extra,next},{common,next}}),"add a native file");Ready(session);
+            const auto& s=session.GetStatus();
+            Check(s.checked==2 && s.profile.openReader.calls==3 && s.leased==1,
+                  "shared file opens only in the final view");
+            Check(session.Reset(),"cancel uncommitted view");
+            Check(session.Begin(3,url,{{common,next},{extra,next}}),"retry cancelled view");Ready(session);
+            Check(s.profile.openReader.calls==3 && session.Commit(),"cancelled catalog never becomes a hint");
+
+            // A cache repair changes the mount. Damage the deferred file between
+            // staging and final resolution, then require automatic HTTP repair.
+            Check(storage.Store(name,next,bytes),"seed verified cache");
+            Check(session.Begin(4,url,{{extra,next},{name,next},{common,next}}),"begin staged mount");
+            const auto until=std::chrono::steady_clock::now()+5s;
+            while(s.phase==update::Phase::checking && std::chrono::steady_clock::now()<until)session.Pump();
+            Check(s.phase==update::Phase::verifying && s.profile.openReader.calls==1 && s.cached==1,
+                  "only new binding probed before mount");
+            Check(fsys::remove(shared),"remove deferred source");
+            Ready(session);
+            Check(s.checked==3 && s.downloaded==1 && s.profile.mount.calls==2 && s.profile.openReader.calls==7 &&
+                  EqualVfs(fs,name,bytes) && EqualVfs(fs,common,bytes),"repair triggers a complete new final pass");
+            Check(session.Changed().size()==2 && session.Reset(),"roll back both mounts");
+            Check(EqualVfs(fs,name,old) && !fsys::exists(shared),"restore original view");
+            fsys::copy_file(base/"old.bin",shared);
+            Check(session.Begin(5,url,{{extra,next},{common,next},{name,next}}),"same-size deferred damage");Ready(session);
+            Check(s.checked==3 && s.downloaded==0 && s.cached==2 && EqualVfs(fs,common,bytes) && Disk(shared)==old && session.Commit(),
+                  "wrong same-size file repaired without overwriting GAME");
+            Check(session.Begin(6,url,{{extra,next}}),"drop both active bindings");Ready(session);
+            Check(s.checked==1 && s.profile.openReader.calls==1 && s.profile.mount.calls==1 &&
+                  EqualVfs(fs,name,old) && EqualVfs(fs,common,old),"resolve shared file after removing bindings");
         }else if(mode=="catalog"){
             const auto original=base/"game"/name;
             { std::ofstream f(original,std::ios::binary|std::ios::trunc); f.write(reinterpret_cast<const char*>(bytes.data()),bytes.size()); }

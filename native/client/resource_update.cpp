@@ -31,11 +31,13 @@ constexpr std::size_t InFlight = 32;
 // repair, followed by a complete verification of the replacement mount.
 using CatalogBytes = std::vector<std::uint8_t>;
 using CatalogView = std::shared_ptr<const CatalogBytes>;
-CatalogView EncodeCatalog(const std::map<std::string, resource_sync::Entry>& resources) {
+using ResourceIndex = std::map<std::string, std::size_t>;
+CatalogView EncodeCatalog(const ResourceIndex& index, const std::vector<Resource>& resources) {
     auto bytes = std::make_shared<CatalogBytes>();
     bytes->reserve(4 + 72 * resources.size());
     bytes->insert(bytes->end(), {'G','C','I',1});
-    for (const auto& [name, entry] : resources) {
+    for (const auto& [name, i] : index) {
+        const auto& entry = resources[i].expected;
         bytes->push_back(static_cast<std::uint8_t>(name.size()));
         bytes->insert(bytes->end(), name.begin(), name.end());
         for (unsigned shift = 0; shift < 32; shift += 8)
@@ -52,31 +54,46 @@ public:
         wake_.notify_one();
         thread_.join();
     }
-    bool Covers(const CatalogView& view) {
+    // Merge the sorted names once. Only an in-process commit can defer a
+    // preliminary lookup. Disk hints still require complete coverage.
+    bool Plan(const CatalogView& view, const ResourceIndex& index, const resource_overlay::Paths& bindings,
+              std::vector<std::uint8_t>& deferred) {
         CatalogView previous;
-        { std::lock_guard lock(mutex_); previous = current_; }
-        if (!previous || previous->size() < view->size()) return false;
-        if (previous->size() == view->size()) return *previous == *view;
-        // Both manifests are sorted by logical name. A same-map reload can omit a
-        // transient resource. Every remaining name, size and full digest must match.
-        // Removing an active overlay binding is checked separately by Session::Begin.
+        bool committed;
+        { std::lock_guard lock(mutex_); previous = current_; committed = committed_; }
         constexpr std::size_t header = 4;
+        if (!previous || previous->size() < header) return false;
+        if (*previous == *view) return true;
         if (!std::equal(view->begin(), view->begin()+header, previous->begin())) return false;
         auto old = std::span(*previous).subspan(header), wanted = std::span(*view).subspan(header);
-        auto record = [](std::span<const std::uint8_t> bytes) {
-            const std::size_t length = 1 + bytes.front() + 4 + resource_sync::Digest{}.size();
-            return bytes.front() && length <= bytes.size() ? bytes.first(length) : bytes.first(0);
-        };
-        while (!wanted.empty() && !old.empty()) {
-            const auto candidate = record(old), required = record(wanted);
-            if (candidate.empty() || required.empty()) return false;
-            if (std::ranges::equal(candidate, required)) wanted = wanted.subspan(required.size());
-            old = old.subspan(candidate.size());
+        if (committed) deferred.resize(index.size());
+        constexpr std::size_t fixed = 1 + 4 + resource_sync::Digest{}.size();
+        std::size_t matches{};
+        for (const auto& [name, i] : index) {
+            const auto required = wanted.first(fixed + name.size());
+            wanted = wanted.subspan(required.size());
+            while (!old.empty()) {
+                const auto size = fixed + old.front();
+                if (!old.front() || size > old.size()) return false;
+                const std::string_view prior(reinterpret_cast<const char*>(old.data()+1), old.front());
+                if (prior > name) break;
+                const auto candidate = old.first(size);
+                old = old.subspan(size);
+                if (prior < name) continue;
+                if (std::ranges::equal(candidate, required)) {
+                    ++matches;
+                    // Bound names may need a replacement or an underlying GAME
+                    // lookup. Resolve them before constructing the new mount.
+                    if (committed && !bindings.contains(name)) deferred[i] = 1;
+                }
+                break;
+            }
         }
-        return wanted.empty();
+        return matches == index.size();
     }
     void Commit(const CatalogView& view) {
         std::lock_guard lock(mutex_);
+        committed_ = true;
         if (current_ && *current_ == *view) return;
         current_ = pending_ = view;
         wake_.notify_one();
@@ -102,7 +119,7 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;
     CatalogView current_, pending_;
-    bool stopping_{};
+    bool stopping_{}, committed_{};
     std::thread thread_;
 };
 class HashPool {
@@ -300,6 +317,8 @@ struct Session::Impl {
     ManifestCatalog catalog{cache};
     CatalogView manifest;
     bool checkingCurrentView{};
+    std::vector<std::uint8_t> deferred;
+    bool repairDeferred{};
     resource_download::Worker worker;
     std::vector<Resource> resources;
     resource_overlay::Paths mounted;
@@ -342,7 +361,8 @@ struct Session::Impl {
             return false;
         }
         resources.clear(); status = {}; cursor = nextPending = carried = 0; url.clear();
-        changed.clear(); manifest.reset(); checkingCurrentView = false; return true;
+        changed.clear(); manifest.reset(); checkingCurrentView = false;
+        deferred.clear(); repairDeferred = false; return true;
     }
     void Fail(std::string reason) {
         ResetReader(); worker.Cancel(); active.clear();
@@ -363,8 +383,13 @@ struct Session::Impl {
             checkingCurrentView = false;
             status.phase = Phase::checking;
         }
-        if (status.phase == Phase::verifying)
-            throw std::runtime_error("Final VFS body differs from manifest: " + resource.name);
+        if (status.phase == Phase::verifying) {
+            if (deferred.empty() || !deferred[index])
+                throw std::runtime_error("Final VFS body differs from manifest: " + resource.name);
+            // This is the first actual lookup of this name. Repair all such
+            // misses together, then resolve the entire replacement view once.
+            repairDeferred = true;
+        }
         if (cached) { pending.push_back(index); status.queued = pending.size(); ++status.checked; return; }
         changed.push_back(resource.name);
         std::unique_ptr<resource_cache::PendingSource> underlying;
@@ -408,6 +433,10 @@ struct Session::Impl {
             }
             while (cursor < resources.size() && checking.size() < InFlight && Clock::now() < deadline) {
                 const auto index = cursor;
+                if (status.phase == Phase::checking && !deferred.empty() && deferred[index]) {
+                    ++cursor;
+                    continue;
+                }
                 const auto& resource = resources[index]; status.current = resource.name;
                 auto source = OpenSource(resource, resource_overlay::Search::mounted);
                 if (!source) { ++cursor; Mismatch(index, false); continue; }
@@ -476,9 +505,13 @@ struct Session::Impl {
             if (status.phase == Phase::checking || status.phase == Phase::verifying) {
                 Checks(deadline);
                 if (cursor != resources.size() || !checking.empty()) return;
-                if (status.phase == Phase::verifying) {
+                if (status.phase == Phase::verifying && !repairDeferred) {
                     leases.clear();
                     status.phase = Phase::ready; status.current.clear(); return;
+                }
+                if (repairDeferred) {
+                    deferred.clear();
+                    repairDeferred = false;
                 }
                 status.phase = Phase::downloading;
                 // A transfer can last minutes. Do not deny other writers for
@@ -532,14 +565,14 @@ bool Session::Begin(std::uint64_t generation, std::string url, std::vector<Resou
             url.find_first_of("?#\\\r\n\t") != std::string::npos)
             throw std::runtime_error("Server did not provide a valid HTTP resource URL");
         if (url.back() != '/') url += '/';
-        std::map<std::string, resource_sync::Entry> unique;
+        ResourceIndex unique;
         for (auto& resource : incoming) {
             if (!resource.expected.required) continue;
             if (!resource_overlay::SafeName(resource.name) || !resource.expected.size ||
                 resource.expected.size > resource_sync::max_file_size)
                 throw std::runtime_error("Invalid resource path or size: " + resource.name);
-            const auto [where, inserted] = unique.emplace(Lower(resource.name), resource.expected);
-            if (!inserted && where->second != resource.expected)
+            const auto [where, inserted] = unique.emplace(Lower(resource.name), impl_->resources.size());
+            if (!inserted && impl_->resources[where->second].expected != resource.expected)
                 throw std::runtime_error("Conflicting resource identities: " + resource.name);
             if (inserted) impl_->resources.push_back(std::move(resource));
         }
@@ -548,8 +581,10 @@ bool Session::Begin(std::uint64_t generation, std::string url, std::vector<Resou
         impl_->leases.resize(impl_->resources.size());
         impl_->url = std::move(url); impl_->status.total = impl_->resources.size();
         impl_->started = Clock::now();
-        impl_->manifest = EncodeCatalog(unique);
-        impl_->checkingCurrentView = impl_->changed.empty() && impl_->catalog.Covers(impl_->manifest);
+        impl_->manifest = EncodeCatalog(unique, impl_->resources);
+        const bool covered = impl_->catalog.Plan(impl_->manifest, unique, impl_->previous.paths, impl_->deferred);
+        impl_->checkingCurrentView = impl_->changed.empty() && covered;
+        if (impl_->checkingCurrentView) impl_->deferred.clear();
         impl_->status.phase = impl_->checkingCurrentView ? Phase::verifying : Phase::checking;
         return true;
     } catch (const std::exception& failure) { impl_->Fail(failure.what()); return false; }

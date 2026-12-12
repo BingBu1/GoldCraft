@@ -179,6 +179,7 @@ def main():
              ('mixed-roots', 'mixed-roots', 'models/update.mdl', 0),
              ('deep-root', 'deep-root', 'models/update.mdl', 1),
              ('catalog', 'catalog', 'models/update.mdl', 1),
+             ('map-delta', 'map-delta', 'models/update.mdl', 1),
              ('legacy-cache', 'legacy-cache', 'models/update.mdl', 0),
              ('legacy-shadow', 'legacy-cache', 'models/update.mdl', 0),
              ('corrupt-legacy', 'update', 'models/update.mdl', 1),
