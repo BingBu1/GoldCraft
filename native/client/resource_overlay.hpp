@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -20,10 +21,14 @@ bool Install(metahook_api_s* api, mh_interface_s* interfaces);
 // Main-thread connection boundary. Values are immutable files already verified
 // against this server's SHA manifest. Accepts compact and legacy object paths.
 bool Begin(const std::string& root, const Paths& verifiedPaths);
-// Admission only. Consumers are paused until the complete logical VFS pass
-// verifies the staged paths. Restore keeps the synchronous readability check.
-bool StageForVerification(const std::string& root, const std::string& oldRoot, const std::string& downloadRoot,
-                          const Paths& verifiedPaths);
+// The plan owns every path. Only CheckMountPaths may run off the engine
+// thread, once per lane. Publish after joining all lanes, then verify VFS.
+struct MountPlan;
+inline constexpr std::size_t MountLanes = 4;
+std::shared_ptr<MountPlan> PlanMount(const std::string& root, const std::string& oldRoot,
+                                    const std::string& downloadRoot, const Paths& verifiedPaths);
+bool CheckMountPaths(MountPlan& plan, std::size_t lane, const std::atomic<bool>& cancelled);
+bool StageForVerification(MountPlan& plan);
 bool HasPaths();
 Snapshot Capture();
 // Restore before consumers recreate their old resources after a cancelled

@@ -708,6 +708,29 @@ int main(int argc,char** argv){
             // A cache repair changes the mount. Damage the deferred file between
             // staging and final resolution, then require automatic HTTP repair.
             Check(storage.Store(name,next,bytes),"seed verified cache");
+            {
+                std::atomic<bool> cancelled{};
+                const auto stored=storage.Path(name,next);
+                overlay::Paths paths;
+                for (std::size_t i=0;i<overlay::MountLanes;++i)
+                    paths.emplace(i ? "models/alias"+std::to_string(i)+".mdl" : name,stored);
+                auto plan=overlay::PlanMount(storage.Root(),{}, {},paths);
+                Check(plan && !overlay::StageForVerification(*plan),"unverified plan cannot replace the view");
+                paths.clear();
+                for(std::size_t i=0;i+1<overlay::MountLanes;++i)
+                    Check(overlay::CheckMountPaths(*plan,i,cancelled),"plan owns each input path");
+                cancelled=true;
+                Check(!overlay::CheckMountPaths(*plan,overlay::MountLanes-1,cancelled) &&
+                      !overlay::StageForVerification(*plan) && EqualVfs(fs,name,old),"cancelled lane preserves GAME");
+                cancelled=false;
+                auto bad=overlay::PlanMount(storage.Root(),{}, {},{{name,storage.Root()+"/ffffffff.mdl"}});
+                Check(bad && !overlay::CheckMountPaths(*bad,overlay::MountLanes-1,cancelled) &&
+                      !overlay::StageForVerification(*bad) && EqualVfs(fs,name,old),"missing file rejects staging");
+                Check(overlay::CheckMountPaths(*plan,overlay::MountLanes-1,cancelled) &&
+                      overlay::StageForVerification(*plan) && EqualVfs(fs,name,bytes),"completed plan publishes once");
+                Check(!overlay::StageForVerification(*plan) && EqualVfs(fs,name,bytes),"cannot replay a consumed plan");
+                overlay::Clear();
+            }
             Check(session.Begin(4,url,{{extra,next},{name,next},{common,next}}),"begin staged mount");
             const auto until=std::chrono::steady_clock::now()+5s;
             while(s.phase==update::Phase::checking && std::chrono::steady_clock::now()<until)session.Pump();

@@ -346,27 +346,33 @@ bool ObjectName(std::string_view object, std::string_view logical) {
     return object.size() == 19 && object.starts_with("x/") && object[10] == '-' &&
         HexDigits(object.substr(2, 8), 8) && HexDigits(object.substr(11), 8);
 }
-enum class ReadCheck { immediate, finalPass };
-bool Mount(const std::string& directory, const std::string& previousDirectory, const std::string& downloads,
-           const Paths& verifiedPaths, ReadCheck check) {
+}
+
+struct MountPlan {
+    std::string primary, historic, nativeRoot;
+    bool usePrimary{}, useHistoric{}, useDownloads{}, published{};
+    std::map<std::string, Entry> candidate;
+    std::array<bool, MountLanes> checked{};
+};
+
+namespace {
+bool Prepare(MountPlan& plan, const std::string& directory, const std::string& previousDirectory,
+             const std::string& downloads, const Paths& verifiedPaths) {
     if (!fs) return Fail("Resource overlay is not installed");
-    const auto primary = Absolute(directory);
-    const auto historic = previousDirectory.empty() ? std::string{} : Absolute(previousDirectory);
+    const auto& primary = plan.primary = Absolute(directory);
+    const auto& historic = plan.historic = previousDirectory.empty() ? std::string{} : Absolute(previousDirectory);
     // Overlong historic objects arrive under the short root after promotion.
     if (primary.empty()) return Fail("Invalid resource overlay root");
-    const auto nativeRoot = downloads.empty() ? std::string{} : Absolute(downloads);
+    const auto& nativeRoot = plan.nativeRoot = downloads.empty() ? std::string{} : Absolute(downloads);
     const auto nativePrefix = Lower(nativeRoot) + "/";
     const auto prefix = Lower(primary) + "/";
     const auto oldPrefix = Lower(historic) + "/";
-    bool usePrimary = verifiedPaths.empty(), useHistoric = false, useDownloads = false;
-    std::unordered_set<std::string> plain;
-    std::map<std::string, Entry> candidate;
+    plan.usePrimary = verifiedPaths.empty();
     for (const auto& [name, absolute] : verifiedPaths) {
         if (!SafeName(name)) return Fail("Unsafe resource overlay name");
         const auto actual = Absolute(absolute);
         const auto normalized = Lower(actual);
-        if (actual.empty() || !PlainPath(actual, false, &plain))
-            return Fail("Resource overlay requires a regular file");
+        if (actual.empty()) return Fail("Resource overlay requires a regular file");
         auto logical = Lower(name);
         Location location;
         std::size_t prefixLength;
@@ -375,7 +381,7 @@ bool Mount(const std::string& directory, const std::string& previousDirectory, c
             if (std::string_view(normalized).substr(prefixLength) != logical)
                 return Fail("Downloaded resource differs from its logical name");
             location = Location::gameDownload;
-            useDownloads = true;
+            plan.useDownloads = true;
         } else {
             const bool old = !historic.empty() && normalized.starts_with(oldPrefix) && !normalized.starts_with(prefix);
             const auto& parent = old ? oldPrefix : prefix;
@@ -385,45 +391,84 @@ bool Mount(const std::string& directory, const std::string& previousDirectory, c
             if ((old && !object.starts_with("objects/")) || !ObjectName(object, logical))
                 return Fail("Invalid cache object name or extension");
             location = old ? Location::historic : Location::compact;
-            if (old) useHistoric = true;
-            else usePrimary = true;
+            if (old) plan.useHistoric = true;
+            else plan.usePrimary = true;
         }
-        if (!candidate.emplace(std::move(logical), Entry{actual.substr(prefixLength), actual, location}).second)
+        if (!plan.candidate.emplace(std::move(logical), Entry{actual.substr(prefixLength), actual, location}).second)
             return Fail("Duplicate resource overlay name");
     }
-    if ((usePrimary && !PlainPath(primary, true, &plain)) || (useHistoric && !PlainPath(historic, true, &plain)))
+    return true;
+}
+
+enum class ReadCheck { immediate, finalPass };
+bool Publish(MountPlan& plan, ReadCheck check) {
+    if (!fs || plan.published) return Fail("Resource overlay plan is no longer active");
+    if ((plan.usePrimary && !PlainPath(plan.primary, true)) ||
+        (plan.useHistoric && !PlainPath(plan.historic, true)))
         return Fail("Invalid resource overlay root");
+    plan.published = true;
     std::unique_lock lock(access);
     ClearLocked();
-    root = primary;
+    root = std::move(plan.primary);
     // GAMEDOWNLOAD belongs to the engine. Removing a duplicate mount would
     // also remove its search path for ordinary downloaded resources.
-    if (useDownloads) downloadRoot = nativeRoot;
+    if (plan.useDownloads) downloadRoot = std::move(plan.nativeRoot);
     pathId = "GOLDCRAFT_RESOURCE_" + std::to_string(++generation);
-    primaryMounted = usePrimary;
-    if (usePrimary) fs->AddSearchPathNoWrite(root.c_str(), pathId.c_str());
-    if (useHistoric) {
-        oldRoot = historic;
+    primaryMounted = plan.usePrimary;
+    if (plan.usePrimary) fs->AddSearchPathNoWrite(root.c_str(), pathId.c_str());
+    if (plan.useHistoric) {
+        oldRoot = std::move(plan.historic);
         oldPathId = pathId + "_OLD";
         fs->AddSearchPathNoWrite(oldRoot.c_str(), oldPathId.c_str());
     }
     if (check == ReadCheck::immediate) {
-        for (const auto& [name, entry] : candidate) {
+        for (const auto& [name, entry] : plan.candidate) {
             auto handle = OpenEntry(entry, "rb");
             if (!handle) { ClearLocked(); return Fail("Cannot read mounted resource overlay file"); }
             const auto size = fs->Size(handle); fs->Close(handle);
             if (!size || size > resource_sync::max_file_size) { ClearLocked(); return Fail("Invalid resource overlay file size"); }
         }
     }
-    paths = std::move(candidate); error.clear(); return true;
+    paths = std::move(plan.candidate); error.clear(); return true;
+}
+bool MountImmediately(const std::string& directory, const std::string& historic,
+                      const std::string& downloads, const Paths& verifiedPaths) {
+    MountPlan plan;
+    if (!Prepare(plan, directory, historic, downloads, verifiedPaths)) return false;
+    std::unordered_set<std::string> plain;
+    for (const auto& [name, entry] : plan.candidate)
+        if (!PlainPath(entry.absolute, false, &plain)) return Fail("Resource overlay requires a regular file");
+    return Publish(plan, ReadCheck::immediate);
 }
 }
 bool Begin(const std::string& directory, const Paths& verifiedPaths) {
-    return Mount(directory, {}, {}, verifiedPaths, ReadCheck::immediate);
+    return MountImmediately(directory, {}, {}, verifiedPaths);
 }
-bool StageForVerification(const std::string& directory, const std::string& historic, const std::string& downloads,
-                          const Paths& verifiedPaths) {
-    return Mount(directory, historic, downloads, verifiedPaths, ReadCheck::finalPass);
+std::shared_ptr<MountPlan> PlanMount(const std::string& directory, const std::string& historic,
+                                    const std::string& downloads, const Paths& verifiedPaths) {
+    auto plan = std::make_shared<MountPlan>();
+    if (!Prepare(*plan, directory, historic, downloads, verifiedPaths)) return {};
+    return plan;
+}
+bool CheckMountPaths(MountPlan& plan, std::size_t lane, const std::atomic<bool>& cancelled) {
+    if (lane >= MountLanes || plan.published) return false;
+    plan.checked[lane] = false;
+    const auto& entries = plan.candidate;
+    const auto first = entries.size() * lane / MountLanes;
+    const auto last = entries.size() * (lane + 1) / MountLanes;
+    auto it = std::next(entries.begin(), first);
+    std::unordered_set<std::string> plain;
+    for (auto i = first; i < last; ++i, ++it) {
+        if (cancelled || !PlainPath(it->second.absolute, false, &plain)) return false;
+    }
+    if (cancelled) return false;
+    plan.checked[lane] = true;
+    return true;
+}
+bool StageForVerification(MountPlan& plan) {
+    if (!std::ranges::all_of(plan.checked, [](bool value) { return value; }))
+        return Fail("Resource overlay path validation incomplete");
+    return Publish(plan, ReadCheck::finalPass);
 }
 bool HasPaths() {
     ReadAccess lock;
@@ -436,7 +481,7 @@ Snapshot Capture() {
     return value;
 }
 bool Restore(const Snapshot& snapshot) {
-    if (!snapshot.root.empty()) return Mount(snapshot.root, snapshot.oldRoot, snapshot.downloadRoot, snapshot.paths, ReadCheck::immediate);
+    if (!snapshot.root.empty()) return MountImmediately(snapshot.root, snapshot.oldRoot, snapshot.downloadRoot, snapshot.paths);
     if (!snapshot.paths.empty()) return Fail("Resource overlay snapshot has no root");
     Clear(); return true;
 }

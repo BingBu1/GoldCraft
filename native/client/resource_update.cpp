@@ -129,6 +129,8 @@ public:
         // from the engine's duplicated VFS winner, or a content cache object.
         std::unique_ptr<resource_cache::PendingSource> pending;
         std::unique_ptr<resource_cache::SourceFile> source;
+        std::shared_ptr<resource_overlay::MountPlan> mount;
+        std::size_t lane{};
         const resource_cache::Cache* cache{};
         std::string name, cachePath;
         resource_sync::Entry expected{};
@@ -172,6 +174,20 @@ public:
         std::lock_guard lock(mutex_);
         objects_.push_back(job); ready_.notify_one(); return job;
     }
+    using MountJobs = std::array<std::shared_ptr<Job>, resource_overlay::MountLanes>;
+    bool SubmitMount(const std::shared_ptr<resource_overlay::MountPlan>& plan, MountJobs& jobs) {
+        std::lock_guard lock(mutex_);
+        if (identities_.size() + jobs.size() > 64) return false;
+        for (std::size_t lane = 0; lane < jobs.size(); ++lane) {
+            auto& job = jobs[lane];
+            job = std::make_shared<Job>();
+            job->mount = plan;
+            job->lane = lane;
+            identities_.push_back(job);
+        }
+        ready_.notify_all();
+        return true;
+    }
     std::uint64_t Completions() { std::lock_guard lock(mutex_); return completions_; }
     // Sleeps the paused admission thread inside its slice instead of
     // returning to the next host frame while four workers sit idle.
@@ -182,6 +198,10 @@ public:
 private:
     void Verify(Job& job, std::span<std::uint8_t> buffer, std::stop_token stop) {
         if (job.cancelled || stop.stop_requested()) return;
+        if (job.mount) {
+            job.success = resource_overlay::CheckMountPaths(*job.mount, job.lane, job.cancelled);
+            return;
+        }
         if (job.cache) {
             using Layout = resource_cache::Cache::Layout;
             const auto matches = [&] {
@@ -333,6 +353,9 @@ struct Session::Impl {
     std::string url;
     std::size_t cursor{}, nextPending{};
     HashPool hashes;
+    HashPool::MountJobs mountJobs{};
+    std::shared_ptr<resource_overlay::MountPlan> mountPlan;
+    Clock::time_point mountStarted{};
     struct Checking { std::size_t index; bool cache; std::shared_ptr<HashPool::Job> job; };
     std::vector<Checking> checking;
     // By resource index: the read lease (writers, renames and deletion denied)
@@ -343,6 +366,11 @@ struct Session::Impl {
     Impl(std::string root, std::string previousRoot, std::string downloadRoot)
         : cache(std::move(root), std::move(previousRoot), std::move(downloadRoot)) {}
     void ResetReader() {
+        for (auto& job : mountJobs) {
+            if (job) job->cancelled.store(true, std::memory_order_release);
+            job.reset();
+        }
+        mountPlan.reset();
         for (auto& item : checking) item.job->cancelled.store(true, std::memory_order_release);
         checking.clear(); leases.clear();
     }
@@ -483,6 +511,28 @@ struct Session::Impl {
         }
         if (!active.empty()) status.current = resources[active.front().index].name;
     }
+    void FinishMount(Clock::time_point deadline) {
+        if (mountPlan) {
+            if (!mountJobs.front() && !hashes.SubmitMount(mountPlan, mountJobs)) return;
+            for (const auto& job : mountJobs) {
+                if (!job->done.load(std::memory_order_acquire)) return;
+                if (!job->success) throw std::runtime_error("Resource overlay requires a regular file");
+            }
+            if (Clock::now() >= deadline) return;
+            remounted = true;
+            if (!resource_overlay::StageForVerification(*mountPlan))
+                throw std::runtime_error(resource_overlay::Error());
+            mountJobs = {};
+            mountPlan.reset();
+            // Includes time between pumps. pumpMaxMs measures the main thread.
+            status.profile.mount.Add(std::chrono::duration<double, std::milli>(Clock::now() - mountStarted).count());
+        }
+        // Leases pin bytes but cannot guarantee that a VFS name still selects
+        // the same file and range. Resolve every final winner on this thread.
+        status.phase = Phase::verifying;
+        cursor = 0;
+        status.checked = 0;
+    }
     void Pump() {
         if (status.phase == Phase::idle || status.phase == Phase::failed || status.phase == Phase::ready) return;
         const auto begin = Clock::now();
@@ -501,6 +551,7 @@ struct Session::Impl {
             }
         } timing{status, begin, started};
         try {
+            if (mountPlan) { FinishMount(deadline); return; }
             Downloads();
             if (status.phase == Phase::checking || status.phase == Phase::verifying) {
                 Checks(deadline);
@@ -523,19 +574,16 @@ struct Session::Impl {
             // Every binding was inherited from the mount that is still active,
             // and none was dropped: the first pass already read the final view.
             const bool retained = carried == mounted.size() && mounted.size() == previous.paths.size();
-            if (!retained) Measure(status.profile.mount, [&] {
+            if (!retained && mounted.empty()) {
                 remounted = true;
-                if (mounted.empty()) resource_overlay::Clear();
-                else if (!resource_overlay::StageForVerification(cache.Root(), cache.PreviousRoot(), cache.DownloadRoot(), mounted))
-                    throw std::runtime_error(resource_overlay::Error());
-            });
-            // Prove the actual consumer path after mounting, not only a file
-            // written under cstrike_downloads that an older GAME/PAK can hide.
-            // A read lease pins bytes, not the winner of a VFS name lookup:
-            // another search path can acquire a higher-priority same-name file.
-            // Resolve every name again. The worker can reuse a retained lease
-            // only when the newly resolved handle proves the same file and range.
-            status.phase = Phase::verifying; cursor = 0; status.checked = 0;
+                Measure(status.profile.mount, [] { resource_overlay::Clear(); });
+            } else if (!retained) {
+                mountStarted = Clock::now();
+                mountPlan = resource_overlay::PlanMount(cache.Root(), cache.PreviousRoot(), cache.DownloadRoot(), mounted);
+                if (!mountPlan) throw std::runtime_error(resource_overlay::Error());
+                status.phase = Phase::checking;
+            }
+            FinishMount(deadline);
         } catch (const std::exception& failure) { Fail(failure.what()); }
     }
 };
