@@ -335,7 +335,7 @@ std::unique_ptr<SourceFile> Cache::Open(const std::string& name, const resource_
     return OpenCandidate(path, expected.size);
 }
 std::vector<std::uint8_t> Cache::ReadCatalog() const {
-    constexpr DWORD maxBytes = 8 + 16384 * (1 + 255 + 4 + 32);
+    constexpr DWORD maxBytes = 4 + 16384 * (2 + 255 + 4 + 32);
     const auto path = NativeName(root_ + "/index.bin");
     File file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};

@@ -38,6 +38,36 @@ BOOL UnHook(hook_t* token){
     if(!VirtualProtect(hook->slot,sizeof(void*),PAGE_READWRITE,&before))return FALSE;
     *hook->slot=hook->old;DWORD ignored{};VirtualProtect(hook->slot,sizeof(void*),before,&ignored);delete hook;return TRUE;
 }
+class FixtureFileSystem {
+    HMODULE module{};
+    IFileSystem* fs{};
+    mh_interface_t interfaces{};
+    metahook_api_t api{};
+public:
+    FixtureFileSystem()=default;
+    FixtureFileSystem(const FixtureFileSystem&)=delete;
+    FixtureFileSystem& operator=(const FixtureFileSystem&)=delete;
+    IFileSystem* Mount(const fsys::path& binary){
+        module=LoadLibraryA(binary.string().c_str());Check(module,"filesystem module");
+        const auto factory=reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module,"CreateInterface"));
+        Check(factory,"filesystem factory");
+        fs=static_cast<IFileSystem*>(factory("VFileSystem009",nullptr));Check(fs,"filesystem interface");
+        fs->Mount();
+        return fs;
+    }
+    void Install(){
+        interfaces.FileSystem=fs;api.VFTHook=HookVft;api.UnHook=UnHook;
+        Check(overlay::Install(&api,&interfaces),"production identity checked overlay install");
+    }
+    ~FixtureFileSystem(){
+        if(fs){
+            overlay::Shutdown();
+            fs->RemoveAllSearchPaths();
+            fs->Unmount();
+        }
+        if(module)FreeLibrary(module);
+    }
+};
 std::vector<std::uint8_t> Disk(const fsys::path& path){
     std::ifstream f(path,std::ios::binary);return {std::istreambuf_iterator<char>(f),{}};
 }
@@ -173,12 +203,10 @@ int Batch(const fsys::path& binary,const fsys::path& base,const std::string& url
     std::string name,sha;std::uint32_t size{};
     while(manifest>>std::quoted(name)>>size>>sha)resources.push_back({name,Identity(size,sha)});
     Check(manifest.eof()&&!resources.empty(),"complete batch manifest");
-    const auto module=LoadLibraryA(binary.string().c_str());Check(module,"batch filesystem module");
-    const auto factory=reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module,"CreateInterface"));Check(factory,"batch filesystem factory");
-    auto* fs=static_cast<IFileSystem*>(factory("VFileSystem009",nullptr));Check(fs,"batch filesystem interface");
-    fs->Mount();fs->AddSearchPath((base/"game").string().c_str(),"GAME");
-    mh_interface_t interfaces{};interfaces.FileSystem=fs;metahook_api_t api{};api.VFTHook=HookVft;api.UnHook=UnHook;
-    Check(overlay::Install(&api,&interfaces),"batch production overlay install");
+    FixtureFileSystem fixture;
+    auto* fs=fixture.Mount(binary);
+    fs->AddSearchPath((base/"game").string().c_str(),"GAME");
+    fixture.Install();
     auto verify=[&](const update::Resource& resource,bool expected){
         std::vector<std::uint8_t> bytes;
         Check(overlay::Read(resource.name.c_str(),bytes),"batch actual consumer read");
@@ -214,18 +242,15 @@ int Batch(const fsys::path& binary,const fsys::path& base,const std::string& url
         for(const auto& resource:resources)verify(resource,true);
         Check(session.Reset(),"batch final reset");
     }
-    overlay::Shutdown();fs->RemoveAllSearchPaths();fs->Unmount();FreeLibrary(module);
     std::cout<<"PASS captured-corruption "<<resources.size()<<" files, "<<checks<<" checks\n";
     return 0;
 }
 int Scale(const fsys::path& binary,const fsys::path& base,const std::string& url){
     fsys::create_directories(base/"game/models");
-    const auto module=LoadLibraryA(binary.string().c_str());Check(module,"scale filesystem module");
-    const auto factory=reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module,"CreateInterface"));Check(factory,"scale filesystem factory");
-    auto* fs=static_cast<IFileSystem*>(factory("VFileSystem009",nullptr));Check(fs,"scale filesystem interface");
-    fs->Mount();fs->AddSearchPath((base/"game").string().c_str(),"GAME");
-    mh_interface_t interfaces{};interfaces.FileSystem=fs;metahook_api_t api{};api.VFTHook=HookVft;api.UnHook=UnHook;
-    Check(overlay::Install(&api,&interfaces),"scale production overlay install");
+    FixtureFileSystem fixture;
+    auto* fs=fixture.Mount(binary);
+    fs->AddSearchPath((base/"game").string().c_str(),"GAME");
+    fixture.Install();
     std::vector<std::uint8_t> body(4096,0x5a), changed(4096,0xa5);
     auto identity=[](const auto& bytes){cache::Hash hash;hash.Update(bytes);return Entry{true,std::uint32_t(bytes.size()),hash.Finish()};};
     const auto expected=identity(body), replacement=identity(changed);
@@ -269,7 +294,6 @@ int Scale(const fsys::path& binary,const fsys::path& base,const std::string& url
         Check(session.Reset(),"scale reset");
         write(resources.back().name,body);resources.back().expected=expected;
     }
-    overlay::Shutdown();fs->RemoveAllSearchPaths();fs->Unmount();FreeLibrary(module);
     return 0;
 }
 // Admission-shaped measurement: the live manifest size, the live count of wrong
@@ -279,17 +303,14 @@ int Scale(const fsys::path& binary,const fsys::path& base,const std::string& url
 int Join(const fsys::path& binary,const fsys::path& base,const std::string& url){
     constexpr unsigned count=3345,wrong=445;constexpr std::size_t bytes=16384;
     fsys::create_directories(base/"game/models");
-    const auto module=LoadLibraryA(binary.string().c_str());Check(module,"join filesystem module");
-    const auto factory=reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module,"CreateInterface"));Check(factory,"join filesystem factory");
-    auto* fs=static_cast<IFileSystem*>(factory("VFileSystem009",nullptr));Check(fs,"join filesystem interface");
-    fs->Mount();
+    FixtureFileSystem fixture;
+    auto* fs=fixture.Mount(binary);
     for(unsigned i=0;i<5;++i){
         const auto empty=base/("empty"+std::to_string(i));fsys::create_directories(empty);
         fs->AddSearchPath(empty.string().c_str(),"GAME");
     }
     fs->AddSearchPath((base/"game").string().c_str(),"GAME");
-    mh_interface_t interfaces{};interfaces.FileSystem=fs;metahook_api_t api{};api.VFTHook=HookVft;api.UnHook=UnHook;
-    Check(overlay::Install(&api,&interfaces),"join production overlay install");
+    fixture.Install();
     std::vector<update::Resource> resources;
     {
         cache::Cache storage((base/"cache").string());
@@ -347,12 +368,15 @@ int Join(const fsys::path& binary,const fsys::path& base,const std::string& url)
     // The host restores the base view when a connection ends.
     overlay::Clear();
     Check(session.Begin(2,url,resources),"join reconnect begin");run("rejoin");
-    Check(session.GetStatus().hashedBytes==0,"join reconnect reads no bodies");passes(wrong,1);
+    Check(session.GetStatus().hashedBytes==0,"join reconnect reads no bodies");
+    Check(session.GetStatus().profile.openReader.calls==count+wrong &&
+          session.GetStatus().profile.mount.calls==1 && session.GetStatus().leased==0 &&
+          session.GetStatus().profile.leaseOpen.calls==count+wrong,
+          "only previously bound resources need a preliminary lookup on reconnect");
     // A map change on the same server keeps the committed overlay mounted.
     Check(session.Begin(3,url,resources),"join map change begin");run("map-change");
     Check(session.GetStatus().hashedBytes==0,"join map change reads no bodies");passes(0,0);
     Check(session.Reset(),"join reset");
-    overlay::Shutdown();fs->RemoveAllSearchPaths();fs->Unmount();FreeLibrary(module);
     std::cout<<"PASS join "<<checks<<" checks\n";
     return 0;
 }
@@ -378,15 +402,14 @@ int main(int argc,char** argv){
         const auto next=Identity(std::uint32_t(std::stoul(argv[6])),argv[7]);
         const auto third=Identity(next.size,argv[8]);const auto bytes=Disk(base/"new.bin"),newer=Disk(base/"third.bin"),old=Disk(base/"old.bin");
         Check(bytes.size()==next.size,"body fixture size");
-        auto module=LoadLibraryA(binary.string().c_str());Check(module,"load actual filesystem module");
-        auto factory=reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module,"CreateInterface"));Check(factory,"filesystem factory");
-        auto* fs=static_cast<IFileSystem*>(factory("VFileSystem009",nullptr));Check(fs,"filesystem interface");
-        fs->Mount();fs->AddSearchPath((base/"game").string().c_str(),"GAME");fs->AddSearchPath((base/"game").string().c_str(),"GAMECONFIG");
+        FixtureFileSystem fixture;
+        auto* fs=fixture.Mount(binary);
+        fs->AddSearchPath((base/"game").string().c_str(),"GAME");
+        fs->AddSearchPath((base/"game").string().c_str(),"GAMECONFIG");
         const auto downloads = base/"cstrike_downloads";
         if (fsys::is_directory(downloads)) fs->AddSearchPath(downloads.string().c_str(),"GAMEDOWNLOAD");
         if(fsys::exists(base/"fallback"))fs->AddSearchPath((base/"fallback").string().c_str(),"GAME");
-        mh_interface_t interfaces{};interfaces.FileSystem=fs;metahook_api_t api{};api.VFTHook=HookVft;api.UnHook=UnHook;
-        Check(overlay::Install(&api,&interfaces),"production identity checked overlay install");
+        fixture.Install();
         {
         update::Session session((base/"cache").string(),(base/"old").string(),downloads.string());
         cache::Cache storage((base/"cache").string());
@@ -766,15 +789,61 @@ int main(int argc,char** argv){
                       fresh.GetStatus().profile.mount.calls==0 && fresh.Commit(),"manifest subset gets one final VFS pass");
             }
             auto catalog=Disk(base/"cache/index.bin");
-            Check(catalog.size()==4+1+name.size()+4+32 && std::equal(next.sha256.begin(),next.sha256.end(),catalog.end()-32),
-                  "committed catalog records the entire digest");
+            Check(catalog.size()==4+2+name.size()+4+32 && catalog[3]==2 && catalog[4]==0 &&
+                  std::equal(next.sha256.begin(),next.sha256.end(),catalog.end()-32),
+                  "committed catalog records the unbound file and entire digest");
             Check(!fsys::exists(storage.Path(name,next)),"correct original body never copied");
             { std::ofstream f(original,std::ios::binary|std::ios::trunc); f.write(reinterpret_cast<const char*>(old.data()),old.size()); }
             { std::ofstream f(base/"cache/index.bin",std::ios::binary|std::ios::trunc); f<<"torn catalog"; }
-            update::Session restarted(storage.Root());
-            Check(restarted.Begin(3,url,{{name,next}}),"damaged catalog remains optional on a fresh process session");Ready(restarted);
-            Check(restarted.GetStatus().downloaded==1 && EqualVfs(fs,name,bytes) && Disk(original)==old,
-                  "corrupt index and original repaired through HTTP without overwriting original");
+            const std::string extra="models/extra.mdl";
+            const std::vector<update::Resource> mixed{{name,next},{extra,next}};
+            {
+                update::Session restarted(storage.Root());
+                Check(restarted.Begin(3,url,mixed),"damaged catalog remains optional on restart");Ready(restarted);
+                Check(restarted.GetStatus().downloaded==1 && EqualVfs(fs,name,bytes) && Disk(original)==old && restarted.Commit(),
+                      "corrupt index and original repaired through HTTP without overwriting original");
+            }
+            overlay::Clear();
+            const auto committed=Disk(base/"cache/index.bin");
+            const auto second=4+2+extra.size()+4+32;
+            Check(committed.size()==second+2+name.size()+4+32 && committed[4]==0 && committed[second]==1,
+                  "flags follow sorted names despite reversed input order");
+            {
+                update::Session fresh(storage.Root());
+                // Catalog loading is asynchronous. An unbound subset enters
+                // verification directly once the worker has published it.
+                const auto until=std::chrono::steady_clock::now()+5s;
+                const auto& s=fresh.GetStatus();
+                do {
+                    if(!fresh.Begin(4,url,{{extra,next}}))throw std::runtime_error("catalog probe failed");
+                    if(s.phase==update::Phase::verifying)break;
+                    std::this_thread::sleep_for(1ms);
+                } while(std::chrono::steady_clock::now()<until);
+                Check(s.phase==update::Phase::verifying && fresh.Reset(),"disk hint loaded without a commit");
+                Check(fresh.Begin(5,url,mixed),"restart with mixed bindings");Ready(fresh);
+                Check(s.checked==2 && s.profile.openReader.calls==3 && s.cached==1 && EqualVfs(fs,name,bytes),
+                      "only former override probed before full verification");
+                Check(fresh.Reset() && EqualVfs(fs,name,old),"cancel remount and restore GAME");
+                fsys::copy_file(base/"old.bin",base/"game"/extra,fsys::copy_options::overwrite_existing);
+                Check(storage.Store(extra,next,bytes) && fresh.Begin(6,url,mixed),"same-size damage after restart");Ready(fresh);
+                Check(s.checked==2 && s.profile.openReader.calls==5 && s.cached==2 && !s.downloaded &&
+                      EqualVfs(fs,extra,bytes) && Disk(base/"game"/extra)==old,
+                      "stale ordinary hint still repairs and rechecks the entire final view");
+            }
+            Check(Disk(base/"cache/index.bin")==committed && EqualVfs(fs,extra,old),"cancel preserves committed hints");
+            fsys::copy_file(base/"new.bin",base/"game"/extra,fsys::copy_options::overwrite_existing);
+            auto fallback=[&](const auto& invalid){
+                { std::ofstream f(base/"cache/index.bin",std::ios::binary|std::ios::trunc);
+                  f.write(reinterpret_cast<const char*>(invalid.data()),invalid.size());Check(bool(f),"write invalid hint"); }
+                update::Session fresh(storage.Root());
+                Check(fresh.Begin(7,url,mixed),"restart with invalid hint");Ready(fresh);
+                Check(fresh.GetStatus().profile.openReader.calls==4 && EqualVfs(fs,name,bytes) && EqualVfs(fs,extra,bytes),
+                      "invalid catalog falls back to full verification");
+            };
+            auto invalid=committed;invalid[4]=2;fallback(invalid);
+            invalid=committed;invalid.pop_back();fallback(invalid);
+            invalid=committed;invalid[3]=1;
+            invalid.erase(invalid.begin()+second);invalid.erase(invalid.begin()+4);fallback(invalid);
         }else if(mode=="cache-hardlink"){
             const auto target=fsys::path(storage.Path(name,next));fsys::create_directories(target.parent_path());
             fsys::create_hard_link(base/"old-linked-source.bin",target);const auto before=FileInfo(base/"old-linked-source.bin");
@@ -811,7 +880,6 @@ int main(int argc,char** argv){
         }else throw std::runtime_error("unknown mode");
         session.Reset();
         }
-        overlay::Shutdown();fs->RemoveAllSearchPaths();fs->Unmount();FreeLibrary(module);
         std::cout<<"PASS "<<mode<<" "<<checks<<" checks\n";return 0;
     }catch(const std::exception& error){std::cerr<<"FAIL "<<mode<<" "<<checks<<" checks: "<<error.what()<<"\n";return 1;}
 }

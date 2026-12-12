@@ -32,12 +32,35 @@ constexpr std::size_t InFlight = 32;
 using CatalogBytes = std::vector<std::uint8_t>;
 using CatalogView = std::shared_ptr<const CatalogBytes>;
 using ResourceIndex = std::map<std::string, std::size_t>;
-CatalogView EncodeCatalog(const ResourceIndex& index, const std::vector<Resource>& resources) {
+constexpr std::array<std::uint8_t, 4> CatalogHeader{'G','C','I',2};
+// Previous overlay flag, name length, name, size and full digest. Never persist a path.
+constexpr std::size_t RecordOverhead = 2 + 4 + resource_sync::Digest{}.size();
+bool ValidCatalog(std::span<const std::uint8_t> bytes) {
+    if (bytes.size() < CatalogHeader.size() ||
+        !std::ranges::equal(bytes.first(CatalogHeader.size()), CatalogHeader)) return false;
+    bytes = bytes.subspan(CatalogHeader.size());
+    std::string_view previous;
+    unsigned count{};
+    while (!bytes.empty()) {
+        if (++count > 16384 || bytes.size() < RecordOverhead || bytes[0] > 1 ||
+            !bytes[1] || bytes.size() < RecordOverhead + bytes[1]) return false;
+        const std::string_view name(reinterpret_cast<const char*>(bytes.data()+2), bytes[1]);
+        if (name <= previous) return false;
+        previous = name;
+        bytes = bytes.subspan(RecordOverhead + name.size());
+    }
+    return true;
+}
+std::shared_ptr<CatalogBytes> EncodeCatalog(const ResourceIndex& index, const std::vector<Resource>& resources,
+                                             std::vector<std::uint32_t>& flags) {
     auto bytes = std::make_shared<CatalogBytes>();
     bytes->reserve(4 + 72 * resources.size());
-    bytes->insert(bytes->end(), {'G','C','I',1});
+    bytes->insert(bytes->end(), CatalogHeader.begin(), CatalogHeader.end());
+    flags.resize(resources.size());
     for (const auto& [name, i] : index) {
         const auto& entry = resources[i].expected;
+        flags[i] = static_cast<std::uint32_t>(bytes->size());
+        bytes->push_back(0);
         bytes->push_back(static_cast<std::uint8_t>(name.size()));
         bytes->insert(bytes->end(), name.begin(), name.end());
         for (unsigned shift = 0; shift < 32; shift += 8)
@@ -54,42 +77,42 @@ public:
         wake_.notify_one();
         thread_.join();
     }
-    // Merge the sorted names once. Only an in-process commit can defer a
-    // preliminary lookup. Disk hints still require complete coverage.
+    // Merge once. A missing previous overlay means a reconnect can benefit
+    // from checking the old overrides before the complete final VFS pass.
     bool Plan(const CatalogView& view, const ResourceIndex& index, const resource_overlay::Paths& bindings,
               std::vector<std::uint8_t>& deferred) {
         CatalogView previous;
         bool committed;
         { std::lock_guard lock(mutex_); previous = current_; committed = committed_; }
-        constexpr std::size_t header = 4;
-        if (!previous || previous->size() < header) return false;
+        if (!previous) return false;
         if (*previous == *view) return true;
-        if (!std::equal(view->begin(), view->begin()+header, previous->begin())) return false;
+        constexpr auto header = CatalogHeader.size();
         auto old = std::span(*previous).subspan(header), wanted = std::span(*view).subspan(header);
-        if (committed) deferred.resize(index.size());
-        constexpr std::size_t fixed = 1 + 4 + resource_sync::Digest{}.size();
+        deferred.resize(index.size());
+        bool missingBinding{};
         std::size_t matches{};
         for (const auto& [name, i] : index) {
-            const auto required = wanted.first(fixed + name.size());
+            const auto required = wanted.first(RecordOverhead + name.size());
             wanted = wanted.subspan(required.size());
             while (!old.empty()) {
-                const auto size = fixed + old.front();
-                if (!old.front() || size > old.size()) return false;
-                const std::string_view prior(reinterpret_cast<const char*>(old.data()+1), old.front());
+                const auto size = RecordOverhead + old[1];
+                const std::string_view prior(reinterpret_cast<const char*>(old.data()+2), old[1]);
                 if (prior > name) break;
                 const auto candidate = old.first(size);
                 old = old.subspan(size);
                 if (prior < name) continue;
-                if (std::ranges::equal(candidate, required)) {
+                if (std::ranges::equal(candidate.subspan(1), required.subspan(1))) {
                     ++matches;
-                    // Bound names may need a replacement or an underlying GAME
-                    // lookup. Resolve them before constructing the new mount.
-                    if (committed && !bindings.contains(name)) deferred[i] = 1;
+                    if (!bindings.contains(name)) {
+                        if (candidate.front()) missingBinding = true;
+                        else deferred[i] = 1;
+                    }
                 }
                 break;
             }
         }
-        return matches == index.size();
+        if (!committed && !missingBinding) deferred.clear();
+        return !missingBinding && matches == index.size();
     }
     void Commit(const CatalogView& view) {
         std::lock_guard lock(mutex_);
@@ -101,7 +124,10 @@ public:
 private:
     void Run() {
         CatalogView initial;
-        try { initial = std::make_shared<CatalogBytes>(cache_.ReadCatalog()); }
+        try {
+            auto bytes = cache_.ReadCatalog();
+            if (ValidCatalog(bytes)) initial = std::make_shared<CatalogBytes>(std::move(bytes));
+        }
         catch (const std::exception&) { /* A missing hint selects ordinary verification. */ }
         std::unique_lock lock(mutex_);
         if (!current_) current_ = std::move(initial);
@@ -335,7 +361,8 @@ std::string UrlPath(const std::string& name) {
 struct Session::Impl {
     resource_cache::Cache cache;
     ManifestCatalog catalog{cache};
-    CatalogView manifest;
+    std::shared_ptr<CatalogBytes> manifest;
+    std::vector<std::uint32_t> bindingFlags;
     bool checkingCurrentView{};
     std::vector<std::uint8_t> deferred;
     bool repairDeferred{};
@@ -389,7 +416,7 @@ struct Session::Impl {
             return false;
         }
         resources.clear(); status = {}; cursor = nextPending = carried = 0; url.clear();
-        changed.clear(); manifest.reset(); checkingCurrentView = false;
+        changed.clear(); manifest.reset(); bindingFlags.clear(); checkingCurrentView = false;
         deferred.clear(); repairDeferred = false; return true;
     }
     void Fail(std::string reason) {
@@ -593,6 +620,10 @@ Session::~Session() { impl_->Reset(); }
 bool Session::Reset() { return impl_->Reset(); }
 bool Session::Commit() {
     if (impl_->status.phase != Phase::ready || !impl_->transaction) return false;
+    // These offsets map sorted catalog records back to original manifest order.
+    // Only the committed view can become a hint for another process.
+    for (std::size_t i = 0; i < impl_->resources.size(); ++i)
+        (*impl_->manifest)[impl_->bindingFlags[i]] = impl_->mounted.contains(impl_->resources[i].name);
     impl_->catalog.Commit(impl_->manifest);
     impl_->transaction = impl_->remounted = false; impl_->previous = {}; return true;
 }
@@ -629,7 +660,7 @@ bool Session::Begin(std::uint64_t generation, std::string url, std::vector<Resou
         impl_->leases.resize(impl_->resources.size());
         impl_->url = std::move(url); impl_->status.total = impl_->resources.size();
         impl_->started = Clock::now();
-        impl_->manifest = EncodeCatalog(unique, impl_->resources);
+        impl_->manifest = EncodeCatalog(unique, impl_->resources, impl_->bindingFlags);
         const bool covered = impl_->catalog.Plan(impl_->manifest, unique, impl_->previous.paths, impl_->deferred);
         impl_->checkingCurrentView = impl_->changed.empty() && covered;
         if (impl_->checkingCurrentView) impl_->deferred.clear();
