@@ -2,6 +2,7 @@
 // Compiles the actual GC_WriteResourceChunk body extracted at configure time.
 #include "goldcraft/precache_protocol.hpp"
 #include "goldcraft/resource_sync.hpp"
+#include "goldcraft/manifest_delta.hpp"
 #include <algorithm>
 #include <cstring>
 #include <iostream>
@@ -20,6 +21,10 @@ static struct{unsigned spawncount=0x12345678;}g_psvs;
 static struct{const char* string="http://127.0.0.1:28080/goldcraft/";}sv_downloadurl;
 static client_t* manifestClient{};
 static unsigned manifestFirst{};
+static bool sendDelta{};
+static std::vector<std::uint16_t> manifestRefs;
+static goldcraft::resource_sync::Digest baseDigest{};
+static goldcraft::resource_sync::ManifestTable manifestTable;
 static sizebuf_t* writing{};
 static std::vector<goldcraft::resource_sync::Entry> entries;
 static constexpr std::uint64_t generation=0x1122334455667788ull;
@@ -50,11 +55,21 @@ struct Reader {
 static void validate(bool sync,unsigned first){
     client_t client{sync};manifestClient=&client;manifestFirst=first;sizebuf_t msg;CHECK(GC_WriteResourceChunk(&msg));CHECK(msg.bytes.size()<65536);
     Reader r{msg};if(!first){CHECK(r.Read(8)==45);CHECK(r.Read(32)==g_psvs.spawncount);CHECK(r.Read(32)==0);CHECK(r.Read(8)==56);CHECK(r.Text()==sv_downloadurl.string);}
-    CHECK(r.Read(8)==43);CHECK(r.Read(12)==0xfff);CHECK(r.Read(32)==0x31504347);CHECK(r.Read(8)==(sync?4u:3u));
+    const bool delta = sendDelta && sync;
+    CHECK(r.Read(8)==43);CHECK(r.Read(12)==0xfff);CHECK(r.Read(32)==0x31504347);CHECK(r.Read(8)==(delta?5u:sync?4u:3u));
     CHECK(r.Read(32)==gc_precache.resources.size());CHECK(r.Read(32)==first);
     const auto count=(std::min)(128u,unsigned(gc_precache.resources.size())-first);CHECK(r.Read(16)==count);
     if(sync){CHECK(r.Read(32)==0x55667788);CHECK(r.Read(32)==0x11223344);}
+    if(delta && !first){
+        for(auto b:baseDigest)CHECK(r.Read(8)==b);
+        for(auto b:manifestTable.digest)CHECK(r.Read(8)==b);
+    }
     for(unsigned i=first;i<first+count;++i){const auto& source=gc_precache.resources[i];const auto& expected=entries[i];
+        if(delta) {
+            const bool ref=manifestRefs[i]!=goldcraft::resource_sync::literal;
+            CHECK(r.Read(1)==ref);
+            if(ref){CHECK(r.Read(16)==manifestRefs[i]);CHECK(r.Read(32)==source.nIndex);continue;}
+        }
         CHECK(r.Read(4)==source.type);CHECK(r.Text()==source.szFileName);CHECK(r.Read(32)==source.nIndex);
         CHECK(r.Read(24)==(std::min)(source.nDownloadSize,0xffffffu));CHECK(r.Read(3)==(source.ucFlags&7));
         if(source.ucFlags&4)for(auto c:source.rgucMD5_hash)CHECK(r.Read(8)==c);
@@ -72,6 +87,34 @@ int main(){
         goldcraft::resource_sync::Entry e{!(r.ucFlags&4)&&r.type!=3,22309736,{}};for(unsigned j=0;j<32;++j)e.sha256[j]=byte(i+j);
         gc_precache.resources.push_back(r);entries.push_back(e);
     }
+    for(bool sync:{false,true}){validate(sync,0);validate(sync,128);}
+    using namespace goldcraft::resource_sync;
+    ManifestTable previous;
+    for(unsigned i=0;i<entries.size();++i) {
+        const auto& r=gc_precache.resources[i];
+        previous.records.push_back(ManifestRecord::capture(r,entries[i],r.ucFlags));
+    }
+    manifestTable.records=previous.records;
+    previous.records[0].index=7;
+    previous.records[1].digest[0]^=1;
+    previous.records[2].reserved[1]^=1;
+    previous.records[3].flags^=1;
+    previous.records[4].md5[0]^=1;
+    previous.records[5].size++;
+    // Deliberately repeated names exercise the full-record equality check.
+    previous.generation=generation-2;
+    manifestTable.generation=generation;
+    CHECK(references(previous,manifestTable).empty());
+    previous.generation=generation-1;
+#ifdef _WIN32
+    CHECK(previous.seal(generation-1) && manifestTable.seal(generation));
+    CHECK(previous.proof().size()==64 && previous.digest!=manifestTable.digest);
+#endif
+    baseDigest=previous.digest;
+    manifestRefs=references(previous,manifestTable);
+    CHECK(manifestRefs.size()==129 && manifestRefs[0]==0);
+    for(unsigned i=1;i<=5;++i)CHECK(manifestRefs[i]==literal);
+    sendDelta=true;
     for(bool sync:{false,true}){validate(sync,0);validate(sync,128);}
     std::cout<<"resource_sync production wire checks="<<checks<<" passed\n";
 }

@@ -1,6 +1,7 @@
 #include "precompiled.h"
 #include "precache.h"
 #include "csol_studio_resources.h"
+#include "goldcraft/manifest_delta.hpp"
 #include <algorithm>
 #include <cctype>
 #include <limits>
@@ -22,6 +23,53 @@ std::vector<std::unique_ptr<CachedModel>> cachedModels;
 std::unordered_map<model_t*, CachedModel*> modelRecords;
 client_t* manifestClient = nullptr;
 unsigned manifestFirst = 0;
+namespace sync = goldcraft::resource_sync;
+static_assert(RES_CUSTOM == 4);
+sync::ManifestTable manifestTable;
+sync::Digest baseDigest{};
+std::string manifestProof;
+std::vector<std::uint16_t> manifestRefs;
+bool sendDelta{};
+struct ManifestPeer {
+    int userid{};
+    std::uint64_t sent{}, confirmed{};
+};
+std::array<ManifestPeer, MAX_CLIENTS> manifestPeers{};
+
+void AcknowledgeManifest() {
+    if (cmd_source != src_client || Cmd_Argc() != 2 || !host_client ||
+        !host_client->connected || !manifestTable.generation ||
+        manifestTable.generation != GC_ResourceSyncGeneration()) return;
+    auto& peer = manifestPeers[host_client - g_psvs.clients];
+    if (peer.userid == host_client->userid && peer.sent == manifestTable.generation &&
+        manifestProof == Cmd_Argv(1)) peer.confirmed = peer.sent;
+}
+
+// Build once per requested generation, after consistency reordering. Retain
+// only the current value table and the previous generation's ordinal map.
+bool PrepareManifest(client_t* client) {
+    const auto generation = GC_ResourceSyncGeneration();
+    if (!generation || gc_precache.resources.size() > sync::max_records) return false;
+    if (manifestTable.generation != generation) {
+        sync::ManifestTable next;
+        next.records.reserve(gc_precache.resources.size());
+        for (const auto& file : gc_precache.resources) {
+            const auto* entry = GC_ResourceSyncEntry(next.records.size());
+            if (!entry) return false;
+            next.records.push_back(sync::ManifestRecord::capture(file, *entry,
+                file.ucFlags & (RES_WASMISSING | RES_FATALIFMISSING | RES_CUSTOM)));
+        }
+        if (!next.seal(generation)) return false;
+        manifestRefs = sync::references(manifestTable, next);
+        baseDigest = manifestTable.digest;
+        manifestTable = std::move(next);
+        manifestProof = manifestTable.proof();
+    }
+    auto& peer = manifestPeers[client - g_psvs.clients];
+    if (peer.userid != client->userid) peer = {client->userid};
+    peer.sent = generation;
+    return !manifestRefs.empty() && peer.confirmed && generation - peer.confirmed == 1;
+}
 unsigned messageExtraBytes = 0;
 using goldcraft::precache::UserMediaMessage;
 std::array<UserMediaMessage, 256> userMessageSchemas{};
@@ -59,6 +107,7 @@ void GoldCraftPrecache::Reset() {
     currentUserMessage = UserMediaMessage::none;
     manifestClient = nullptr;
     manifestFirst = 0;
+    sendDelta = false;
     modelNames.assign(1, pr_strings);
     models.assign(1, nullptr);
     modelFlags.assign(1, 0);
@@ -170,6 +219,7 @@ void GC_SendResourceManifest(client_t* client) {
     // keep their original fragmentation boundaries and ordering unchanged.
     const bool batch = g_RehldsHookchains.m_SV_SendResources.isEmpty() &&
         g_RehldsHookchains.m_SV_ShouldSendConsistencyList.isEmpty();
+    sendDelta = batch && GC_ResourceSyncClient(client) && PrepareManifest(client);
     byte groupedData[NET_MAX_PAYLOAD];
     sizebuf_t grouped{};
     grouped.buffername = "GoldCraftResourceGroup";
@@ -198,6 +248,7 @@ void GC_SendResourceManifest(client_t* client) {
         } else Netchan_CreateFragments(TRUE, &client->netchan, &msg);
     } while (first < total);
     if (grouped.cursize) Netchan_CreateFragments(TRUE, &client->netchan, &grouped);
+    sendDelta = false;
     manifestClient = nullptr;
     manifestFirst = 0;
     Netchan_FragSend(&client->netchan);
@@ -222,7 +273,9 @@ bool GC_WriteResourceChunk(sizebuf_t* msg) {
         MSG_StartBitWriting(msg);
         MSG_WriteBits(goldcraft::precache::marker, 12);
         MSG_WriteBits(goldcraft::precache::magic, 32);
-        MSG_WriteBits(sync ? goldcraft::resource_sync::manifest_version : goldcraft::precache::version, 8);
+        const bool delta = sync && sendDelta;
+        MSG_WriteBits(delta ? goldcraft::resource_sync::delta_version :
+            sync ? goldcraft::resource_sync::manifest_version : goldcraft::precache::version, 8);
         MSG_WriteBits(total, 32);
         MSG_WriteBits(first, 32);
         MSG_WriteBits(count, 16);
@@ -230,10 +283,24 @@ bool GC_WriteResourceChunk(sizebuf_t* msg) {
             const auto generation = GC_ResourceSyncGeneration();
             MSG_WriteBits(static_cast<unsigned>(generation), 32);
             MSG_WriteBits(static_cast<unsigned>(generation >> 32), 32);
+            if (delta && !first) {
+                MSG_WriteBitData(baseDigest.data(), int(baseDigest.size()));
+                MSG_WriteBitData(manifestTable.digest.data(), int(manifestTable.digest.size()));
+            }
         }
         const byte zero[32]{};
         for (unsigned i = first; i < first + count; ++i) {
             const auto& r = gc_precache.resources[i];
+            if (delta) {
+                const auto ref = manifestRefs[i];
+                const bool reuse = ref != goldcraft::resource_sync::literal;
+                MSG_WriteBits(reuse, 1);
+                if (reuse) {
+                    MSG_WriteBits(ref, 16);
+                    MSG_WriteBits(r.nIndex, 32);
+                    continue;
+                }
+            }
             MSG_WriteBits(r.type, 4);
             MSG_WriteBitString(r.szFileName);
             MSG_WriteBits(r.nIndex, 32);
@@ -258,6 +325,12 @@ bool GC_WriteResourceChunk(sizebuf_t* msg) {
 }
 
 void GC_PrecacheInit() {
+#if defined(SWDS) && defined(REHLDS_FIXES)
+    if (GC_ResourceSyncEnabled()) {
+        Cmd_AddCommand(goldcraft::resource_sync::delta_command, AcknowledgeManifest);
+        Info_SetValueForKey(Info_Serverinfo(), goldcraft::resource_sync::delta_key, "5", MAX_INFO_STRING);
+    }
+#endif
     Cvar_RegisterVariable(&precacheVersion);
     Cmd_AddCommand("gc_precache_stats", PrecacheStats);
     Cmd_AddCommand("gc_precache_fixture_pad", PrecacheFixturePad);

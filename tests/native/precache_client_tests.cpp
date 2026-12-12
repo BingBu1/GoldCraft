@@ -250,7 +250,8 @@ void resource_sync_tests() {
     read_data = [](void* output, int count) { for (int i=0;i<count;++i) static_cast<byte*>(output)[i]=byte(bits(8)); return count; };
     const auto make = [&](unsigned total, unsigned first, unsigned count, std::uint64_t generation,
                           unsigned version=manifest_version, bool required=true, unsigned size=22000000,
-                          unsigned type=t_generic, unsigned flags=0) {
+                          unsigned type=t_generic, unsigned flags=0, int ref=-1,
+                          const goldcraft::resource_sync::ManifestTable* target=nullptr) {
         packet.assign(1, 0xcc); std::size_t position=8;
         const auto put = [&](unsigned value, unsigned width) {
             // ReHLDS MSG_WriteBits saturates narrow fields; it does not truncate.
@@ -262,13 +263,21 @@ void resource_sync_tests() {
         };
         put(goldcraft::precache::marker,12);put(goldcraft::precache::magic,32);put(version,8);
         put(total,32);put(first,32);put(count,16);
-        if(version==manifest_version){put(unsigned(generation),32);put(unsigned(generation>>32),32);}
+        if(goldcraft::resource_sync::sync_manifest(version)){put(unsigned(generation),32);put(unsigned(generation>>32),32);}
+        if (target && !first) {
+            for(auto b:committed_table.digest)put(b,8);
+            for(auto b:target->digest)put(b,8);
+        }
         for(unsigned i=0;i<count;++i) {
+            if(target) {
+                put(ref>=0,1);
+                if(ref>=0){put(unsigned(ref),16);put(first+i+1,32);continue;}
+            }
             put(type,4);const std::string name=type==t_sound?"effect.wav":"models/update.mdl";
             for(unsigned char c:name)put(c,8);put(0,8);put(first+i+1,32);put(size,24);put(flags,3);
             if(flags&RES_CUSTOM)for(int j=0;j<16;++j)put(0,8);
             put(0,1);
-            if(version==manifest_version) {
+            if(goldcraft::resource_sync::sync_manifest(version)) {
                 put(required,1);if(required){put(size,32);for(unsigned j=0;j<32;++j)put(j+first+i,8);}
             }
         }
@@ -288,6 +297,36 @@ void resource_sync_tests() {
     check(resume_resource_sync() && downloads==before+1 && sync_verified);
     check(!resume_resource_sync() && downloads==before+1);
     clean();check(!sync_waiting && sync_resources.empty() && !resume_resource_sync() && !sync_verified);
+    using goldcraft::resource_sync::delta_version;
+    const auto base = committed_table;
+    auto target = base;
+    check(target.seal(base.generation+1));
+    const auto delta = [&](int ref, unsigned first=0) {
+        make(2,first,1,target.generation,delta_version,true,22000000,t_generic,0,ref,&target);
+    };
+    const auto reject = [&] {
+        bool rejected = false;
+        try { parse_resources(); } catch(const std::runtime_error&) { rejected=true; }
+        check(rejected && captured.empty() && !sync_waiting);
+        clean();
+    };
+    delta(0); parse_resources(); check(receiving && captured.empty());
+    clean(); check(committed_table.generation==base.generation);
+    delta(2); reject(); // out of bounds
+    delta(0); packet.resize(packet.size()-3); reject();
+    delta(0); committed_table.digest[0]^=1; reject(); committed_table=base;
+    delta(0); committed_table={}; reject(); committed_table=base;
+    delta(1); parse_resources(); delta(-1,1); reject(); // wrong in-range record
+    target.digest[0]^=1;
+    delta(0); parse_resources(); delta(-1,1); reject();
+    target.digest[0]^=1;
+    delta(0); parse_resources(); make(2,1,1,target.generation); reject();
+    delta(0); parse_resources(); delta(-1,1); parse_resources();
+    check(captured.size()==2 && reused_records==1 && sync_waiting);
+    check(captured[0].expected.sha256[31]==31 && captured[1].expected.sha256[31]==32);
+    check(committed_table.generation==base.generation && incoming_table.digest==target.digest);
+    clean();
+    committed_table={};
     for (unsigned size : {1u, 0xfffffeu, 0xffffffu, 0x1000000u,
                           goldcraft::resource_sync::max_file_size}) {
         make(1,0,1,1,manifest_version,true,size);parse_resources();

@@ -11,6 +11,7 @@
 #include "goldcraft/sound_precache_api.h"
 #include "goldcraft/precache_ready_api.h"
 #include "goldcraft/resource_sync.hpp"
+#include "goldcraft/manifest_delta.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -99,6 +100,9 @@ ResourceSyncCallbacks sync_callbacks;
 bool sync_registered{};
 int sync_advertised = -1;
 std::vector<resource_update::Resource> sync_resources;
+resource_sync::ManifestTable committed_table, incoming_table;
+resource_sync::Digest target_digest{};
+unsigned reused_records{};
 std::uint64_t manifest_generation{};
 unsigned manifest_version{};
 bool sync_waiting{};
@@ -631,7 +635,7 @@ void __cdecl send_before_packets(void* channel, int length, byte* data) {
     // Move one existing state-3 send past CL_ReadPackets while receiving v4.
     if (GetCurrentThreadId() == connection_owner_thread) {
         pending_manifest_send = 0;
-        if (receiving && manifest_version == resource_sync::manifest_version &&
+        if (receiving && resource_sync::sync_manifest(manifest_version) &&
             channel == manifest_network.channel && !length && !data && manifest_network.loading() &&
             is_call_to(manifest_network.after_read, reinterpret_cast<void*>(send_after_packets))) {
             pending_manifest_send = connection_generation_value;
@@ -1154,6 +1158,9 @@ void reset_client(bool retire = true) {
     native_download_message.clear();
     if (sync_callbacks.cancel) sync_callbacks.cancel();
     sync_resources.clear(); manifest_generation = 0; manifest_version = 0; sync_waiting = false;
+    incoming_table.records.clear();
+    incoming_table.generation = 0;
+    reused_records = 0;
     manifest_ack_sends = 0;
     sync_verified = false; deferred_models = 0;
     model_scan_deferred = model_scan_brushes = model_scan_native = 0;
@@ -1186,6 +1193,7 @@ int __cdecl clear_client() {
     return result;
 }
 void __cdecl disconnect() {
+    committed_table = {};
     retire_connection();
     disconnect_original();
     reset_client(false);
@@ -1242,10 +1250,10 @@ void __cdecl parse_resources() {
             if (!resource_sync::supported_manifest(version)) malformed("unsupported manifest version");
             if (!client_media_enabled) malformed("extended manifest requires the matched client media parser");
             total = read_bits(32); first = read_bits(32); count = read_bits(16);
-            if (version == resource_sync::manifest_version) {
+            if (resource_sync::sync_manifest(version)) {
                 const auto low = read_bits(32), high = read_bits(32);
                 generation = std::uint64_t(low) | (std::uint64_t(high) << 32);
-                if (!generation || total > 16384 || !sync_callbacks.available || !sync_callbacks.available() ||
+                if (!generation || total > resource_sync::max_records || !sync_callbacks.available || !sync_callbacks.available() ||
                     !sync_callbacks.begin || !sync_callbacks.cancel)
                     malformed("resource update capability is unavailable");
             }
@@ -1271,32 +1279,58 @@ void __cdecl parse_resources() {
         if (!resources.empty()) malformed("duplicate resource manifest");
         set_extension(true); manifest_total = total; receiving = true;
         manifest_version = version; manifest_generation = generation; sync_resources.clear();
+        if (version == resource_sync::delta_version) {
+            resource_sync::Digest base{};
+            read_data(base.data(), int(base.size()));
+            read_data(target_digest.data(), int(target_digest.size()));
+            if (*bad_read || !committed_table.generation || generation - committed_table.generation != 1 ||
+                committed_table.digest != base) malformed("resource manifest baseline mismatch");
+        }
+        if (resource_sync::sync_manifest(version)) {
+            incoming_table.records.clear();
+            incoming_table.records.reserve(total);
+            sync_resources.reserve(total);
+        }
     } else if (!extended || !is_extended) malformed("mixed resource formats");
 
     size_t model_size = model_slots(), sound_size = sounds.size();
     for (unsigned i = 0; i < count; ++i) {
         resource_t record{};
-        record.type = static_cast<resourcetype_t>(read_bits(4));
-        const char* name = read_string();
+        const resource_sync::ManifestRecord* base = nullptr;
+        if (version == resource_sync::delta_version && read_bits(1)) {
+            const unsigned ordinal = read_bits(16);
+            if (*bad_read || ordinal >= committed_table.records.size()) malformed("bad resource reference");
+            base = &committed_table.records[ordinal];
+            ++reused_records;
+        }
+        record.type = static_cast<resourcetype_t>(base ? base->type : read_bits(4));
+        const char* name = base ? base->name : read_string();
         if (!name || !*name || std::strlen(name) >= sizeof(record.szFileName)) malformed("invalid resource name");
         std::strcpy(record.szFileName, name);
-        const auto index = read_bits(extended ? 32 : 12);
+        const auto index = read_bits(32);
         if (index > 0x7fffffff || record.type > t_eventscript) malformed("invalid resource type or index");
         if ((record.type == t_model || record.type == t_sound) && index > precache::max_media_index)
             malformed("media index exceeds32-bit engine API range");
         if (record.type == t_eventscript && index >= 256) malformed("event index exceeds engine range");
         if (record.type == t_decal && index >= 512) malformed("decal index exceeds engine range");
         record.nIndex = int(index);
-        record.nDownloadSize = int(read_bits(24));
-        record.ucFlags = static_cast<byte>(read_bits(3) & ~RES_WASMISSING);
-        if (record.ucFlags & RES_CUSTOM) read_data(record.rgucMD5_hash, 16);
-        if (read_bits(1)) read_data(record.rguc_reserved, 32);
-        if (version == resource_sync::manifest_version) {
+        record.nDownloadSize = int(base ? (std::min)(base->size, 0xffffffu) : read_bits(24));
+        const unsigned flags = base ? base->flags : read_bits(3);
+        record.ucFlags = static_cast<byte>(flags & ~RES_WASMISSING);
+        if (base) {
+            std::memcpy(record.rgucMD5_hash, base->md5, sizeof(base->md5));
+            std::memcpy(record.rguc_reserved, base->reserved, sizeof(base->reserved));
+        } else {
+            if (record.ucFlags & RES_CUSTOM) read_data(record.rgucMD5_hash, 16);
+            if (read_bits(1)) read_data(record.rguc_reserved, 32);
+        }
+        if (resource_sync::sync_manifest(version)) {
             resource_sync::Entry expected;
-            expected.required = read_bits(1) != 0;
+            expected.required = (base ? base->required : read_bits(1)) != 0;
             if (expected.required) {
-                expected.size = read_bits(32);
-                read_data(expected.sha256.data(), int(expected.sha256.size()));
+                expected.size = base ? base->size : read_bits(32);
+                if (base) expected.sha256 = base->digest;
+                else read_data(expected.sha256.data(), int(expected.sha256.size()));
                 if (!expected.size || expected.size > resource_sync::max_file_size ||
                     (std::min)(expected.size, 0xffffffu) != unsigned(record.nDownloadSize) ||
                     (record.ucFlags & RES_CUSTOM) || record.szFileName[0] == '*' || record.szFileName[0] == '!' ||
@@ -1311,6 +1345,7 @@ void __cdecl parse_resources() {
                 record.nDownloadSize = int(expected.size);
                 sync_resources.push_back({std::string(record.type == t_sound ? "sound/" : "") + record.szFileName, expected});
             }
+            incoming_table.records.push_back(resource_sync::ManifestRecord::capture(record, expected, flags));
         }
         if (*bad_read) malformed("truncated resource entry");
         if (record.type == t_model) model_size = std::max(model_size, size_t(index) + 1);
@@ -1338,12 +1373,17 @@ void __cdecl parse_resources() {
         if (allocation_error) malformed(allocation_error);
     }
     manifest_next = first + count;
+    if (manifest_next == total && resource_sync::sync_manifest(version)) {
+        const bool sealed = incoming_table.seal(generation);
+        if (version == resource_sync::delta_version && (!sealed || incoming_table.digest != target_digest))
+            malformed("resource manifest digest mismatch");
+    }
     if (manifest_next == total) parse_consistency();
     end_bits(net_message);
     if (*bad_read) malformed("truncated resource manifest");
     if (manifest_next != total) return;
     receiving = false; ++manifests;
-    if (version == resource_sync::manifest_version) {
+    if (resource_sync::sync_manifest(version)) {
         sync_waiting = true;
         if (const auto* error = sync_callbacks.begin(manifest_generation, sync_resources)) malformed(error);
         return;
@@ -1375,7 +1415,7 @@ std::uint64_t connection_generation() noexcept {
         connection_generation_value : 0;
 }
 ManifestProgress manifest_progress() noexcept {
-    if (!receiving || sound_query_retiring || manifest_version != resource_sync::manifest_version ||
+    if (!receiving || sound_query_retiring || !resource_sync::sync_manifest(manifest_version) ||
         !manifest_next || manifest_next >= manifest_total) return {};
     const auto connection = connection_generation();
     return connection ? ManifestProgress{connection, manifest_next, manifest_total} : ManifestProgress{};
@@ -1591,10 +1631,22 @@ bool resume_native_download() {
     return true;
 }
 bool resume_resource_sync() {
-    if (!sync_waiting || receiving || !extended || manifest_version != resource_sync::manifest_version) return false;
+    if (!sync_waiting || receiving || !extended || !resource_sync::sync_manifest(manifest_version)) return false;
     sync_waiting = false;
     // The bridge resumes only after every manifest file passed SHA-256.
     sync_verified = true;
+    // Only the completed VFS commit can advertise the dictionary. The old
+    // engine never receives an unknown command or a persistent userinfo key.
+    std::swap(committed_table, incoming_table);
+    incoming_table.records.clear();
+    incoming_table.generation = 0;
+    if (committed_table.generation && gEngfuncs.ServerInfo_ValueForKey && gEngfuncs.pfnServerCmd) {
+        const auto* support = gEngfuncs.ServerInfo_ValueForKey(resource_sync::delta_key);
+        if (support && !std::strcmp(support, "5")) {
+            const auto command = std::string(resource_sync::delta_command) + " " + committed_table.proof() + "\n";
+            gEngfuncs.pfnServerCmd(command.c_str());
+        }
+    }
     model_load_timing = {};
     if (batch_resource_request) native_precache.phase = NativePrecachePhase::arming;
     start_download("Verifying and downloading resources...\n", 0);
@@ -1694,6 +1746,7 @@ void write_status(std::ostream& out) {
         (extended ? models[shadow_index] : legacy_model_precache[shadow_index]) : nullptr;
     out << "\"precache\":{\"version\":" << precache::version << ",\"enabled\":" << enabled
         << ",\"manifestVersion\":" << manifest_version << ",\"manifestGeneration\":" << manifest_generation
+        << ",\"manifestReused\":" << reused_records
         << ",\"clientMedia\":" << client_media_enabled << ",\"brassReads\":" << brass_reads
         << ",\"highBrassReads\":" << high_brass_reads << ",\"lastBrassModel\":" << last_brass_model
         << ",\"lastBrassName\":" << std::quoted(last_brass_model < model_slots() && models[last_brass_model] ? models[last_brass_model]->name : "")

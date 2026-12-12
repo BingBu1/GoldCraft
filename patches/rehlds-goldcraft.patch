@@ -2752,7 +2752,7 @@ index c35b293..383fdb4 100644
  	{
  		Steam3Server()->Shutdown();
 diff --git a/rehlds/engine/sv_user.cpp b/rehlds/engine/sv_user.cpp
-index ecbbe4b..d4d96eb 100644
+index ecbbe4b..6e2c7f7 100644
 --- a/rehlds/engine/sv_user.cpp
 +++ b/rehlds/engine/sv_user.cpp
 @@ -27,6 +27,8 @@
@@ -2764,6 +2764,15 @@ index ecbbe4b..d4d96eb 100644
  
  sv_adjusted_positions_t truepositions[MAX_CLIENTS];
  qboolean g_balreadymoved;
+@@ -42,7 +44,7 @@ edict_t *sv_player;
+ qboolean nofind;
+ 
+ #if defined(SWDS) && defined(REHLDS_FIXES)
+-const char *clcommands[] = { "status", "name", "kill", "pause", "spawn", "new", "sendres", "dropclient", "kick", "ping", "dlfile", "setinfo", "sendents", "fullupdate", "setpause", "unpause", "noclip", "god", "notarget", NULL };
++const char *clcommands[] = { "status", "name", "kill", "pause", "spawn", "new", "sendres", "gc_resack", "dropclient", "kick", "ping", "dlfile", "setinfo", "sendents", "fullupdate", "setpause", "unpause", "noclip", "god", "notarget", NULL };
+ #else
+ const char *clcommands[23] = { "status", "god", "notarget", "fly", "name", "noclip", "kill", "pause", "spawn", "new", "sendres", "dropclient", "kick", "ping", "dlfile", "nextdl", "setinfo", "showinfo", "sendents", "fullupdate", "setpause", "unpause", NULL };
+ #endif
 @@ -107,7 +109,7 @@ void SV_ParseConsistencyResponse(client_t *pSenderClient)
  
  	while (MSG_ReadBits(1))

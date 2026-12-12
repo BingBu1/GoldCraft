@@ -9,6 +9,10 @@ namespace goldcraft::resource_sync {
 inline constexpr char capability[] = "gc_resource_sync";
 inline constexpr char capability_value[] = "1";
 inline constexpr std::uint32_t manifest_version = 4;
+inline constexpr std::uint32_t delta_version = 5;
+constexpr bool sync_manifest(std::uint32_t version) {
+    return version == manifest_version || version == delta_version;
+}
 inline constexpr std::uint32_t max_file_size = 64u * 1024u * 1024u;
 using Digest = std::array<std::uint8_t, 32>;
 
@@ -22,6 +26,6 @@ struct Entry {
     bool operator==(const Entry&) const = default;
 };
 constexpr bool supported_manifest(std::uint32_t version) {
-    return version == 3 || version == manifest_version;
+    return version == 3 || sync_manifest(version);
 }
 } // namespace goldcraft::resource_sync
