@@ -275,10 +275,145 @@ void FailuresAndFreshness()
     Require(cacheAllocations==0 && loads==0,"fresh temporary reads populated cache");
     Require(model.flags==0 && model.needload==0,"temporary metadata read published full loader state");
 }
+using goldcraft::filesystem::ResourceStamp;
+using goldcraft::filesystem::ResourceStampAPI;
+ResourceStamp version{};
+bool lookupFailed{}, changedDuringRead{}, shortRead{}, badStream{};
+int Query(const void*,const char* name,ResourceStamp* result,std::uint32_t size)
+{
+    if(lookupFailed || !files.contains(name) || size!=sizeof(*result))return 0;
+    *result=version;
+    result->length=files.at(name).size();
+    return 1;
+}
+int Opened(const void* owner,void* file,ResourceStamp* result,std::uint32_t size)
+{
+    for(const auto& [name,data]:files)
+        if(&data==file)return Query(owner,name.c_str(),result,size);
+    return 0;
+}
+IBaseInterface* MetadataFactory(const char* name,int*)
+{
+    static ResourceStampAPI api{sizeof(api),Query,Opened};
+    return std::strcmp(name,goldcraft::filesystem::ResourceStampVersion)==0?
+        reinterpret_cast<IBaseInterface*>(&api):nullptr;
+}
+void Evict(model_t& model)
+{
+    Require(caches.contains(&model.cache),"initial load did not own cache");
+    caches.at(&model.cache)->Check();
+    caches.erase(&model.cache);
+    model.cache.data=nullptr;
+    reads.clear(); advertisements.clear();
+}
+void SameMapReuse()
+{
+    Reset(); Resources();
+    g_FileSystemFactory=MetadataFactory;
+    g_psv.state=ss_loading;
+    model_t model{};
+    AddModel(model,"models/reuse.mdl","models/reuse.mdl",Plain());
+    version.fileLow=7;
+    version.size=files.at(model.name).size();
+    Mod_LoadModel(&model,TRUE,FALSE);
+    Evict(model);
+    const auto allocations=fileAllocations;
+    PrecacheModelSpecifiedFiles();
+    Require(Contains("sound/fixture.wav") && Contains("models/group01.mdl"),"evicted model lost resources");
+    Require(fileAllocations==allocations,"evicted model read twice for registration");
+    Require(memory.empty() && !model.cache.data,"registration kept model storage alive");
+    Require(registrations.models.empty() && !registrations.bytes,"completed pass kept registration data");
+    PrecacheModelSpecifiedFiles();
+    Require(fileAllocations==allocations+1,"registration escaped its original pass");
+
+    for(int mode=0;mode<13;++mode)
+    {
+        Reset(); Resources(); model_t stale{};
+        AddModel(stale,"models/stale.mdl","models/stale.mdl",Plain());
+        changedDuringRead=mode==0; shortRead=mode==1; badStream=mode==2;
+        if(mode==3)lookupFailed=true;
+        Mod_LoadModel(&stale,TRUE,FALSE);
+        if(mode<=3)Require(registrations.models.empty(),"unverified read became reusable");
+        else Require(registrations.models.size()==1,"valid source was not recorded");
+        Evict(stale);
+        changedDuringRead=shortRead=badStream=lookupFailed=false;
+        switch(mode)
+        {
+        case 4:++version.fileLow;break;
+        case 5:++version.changed;break;
+        case 6:++version.offset;break;
+        case 7:version.packed^=1;break;
+        case 8:lookupFailed=true;break;
+        case 9:GoldCraftResetStudioRegistrations();break;
+        case 10:hooks.m_Mod_LoadStudioModel.present=true;break;
+        case 11:hooks.m_PF_precache_generic_I.present=true;break;
+        case 12:g_modfuncs.m_pfnModelLoad=ModelCallback;break;
+        }
+        auto& bytes=files.at(stale.name);
+        auto* header=reinterpret_cast<studiohdr_t*>(bytes.data());
+        auto* seq=reinterpret_cast<mstudioseqdesc_t*>(bytes.data()+header->seqindex);
+        std::strcpy(reinterpret_cast<mstudioevent_t*>(bytes.data()+seq->eventindex)->options,"updated.wav");
+        const auto previous=fileAllocations;
+        PrecacheModelSpecifiedFiles();
+        Require(fileAllocations==previous+1,"changed version or hook did not load current model once");
+        Require(Contains(mode==12?"sound/live.wav":"sound/updated.wav"),"stale model data advertised");
+        Require(!Contains("sound/fixture.wav"),"old resources emitted before fallback");
+        lookupFailed=false;
+    }
+    Reset(); Resources(); model_t appended{};
+    auto [base,sidecar]=AppendInputs();
+    AddModel(appended,"models/added.mdl","models/added.mdl",base);
+    Mod_LoadModel(&appended,TRUE,FALSE);
+    Evict(appended);
+    files["models/added1.seq"]=sidecar;
+    PrecacheModelSpecifiedFiles();
+    Require(Contains("sound/appended.wav"),"new SEQ did not invalidate the saved registration");
+    Mod_LoadModel(&appended,TRUE,FALSE);
+    Require(registrations.models.empty(),"appended model must follow complete sidecar read");
+
+    for(int sounds:{0,1})
+    {
+        std::vector<std::string> expected;
+        for(bool reusable:{false,true})
+        {
+            Reset(); Resources(); model_t alias{};
+            AddModel(alias,"models/input.mdl","models/alias.mdl",Plain(false));
+            files["models/aliasT.mdl"]=Plain();
+            if(reusable)
+            {
+                sv_auto_precache_sounds_in_models.value=float(!sounds);
+                Mod_LoadModel(&alias,TRUE,FALSE);
+                Evict(alias);
+            }
+            sv_auto_precache_sounds_in_models.value=float(sounds);
+            const auto previous=fileAllocations;
+            PrecacheModelSpecifiedFiles();
+            if(!reusable)expected=advertisements;
+            else Require(advertisements==expected && previous==fileAllocations,"alias/order/current sound cvar changed");
+            Require(Contains("models/aliasT.mdl"),"external texture emitted for disk name");
+        }
+    }
+    Reset(); Resources(); model_t resident{};
+    AddModel(resident,"models/resident.mdl","models/resident.mdl",Plain());
+    Mod_LoadModel(&resident,TRUE,FALSE); ModelCallback(&resident,nullptr);
+    PrecacheModelSpecifiedFiles();
+    Require(cacheChecks==1 && Contains("sound/live.wav"),"eager registration hid mutable resident data");
+    Reset(); Resources(); model_t capped{};
+    AddModel(capped,"models/capped.mdl","models/capped.mdl",Plain());
+    registrations.bytes=StudioRegistrations::MaxBytes;
+    Mod_LoadModel(&capped,TRUE,FALSE);
+    Require(registrations.models.empty(),"registration crossed memory limit");
+    Evict(capped);
+    PrecacheModelSpecifiedFiles();
+    Require(Contains("sound/fixture.wav") && fileAllocations==2,"capacity fallback lost resources");
+    g_FileSystemFactory=nullptr;
+    Reset();
+}
 void Run()
 {
     static_assert(sizeof(void*)==4 && sizeof(studiohdr_t)==244);
     ComparePasses(); Gates(); Incompatible(); TimingAndUnsupported(); FailuresAndFreshness();
+    SameMapReuse();
     Reset();model_t model{};AddModel(model,"models/single-validation.mdl","models/single-validation.mdl",Tagged());
     safety_counter::reads=0;
     {GoldCraftStudioResourceFile file;Require(file.Load(&model),"tagged temporary model failed");}
@@ -325,7 +460,14 @@ model_t* Mod_LoadModel(model_t* model,qboolean crash,qboolean trackCRC)
     try
     {
         auto bytes=std::span<std::byte>(reinterpret_cast<std::byte*>(raw),std::size_t(length));
-        GoldCraftDecodeAndLoadStudio(model,bytes);
+        GoldCraftStudioSource source;
+        if(g_FileSystemFactory && g_psv.state==ss_loading)
+        {
+            auto file=FS_Open(model->name,"rb");
+            source.Read(file,raw,length);
+            FS_Close(file);
+        }
+        GoldCraftDecodeAndLoadStudio(model,bytes,&source);
         if(g_modfuncs.m_pfnModelLoad)g_modfuncs.m_pfnModelLoad(model,raw);
     }
     catch(...){Mem_Free(raw); throw;}
@@ -347,11 +489,13 @@ FileHandle_t FS_Open(const char* name,const char*)
     resource_test::reads.emplace_back(name); return reinterpret_cast<FileHandle_t>(&found->second);
 }
 void FS_Close(FileHandle_t){}
+int FS_IsOk(FileHandle_t){return !resource_test::badStream;}
 unsigned int FS_Size(FileHandle_t file){return unsigned(reinterpret_cast<adapter_test::Bytes*>(file)->size());}
 int FS_Read(void* out,int size,int count,FileHandle_t file)
 {
     auto& bytes=*reinterpret_cast<adapter_test::Bytes*>(file); auto n=std::min(bytes.size(),std::size_t(size)*count);
-    std::memcpy(out,bytes.data(),n); return int(n);
+    if(resource_test::changedDuringRead)++resource_test::version.changed;
+    std::memcpy(out,bytes.data(),n); return int(n)-int(resource_test::shortRead);
 }
 int PF_precache_generic_I(const char* name)
 {

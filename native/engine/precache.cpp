@@ -1,5 +1,6 @@
 #include "precompiled.h"
 #include "precache.h"
+#include "csol_studio_resources.h"
 #include <algorithm>
 #include <cctype>
 #include <limits>
@@ -52,6 +53,7 @@ void PrecacheFixturePad() {
 }
 
 void GoldCraftPrecache::Reset() {
+    GoldCraftResetStudioRegistrations();
     GC_ResourceSyncReset();
     userMessageSchemas.fill(UserMediaMessage::unknown);
     currentUserMessage = UserMediaMessage::none;

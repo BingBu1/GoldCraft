@@ -12,18 +12,19 @@ index 1a67bd5..53618f4 100644
  
  #endif // QLIMITS_H
 diff --git a/rehlds/engine/common.cpp b/rehlds/engine/common.cpp
-index 9943e43..86bfa7f 100644
+index 9943e43..32ce592 100644
 --- a/rehlds/engine/common.cpp
 +++ b/rehlds/engine/common.cpp
-@@ -27,6 +27,7 @@
+@@ -27,6 +27,8 @@
  */
  
  #include "precompiled.h"
 +#include "reliable_message_trace.h"
++#include "csol_studio_resources.h"
  
  char serverinfo[MAX_INFO_STRING];
  
-@@ -1201,6 +1202,7 @@ void *EXT_FUNC SZ_GetSpace(sizebuf_t *buf, int length)
+@@ -1201,6 +1203,7 @@ void *EXT_FUNC SZ_GetSpace(sizebuf_t *buf, int length)
  
  	if (!SZ_HasSpace(buf, length))
  	{
@@ -31,6 +32,44 @@ index 9943e43..86bfa7f 100644
  #ifdef REHLDS_FIXES
  		if (!(buf->flags & SIZEBUF_ALLOW_OVERFLOW))
  		{
+@@ -2029,7 +2032,7 @@ int EXT_FUNC COM_FileSize(const char *filename)
+ 	return iSize;
+ }
+ 
+-unsigned char* EXT_FUNC COM_LoadFile(const char *path, int usehunk, int *pLength)
++static unsigned char* COM_ReadFile(const char *path, int usehunk, int *pLength, GoldCraftStudioSource *source)
+ {
+ 	if (!path || !path[0])
+ 		return NULL;
+@@ -2107,7 +2110,10 @@ unsigned char* EXT_FUNC COM_LoadFile(const char *path, int usehunk, int *pLength
+ 		Sys_Error("%s: not enough space for %s", __func__, path);
+ 	}
+ 
+-	FS_Read(buf, len, 1, hFile);
++	if (source)
++		source->Read(hFile, buf, len);
++	else
++		FS_Read(buf, len, 1, hFile);
+ 	FS_Close(hFile);
+ 
+ 	buf[len] = 0;
+@@ -2120,6 +2126,16 @@ unsigned char* EXT_FUNC COM_LoadFile(const char *path, int usehunk, int *pLength
+ 	return buf;
+ }
+ 
++unsigned char* EXT_FUNC COM_LoadFile(const char *path, int usehunk, int *pLength)
++{
++	return COM_ReadFile(path, usehunk, pLength, nullptr);
++}
++
++unsigned char* COM_LoadModelFile(const char *path, int *pLength, GoldCraftStudioSource& source)
++{
++	return COM_ReadFile(path, 5, pLength, &source);
++}
++
+ void EXT_FUNC COM_FreeFile(void *buffer)
+ {
+ #ifndef SWDS
 diff --git a/rehlds/engine/crc.cpp b/rehlds/engine/crc.cpp
 index df6f52b..8b3ac45 100644
 --- a/rehlds/engine/crc.cpp
@@ -395,22 +434,23 @@ index 5dcf5d8..2c27738 100644
  	g_RehldsHookchains.m_Mod_LoadStudioModel.callChain(&Mod_LoadStudioModel_internal, mod, buffer);
  }
 diff --git a/rehlds/engine/model.cpp b/rehlds/engine/model.cpp
-index ad9fa47..6c3f2b2 100644
+index ad9fa47..ea525bf 100644
 --- a/rehlds/engine/model.cpp
 +++ b/rehlds/engine/model.cpp
-@@ -27,6 +27,11 @@
+@@ -27,6 +27,12 @@
  */
  
  #include "precompiled.h"
 +#include "model_load_profile.h"
 +#include "precache.h"
 +#include "csol_loader.h"
++#include "csol_studio_resources.h"
 +#include "csol_bsp_hulls.h"
 +#include "csol_sequence_guard.h"
  
  model_t *loadmodel;
  char loadname[MAX_MODEL_NAME];
-@@ -114,8 +119,9 @@ void Mod_ClearAll(void)
+@@ -114,8 +120,9 @@ void Mod_ClearAll(void)
  {
  	int i;
  	model_t *mod;
@@ -421,7 +461,7 @@ index ad9fa47..6c3f2b2 100644
  		if (mod->type != mod_alias && mod->needload != (NL_NEEDS_LOADED | NL_UNREFERENCED))
  		{
  			mod->needload = NL_UNREFERENCED;
-@@ -129,7 +135,7 @@ void Mod_FillInCRCInfo(qboolean trackCRC, int model_number)
+@@ -129,7 +136,7 @@ void Mod_FillInCRCInfo(qboolean trackCRC, int model_number)
  {
  	mod_known_info_t *p;
  
@@ -430,7 +470,7 @@ index ad9fa47..6c3f2b2 100644
  	p->shouldCRC = trackCRC;
  	p->firstCRCDone = 0;
  	p->initialCRC = 0;
-@@ -137,48 +143,18 @@ void Mod_FillInCRCInfo(qboolean trackCRC, int model_number)
+@@ -137,48 +144,18 @@ void Mod_FillInCRCInfo(qboolean trackCRC, int model_number)
  
  model_t *Mod_FindName(qboolean trackCRC, const char *name)
  {
@@ -488,7 +528,7 @@ index ad9fa47..6c3f2b2 100644
  }
  
  NOXREF qboolean Mod_ValidateCRC(const char *name, CRC32_t crc)
-@@ -188,7 +164,7 @@ NOXREF qboolean Mod_ValidateCRC(const char *name, CRC32_t crc)
+@@ -188,7 +165,7 @@ NOXREF qboolean Mod_ValidateCRC(const char *name, CRC32_t crc)
  	mod_known_info_t *p;
  
  	mod = Mod_FindName(TRUE, name);
@@ -497,7 +537,7 @@ index ad9fa47..6c3f2b2 100644
  
  	if (p->firstCRCDone)
  	{
-@@ -205,7 +181,7 @@ NOXREF void Mod_NeedCRC(const char *name, qboolean needCRC)
+@@ -205,7 +182,7 @@ NOXREF void Mod_NeedCRC(const char *name, qboolean needCRC)
  	mod_known_info_t *p;
  
  	mod = Mod_FindName(FALSE, name);
@@ -506,19 +546,23 @@ index ad9fa47..6c3f2b2 100644
  
  	p->shouldCRC = needCRC;
  }
-@@ -285,7 +261,10 @@ model_t *Mod_LoadModel(model_t *mod, qboolean crash, qboolean trackCRC)
+@@ -285,7 +262,14 @@ model_t *Mod_LoadModel(model_t *mod, qboolean crash, qboolean trackCRC)
  	}
  
  	// load the file
 -	buf = COM_LoadFileForMe(mod->name, &length);
++	GoldCraftStudioSource source;
++	const bool capture = g_bIsDedicatedServer && g_psv.state == ss_loading &&
++		g_RehldsHookchains.m_Mod_LoadStudioModel.isEmpty() && !g_modfuncs.m_pfnModelLoad &&
++		g_RehldsHookchains.m_PF_precache_generic_I.isEmpty();
 +	{
 +		goldcraft::model_profile::Scope profile(goldcraft::model_profile::Stage::FileRead);
-+		buf = COM_LoadFileForMe(mod->name, &length);
++		buf = capture ? COM_LoadModelFile(mod->name, &length, source) : COM_LoadFileForMe(mod->name, &length);
 +	}
  	if (!buf)
  	{
  		if (crash)
-@@ -296,9 +275,10 @@ model_t *Mod_LoadModel(model_t *mod, qboolean crash, qboolean trackCRC)
+@@ -296,9 +280,10 @@ model_t *Mod_LoadModel(model_t *mod, qboolean crash, qboolean trackCRC)
  
  	if (trackCRC)
  	{
@@ -530,7 +574,7 @@ index ad9fa47..6c3f2b2 100644
  			CRC32_Init(&currentCRC);
  			CRC32_ProcessBuffer(&currentCRC, buf, length);
  			currentCRC = CRC32_Final(currentCRC);
-@@ -348,11 +328,14 @@ model_t *Mod_LoadModel(model_t *mod, qboolean crash, qboolean trackCRC)
+@@ -348,11 +333,14 @@ model_t *Mod_LoadModel(model_t *mod, qboolean crash, qboolean trackCRC)
  		Mod_LoadAliasModel(mod, buf);
  		break;
  	case IDSPRITEHEADER:
@@ -541,13 +585,13 @@ index ad9fa47..6c3f2b2 100644
  	case IDSTUDIOHEADER:
 -		Mod_LoadStudioModel(mod, buf);
 +	{
-+		GoldCraftDecodeAndLoadStudio(mod, {reinterpret_cast<std::byte*>(buf), (size_t)length});
++		GoldCraftDecodeAndLoadStudio(mod, {reinterpret_cast<std::byte*>(buf), (size_t)length}, &source);
  		break;
 +	}
  	default:
  		Mod_LoadBrushModel(mod, buf);
  		break;
-@@ -1122,6 +1105,18 @@ void Mod_LoadClipnodes(lump_t *l)
+@@ -1122,6 +1110,18 @@ void Mod_LoadClipnodes(lump_t *l)
  	hull->clip_maxs[0] = 32;
  	hull->clip_maxs[1] = 32;
  	hull->clip_maxs[2] = 32;
@@ -566,7 +610,7 @@ index ad9fa47..6c3f2b2 100644
  
  	hull = &loadmodel->hulls[3];
  	hull->clipnodes = out;
-@@ -1888,8 +1883,9 @@ void Mod_Print(void)
+@@ -1888,8 +1888,9 @@ void Mod_Print(void)
  	int i;
  	model_t *mod;
  	Con_Printf("Cached models:\n");
@@ -577,7 +621,7 @@ index ad9fa47..6c3f2b2 100644
  		Con_Printf("%8p : %s", mod->cache.data, mod->name);
  		if (mod->needload & NL_UNREFERENCED)
  			Con_Printf(" (!R)");
-@@ -1908,7 +1904,7 @@ NOXREF void Mod_ChangeGame(void)
+@@ -1908,7 +1909,7 @@ NOXREF void Mod_ChangeGame(void)
  
  	for (i = 0; i < mod_numknown; i++)
  	{
@@ -586,7 +630,7 @@ index ad9fa47..6c3f2b2 100644
  
  		if (mod->type == mod_studio)
  		{
-@@ -1916,7 +1912,7 @@ NOXREF void Mod_ChangeGame(void)
+@@ -1916,7 +1917,7 @@ NOXREF void Mod_ChangeGame(void)
  				Cache_Free(&mod->cache);
  		}
  
@@ -595,7 +639,7 @@ index ad9fa47..6c3f2b2 100644
  
  		p->firstCRCDone = FALSE;
  		p->initialCRC = 0;
-@@ -1926,12 +1922,12 @@ NOXREF void Mod_ChangeGame(void)
+@@ -1926,12 +1927,12 @@ NOXREF void Mod_ChangeGame(void)
  model_t *Mod_Handle(int modelindex)
  {
  #ifdef REHLDS_FIXES
@@ -1538,7 +1582,7 @@ index ceffd0d..fb4b7db 100644
  void SV_WriteMovevarsToClient(sizebuf_t *message, struct movevars_s *movevars);
  void SV_WriteDeltaDescriptionsToClient(sizebuf_t *msg);
 diff --git a/rehlds/engine/sv_main.cpp b/rehlds/engine/sv_main.cpp
-index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f706d7e3231 100644
+index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d56c1269f 100644
 --- a/rehlds/engine/sv_main.cpp
 +++ b/rehlds/engine/sv_main.cpp
 @@ -27,6 +27,21 @@
@@ -2258,34 +2302,86 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  NOXREF void SV_ReconnectAllClients(void)
  {
  	NOXREFCHECK;
-@@ -6162,7 +6229,7 @@ void PrecacheModelSeqGroups(studiohdr_t *pStudioHeader)
- 	}
- }
- 
--void PrecacheModelSounds(studiohdr_t *pStudioHeader)
-+static void PrecacheModelSoundsForFile(const char *name, studiohdr_t *pStudioHeader)
+@@ -6119,89 +6186,76 @@ void SetCStrikeFlags(void)
+ #ifdef REHLDS_FIXES
+ void PrecacheModelTexture(const char *s, studiohdr_t *pStudioHeader)
  {
- 	mstudioseqdesc_t *pSeqDesc = (mstudioseqdesc_t *)((uintptr_t)pStudioHeader + pStudioHeader->seqindex);
- 	for (int index = 0; index < pStudioHeader->numseq; index++)
-@@ -6175,33 +6242,56 @@ void PrecacheModelSounds(studiohdr_t *pStudioHeader)
- 			if (pEvent[i].options[0] == '\0')
- 				continue;
+-	if (pStudioHeader->textureindex)
+-		return;
+-
+-	size_t modelNameLength = Q_strlen(s);
+-	if (modelNameLength > MAX_QPATH - 2)
+-		return;
+-
+-	char textureModelName[MAX_QPATH];
+-	Q_strcpy(textureModelName, s);
+-
+-	size_t modelExtensionLength = sizeof(".mdl") - 1;
+-	char *modelExtension = &textureModelName[modelNameLength - modelExtensionLength];
+-	Q_strcpy(modelExtension, "T.mdl");
+-
+-#ifndef _WIN32
+-	if (!FS_FileExists(textureModelName))
+-		modelExtension[0] = 't';
+-#endif
+-
+-	// Use generic, because model max count is 512...
+-	PF_precache_generic_I(textureModelName);
++	if (!pStudioHeader->textureindex)
++		goldcraft::studio::ExternalTexture(s);
+ }
  
--			PF_precache_generic_I(va("sound/%s", pEvent[i].options));
-+			const auto resource = GoldCraftStudioSoundResource(name, pEvent[i].event, pEvent[i].options);
-+			if (resource.kind == guest::cof::StudioSoundKind::OriginalMissing)
-+				continue;
-+			PF_precache_generic_I(resource.kind == guest::cof::StudioSoundKind::LocalResource ?
-+				resource.resource.data() : va("sound/%s", pEvent[i].options));
- 		}
+ void PrecacheModelSeqGroups(studiohdr_t *pStudioHeader)
+ {
+-	// 0 seqgroup is reserved for sequences in this model
+ 	if (pStudioHeader->numseqgroups <= 1)
+ 		return;
++	auto *groups = (mstudioseqgroup_t *)((uint8_t *)pStudioHeader + pStudioHeader->seqgroupindex);
++	for (int i = 1; i < pStudioHeader->numseqgroups; ++i)
++		goldcraft::studio::SequenceGroup(groups[i].name);
++}
+ 
+-	mstudioseqgroup_t *pSeqGroup = (mstudioseqgroup_t *)((uint8_t *)pStudioHeader + pStudioHeader->seqgroupindex);
+-	for (int i = 1; i < pStudioHeader->numseqgroups; i++)
++static void PrecacheModelSoundsForFile(const char *name, studiohdr_t *pStudioHeader)
++{
++	auto *sequences = (mstudioseqdesc_t *)((uint8_t *)pStudioHeader + pStudioHeader->seqindex);
++	for (int i = 0; i < pStudioHeader->numseq; ++i)
+ 	{
+-		if (pSeqGroup[i].name[0] == '\0')
+-			continue;
+-
+-		char seqGroupName[MAX_QPATH];
+-		Q_strcpy(seqGroupName, pSeqGroup[i].name);
+-
+-		ForwardSlashes(seqGroupName);
+-		PF_precache_generic_I(seqGroupName);
++		auto *events = (mstudioevent_t *)((uint8_t *)pStudioHeader + sequences[i].eventindex);
++		for (int e = 0; e < sequences[i].numevents; ++e)
++			if (events[e].event == 5004)
++				goldcraft::studio::Sound(name, events[e].options);
  	}
  }
  
-+void PrecacheModelSounds(studiohdr_t *pStudioHeader)
-+{
+ void PrecacheModelSounds(studiohdr_t *pStudioHeader)
+ {
+-	mstudioseqdesc_t *pSeqDesc = (mstudioseqdesc_t *)((uintptr_t)pStudioHeader + pStudioHeader->seqindex);
+-	for (int index = 0; index < pStudioHeader->numseq; index++)
+-	{
+-		mstudioevent_t *pEvent = (mstudioevent_t *)((uintptr_t)pStudioHeader + pSeqDesc[index].eventindex);
+-		for (int i = 0; i < pSeqDesc[index].numevents; i++)
+-		{
+-			if (pEvent[i].event != 5004)
+-				continue;
+-			if (pEvent[i].options[0] == '\0')
+-				continue;
+-
+-			PF_precache_generic_I(va("sound/%s", pEvent[i].options));
+-		}
+-	}
 +	PrecacheModelSoundsForFile(nullptr, pStudioHeader);
-+}
-+
+ }
+ 
  void PrecacheModelSpecifiedFiles()
  {
 -	const char **s = &g_psv.model_precache[1];
@@ -2299,15 +2395,19 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
 +		const char **s = &gc_precache.modelNames[i];
 +		if (!*s) continue;
 +		if (!gc_precache.models[i] || gc_precache.models[i]->type != mod_studio)
++			continue;
++
++		model_t *model = gc_precache.models[i];
++		const bool transient = g_bIsDedicatedServer && !model->cache.data &&
++			g_RehldsHookchains.m_Mod_LoadStudioModel.isEmpty() && !g_modfuncs.m_pfnModelLoad &&
++			g_RehldsHookchains.m_PF_precache_generic_I.isEmpty();
++		if (transient && GoldCraftTryStudioRegistration(model->name, *s, sv_auto_precache_sounds_in_models))
  			continue;
  
 -		studiohdr_t *pStudioHeader = (studiohdr_t *)Mod_Extradata(g_psv.models[i]);
 +		GoldCraftStudioResourceFile resourceFile;
-+		model_t *model = gc_precache.models[i];
 +		studiohdr_t *pStudioHeader;
-+		if (g_bIsDedicatedServer && !model->cache.data &&
-+			g_RehldsHookchains.m_Mod_LoadStudioModel.isEmpty() && !g_modfuncs.m_pfnModelLoad &&
-+			g_RehldsHookchains.m_PF_precache_generic_I.isEmpty() && resourceFile.Load(model))
++		if (transient && resourceFile.Load(model))
 +			pStudioHeader = resourceFile.Header();
 +		else
 +			pStudioHeader = (studiohdr_t *)Mod_Extradata(model);
@@ -2331,7 +2431,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  	size_t j = 0;
  	for (size_t i = 0; i < (size_t)g_psv.num_resources; i++)
  	{
-@@ -6251,6 +6341,7 @@ void SV_ActivateServer(int runPhysics)
+@@ -6251,6 +6305,7 @@ void SV_ActivateServer(int runPhysics)
  
  void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
  {
@@ -2339,7 +2439,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  	int i;
  	unsigned char data[NET_MAX_PAYLOAD];
  	sizebuf_t msg;
-@@ -6319,8 +6410,7 @@ void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
+@@ -6319,8 +6374,7 @@ void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
  			Netchan_Clear(&cl->netchan);
  			if (g_psvs.maxclients > 1)
  			{
@@ -2349,7 +2449,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  			}
  			else
  			{
-@@ -6356,6 +6446,7 @@ void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
+@@ -6356,6 +6410,7 @@ void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
  
  void SV_ServerShutdown(void)
  {
@@ -2357,7 +2457,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  	Steam_NotifyOfLevelChange();
  	gGlobalVariables.time = g_psv.time;
  
-@@ -6368,6 +6459,7 @@ void SV_ServerShutdown(void)
+@@ -6368,6 +6423,7 @@ void SV_ServerShutdown(void)
  
  int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
  {
@@ -2365,7 +2465,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  	client_t *cl;
  	edict_t *ent;
  	int i;
-@@ -6448,6 +6540,7 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
+@@ -6448,6 +6504,7 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
  
  	SV_AllocClientFrames();
  	Q_memset(&g_psv, 0, sizeof(server_t));
@@ -2373,7 +2473,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  
  #ifdef REHLDS_OPT_PEDANTIC
  	g_rehlds_sv.modelsMap.clear();
-@@ -6594,18 +6687,8 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
+@@ -6594,18 +6651,8 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
  		CM_CalcPAS(g_psv.worldmodel);
  	}
  
@@ -2393,7 +2493,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  	g_psv.sound_precache[0] = pr_strings;
  	g_psv.model_precache[0] = pr_strings;
  #ifndef REHLDS_FIXES
-@@ -6613,14 +6696,13 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
+@@ -6613,14 +6660,13 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
  
  	for (i = 1; i < g_psv.worldmodel->numsubmodels; i++)
  	{
@@ -2411,7 +2511,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  		}
  #endif
  	}
-@@ -6649,6 +6731,8 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
+@@ -6649,6 +6695,8 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
  
  void SV_LoadEntities(void)
  {
@@ -2420,7 +2520,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  #ifdef REHLDS_FIXES
  	if (sv_use_entity_file.value > 0.0f)
  	{
-@@ -7821,11 +7905,9 @@ void SV_InactivateClients(void)
+@@ -7821,11 +7869,9 @@ void SV_InactivateClients(void)
  			cl->m_bSentNewResponse = FALSE;
  
  #ifdef REHLDS_FIXES
@@ -2435,7 +2535,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  #endif // REHLDS_FIXES
  
  			SZ_Clear(&cl->netchan.message);
-@@ -8172,6 +8254,7 @@ void SV_SetMaxclients(void)
+@@ -8172,6 +8218,7 @@ void SV_SetMaxclients(void)
  	g_psvs.clients = (client_t *)Hunk_AllocName(sizeof(client_t) * g_psvs.maxclientslimit, "clients");
  	for (i = 0, cl = g_psvs.clients; i < g_psvs.maxclientslimit; i++, cl++)
  	{
@@ -2443,7 +2543,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  		Q_memset(cl, 0, sizeof(client_t));
  
  		cl->resourcesneeded.pPrev = &cl->resourcesneeded;
-@@ -8311,6 +8394,7 @@ void EXT_FUNC SV_Frame_Internal()
+@@ -8311,6 +8358,7 @@ void EXT_FUNC SV_Frame_Internal()
  	gGlobalVariables.frametime = host_frametime;
  	g_psv.oldtime = g_psv.time;
  	SV_CheckCmdTimes();
@@ -2451,7 +2551,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  	SV_ReadPackets();
  	if (SV_IsSimulating())
  	{
-@@ -8351,6 +8435,8 @@ void SV_RegisterDelta(char *name, char *loadfile)
+@@ -8351,6 +8399,8 @@ void SV_RegisterDelta(char *name, char *loadfile)
  	p->delta = pdesc;
  	p->next = g_sv_delta;
  	g_sv_delta = p;
@@ -2460,7 +2560,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  
  #if (defined(REHLDS_OPT_PEDANTIC) || defined(REHLDS_FIXES)) && defined REHLDS_JIT
  	g_DeltaJitRegistry.CreateAndRegisterDeltaJIT(pdesc);
-@@ -8417,6 +8503,15 @@ void SV_InitEncoders(void)
+@@ -8417,6 +8467,15 @@ void SV_InitEncoders(void)
  
  void SV_Init(void)
  {
@@ -2476,7 +2576,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  	Cmd_AddCommand("banid", SV_BanId_f);
  	Cmd_AddCommand("removeid", SV_RemoveId_f);
  	Cmd_AddCommand("listid", SV_ListId_f);
-@@ -8553,6 +8648,7 @@ void SV_Init(void)
+@@ -8553,6 +8612,7 @@ void SV_Init(void)
  	Cvar_RegisterVariable(&sv_rehlds_hull_centering);
  	Cvar_RegisterVariable(&sv_rcon_condebug);
  	Cvar_RegisterVariable(&sv_rehlds_userinfo_transmitted_fields);
@@ -2484,7 +2584,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..159f7e0568ed07784d932e145ba67f70
  	Cvar_RegisterVariable(&sv_rehlds_attachedentities_playeranimationspeed_fix);
  	Cvar_RegisterVariable(&sv_rehlds_local_gametime);
  	Cvar_RegisterVariable(&sv_rehlds_send_mapcycle);
-@@ -8605,6 +8701,7 @@ void SV_Init(void)
+@@ -8605,6 +8665,7 @@ void SV_Init(void)
  	{
  		client_t *cl = &g_psvs.clients[i];
  		SV_ClearFrames(&cl->frames);

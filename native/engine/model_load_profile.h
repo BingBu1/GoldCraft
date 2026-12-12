@@ -7,9 +7,9 @@
 
 namespace goldcraft::model_profile
 {
-enum class Stage { FileRead, Crc, Decode, DecodeSafety, Prepare, Storage, Copy, Commit, Count };
+enum class Stage { FileRead, Crc, Decode, DecodeSafety, Prepare, Storage, Copy, Commit, Registration, Count };
 inline constexpr std::array names{"file_read", "crc", "decode", "decode_safety",
-    "prepare", "storage", "copy", "commit"};
+    "prepare", "storage", "copy", "commit", "registration"};
 struct Counter { double seconds{}; unsigned calls{}; };
 inline std::array<Counter, static_cast<std::size_t>(Stage::Count)> counters{};
 inline std::uint64_t generation{};

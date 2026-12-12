@@ -72,8 +72,10 @@ def main():
         return code
     loader="native/engine/csol_loader.cpp"
     data=read(loader); end=data.index(b"\nvoid GoldCraftCsolSequenceDelta(")
-    code=data[:end]+b"\n"+data[data.index(b"void GoldCraftPrecacheCsolResources("):data.index(b"\nbool GoldCraftLoadCsolSprite(")]
-    extracts.append(dict(source=loader,ranges=[[0,end],[data.index(b"void GoldCraftPrecacheCsolResources("),data.index(b"\nbool GoldCraftLoadCsolSprite(")]],sha256=hashlib.sha256(code).hexdigest()))
+    start=data.index(b"namespace\n{\nbool AppendName(")
+    stop=data.index(b"\nbool GoldCraftLoadCsolSprite(")
+    code=data[:end]+b"\n"+data[start:stop]
+    extracts.append(dict(source=loader,ranges=[[0,end],[start,stop]],sha256=hashlib.sha256(code).hexdigest()))
     code+=b"\nextern cvar_t sv_auto_precache_sounds_in_models;\n"
     svmain="external/ReHLDS/rehlds/engine/sv_main.cpp"
     for name in ("PrecacheModelTexture","PrecacheModelSeqGroups","PrecacheModelSoundsForFile","PrecacheModelSounds","PrecacheModelSpecifiedFiles"):

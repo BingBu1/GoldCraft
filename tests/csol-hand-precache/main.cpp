@@ -311,6 +311,8 @@ void Cases(){
 int FS_FileExists(const char* p){++fixture::existenceQueries[p];return fixture::files.contains(p);}
 FileHandle_t FS_Open(const char* p,const char* mode){CHECK(std::string_view(mode)=="rb");auto it=fixture::files.find(p);if(it==fixture::files.end())return nullptr;++fixture::opens;return reinterpret_cast<FileHandle_t>(new std::pair<std::string,fixture::Bytes>(it->first,it->second));}
 void FS_Close(FileHandle_t p){++fixture::closes;delete reinterpret_cast<std::pair<std::string,fixture::Bytes>*>(p);}
+int FS_IsOk(FileHandle_t p){return p!=nullptr;}
+void ForwardSlashes(char* name){for(;*name;++name)if(*name=='\\')*name='/';}
 unsigned FS_Size(FileHandle_t p){return unsigned(reinterpret_cast<std::pair<std::string,fixture::Bytes>*>(p)->second.size());}
 int FS_Read(void* out,int size,int count,FileHandle_t p){auto& f=*reinterpret_cast<std::pair<std::string,fixture::Bytes>*>(p);CHECK(count==1&&size==int(f.second.size()));++fixture::reads[f.first];std::memcpy(out,f.second.data(),size);return size;}
 int PF_precache_generic_I(const char* p){if(std::find(fixture::models.begin(),fixture::models.end(),p)!=fixture::models.end())return 0;fixture::generic.emplace_back(p);return int(fixture::generic.size());}
@@ -319,6 +321,7 @@ void Con_Printf(const char*,...){}
 void Con_DPrintf(const char*,...){}
 void NORETURN Sys_Error(const char* format,...){char b[2048];va_list a;va_start(a,format);vsnprintf(b,sizeof(b),format,a);va_end(a);throw std::runtime_error(b);}
 void Mem_Free(void*){throw std::runtime_error("unexpected owned-model release");}
+void* Mem_ZeroMalloc(std::size_t){throw std::runtime_error("unexpected engine allocation in dependency collector");}
 byte* COM_LoadFileForMe(const char*,int*){throw std::runtime_error("unexpected model file load");}
 void* Hunk_AllocName(int,const char*){throw std::runtime_error("unexpected sprite allocation");}
 void GoldCraftLoadStudioOwned(model_t*,std::span<std::byte>){throw std::runtime_error("unexpected model ownership transfer");}

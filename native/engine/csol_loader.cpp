@@ -17,6 +17,7 @@
 #include <chrono>
 #include <set>
 #include <limits>
+#include <optional>
 #ifdef _WIN32
 #include <bcrypt.h>
 #pragma comment(lib,"bcrypt.lib")
@@ -26,6 +27,33 @@ namespace
 {
 using namespace goldcraft::csol_resources;
 DependencyCache dependencyCache;
+using goldcraft::filesystem::ResourceStamp;
+using goldcraft::filesystem::ResourceStampAPI;
+
+const ResourceStampAPI* ResourceMetadata()
+{
+    if(!g_FileSystemFactory)return nullptr;
+    const auto* api=reinterpret_cast<const ResourceStampAPI*>(
+        g_FileSystemFactory(goldcraft::filesystem::ResourceStampVersion,nullptr));
+    return api && api->size==sizeof(*api) && api->query && api->opened?api:nullptr;
+}
+
+using StudioName=std::array<char,64>;
+struct StudioRegistration
+{
+    ResourceStamp identity;
+    std::vector<StudioName> groups,sounds;
+    bool externalTexture{},embedded{},checkSequences{};
+};
+
+// One map only. Retain names and decisions, never decoded data or engine owners.
+struct StudioRegistrations
+{
+    static constexpr std::size_t MaxModels=2048, MaxBytes=4*1024*1024;
+    std::unordered_map<std::string,StudioRegistration> models;
+    std::size_t bytes{};
+};
+StudioRegistrations registrations;
 
 // A batch is one synchronous PrecacheModelSpecifiedFiles pass. Its raw data
 // is released at the end; only bounded dependency lists survive a map change.
@@ -38,15 +66,7 @@ struct ResourceBatch
     const goldcraft::filesystem::ResourceStampAPI* metadata=nullptr;
     std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();
 
-    ResourceBatch()
-    {
-        if(g_FileSystemFactory)
-        {
-            const auto* api=reinterpret_cast<const goldcraft::filesystem::ResourceStampAPI*>(
-                g_FileSystemFactory(goldcraft::filesystem::ResourceStampVersion,nullptr));
-            if(api && api->size==sizeof(*api) && api->query && api->opened)metadata=api;
-        }
-    }
+    ResourceBatch():metadata(ResourceMetadata()){}
 
     Stamp Metadata(const std::string& name,FileHandle_t file=nullptr) const
     {
@@ -156,6 +176,12 @@ guest::cof::StudioSoundDependency GoldCraftStudioSoundResource(const char* model
         std::string_view(sample,strnlen(sample,64)));
 }
 
+void GoldCraftResetStudioRegistrations()
+{
+    registrations={};
+    resourceBatch.reset();
+}
+
 void GoldCraftBeginCsolResources()
 {
     resourceBatch=std::make_unique<ResourceBatch>();
@@ -163,6 +189,7 @@ void GoldCraftBeginCsolResources()
 
 void GoldCraftEndCsolResources()
 {
+    registrations={};
     if(!resourceBatch)return;
     const auto& batch=*resourceBatch;
     // Mod_ForName may evict studio cache storage. Register only after the
@@ -174,6 +201,95 @@ void GoldCraftEndCsolResources()
             unsigned(batch.reads),double(batch.readBytes)/(1024.0*1024.0),
             std::chrono::duration<double>(std::chrono::steady_clock::now()-batch.started).count());
     resourceBatch.reset();
+}
+
+namespace
+{
+bool EmbeddedDependencies(const studiohdr_t* header)
+{
+    bool special=false;
+    if(header->textureindex>0 && header->numtextures>0 && header->textureindex<=header->length &&
+        size_t(header->numtextures)<=(header->length-header->textureindex)/sizeof(mstudiotexture_t))
+    {
+        const auto* textures=(const mstudiotexture_t*)((const byte*)header+header->textureindex);
+        // CSO authors use both CSO_HighQ_* and cso_highq_* names. Match the
+        // dependency resolver so embedded textures cannot hide event sounds.
+        for(int i=0;i<header->numtextures;++i)special|=textures[i].name[0]=='$' || textures[i].name[0]=='#' || textures[i].name[0]=='@' || !Q_strnicmp(textures[i].name,"cso_",4);
+    }
+    // Numeric 5008 footsteps name no WAV and need no external textures.
+    // Admit them from the loaded model so generic bosses use the same closure
+    // and cache as other CSO resources (client 02A419D6..02A41A97).
+    if(!special && header->length>=sizeof(studiohdr_t) && header->seqindex>0 &&
+        header->seqindex<=header->length && header->numseq>0 && header->numseq<=2048 &&
+        size_t(header->numseq)<=(header->length-header->seqindex)/sizeof(mstudioseqdesc_t))
+    {
+        const auto* sequences=reinterpret_cast<const mstudioseqdesc_t*>(
+            reinterpret_cast<const byte*>(header)+header->seqindex);
+        for(int i=0;i<header->numseq && !special;++i)
+        {
+            const auto& sequence=sequences[i];
+            if(sequence.eventindex<0 || sequence.eventindex>header->length ||
+                sequence.numevents<0 || sequence.numevents>4096 ||
+                size_t(sequence.numevents)>(header->length-sequence.eventindex)/sizeof(mstudioevent_t))continue;
+            const auto* events=reinterpret_cast<const mstudioevent_t*>(
+                reinterpret_cast<const byte*>(header)+sequence.eventindex);
+            for(int e=0;e<sequence.numevents && !special;++e)
+                special=events[e].event==5008 && events[e].options[0]!='#';
+        }
+    }
+    return special;
+}
+
+void PrecacheDependencies(const char* name,bool embedded)
+{
+    static_assert(offsetof(studiohdr_t,numtextures)==180 && offsetof(studiohdr_t,numseq)==164);
+    static_assert(sizeof(mstudiotexture_t)==80 && sizeof(mstudioseqdesc_t)==176 && sizeof(mstudioevent_t)==76);
+    std::optional<ResourceBatch> standalone;
+    auto& batch=resourceBatch?*resourceBatch:standalone.emplace();
+    const auto exists=[&](const std::string& file){return batch.Exists(file);};
+    const std::string model=name,json=model.substr(0,model.size()-4)+".json";
+    const bool special=model=="models/v_tknifeex2.mdl" ||
+        exists(model.substr(0,model.size()-4)+"_hands.json") || exists(json) ||
+        exists(csol::ResolveModelMaterialSource(model,exists)) || exists(csol::ModelSourceDescriptor(model)) ||
+        !csol::PartsProfile(model).Actions.empty()
+        || !csol::SequenceFiles(model,exists).empty() || embedded;
+    if(!special)return;
+    try
+    {
+        ++batch.models;
+        const auto probe=[&](const std::string& file,bool content){return batch.Probe(file,content);};
+        Result handModels;
+        auto files=dependencyCache.Find(model,probe,&handModels);
+        if(files)++batch.hits;
+        else
+        {
+            ++batch.rebuilt;
+            Inputs inputs;
+            const auto trackedExists=[&](const std::string& file)
+            {
+                const auto stamp=probe(file,false);
+                if(!inputs[file].read)inputs[file]=stamp;
+                return stamp.exists;
+            };
+            const auto read=[&](const std::string& file)
+            {
+                auto bytes=batch.Read(file);inputs[file]=probe(file,true);return bytes;
+            };
+            auto plan=csol::WeaponPresentationDependencies(model,read,trackedExists);
+            files=std::make_shared<const Files>(std::move(plan.files));
+            handModels=std::make_shared<const Files>(std::move(plan.handModels));
+            dependencyCache.Store(model,files,std::move(inputs),probe,handModels);
+        }
+        if(handModels)batch.registeredHands.insert(handModels->begin(),handModels->end());
+        for(const auto& file:*files)
+            if(file!=model && (!handModels || !std::binary_search(handModels->begin(),handModels->end(),file)) &&
+               batch.advertised.insert(file).second)PF_precache_generic_I(file.c_str());
+        if(!resourceBatch)for(const auto& donor:batch.registeredHands)PF_precache_model_I(donor.c_str());
+
+    }
+    catch(const std::exception& error){Sys_Error("CSOL dependency preparation failed: %s: %s",name,error.what());}
+}
+
 }
 
 void GoldCraftCsolSequenceDelta(delta_t* delta)
@@ -218,80 +334,108 @@ void GoldCraftCsolSequenceDelta(delta_t* delta)
     ++delta->fieldCount;
 }
 
+namespace
+{
+bool AppendName(std::vector<StudioName>& names,const char (&value)[64])
+{
+    if(names.size()>=4096)return false;
+    std::memcpy(names.emplace_back().data(),value,sizeof(value));
+    return true;
+}
+
+// Called only after the complete sequence reader has accepted the file.
+// Check every consumer before publishing any part of the registration.
+bool InspectRegistration(std::span<const std::byte> bytes,StudioRegistration* record)
+{
+    if(bytes.size()<sizeof(studiohdr_t))return false;
+    const auto* h=reinterpret_cast<const studiohdr_t*>(bytes.data());
+    if(h->numtextures<0 || h->numtextures>4096 ||
+        h->length>std::numeric_limits<int>::max()-1280*h->numtextures)return false;
+    const auto retained=h->textureindex?h->texturedataindex:h->length;
+    if(retained<int(sizeof(*h)) || retained>h->length || std::size_t(h->length)>bytes.size())return false;
+    const auto prefix=bytes.first(std::size_t(retained));
+    const auto array=[&](int offset,int count,std::size_t size)
+    {
+        if(offset<0 || count<0)return false;
+        if(!count)return true;
+        return offset>=int(sizeof(studiohdr_t)) && std::size_t(offset)<=prefix.size() &&
+            std::size_t(count)<=(prefix.size()-std::size_t(offset))/size;
+    };
+    // These are all raw-header consumers in PrecacheModelSpecifiedFiles.
+    // Validate them together before advertising anything, so fallback never
+    // duplicates an already emitted subset of the resource list.
+    if(!array(h->textureindex,h->numtextures,sizeof(mstudiotexture_t)) ||
+        !array(h->seqgroupindex,h->numseqgroups,sizeof(mstudioseqgroup_t)) ||
+        !array(h->seqindex,h->numseq,sizeof(mstudioseqdesc_t)))return false;
+    for(int i=1;i<h->numseqgroups;++i)
+    {
+        mstudioseqgroup_t group;
+        std::memcpy(&group,prefix.data()+h->seqgroupindex+std::size_t(i)*sizeof(group),sizeof(group));
+        if(!std::memchr(group.name,0,sizeof(group.name)))return false;
+        if(record && group.name[0] && !AppendName(record->groups,group.name))return false;
+    }
+    for(int i=0;i<h->numseq;++i)
+    {
+        mstudioseqdesc_t sequence;
+        std::memcpy(&sequence,prefix.data()+h->seqindex+std::size_t(i)*sizeof(sequence),sizeof(sequence));
+        if(!array(sequence.eventindex,sequence.numevents,sizeof(mstudioevent_t)))return false;
+        for(int e=0;e<sequence.numevents;++e)
+        {
+            mstudioevent_t event;
+            std::memcpy(&event,prefix.data()+sequence.eventindex+std::size_t(e)*sizeof(event),sizeof(event));
+            if(event.event!=5004)continue;
+            if(!std::memchr(event.options,0,sizeof(event.options)))return false;
+            if(record && event.options[0] && !AppendName(record->sounds,event.options))return false;
+        }
+    }
+    if(record)
+    {
+        record->externalTexture=!h->textureindex;
+        record->embedded=EmbeddedDependencies(h);
+        record->checkSequences=!csol::HasSequenceSafetyMarker(bytes);
+    }
+    return true;
+}
+}
+
 void GoldCraftPrecacheCsolResources(const char* name,studiohdr_t* header)
 {
-    static_assert(offsetof(studiohdr_t,numtextures)==180 && offsetof(studiohdr_t,numseq)==164);
-    static_assert(sizeof(mstudiotexture_t)==80 && sizeof(mstudioseqdesc_t)==176 && sizeof(mstudioevent_t)==76);
-    ResourceBatch standalone;
-    auto& batch=resourceBatch?*resourceBatch:standalone;
-    const auto exists=[&](const std::string& file){return batch.Exists(file);};
-    const std::string model=name,json=model.substr(0,model.size()-4)+".json";
-    bool special=model=="models/v_tknifeex2.mdl" || exists(model.substr(0,model.size()-4)+"_hands.json") || exists(json) || exists(csol::ResolveModelMaterialSource(model,exists)) || exists(csol::ModelSourceDescriptor(model)) || !csol::PartsProfile(model).Actions.empty()
-        || !csol::SequenceFiles(model,exists).empty();
-    if(header->textureindex>0 && header->numtextures>0 && header->textureindex<=header->length &&
-        size_t(header->numtextures)<=(header->length-header->textureindex)/sizeof(mstudiotexture_t))
-    {
-        const auto* textures=(const mstudiotexture_t*)((const byte*)header+header->textureindex);
-        // CSO authors use both CSO_HighQ_* and cso_highq_* names. Match the
-        // dependency resolver so embedded textures cannot hide event sounds.
-        for(int i=0;i<header->numtextures;++i)special|=textures[i].name[0]=='$' || textures[i].name[0]=='#' || textures[i].name[0]=='@' || !Q_strnicmp(textures[i].name,"cso_",4);
-    }
-    // Numeric 5008 footsteps name no WAV and need no external textures.
-    // Admit them from the loaded model so generic bosses use the same closure
-    // and cache as other CSO resources (client 02A419D6..02A41A97).
-    if(!special && header->length>=sizeof(studiohdr_t) && header->seqindex>0 &&
-        header->seqindex<=header->length && header->numseq>0 && header->numseq<=2048 &&
-        size_t(header->numseq)<=(header->length-header->seqindex)/sizeof(mstudioseqdesc_t))
-    {
-        const auto* sequences=reinterpret_cast<const mstudioseqdesc_t*>(
-            reinterpret_cast<const byte*>(header)+header->seqindex);
-        for(int i=0;i<header->numseq && !special;++i)
-        {
-            const auto& sequence=sequences[i];
-            if(sequence.eventindex<0 || sequence.eventindex>header->length ||
-                sequence.numevents<0 || sequence.numevents>4096 ||
-                size_t(sequence.numevents)>(header->length-sequence.eventindex)/sizeof(mstudioevent_t))continue;
-            const auto* events=reinterpret_cast<const mstudioevent_t*>(
-                reinterpret_cast<const byte*>(header)+sequence.eventindex);
-            for(int e=0;e<sequence.numevents && !special;++e)
-                special=events[e].event==5008 && events[e].options[0]!='#';
-        }
-    }
-    if(!special)return;
-    try
-    {
-        ++batch.models;
-        const auto probe=[&](const std::string& file,bool content){return batch.Probe(file,content);};
-        Result handModels;
-        auto files=dependencyCache.Find(model,probe,&handModels);
-        if(files)++batch.hits;
-        else
-        {
-            ++batch.rebuilt;
-            Inputs inputs;
-            const auto trackedExists=[&](const std::string& file)
-            {
-                const auto stamp=probe(file,false);
-                if(!inputs[file].read)inputs[file]=stamp;
-                return stamp.exists;
-            };
-            const auto read=[&](const std::string& file)
-            {
-                auto bytes=batch.Read(file);inputs[file]=probe(file,true);return bytes;
-            };
-            auto plan=csol::WeaponPresentationDependencies(model,read,trackedExists);
-            files=std::make_shared<const Files>(std::move(plan.files));
-            handModels=std::make_shared<const Files>(std::move(plan.handModels));
-            dependencyCache.Store(model,files,std::move(inputs),probe,handModels);
-        }
-        if(handModels)batch.registeredHands.insert(handModels->begin(),handModels->end());
-        for(const auto& file:*files)
-            if(file!=model && (!handModels || !std::binary_search(handModels->begin(),handModels->end(),file)) &&
-               batch.advertised.insert(file).second)PF_precache_generic_I(file.c_str());
-        if(!resourceBatch)for(const auto& donor:batch.registeredHands)PF_precache_model_I(donor.c_str());
+    PrecacheDependencies(name,EmbeddedDependencies(header));
+}
 
-    }
-    catch(const std::exception& error){Sys_Error("CSOL dependency preparation failed: %s: %s",name,error.what());}
+void GoldCraftStudioSource::Read(FileHandle_t file,void* buffer,int length)
+{
+    const auto* api=ResourceMetadata();
+    const bool before=api && api->opened(g_pFileSystem,file,&identity,sizeof(identity));
+    const int read=FS_Read(buffer,length,1,file);
+    ResourceStamp after{};
+    stable=before && length>0 && read==length && identity.length==unsigned(length) &&
+        FS_IsOk(file) && api->opened(g_pFileSystem,file,&after,sizeof(after)) && identity==after;
+}
+
+
+bool GoldCraftTryStudioRegistration(const char* path,const char* advertised,const cvar_t& sounds)
+{
+    if(!resourceBatch || !resourceBatch->metadata)return false;
+    const auto found=registrations.models.find(path);
+    if(found==registrations.models.end())return false;
+    const auto& record=found->second;
+    ResourceStamp now{};
+    if(!resourceBatch->metadata->query(g_pFileSystem,path,&now,sizeof(now)) || now!=record.identity)
+        return false;
+    // Only unexpanded models can enter this table. An adjacent SEQ might have
+    // appeared since decoding. Packed models never append sidecar sequences.
+    if(record.checkSequences && !csol::SequenceFiles(path,[](const std::string& file){
+        return FS_FileExists(file.c_str())!=0;
+    }).empty())return false;
+
+    goldcraft::model_profile::Scope profile(goldcraft::model_profile::Stage::Registration);
+    if(record.externalTexture)goldcraft::studio::ExternalTexture(advertised);
+    for(const auto& group:record.groups)goldcraft::studio::SequenceGroup(group.data());
+    PrecacheDependencies(advertised,record.embedded);
+    if(sounds.value)
+        for(const auto& sound:record.sounds)goldcraft::studio::Sound(advertised,sound.data());
+    return true;
 }
 
 namespace
@@ -343,10 +487,27 @@ std::vector<std::byte> DecodeStudioForLoad(std::span<std::byte> bytes, const cha
 }
 }
 
-void GoldCraftDecodeAndLoadStudio(model_t* model,std::span<std::byte> bytes)
+void GoldCraftDecodeAndLoadStudio(model_t* model,std::span<std::byte> bytes,const GoldCraftStudioSource* source)
 {
     auto expanded=DecodeStudioForLoad(bytes,model->name);
     GoldCraftLoadStudioOwned(model,expanded.empty()?bytes:std::span<std::byte>(expanded));
+    if(!source || !source->stable || !expanded.empty() || resourceBatch ||
+        registrations.models.size()>=StudioRegistrations::MaxModels)return;
+    try
+    {
+        StudioRegistration record;
+        record.identity=source->identity;
+        if(!InspectRegistration(bytes,&record))return;
+        const auto cost=sizeof(record)+sizeof(model->name)+128+
+            (record.groups.capacity()+record.sounds.capacity())*sizeof(StudioName);
+        if(cost<=StudioRegistrations::MaxBytes-registrations.bytes &&
+            registrations.models.try_emplace(model->name,std::move(record)).second)
+            registrations.bytes+=cost;
+    }
+    catch(const std::bad_alloc&)
+    {
+        // Optional acceleration. The existing complete read remains available.
+    }
 }
 
 GoldCraftStudioResourceFile::~GoldCraftStudioResourceFile()
@@ -368,45 +529,11 @@ bool GoldCraftStudioResourceFile::Load(model_t* model)
         auto bytes=std::span<std::byte>(reinterpret_cast<std::byte*>(file_),std::size_t(length));
         expanded_=DecodeStudioForLoad(bytes,model->name);
         if(!expanded_.empty())bytes=expanded_;
-        const auto prepared=[&] {
+        {
             goldcraft::model_profile::Scope profile(goldcraft::model_profile::Stage::Prepare);
-            return csol::PreparedSequenceModel::Read(bytes,csol::SequenceReadPolicy::AllowUnsupportedTracks);
-        }();
-        const auto* h=reinterpret_cast<const studiohdr_t*>(bytes.data());
-        if(h->numtextures<0 || h->numtextures>4096 ||
-            h->length>std::numeric_limits<int>::max()-1280*h->numtextures)return false;
-        const auto prefix=bytes.first(prepared.RetainedBytes());
-        const auto array=[&](int offset,int count,std::size_t size)
-        {
-            if(offset<0 || count<0)return false;
-            if(!count)return true;
-            return offset>=int(sizeof(studiohdr_t)) && std::size_t(offset)<=prefix.size() &&
-                std::size_t(count)<=(prefix.size()-std::size_t(offset))/size;
-        };
-        // These are all raw-header consumers in PrecacheModelSpecifiedFiles.
-        // Validate them together before advertising anything, so fallback never
-        // duplicates an already emitted subset of the resource list.
-        if(!array(h->textureindex,h->numtextures,sizeof(mstudiotexture_t)) ||
-            !array(h->seqgroupindex,h->numseqgroups,sizeof(mstudioseqgroup_t)) ||
-            !array(h->seqindex,h->numseq,sizeof(mstudioseqdesc_t)))return false;
-        for(int i=1;i<h->numseqgroups;++i)
-        {
-            mstudioseqgroup_t group;
-            std::memcpy(&group,prefix.data()+h->seqgroupindex+std::size_t(i)*sizeof(group),sizeof(group));
-            if(!std::memchr(group.name,0,sizeof(group.name)))return false;
+            csol::PreparedSequenceModel::Read(bytes,csol::SequenceReadPolicy::AllowUnsupportedTracks);
         }
-        for(int i=0;i<h->numseq;++i)
-        {
-            mstudioseqdesc_t sequence;
-            std::memcpy(&sequence,prefix.data()+h->seqindex+std::size_t(i)*sizeof(sequence),sizeof(sequence));
-            if(!array(sequence.eventindex,sequence.numevents,sizeof(mstudioevent_t)))return false;
-            for(int e=0;e<sequence.numevents;++e)
-            {
-                mstudioevent_t event;
-                std::memcpy(&event,prefix.data()+sequence.eventindex+std::size_t(e)*sizeof(event),sizeof(event));
-                if(event.event==5004 && !std::memchr(event.options,0,sizeof(event.options)))return false;
-            }
-        }
+        if(!InspectRegistration(bytes,nullptr))return false;
         header_=reinterpret_cast<studiohdr_t*>(bytes.data());
         return true;
     }
