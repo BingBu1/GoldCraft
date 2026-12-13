@@ -5,8 +5,10 @@
 #include "../../native/csol/client/weapons/beamgun_scope.cpp"
 #include <GLFW/glfw3.h>
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <source_location>
 static_assert(offsetof(engine_studio_api_t,StudioSetHeader)==0x8c);
 static_assert(offsetof(engine_studio_api_t,SetRenderModel)==0x90);
@@ -112,6 +114,52 @@ int main(int argc,char** argv)
     engine.pfnGetCvarPointer=[](const char*)->cvar_t*{return nullptr;};
     engine.Con_Printf=console;
     studio.GetTimes=[](int* f,double* t,double* old){*f=frame;*t=sceneTime;*old=sceneTime-.01;};
+    if(argc==3 && std::string_view(argv[1])=="--scene-diagnostics")
+    {
+        const auto path=std::filesystem::absolute(argv[2]);
+        check(!std::filesystem::exists(path));
+        goldcraft::diagnostics::Config config;
+        config.log_enabled=false;
+        config.status_path=path;
+        check(diagnosticIo.start(std::move(config)));
+        SceneFrame();
+        SceneFrame();
+        check(diagnosticIo.stats().snapshot_submitted==1);
+        sceneTime+=.125;
+        SceneFrame();
+        ShutdownSceneDiagnostics();
+        SceneFrame();
+        const auto stats=diagnosticIo.stats();
+        check(stats.active_workers==0 && stats.snapshot_submitted==2 && !stats.snapshot_errors);
+        std::ifstream snapshot(path,std::ios::binary);
+        std::string bytes{std::istreambuf_iterator<char>(snapshot),{}};
+        check(bytes.starts_with("{\"time\":1.125,") && bytes.ends_with("}}"));
+        check(bytes.find("\"handAdapter\"")!=bytes.npos);
+        std::printf("scene snapshots passed, %zu bytes\n",bytes.size());
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="--scene-lookup")
+    {
+        check(!WorldWeaponFor(nullptr) && !WorldWeaponFor(&entity));
+        std::array<const cl_entity_t*,256> queries{};
+        for(size_t i=0;i<worldWeapons.size();++i)
+        {
+            auto& slot=worldWeapons[i];
+            check(!WorldWeaponFor(&slot.entity));
+            slot.source=&entity;
+            check(WorldWeaponFor(&slot.entity)==&slot);
+            queries[2*i]=&slot.entity;
+            queries[2*i+1]=&entity;
+        }
+        unsigned hits=0;
+        const auto begin=std::chrono::steady_clock::now();
+        for(unsigned n=0;n<4096;++n)
+            for(auto* query:queries)hits+=WorldWeaponFor(query)!=nullptr;
+        const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin);
+        check(hits==4096*128);
+        std::printf("lookup hits=%u elapsed_ms=%.4f\n",hits,elapsed.count());
+        return 0;
+    }
     studio.StudioGetBoneTransform=[]()->float****{return reinterpret_cast<float****>(bones.data());};
     studio.StudioGetLightTransform=studio.StudioGetBoneTransform;
     studio.StudioDynamicLight=[](cl_entity_t* e,alight_t* l){check(current==e);++lightingCalls;l->ambientlight=255;l->color[0]=l->color[1]=l->color[2]=1;};

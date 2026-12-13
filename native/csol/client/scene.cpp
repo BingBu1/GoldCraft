@@ -31,14 +31,13 @@
 #include "../studio_sound.hpp"
 #include "../studio_event_guard.hpp"
 #include "studio_event_context.hpp"
+#include "../../client/async_diagnostics.hpp"
 #include <IMetaRenderer.h>
 #include <IMetaRendererPostScene.h>
 #include <IMetaRendererStudioStain.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#include <fstream>
-#include <filesystem>
 #include <sstream>
 #include <unordered_set>
 
@@ -119,8 +118,13 @@ bool HostDrawsLocalHeldWeapon(const cl_entity_t* source)
 }
 WorldWeapon* WorldWeaponFor(const cl_entity_t* entity)
 {
-    for(auto& weapon:worldWeapons)if(&weapon.entity==entity && weapon.source)return &weapon;
-    return nullptr;
+    // The host may also pass an unrelated engine entity. Derive only an
+    // index from its address, then verify the exact member before use.
+    const auto offset=reinterpret_cast<std::uintptr_t>(entity)-
+        reinterpret_cast<std::uintptr_t>(&worldWeapons.front().entity);
+    if(offset>=sizeof(WorldWeapon)*worldWeapons.size())return nullptr;
+    auto& slot=worldWeapons[offset/sizeof(WorldWeapon)];
+    return &slot.entity==entity && slot.source ? &slot : nullptr;
 }
 bool NetworkWorldTint(const cl_entity_t* entity,bool attached)
 {
@@ -162,7 +166,7 @@ std::array<PendingPresentation<PartPresentation>,2> pendingParts;
 PendingPresentation<ViewPresentation> pendingView;
 std::optional<ViewPresentation> viewState;
 model_t* presentationModel{};
-std::filesystem::path diagnosticPath;
+goldcraft::diagnostics::Dispatcher diagnosticIo;
 double nextDiagnostic{};
 cvar_t* enabled{};
 cvar_t* studioSoundDiagnostics{};
@@ -1078,7 +1082,19 @@ void InitializeScene()
     engine.pfnHookUserMsg("CsolPart",PartMessage);
     engine.pfnHookUserMsg("CsolView",ViewMessage);
     wchar_t path[32768]{};const auto size=GetEnvironmentVariableW(L"CSOL_DIAGNOSTIC_PATH",path,DWORD(std::size(path)));
-    if(size>0 && size<std::size(path))diagnosticPath=path;
+    if(size>0 && size<std::size(path))
+    {
+        goldcraft::diagnostics::Config config;
+        config.status_path=path;
+        config.log_enabled=false;
+        if(!diagnosticIo.start(std::move(config)))
+            engine.Con_Printf("CSOLSupport: could not start scene diagnostics\n");
+    }
+}
+void ShutdownSceneDiagnostics() noexcept
+{
+    diagnosticIo.stop();
+    nextDiagnostic=0;
 }
 void ClearScene()
 {
@@ -1117,10 +1133,10 @@ void SceneFrame()
     for(auto& weapon:worldWeapons)if(weapon.source && (weapon.frame+2<frame || frame<weapon.frame))
     {ForgetSceneEntity(&weapon.entity);weapon={};}
     // Explicitly enabled local test diagnostics; no per-frame file I/O in normal play.
-    if(diagnosticPath.empty())return;
+    if(!diagnosticIo.status_enabled())return;
     const double now=engine.GetClientTime();if(now<nextDiagnostic)return;nextDiagnostic=now+.1;
     const auto* ent=engine.GetViewModel();const auto found=states.find(ent);const State* state=found==states.end()?nullptr:&found->second;
-    std::ofstream file(diagnosticPath,std::ios::trunc);if(!file)return;
+    std::ostringstream file;
     file<<"{\"time\":"<<now<<",\"draws\":"<<draws<<",\"opaquePrepass\":"<<opaquePrepassDraws<<",\"events\":"<<eventCount<<",\"effects\":"<<effects.size()
         <<",\"failures\":"<<failures.size()<<",\"partMessages\":"<<partMessages<<",\"viewMessages\":"<<viewMessages<<",\"rejectedMessages\":"<<rejectedMessages
         <<",\"skin\":"<<(viewState?int(viewState->Skin):ent?int(ent->curstate.skin):-1)<<",\"sequence\":"<<(state?state->sequence:-1)<<",\"parts\":[";
@@ -1134,6 +1150,7 @@ void SceneFrame()
     file<<",\"handAdapter\":{\"meshes\":"<<(hands?hands->adaptedMeshes:0)<<",\"bones\":"<<(hands?hands->adaptedBones:0)
         <<",\"body\":"<<handBody<<",\"conditionalGroups\":"<<(hands?hands->handBodygroups.size():0)
         <<",\"submodel\":"<<(hands && !hands->handBodygroups.empty()?CharacterHandSubmodel(*hands,hands->Header().numbodyparts-1,0,handBody):-1)<<'}';file<<'}';
+    diagnosticIo.snapshot(file.view());
 }
 void Report()
 {

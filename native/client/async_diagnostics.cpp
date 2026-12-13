@@ -172,8 +172,10 @@ struct Dispatcher::State {
     Stats submitted{};
 
     explicit State(const Config& config) {
-        log_pool = make_pool(log_capacity, false, counters);
-        logger = make_logger(config, false, log_pool, counters);
+        if (config.log_enabled) {
+            log_pool = make_pool(log_capacity, false, counters);
+            logger = make_logger(config, false, log_pool, counters);
+        }
         if (!config.status_path.empty()) {
             snapshot_pool = make_pool(snapshot_capacity, true, counters);
             snapshots = make_logger(config, true, snapshot_pool, counters);
@@ -187,7 +189,7 @@ Dispatcher::~Dispatcher() { stop(); }
 bool Dispatcher::start(Config config) noexcept {
     if (state_) { ++state_->submitted.start_errors; return false; }
     try {
-        if (!config.log_path.empty() && config.log_path == config.status_path)
+        if (config.log_enabled && !config.log_path.empty() && config.log_path == config.status_path)
             throw std::invalid_argument("Log and status require different paths");
         state_ = std::make_unique<State>(config);
         stopped_ = {};
@@ -197,6 +199,7 @@ bool Dispatcher::start(Config config) noexcept {
 
 void Dispatcher::log(std::string_view line) noexcept {
     if (!state_) { ++stopped_.rejected; return; }
+    if (!state_->logger) { ++state_->submitted.rejected; return; }
     if (line.size() > max_log_bytes) { ++state_->submitted.oversized_logs; return; }
     ++state_->submitted.log_submitted;
     try { state_->logger->log(spdlog::level::info, spdlog::string_view_t(line.data(), line.size())); }

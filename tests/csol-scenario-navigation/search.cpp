@@ -58,6 +58,16 @@ void SearchCases()
         Connect(start,deadEnd,WEST,false);
         CCSOLScenarioNavWorld world;
         Require(world.InitializeRoutes(graph.areas) && world.PrepareSharedRoutes(),"ambiguous diamond prepared");
+        const CSOLNavBlockedEdge closures[]{{north->GetID(),goal->GetID()},
+            {goal->GetID(),east->GetID()},{east->GetID(),goal->GetID()}};
+        const auto firstTwo = std::span(closures).first(2);
+        Check(world.CanWalkTo(start,goal,*goal->GetCenter()),"warm unblocked diamond");
+        Check(world.CanWalkTo(start,goal,*goal->GetCenter(),firstTwo),"reverse block still allows east exit");
+        Check(!world.CanWalkTo(start,goal,*goal->GetCenter(),closures),"both incoming routes blocked");
+        Check(world.CanWalkTo(goal,start,*start->GetCenter(),std::span(closures).first(1)),
+            "directed closure does not block return");
+        Check(world.CanWalkTo(start,start,*goal->GetCenter(),closures),"zero hop ignores closures");
+        Check(world.CanWalkTo(start,goal,*goal->GetCenter()),"temporary closures leave shared column intact");
         CNavArea* closest{};
         for (int i=0;i<5;++i)
         {

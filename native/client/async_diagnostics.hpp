@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <iosfwd>
 #include <memory>
 #include <string>
@@ -19,9 +20,10 @@ inline constexpr std::size_t max_log_bytes = 16 * 1024;
 inline constexpr std::size_t max_snapshot_bytes = 4 * 1024 * 1024;
 
 struct Config {
-    std::string log_path;
-    std::string status_path;
+    std::filesystem::path log_path;
+    std::filesystem::path status_path;
     bool debugger_output = true;
+    bool log_enabled = true;
 #ifdef GOLDCRAFT_ASYNC_DIAGNOSTICS_TESTING
     // Runs on the real spdlog worker, immediately before its real file I/O.
     std::function<void(bool snapshot)> before_write{};

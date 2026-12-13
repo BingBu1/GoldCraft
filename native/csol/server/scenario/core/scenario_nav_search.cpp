@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cmath>
 #include <unordered_map>
 
@@ -222,6 +223,7 @@ struct CCSOLScenarioNavWorld::RouteIndex
 // bound on competing paths, and no cached route can actually take a ladder.
 struct CCSOLScenarioNavWorld::RouteIndex::Reverse
 {
+    static constexpr unsigned MaxAreas = 8192;
     static constexpr unsigned Limit = 1u << 26;
     struct Incoming
     {
@@ -275,7 +277,7 @@ struct CCSOLScenarioNavWorld::RouteIndex::Reverse
     bool Build(RouteIndex& graph)
     {
         const auto count = graph.nodes.size();
-        if (count > 8192 || graph.links.size() > 65536) return false;
+        if (count > MaxAreas || graph.links.size() > 65536) return false;
         base = graph.nodes.data();
         offsets.resize(count + 1);
         std::size_t total = 0;
@@ -322,6 +324,35 @@ struct CCSOLScenarioNavWorld::RouteIndex::Reverse
         pending.reserve(total + 1);
         for (auto& field : fields) field.labels.resize(count);
         return true;
+    }
+
+    // Only a boolean is needed here. A blocked query must never publish
+    // its partial traversal into a column shared by other actors.
+    bool WalkBlocked(Node* start, Node* goal, std::span<const CSOLNavBlockedEdge> blocked)
+    {
+        std::bitset<MaxAreas> seen;
+        queue.clear();
+        queue.push_back(static_cast<unsigned>(goal - base));
+        seen[goal - base] = true;
+        for (std::size_t head = 0; head < queue.size(); ++head)
+        {
+            const auto node = queue[head];
+            const auto to = base[node].area->GetID();
+            for (auto j = offsets[node]; j < offsets[node + 1]; ++j)
+            {
+                const auto& arc = incoming[j];
+                if (!arc.ground || !arc.ground->walkable || seen[arc.from]) continue;
+                // Incoming arcs are traversed backwards. Blocks use the
+                // original directed edge, including for bidirectional links.
+                const auto from = base[arc.from].area->GetID();
+                if (std::any_of(blocked.begin(), blocked.end(), [=](const CSOLNavBlockedEdge& edge)
+                    { return edge.from == from && edge.to == to; })) continue;
+                if (base + arc.from == start) return true;
+                seen[arc.from] = true;
+                queue.push_back(arc.from);
+            }
+        }
+        return false;
     }
 
     bool Walk(Node* start, Node* goal)
@@ -623,7 +654,7 @@ bool CCSOLScenarioNavWorld::CanWalkTo(CNavArea* start, CNavArea* goal, const Vec
     std::span<const CSOLNavBlockedEdge> blocked) const
 {
     if (!Ready() || !start || !goal || !Finite(destination)) return false;
-    if (blocked.empty() && m_routes && m_routes->reverse && RouteIndex::Reverse::Bounded(destination))
+    if (m_routes && m_routes->reverse && RouteIndex::Reverse::Bounded(destination))
     {
         auto& graph = *m_routes;
         const auto from = graph.lookup.find(start), to = graph.lookup.find(goal);
@@ -631,7 +662,9 @@ bool CCSOLScenarioNavWorld::CanWalkTo(CNavArea* start, CNavArea* goal, const Vec
         {
             using namespace csol::scenario::perf;
             Scope performance(Timer::Search);
-            const bool reached = start == goal || graph.reverse->Walk(from->second, to->second);
+            const bool reached = start == goal || (blocked.empty()
+                ? graph.reverse->Walk(from->second, to->second)
+                : graph.reverse->WalkBlocked(from->second, to->second, blocked));
             Add(reached ? Counter::SearchReached : Counter::SearchPartial);
             return reached;
         }

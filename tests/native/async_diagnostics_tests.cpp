@@ -144,6 +144,23 @@ void copying_and_shutdown(const fs::path& root) {
     check(!gates.expired, "copy gate did not time out");
 }
 
+void snapshot_only(const fs::path& root) {
+    Dispatcher dispatcher;
+    Config config;
+    config.log_enabled = false;
+    config.status_path = root / L"\u573a\u666f-\U0001F310.json";
+    check(dispatcher.start(config) && dispatcher.status_enabled(), "start standalone scene snapshots");
+    dispatcher.log("no log sink");
+    dispatcher.snapshot("{\"draws\":1}");
+    dispatcher.stop();
+    dispatcher.stop();
+    const auto stats = dispatcher.stats();
+    check(stats.log_worker_id == 0 && stats.rejected == 1, "snapshot mode has no log worker");
+    check(stats.snapshot_worker_id != 0 && stats.snapshot_worker_id != GetCurrentThreadId() &&
+          stats.snapshot_written == 1 && stats.active_workers == 0, "drained standalone worker");
+    check(read(config.status_path) == "{\"draws\":1}", "wide scene path preserved");
+}
+
 void errors_and_restart(const fs::path& root) {
     Dispatcher dispatcher;
     Config config{(root / "missing" / "error.log").string(), (root / "missing" / "error.json").string(), false};
@@ -333,6 +350,7 @@ int main(int argc, char** argv) {
                   << " offset=" << offsetof(FILE_RENAME_INFO, FileName) << " wchar=" << sizeof(wchar_t) << '\n';
         bounded_blocking(root);
         copying_and_shutdown(root);
+        snapshot_only(root);
         errors_and_restart(root);
         atomic_readers(root);
         held_readers_and_recovery(root);

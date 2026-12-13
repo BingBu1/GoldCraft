@@ -42,6 +42,7 @@ void SynchronizeSession();
 void SynchronizeFrameSession();
 void SessionDiagnostics(std::ostream& out);
 void InitializeScene();
+void ShutdownSceneDiagnostics() noexcept;
 void SceneFrame();
 bool EnsureGraphics();
 bool DrawModel(cl_entity_t* entity, int flags, int (*original)(int));
