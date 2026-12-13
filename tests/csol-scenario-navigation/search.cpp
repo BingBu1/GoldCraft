@@ -1,10 +1,77 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "fixture.hpp"
+#include "../../native/csol/server/scenario/core/scenario_performance.h"
 namespace navigation_test
 {
 void SearchCases()
 {
     using R=CSOLNavSearchResult;
+    {
+        using namespace csol::scenario::perf;
+        Graph graph;
+        for (int i=0;i<42;++i) graph.Flat(i*60.f,0);
+        for (unsigned i=1;i<graph.areas.size();++i) Connect(graph.areas[i-1],graph.areas[i],EAST,false);
+        auto* start=graph.areas.front();
+        auto* goal=graph.areas.back();
+        CCSOLScenarioNavWorld world;
+        Require(world.InitializeRoutes(graph.areas) && world.PrepareSharedRoutes(),"reverse index installed");
+        for (auto* target:graph.areas)
+        {
+            Check(world.CanWalkTo(start,target,*target->GetCenter()),"outbound walking links reach goal");
+            Check(world.CanWalkTo(goal,target,*target->GetCenter())==(goal==target),"directed reach columns wrap without stale bits");
+        }
+        const CSOLNavBlockedEdge block{start->GetID(),graph.areas[1]->GetID()};
+        Check(!world.CanWalkTo(start,goal,*goal->GetCenter(),{&block,1}) &&
+            world.CanWalkTo(start,goal,*goal->GetCenter()),"temporary block bypasses shared reachability");
+        CNavArea* closest{};
+        for (unsigned i=1;i<graph.areas.size();++i)
+        {
+            auto* target=graph.areas[i];
+            for (int pass=0;pass<4;++pass)
+            {
+                const Vector destination=*target->GetCenter()+Vector(pass,3,1);
+                Reset(true);
+                const auto result=world.FindRoute(start,target,destination,false,{},closest);
+                const auto expanded=measurements.counters[std::size_t(Counter::SearchExpanded)];
+                Reset(false);
+                Check(result==R::Reached && closest==target && target->GetParent()==graph.areas[i-1] &&
+                    target->GetCostSoFar()==3600.f*i,"shared goal produces exact parent and forward cost");
+                Check(pass<2 ? expanded>0 : expanded==0,"repeated unique path bypasses A* after promotion");
+            }
+        }
+        Check(world.FindRoute(start,goal,*goal->GetCenter(),false,{},closest,true,{&block,1})==R::Partial &&
+            closest==start,"blocked pursuit ignores a hot distance field");
+        Check(world.FindRoute(start,nullptr,*goal->GetCenter(),false,{},closest)==R::Partial &&
+            closest==goal,"missing goal still resolves closest via full search");
+        world.Reset();
+        Check(!world.CanWalkTo(start,goal,*goal->GetCenter()) && !world.PrepareSharedRoutes(),
+            "reset invalidates all shared fields");
+    }
+    {
+        Graph graph;
+        auto* start=graph.Flat(0,0);
+        auto* north=graph.Flat(60,-10);
+        auto* east=graph.Flat(60,10);
+        auto* goal=graph.Flat(120,0);
+        auto* deadEnd=graph.Flat(-1,0);
+        Connect(start,east,EAST); Connect(start,north,NORTH); Connect(north,goal,EAST); Connect(east,goal,EAST);
+        Connect(start,deadEnd,WEST,false);
+        CCSOLScenarioNavWorld world;
+        Require(world.InitializeRoutes(graph.areas) && world.PrepareSharedRoutes(),"ambiguous diamond prepared");
+        CNavArea* closest{};
+        for (int i=0;i<5;++i)
+        {
+            using namespace csol::scenario::perf;
+            Reset(true);
+            Check(world.FindRoute(start,goal,*goal->GetCenter(),false,{},closest)==R::Reached &&
+                goal->GetParent()==north,"ambiguous reverse field preserves the original forward tie order");
+            Check(measurements.counters[std::size_t(Counter::SearchExpanded)]==(i<2 ? 5 : 4),
+                "upper bound eliminates only the unreachable spur and keeps both tied branches");
+            Reset(false);
+        }
+        Check(world.FindRoute(start,deadEnd,*deadEnd->GetCenter(),false,{},closest)==R::Reached &&
+            closest==deadEnd,"bounds do not leak to the next query");
+    }
     for (bool rounded : {false, true})
     {
         Graph graph;
@@ -50,6 +117,11 @@ void SearchCases()
         top->AddLadderDown(&ladder);
         std::array<const CNavLadder*,1> restricted{&ladder};
         CNavArea* closest{};
+        Require(world.PrepareSharedRoutes(),"prepare after binding ladders");
+        Check(!world.CanWalkTo(low,top,*top->GetCenter()),"reverse walking cannot climb ladders");
+        for (int pass=0;pass<4;++pass)
+            Check(world.FindRoute(low,top,*top->GetCenter(),true,restricted,closest)==R::Reached &&
+                top->GetParentHow()==GO_LADDER_UP,"hot ladder path still observes SDK traversal");
         Check(world.FindRoute(low,top,*top->GetCenter(),false,restricted,closest)==R::Partial &&
             closest==low,"late ladder observes climber gate");
         Check(world.FindRoute(low,top,*top->GetCenter(),true,restricted,closest)==R::Reached &&
@@ -59,7 +131,9 @@ void SearchCases()
         Check(world.FindRoute(top,low,*low->GetCenter(),false,{},closest)==R::Reached &&
             low->GetParentHow()==GO_LADDER_DOWN,"late descending ladder retained");
         auto* extra=graph.Flat(0,0,200);
+        Require(world.InitializeRoutes(std::span(graph.areas).first(2)),"unfreeze before ladder change");
         ladder.m_topForwardArea=extra;
+        Check(!world.PrepareSharedRoutes(),"external ladder endpoint disables shared search");
         Check(world.FindRoute(low,extra,*extra->GetCenter(),true,{},closest)==R::Reached &&
             closest==extra && extra->GetParent()==low,"ladder leaving indexed graph uses SDK fallback");
     }

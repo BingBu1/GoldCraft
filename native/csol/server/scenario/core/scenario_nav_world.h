@@ -19,6 +19,11 @@ public:
     // their ground graph. Ladder links and exclusions are read per query.
     bool InitializeRoutes(std::span<CNavArea* const> areas);
     bool HasRouteIndex() const { return bool(m_routes); }
+    // Only the map owner may freeze the topology after the last ladder is bound.
+    // Moving targets, per-agent restrictions and blocked links remain live.
+    bool PrepareSharedRoutes();
+    bool CanWalkTo(CNavArea* start, CNavArea* goal, const Vector& destination,
+        std::span<const CSOLNavBlockedEdge> blocked = {}) const;
     CSOLNavSearchResult FindRoute(CNavArea* start, CNavArea* goal, const Vector& destination,
         bool climber, std::span<const CNavLadder* const> climberLadders, CNavArea*& closest,
         bool allowLadders = true, std::span<const CSOLNavBlockedEdge> blocked = {}) const;

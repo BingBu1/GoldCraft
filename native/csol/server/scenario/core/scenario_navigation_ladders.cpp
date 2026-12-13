@@ -160,6 +160,8 @@ bool CCSOLScenarioNavigation::BuildLadders(csol::scenario::ConfigError& error)
         if (climber) m_climbers.push_back(registered);
         cursor = edict;
     }
+    // Optional acceleration. The live graph remains authoritative on fallback.
+    m_world.PrepareSharedRoutes();
     m_laddersBuilt = true;
     return true;
 }
