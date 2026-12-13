@@ -122,6 +122,7 @@ WorldMesh read_world_mesh(std::span<const std::byte> bsp, const std::array<float
     mesh.maxs.fill(-std::numeric_limits<float>::infinity());
     mesh.vertices.reserve(std::min<std::size_t>(std::size_t(count) * 4, surfedges.size() / 4));
     mesh.indices.reserve(std::min<std::size_t>(std::size_t(count) * 6, surfedges.size() / 4 * 3));
+    mesh.surfaces.reserve(count);
     for (std::size_t i = first; i < first + count; ++i) {
         if (!visible.empty() && !visible[i]) continue;
         const auto face = faces.subspan(i * 20, 20);
@@ -170,6 +171,7 @@ WorldMesh read_world_mesh(std::span<const std::byte> bsp, const std::array<float
             if (!std::isfinite(normal[axis])) throw std::runtime_error("invalid BSP face normal");
         }
         const bool plane_back = read16(face, 2) != 0;
+        const auto first_index = mesh.indices.size();
         for (std::uint32_t k = 1; k + 1 < edgeCount; ++k) {
             auto a = mesh.vertices[base + k].position;
             auto b = mesh.vertices[base + k + 1].position;
@@ -186,6 +188,8 @@ WorldMesh read_world_mesh(std::span<const std::byte> bsp, const std::array<float
             mesh.indices.push_back(base + k + static_cast<unsigned>(reverse));
             mesh.indices.push_back(base + k + static_cast<unsigned>(!reverse));
         }
+        if (mesh.indices.size() != first_index)
+            mesh.surfaces.push_back({static_cast<std::uint32_t>(i), base, edgeCount});
     }
     if (mesh.indices.empty())
         throw std::runtime_error("BSP has no opaque world geometry");

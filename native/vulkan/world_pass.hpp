@@ -22,9 +22,23 @@ std::uint32_t memory_type(const vk::PhysicalDeviceMemoryProperties&, std::uint32
 
 // The caller owns command submission, render targets and frame synchronization.
 class WorldPass {
+    struct Texture {
+        vk::raii::DeviceMemory memory{nullptr};
+        vk::raii::Image image{nullptr};
+        vk::raii::ImageView view{nullptr};
+
+        Texture(const vk::raii::Device&, const vk::PhysicalDeviceMemoryProperties&, const AtlasImage&);
+        void upload(const vk::raii::CommandBuffer&, vk::Buffer, vk::DeviceSize, const AtlasImage&) const;
+    };
+
     vk::DeviceSize index_offset_;
     std::uint32_t index_count_;
     Buffer geometry_;
+    Texture material_, light_;
+    vk::raii::Sampler sampler_;
+    vk::raii::DescriptorSetLayout descriptor_layout_{nullptr};
+    vk::raii::DescriptorPool descriptor_pool_{nullptr};
+    vk::raii::DescriptorSet descriptor_{nullptr};
     vk::raii::PipelineLayout layout_;
     vk::raii::Pipeline pipeline_{nullptr};
 

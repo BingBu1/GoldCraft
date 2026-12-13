@@ -1,4 +1,4 @@
-#include "native/vulkan/world_pass.hpp"
+#include "native/vulkan/window_presenter.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -116,71 +116,27 @@ struct ProbeWindow {
     ~ProbeWindow() { DestroyWindow(handle); }
 };
 
-void present_once(const vk::raii::PhysicalDevice& gpu, const vk::raii::Device& device,
-                  const vk::raii::Queue& queue, const vk::raii::CommandPool& pool, vk::SurfaceKHR surface,
-                  vk::SurfaceFormatKHR format, const Target& depth, const WorldPass& world,
-                  const std::array<float, 16>& clip) {
-    const auto caps = gpu.getSurfaceCapabilitiesKHR(surface);
-    if (caps.currentExtent != extent || !(caps.supportedUsageFlags & vk::ImageUsageFlagBits::eColorAttachment) ||
-        !(caps.supportedCompositeAlpha & vk::CompositeAlphaFlagBitsKHR::eOpaque))
-        throw std::runtime_error("unexpected test-window swapchain capabilities");
-    const auto swapchain = device.createSwapchainKHR(vk::SwapchainCreateInfoKHR({}, surface, caps.minImageCount,
-        format.format, format.colorSpace, extent, 1, vk::ImageUsageFlagBits::eColorAttachment,
-        vk::SharingMode::eExclusive, {}, caps.currentTransform, vk::CompositeAlphaFlagBitsKHR::eOpaque,
-        vk::PresentModeKHR::eFifo, true));
-    const auto images = swapchain.getImages();
-    const auto acquired = device.createSemaphore({});
-    const auto ready = device.createSemaphore({});
-    const auto fence = device.createFence({});
-    const auto [result, index] = swapchain.acquireNextImage(UINT64_MAX, *acquired);
-    if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR)
-        throw std::runtime_error("Vulkan swapchain image unavailable");
-    const auto view = device.createImageView(vk::ImageViewCreateInfo({}, images.at(index), vk::ImageViewType::e2D,
-        format.format, {}, vk::ImageSubresourceRange(color_aspect, 0, 1, 0, 1)));
-    const auto commands = device.allocateCommandBuffers({*pool, vk::CommandBufferLevel::ePrimary, 1});
-    const auto& cmd = commands[0];
-    cmd.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
-    const vk::ImageSubresourceRange range(color_aspect, 0, 1, 0, 1);
-    const auto color_ready = vk::ImageMemoryBarrier({}, vk::AccessFlagBits::eColorAttachmentWrite,
-        vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal,
-        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, images[index], range);
-    const auto depth_ready = barrier(depth, depth_aspect, vk::ImageLayout::eDepthStencilAttachmentOptimal,
-        vk::ImageLayout::eDepthStencilAttachmentOptimal, vk::AccessFlagBits::eDepthStencilAttachmentWrite,
-        vk::AccessFlagBits::eDepthStencilAttachmentRead | vk::AccessFlagBits::eDepthStencilAttachmentWrite);
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eColorAttachmentOutput,
-                        {}, {}, {}, color_ready);
-    const auto depth_stages = vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests;
-    cmd.pipelineBarrier(depth_stages, depth_stages, {}, {}, {}, depth_ready);
-    const auto color_attachment = vk::RenderingAttachmentInfo().setImageView(*view)
-        .setImageLayout(vk::ImageLayout::eColorAttachmentOptimal).setLoadOp(vk::AttachmentLoadOp::eClear)
-        .setStoreOp(vk::AttachmentStoreOp::eStore).setClearValue(vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f));
-    const auto depth_attachment = vk::RenderingAttachmentInfo().setImageView(*depth.view)
-        .setImageLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal).setLoadOp(vk::AttachmentLoadOp::eClear)
-        .setStoreOp(vk::AttachmentStoreOp::eDontCare).setClearValue(vk::ClearDepthStencilValue(1, 0));
-    cmd.beginRendering(vk::RenderingInfo().setRenderArea(vk::Rect2D({}, extent)).setLayerCount(1)
-        .setColorAttachments(color_attachment).setPDepthAttachment(&depth_attachment));
-    world.draw(cmd, extent, clip);
-    cmd.endRendering();
-    const auto present_ready = vk::ImageMemoryBarrier(vk::AccessFlagBits::eColorAttachmentWrite, {},
-        vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::ePresentSrcKHR,
-        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, images[index], range);
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eBottomOfPipe,
-                        {}, {}, {}, present_ready);
-    cmd.end();
-    const vk::PipelineStageFlags wait_stage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
-    queue.submit(vk::SubmitInfo().setCommandBuffers(*cmd).setWaitSemaphores(*acquired).setWaitDstStageMask(wait_stage)
-                    .setSignalSemaphores(*ready), *fence);
-    try {
-        const auto presented = queue.presentKHR(vk::PresentInfoKHR().setWaitSemaphores(*ready)
-            .setSwapchains(*swapchain).setImageIndices(index));
-        if (presented != vk::Result::eSuccess && presented != vk::Result::eSuboptimalKHR)
-            throw std::runtime_error("Vulkan swapchain presentation failed");
-    } catch (...) {
-        queue.waitIdle();
-        throw;
-    }
-    queue.waitIdle();
-    std::cout << "direct Win32 Vulkan swapchain draw and present passed\n";
+void present_frames(const vk::raii::PhysicalDevice& gpu, const vk::raii::Device& device,
+                    const vk::raii::Queue& queue, std::uint32_t family, vk::SurfaceKHR surface,
+                    HWND window, vk::SurfaceFormatKHR format, const WorldPass& world,
+                    const std::array<float, 16>& clip) {
+    WindowPresenter presenter(gpu, device, queue, family, surface, format, depth_format);
+    auto batch = [&](vk::Extent2D size) {
+        unsigned completed = 0;
+        for (unsigned attempts = 0; attempts < 60 && completed < 24; ++attempts)
+            completed += presenter.present(world, clip, size) == WindowPresenter::Result::presented;
+        if (completed != 24) throw std::runtime_error("Vulkan presentation did not recover");
+    };
+    batch(extent);
+    if (presenter.present(world, clip, vk::Extent2D{}) != WindowPresenter::Result::unavailable)
+        throw std::runtime_error("submitted a zero-sized frame");
+    constexpr vk::Extent2D resized(extent.width / 2, extent.height / 2);
+    if (!SetWindowPos(window, nullptr, 0, 0, resized.width, resized.height,
+                      SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER))
+        throw std::runtime_error("unable to resize hidden Vulkan window");
+    batch(resized);
+    presenter.drain();
+    std::cout << "48 direct Win32 Vulkan presents and resize passed\n";
 }
 #endif
 
@@ -347,7 +303,7 @@ void run(const WorldMesh& mesh, const char* vertex, const char* fragment, const 
               << ms.size() << " GPU samples, " << ms[ms.size() / 2] << " ms median, "
               << ms[(ms.size() * 95 + 99) / 100 - 1] << " ms P95\n";
 #ifdef VK_USE_PLATFORM_WIN32_KHR
-    if (native_surface) present_once(*gpu, device, queue, pool, native_surface, format, depth, world, clip);
+    if (native_surface) present_frames(*gpu, device, queue, family, native_surface, window->handle, format, world, clip);
 #endif
 }
 }
@@ -355,14 +311,18 @@ void run(const WorldMesh& mesh, const char* vertex, const char* fragment, const 
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: vulkan_world_tests MAP.bsp VERT.spv FRAG.spv OUTPUT.ppm "
-                     "[--present] [--camera X Y Z YAW [--pvs]]\n";
+                     "[--present] [--camera X Y Z YAW [--pvs]] [--wad FILE ...]\n";
         return 2;
     }
     bool present = false, pvs = false;
     std::optional<Camera> camera;
+    std::vector<std::vector<std::byte>> wad_files;
     for (int i = 5; i < argc; ++i) {
         if (std::strcmp(argv[i], "--present") == 0) present = true;
         else if (std::strcmp(argv[i], "--pvs") == 0) pvs = true;
+        else if (std::strcmp(argv[i], "--wad") == 0 && i + 1 < argc) {
+            wad_files.push_back(read_file<std::byte>(argv[++i]));
+        }
         else if (std::strcmp(argv[i], "--camera") == 0 && argc - i >= 5) {
             camera = Camera{{parse_coordinate(argv[i + 1]), parse_coordinate(argv[i + 2]),
                              parse_coordinate(argv[i + 3])}, parse_coordinate(argv[i + 4])};
@@ -373,7 +333,14 @@ int main(int argc, char** argv) try {
     }
     if (pvs && !camera) throw std::runtime_error("PVS requires a camera origin");
     auto bytes = read_file<std::byte>(argv[1]);
-    run(read_world_mesh(bytes, pvs ? &camera->eye : nullptr), argv[2], argv[3], argv[4], present, camera);
+    auto world = read_world_mesh(bytes, pvs ? &camera->eye : nullptr);
+    if (!wad_files.empty()) {
+        std::vector<std::span<const std::byte>> wads(wad_files.begin(), wad_files.end());
+        prepare_world_surfaces(world, bytes, wads);
+        std::cout << world.material.width << 'x' << world.material.height << " material atlas, "
+                  << world.light.width << 'x' << world.light.height << " lightmap atlas\n";
+    }
+    run(world, argv[2], argv[3], argv[4], present, camera);
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
