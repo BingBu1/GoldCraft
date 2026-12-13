@@ -147,7 +147,7 @@ CBasePlayer* Combat::SelectTarget(CSOLMonsterSpawnCall& call, const CCSOLScenari
                 {
                     --remainingSearches;
                     CNavArea* closest{};
-                    const bool reached = CSOL_FindScenarioRoute(from, to, goal, false, {}, closest, false, blocked)
+                    const bool reached = world.FindRoute(from, to, goal, false, {}, closest, false, blocked)
                         == CSOLNavSearchResult::Reached;
                     links_[nextLink_] = {from->GetID(), to->GetID(), true, reached};
                     nextLink_ = (nextLink_ + 1) % links_.size();
@@ -304,7 +304,7 @@ bool Combat::Relocate(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& w
         if (!clear) continue;
         auto* area = world.AreaAt(at + Vector(0,0,4), StepHeight + 4);
         CNavArea* closest{};
-        if (!area || CSOL_FindScenarioRoute(area, there, goal, false, {}, closest, false, blocked)
+        if (!area || world.FindRoute(area, there, goal, false, {}, closest, false, blocked)
                          != CSOLNavSearchResult::Reached || !hidden(at)) continue;
         if (!current()) return false;
         UTIL_SetOrigin(self->pev, at);

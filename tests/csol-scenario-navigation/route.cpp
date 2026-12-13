@@ -25,7 +25,8 @@ void RouteCases()
     }
     {
         Graph graph; auto* a=graph.Flat(0,0); auto* b=graph.Flat(100,0); auto* goal=graph.Flat(200,0,20);
-        Connect(a,b,EAST); Connect(b,goal,EAST); CCSOLScenarioNavWorld world; Require(world.Initialize(graph.areas),"connected route world");
+        Connect(a,b,EAST); Connect(b,goal,EAST); CCSOLScenarioNavWorld world;
+        Require(world.InitializeRoutes(graph.areas) && world.HasRouteIndex(),"connected route world");
         CSOLScenarioRoute route; std::srand(FirstResidueZero());
         Check(CSOL_BuildScenarioRoute(route,world,Vector(0,0,0),Vector(200,0,21),false,{}),"connected route built");
         Check(route.count==4 && route.search==R::Reached && route.segments[0].area==a && route.segments[1].area==b && route.segments[2].area==goal,"connected corridor preserves actual parents");
@@ -43,7 +44,7 @@ void RouteCases()
     }
     {
         Graph graph; auto* a=graph.Flat(0,0); auto* b=graph.Flat(100,0); auto* unreachable=graph.Flat(300,0,30); Connect(a,b,EAST);
-        CCSOLScenarioNavWorld world; Require(world.Initialize(graph.areas),"partial route world"); CSOLScenarioRoute route;
+        CCSOLScenarioNavWorld world; Require(world.InitializeRoutes(graph.areas),"partial route world"); CSOLScenarioRoute route;
         Check(CSOL_BuildScenarioRoute(route,world,Vector(0,0,0),Vector(300,0,31),false,{}),"disconnected target builds original partial corridor");
         Check(route.count==3 && route.search==R::Partial && route.segments[1].area==b && route.segments[2].area==b && route.segments[2].area!=unreachable,"partial uses closest area and no fake graph connection");
         Check(Equal(route.segments[2].pos,Vector(300,0,30)),"partial retains original corrected goal endpoint policy");
@@ -58,7 +59,7 @@ void RouteCases()
     {
         Graph graph; for(int i=0;i<300;++i) graph.Flat(static_cast<float>(i*60),0);
         for(std::size_t i=1;i<graph.areas.size();++i) Connect(graph.areas[i-1],graph.areas[i],EAST);
-        CCSOLScenarioNavWorld world; Require(world.Initialize(graph.areas),"300-area corridor world"); CSOLScenarioRoute route;
+        CCSOLScenarioNavWorld world; Require(world.InitializeRoutes(graph.areas),"300-area corridor world"); CSOLScenarioRoute route;
         Check(CSOL_BuildScenarioRoute(route,world,*graph.areas.front()->GetCenter(),*graph.areas.back()->GetCenter(),false,{}),"long route accepted");
         Check(route.count==256 && route.search==R::Reached,"255 corridor plus endpoint fits exact capacity");
         Check(route.segments[0].area==graph.areas[45] && route.segments[254].area==graph.areas[299] && route.segments[255].area==graph.areas[299],"truncation keeps goal end rather than start end");
@@ -69,7 +70,7 @@ void RouteCases()
     {
         Graph graph; auto* bottom=graph.Flat(0,0); auto* top=graph.Flat(0,0,100); auto ladder=Ladder(bottom,top);
         bottom->AddLadderUp(&ladder); top->AddLadderDown(&ladder);
-        CCSOLScenarioNavWorld world; Require(world.Initialize(graph.areas),"ladder route world"); CSOLScenarioRoute route;
+        CCSOLScenarioNavWorld world; Require(world.InitializeRoutes(graph.areas),"ladder route world"); CSOLScenarioRoute route;
         Check(CSOL_BuildScenarioRoute(route,world,Vector(0,0,0),Vector(0,0,100),true,{}),"ascending route built");
         Check(route.count==3 && route.segments[1].how==GO_LADDER_UP && route.segments[1].ladder==&ladder && Equal(route.segments[1].pos,Vector(32,0,0)),"ascending route uses bottom plus32 toward ladder");
         Check(CSOL_BuildScenarioRoute(route,world,Vector(0,0,100),Vector(0,0,0),true,{}),"descending route built");

@@ -10,6 +10,31 @@ void ParserCases(const char* actualNav)
     const auto bytes=Read(std::filesystem::u8path(actualNav)); NavigationFile file; ConfigError error;
     Require(bytes.size()==101509,"frozen first map has inventoried byte length");
     Require(ReadNavigationV5(Bytes(bytes),file,error),"real first-map NAV parses including traversal sentinel seven");
+    const auto compareOverlaps=[](std::span<const NavAreaRecord> areas)
+    {
+        const auto overlaps=[&](std::size_t i,std::size_t j)
+        {
+            const auto& a=areas[i];
+            const auto& b=areas[j];
+            return b.low.x<a.high.x && b.high.x>a.low.x && b.low.y<a.high.y && b.high.y>a.low.y;
+        };
+        std::vector<std::pair<std::size_t,std::size_t>> expected,actual;
+        for(std::size_t i=0;i<areas.size();++i)
+            for(std::size_t j=0;j<areas.size();++j)
+                if(i!=j && overlaps(i,j))expected.emplace_back(i,j);
+        VisitNavigationOverlaps(areas,overlaps,[&](auto i,auto j){actual.emplace_back(i,j);});
+        Check(expected==actual,"indexed NAV overlaps retain directed file order");
+    };
+    compareOverlaps(file.areas);
+    std::array<NavAreaRecord,6> boundary{};
+    const std::array<float,6> low{2,0,1,2,3,0},high{1,3,2,2,4,3};
+    for(std::size_t i=0;i<boundary.size();++i)
+    {
+        boundary[i].low.x=low[i];
+        boundary[i].high.x=high[i];
+        boundary[i].high.y=1;
+    }
+    compareOverlaps(boundary);
     Check(file.bspSize==7361964 && file.areas.size()==1247 && file.places.empty() && file.trailingBytes==0,"actual header and complete consumption");
     std::size_t edges{},hiding{},approaches{},encounters{},encounterSpots{},zeros{},sevens{};
     std::set<std::uint32_t> ids,spotIds;

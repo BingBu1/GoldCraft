@@ -5,6 +5,7 @@
 #include "precompiled.h"
 #include "scenario_nav_path.h"
 #include "scenario_nav_portal.h"
+#include "../special/walking_portal.h"
 #include "scenario_nav_world.h"
 #include "scenario_performance.h"
 
@@ -18,7 +19,7 @@ bool Finite(const Vector& value)
 }
 }
 
-bool CSOL_ComputeScenarioPathPositions(std::span<CNavPath::PathSegment, 256> path, int& count)
+static bool ComputePathPositions(std::span<CNavPath::PathSegment, 256> path, int& count, bool walking)
 {
     const auto fail = [&count]() { count = 0; return false; };
     if (count < 1 || count > 255) return fail();
@@ -38,7 +39,11 @@ bool CSOL_ComputeScenarioPathPositions(std::span<CNavPath::PathSegment, 256> pat
         if (to.how <= GO_WEST)
         {
             to.ladder = nullptr;
-            if (!CSOL_ComputeScenarioPortal(*from.area, *to.area, to.how, to.pos)) return fail();
+            if (walking && csol::special::JumpPortal(*from.area, *to.area))
+            {
+                if (!csol::special::WalkingPortal(*from.area, *to.area, to.how, to.pos)) return fail();
+            }
+            else if (!CSOL_ComputeScenarioPortal(*from.area, *to.area, to.how, to.pos)) return fail();
             AddDirectionVector(&to.pos, static_cast<NavDirType>(to.how), 5.0f);
             to.pos.z = from.area->GetZ(&to.pos);
             if (!Finite(to.pos)) return fail();
@@ -101,9 +106,15 @@ bool CSOL_ComputeScenarioPathPositions(std::span<CNavPath::PathSegment, 256> pat
     return true;
 }
 
+bool CSOL_ComputeScenarioPathPositions(std::span<CNavPath::PathSegment, 256> path, int& count)
+{
+    return ComputePathPositions(path, count, false);
+}
+
 bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWorld& world,
     const Vector& start, const Vector& goal, bool climber,
-    std::span<const CNavLadder* const> climberLadders)
+    std::span<const CNavLadder* const> climberLadders, bool allowLadders,
+    std::span<const CSOLNavBlockedEdge> blocked)
 {
     csol::scenario::perf::Scope performance(csol::scenario::perf::Timer::Route);
     route.Invalidate();
@@ -149,8 +160,13 @@ bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWor
     }
     if (!Finite(endpoint)) return fail();
     CNavArea* closest{};
-    route.search = CSOL_FindScenarioRoute(startArea, goalArea, goal, climber, climberLadders, closest);
+    route.search = world.FindRoute(startArea, goalArea, goal, climber, climberLadders, closest, allowLadders, blocked);
     if (route.search == CSOLNavSearchResult::Failed || !closest) return fail();
+    if (!allowLadders && route.search == CSOLNavSearchResult::Partial)
+    {
+        if (closest == startArea) return fail();
+        closest->GetClosestPointOnArea(&goal, &endpoint);
+    }
 
     // Keep the last 255 areas nearest the effective goal when the corridor is
     // longer. The original caps count before walking backwards into storage;
@@ -165,7 +181,7 @@ bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWor
         segment.area = area;
         segment.how = area->GetParentHow();
     }
-    if (!CSOL_ComputeScenarioPathPositions(route.segments, route.count)) return fail();
+    if (!ComputePathPositions(route.segments, route.count, !allowLadders)) return fail();
     route.segments[route.count++] = {closest, NUM_TRAVERSE_TYPES, endpoint, nullptr};
     return true;
 }

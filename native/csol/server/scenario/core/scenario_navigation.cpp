@@ -173,12 +173,13 @@ bool CCSOLScenarioNavigation::Initialize(csol::scenario::NavigationFile file,
             }
             area.m_spotEncounterList.push_back(std::move(encounter));
         }
-        for (auto* other : m_areaPointers)
-            if (other != &area && area.IsOverlapping(other)) area.m_overlapList.push_back(other);
     }
+    csol::scenario::VisitNavigationOverlaps(m_file.areas,
+        [&](std::size_t i, std::size_t j) { return m_areaPointers[i]->IsOverlapping(m_areaPointers[j]); },
+        [&](std::size_t i, std::size_t j) { m_areaPointers[i]->m_overlapList.push_back(m_areaPointers[j]); });
     // Original count0 remains an empty, valid file; Ready stays false so a
     // gameplay owner can explain why it cannot create a navigable round.
-    if (!m_areas.empty() && !m_world.Initialize(m_areaPointers))
+    if (!m_areas.empty() && !m_world.InitializeRoutes(m_areaPointers))
     {
         error = {0, "scenario navigation grid could not be initialized"};
         return false;

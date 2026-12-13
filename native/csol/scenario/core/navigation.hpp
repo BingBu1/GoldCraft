@@ -2,6 +2,7 @@
 #pragma once
 
 #include "config.hpp"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -49,6 +50,40 @@ struct NavigationFile
     std::vector<NavAreaRecord> areas;
     std::size_t trailingBytes{};
 };
+
+// Broad phase only. The SDK still decides overlap. A sorted prefix maximum
+// also covers reversed corners without changing the engine's extents.
+template<class Overlaps, class Emit>
+void VisitNavigationOverlaps(std::span<const NavAreaRecord> areas, Overlaps overlaps, Emit emit)
+{
+    struct Interval { float low, high; std::size_t index; };
+    std::vector<Interval> intervals;
+    intervals.reserve(areas.size());
+    for (const auto& area : areas)
+        intervals.push_back({(std::min)(area.low.x, area.high.x),
+            (std::max)(area.low.x, area.high.x), intervals.size()});
+    std::sort(intervals.begin(), intervals.end(),
+        [](const Interval& a, const Interval& b) { return a.low < b.low; });
+    for (std::size_t i = 1; i < intervals.size(); ++i)
+        intervals[i].high = (std::max)(intervals[i].high, intervals[i - 1].high);
+
+    std::vector<std::size_t> matches;
+    for (std::size_t i = 0; i < areas.size(); ++i)
+    {
+        const auto& area = areas[i];
+        auto candidate = std::upper_bound(intervals.begin(), intervals.end(), area.low.x,
+            [](float value, const Interval& entry) { return value < entry.high; });
+        matches.clear();
+        for (; candidate != intervals.end() && candidate->low < area.high.x; ++candidate)
+        {
+            const auto j = candidate->index;
+            if (i != j && overlaps(i, j)) matches.push_back(j);
+        }
+        // SDK overlap lists are traversed in file order, including equal extents.
+        std::sort(matches.begin(), matches.end());
+        for (const auto j : matches) emit(i, j);
+    }
+}
 
 // The first-season source map uses v5. Older location-file conversion is a
 // separate format: report it explicitly instead of reading v1..4 as v5.

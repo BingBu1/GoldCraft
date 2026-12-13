@@ -6,19 +6,22 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <new>
 
 namespace
 {
 constexpr float CellSize = 300.0f;
+constexpr int PointDivisions = 4;
+constexpr float PointSize = CellSize / PointDivisions;
 constexpr float GroundDepth = 9999.900390625f;
 bool Finite(const Vector& point)
 {
     return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z);
 }
 
-int Coordinate(float value, float minimum, int size)
+int Coordinate(float value, float minimum, int size, float cellSize = CellSize)
 {
-    const float cell = (value - minimum) / CellSize;
+    const float cell = (value - minimum) / cellSize;
     // Clamp before the cast so finite but enormous input cannot overflow int.
     if (cell <= 0) return 0;
     if (cell >= static_cast<float>(size - 1)) return size - 1;
@@ -38,7 +41,9 @@ float DistanceSquared(const Vector& a, const Vector& b)
 void CCSOLScenarioNavWorld::Reset()
 {
     ++m_generation;
-    m_cells.clear();
+    m_routes.reset();
+    m_search = {};
+    m_points = {};
     m_sizeX = m_sizeY = 0;
     m_minX = m_minY = 0;
 }
@@ -73,22 +78,53 @@ bool CCSOLScenarioNavWorld::Initialize(std::span<CNavArea* const> areas)
     // A host allocation limit, not an original gameplay restriction.
     if (!std::isfinite(width) || !std::isfinite(height) || width < 1 || height < 1 ||
         static_cast<double>(width) * static_cast<double>(height) > 1048576.0) return false;
-    const int sizeX = static_cast<int>(width), sizeY = static_cast<int>(height);
-    std::vector<std::vector<CNavArea*>> cells(static_cast<std::size_t>(sizeX) * sizeY);
-    for (auto* area : areas)
-    {
-        const auto& extent = *area->GetExtent();
-        const int lowX = Coordinate(extent.lo.x, minX, sizeX);
-        const int highX = Coordinate(extent.hi.x, minX, sizeX);
-        const int lowY = Coordinate(extent.lo.y, minY, sizeY);
-        const int highY = Coordinate(extent.hi.y, minY, sizeY);
-        for (int y = lowY; y <= highY; ++y)
-            for (int x = lowX; x <= highX; ++x)
-                cells[x + y * sizeX].push_back(area);
-    }
-    m_cells.swap(cells);
     m_minX = minX; m_minY = minY;
-    m_sizeX = sizeX; m_sizeY = sizeY;
+    m_sizeX = static_cast<int>(width); m_sizeY = static_cast<int>(height);
+    const auto build = [&](Grid& grid, int scale, std::size_t budget)
+    {
+        const int sizeX = m_sizeX * scale, sizeY = m_sizeY * scale;
+        const float step = CellSize / scale;
+        const auto count = static_cast<std::size_t>(sizeX) * sizeY;
+        if (count + 1 > budget) return false;
+        budget -= count + 1;
+        Grid staged;
+        staged.offsets.resize(count + 1);
+        const auto visitCells = [&](const CNavArea* area, auto visit)
+        {
+            const auto& extent = *area->GetExtent();
+            const int lowX = Coordinate(extent.lo.x, minX, sizeX, step);
+            const int highX = Coordinate(extent.hi.x, minX, sizeX, step);
+            const int lowY = Coordinate(extent.lo.y, minY, sizeY, step);
+            const int highY = Coordinate(extent.hi.y, minY, sizeY, step);
+            for (int y = lowY; y <= highY; ++y)
+                for (int x = lowX; x <= highX; ++x)
+                    visit(x + y * sizeX);
+        };
+        std::size_t total = 0;
+        for (const auto* area : areas)
+        {
+            visitCells(area, [&](int cell) { ++staged.offsets[cell]; ++total; });
+            if (total > budget) return false;
+        }
+        std::size_t end = 0;
+        for (auto& offset : staged.offsets)
+        {
+            end += offset;
+            offset = end;
+        }
+        staged.entries.resize(total);
+        // Reverse fill preserves file order for equal-height candidates.
+        for (auto it = areas.rbegin(); it != areas.rend(); ++it)
+            visitCells(*it, [&](int cell) { staged.entries[--staged.offsets[cell]] = *it; });
+        grid = std::move(staged);
+        return true;
+    };
+    if (!build(m_search, 1, m_search.entries.max_size())) return false;
+    // Only containment can use smaller cells. Nearest must keep the original
+    // 300-unit rings, repeated candidates and trace order. Bound the extra
+    // index to 1 MiB on x86 and fall back to the search grid on large maps.
+    try { build(m_points, PointDivisions, 256 * 1024); }
+    catch (const std::bad_alloc&) { /* The search grid is complete. */ }
     return true;
 }
 
@@ -97,12 +133,17 @@ int CCSOLScenarioNavWorld::GridY(float y) const { return Coordinate(y, m_minY, m
 
 CNavArea* CCSOLScenarioNavWorld::AreaAt(const Vector& point, float beneath) const
 {
-    if (m_cells.empty() || !Finite(point) || !std::isfinite(beneath)) return nullptr;
+    if (!Ready() || !Finite(point) || !std::isfinite(beneath)) return nullptr;
     CNavArea* selected{};
     float highest = -100000000.0f;
-    for (auto* area : m_cells[GridX(point.x) + GridY(point.y) * m_sizeX])
+    const int pointWidth = m_sizeX * PointDivisions;
+    const auto candidates = m_points.offsets.empty()
+        ? m_search.Cell(GridX(point.x) + GridY(point.y) * m_sizeX)
+        : m_points.Cell(Coordinate(point.x, m_minX, pointWidth, PointSize) +
+            Coordinate(point.y, m_minY, m_sizeY * PointDivisions, PointSize) * pointWidth);
+    csol::scenario::perf::Add(csol::scenario::perf::Counter::AreaCandidates, candidates.size());
+    for (auto* area : candidates)
     {
-        csol::scenario::perf::Add(csol::scenario::perf::Counter::AreaCandidates);
         const auto& extent = *area->GetExtent();
         if (point.x < extent.lo.x || point.x > extent.hi.x ||
             point.y < extent.lo.y || point.y > extent.hi.y) continue;
@@ -185,7 +226,7 @@ bool CCSOLScenarioNavWorld::SimpleGroundHeight(const Vector& point, float& heigh
 CNavArea* CCSOLScenarioNavWorld::Nearest(const Vector& point, bool anyZ, bool skipGround) const
 {
     csol::scenario::perf::Scope performance(csol::scenario::perf::Timer::Nearest);
-    if (m_cells.empty() || !Finite(point)) return nullptr;
+    if (!Ready() || !Finite(point)) return nullptr;
     if (auto* area = AreaAt(point)) return area;
     const auto generation = m_generation;
     Vector source = point;
@@ -204,10 +245,9 @@ CNavArea* CCSOLScenarioNavWorld::Nearest(const Vector& point, bool anyZ, bool sk
         const int lowX = std::max(0, centerX - radius), highX = std::min(m_sizeX - 1, centerX + radius);
         const int lowY = std::max(0, centerY - radius), highY = std::min(m_sizeY - 1, centerY + radius);
         for (int x = lowX; x <= highX; ++x)
-            for (int y = lowY; y <= highY; ++y)
+            for (int y = lowY; y <= highY; y += (x == lowX || x == highX) ? 1 : std::max(1, highY - lowY))
             {
-                if (x != lowX && x != highX && y != lowY && y != highY) continue;
-                for (auto* area : m_cells[x + y * m_sizeX])
+                for (auto* area : m_search.Cell(x + y * m_sizeX))
                 {
                     csol::scenario::perf::Add(csol::scenario::perf::Counter::NearestCandidates);
                     Vector position;

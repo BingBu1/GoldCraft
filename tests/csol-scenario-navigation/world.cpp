@@ -50,6 +50,24 @@ void ActualGeometry(const char* path)
 void WorldCases(const char* navFixture)
 {
     {
+        Graph graph;
+        auto* first=graph.Area(Vector(-75,-75,0),Vector(0,0,0),0,0);
+        auto* next=graph.Area(Vector(0,0,0),Vector(225,225,0),0,0);
+        CCSOLScenarioNavWorld world; Require(world.Initialize(graph.areas),"point grid at negative origin");
+        Check(world.AreaAt(Vector(0,0,0))==first,"fine cell boundary retains the first equal area");
+        Check(world.AreaAt(Vector(0.001f,0.001f,0))==next,"fine cell excludes the previous extent");
+        Check(world.AreaAt(Vector(225,225,0))==next,"coarse and fine high boundaries inclusive");
+        Check(!world.AreaAt(Vector(225.01f,225,0)),"clamped cell still checks the exact extent");
+        auto* distant=graph.Flat(42000,42000);
+        Require(world.Initialize(graph.areas),"sparse world exceeds optional fine grid budget");
+        Check(world.AreaAt(Vector(0,0,0))==first && world.AreaAt(*distant->GetCenter())==distant,
+            "coarse fallback retains both first and last cells");
+        world.Reset();
+        Check(!world.Ready() && !world.AreaAt(*distant->GetCenter()),"both grids cleared on reset");
+        Require(world.Initialize(std::span(graph.areas).first(2)),"rebuild small grid after fallback");
+        Check(!world.AreaAt(*distant->GetCenter()),"old sparse cells inaccessible");
+    }
+    {
         Graph graph; auto* low=graph.Flat(0,0,0); auto* high=graph.Flat(0,0,30); auto* tie=graph.Flat(0,0,30);
         CCSOLScenarioNavWorld world; Require(world.Initialize(graph.areas),"overlap world initializes");
         Check(world.AreaAt(Vector(20,20,25))==high,"inclusive XY and five-unit upward allowance");

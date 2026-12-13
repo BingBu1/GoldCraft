@@ -977,8 +977,8 @@ bool ReptileBehavior::FindGoalDoor(CSOLMonsterSpawnCall& call, const CCSOLScenar
         std::copy_n(blocked_.begin(), blockedCount_, scratch.begin());
         scratch[blockedCount_] = passage.edge;
         CNavArea* closest{};
-        if (CSOL_FindScenarioRoute(segments.front().area, segments.back().area, goal, false, {}, closest,
-                                   false, std::span(scratch).first(blockedCount_ + 1)) != CSOLNavSearchResult::Reached)
+        if (world.FindRoute(segments.front().area, segments.back().area, goal, false, {}, closest,
+                            false, std::span(scratch).first(blockedCount_ + 1)) != CSOLNavSearchResult::Reached)
             return false;
         door_ = passage;
         return true;

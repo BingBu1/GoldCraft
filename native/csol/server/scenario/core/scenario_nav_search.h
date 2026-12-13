@@ -5,6 +5,7 @@
 #include <span>
 
 enum class CSOLNavSearchResult { Reached, Partial, Failed };
+struct CSOLNavBlockedEdge { unsigned from{}, to{}; };
 
 // The map navigation owner supplies the actual ladders whose map targetname
 // is "climber". This metadata is separate from the stock SDK ladder layout.
@@ -12,4 +13,5 @@ enum class CSOLNavSearchResult { Reached, Partial, Failed };
 // synchronous: no engine/plugin callbacks may release the NAV graph here.
 CSOLNavSearchResult CSOL_FindScenarioRoute(CNavArea* start, CNavArea* goal,
     const Vector& destination, bool climber,
-    std::span<const CNavLadder* const> climberLadders, CNavArea*& closest);
+    std::span<const CNavLadder* const> climberLadders, CNavArea*& closest, bool allowLadders = true,
+    std::span<const CSOLNavBlockedEdge> blocked = {});

@@ -32,4 +32,5 @@ struct CSOLScenarioRoute
 // Ground/trace callbacks can reset the world; no old area is read afterwards.
 bool CSOL_BuildScenarioRoute(CSOLScenarioRoute& route, const CCSOLScenarioNavWorld& world,
     const Vector& start, const Vector& goal, bool climber,
-    std::span<const CNavLadder* const> climberLadders);
+    std::span<const CNavLadder* const> climberLadders, bool allowLadders = true,
+    std::span<const CSOLNavBlockedEdge> blocked = {});
