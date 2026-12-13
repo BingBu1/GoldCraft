@@ -4,6 +4,36 @@
 #include <optional>
 
 namespace goldcraft {
+namespace transport_detail {
+// A parser may stop on either an incomplete frame or its per-poll budget.
+// Keep the tail in place until an append needs the consumed prefix.
+template<std::size_t Limit = max_queued_bytes>
+class ReceiveBuffer {
+    Bytes storage_;
+    std::size_t head_{};
+public:
+    std::size_t size() const noexcept { return storage_.size() - head_; }
+    std::span<const std::uint8_t> pending() const noexcept {
+        return std::span<const std::uint8_t>(storage_).subspan(head_);
+    }
+    void clear() noexcept { storage_.clear(); head_ = 0; }
+    void append(std::span<const std::uint8_t> bytes) {
+        if (bytes.size() > Limit - size()) throw ProtocolError("receive buffer limit");
+        if (head_ && (bytes.size() > Limit - storage_.size() ||
+                      bytes.size() > storage_.capacity() - storage_.size())) {
+            storage_.erase(storage_.begin(), storage_.begin() + head_);
+            head_ = 0;
+        }
+        storage_.insert(storage_.end(), bytes.begin(), bytes.end());
+    }
+    void consume(std::size_t count) {
+        if (count > size()) throw ProtocolError("receive buffer underflow");
+        head_ += count;
+        if (head_ == storage_.size()) clear();
+    }
+};
+}
+
 struct EndpointConfig {
     std::uint16_t port = 0;
     Key session{}, token{};

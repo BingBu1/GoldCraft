@@ -44,7 +44,7 @@ struct Endpoint::Impl {
     std::uint64_t proven_clock_frequency = 0;
     TransportStats stats{};
     std::uint64_t generation = 0, out_sequence = 0;
-    Bytes input;
+    transport_detail::ReceiveBuffer<> input;
     struct Outbound { Bytes bytes; Type type; std::size_t payload_bytes; Clock::time_point queued; };
     std::deque<Outbound> output;
     std::size_t output_offset = 0, queued_bytes = 0, incoming_bytes = 0;
@@ -136,15 +136,14 @@ struct Endpoint::Impl {
             stats.socket_ns += nanos(Clock::now() - begin);
             if (n == SOCKET_ERROR) { if (WSAGetLastError() == WSAEWOULDBLOCK) break; throw ProtocolError("socket read failed"); }
             if (!n) throw PeerClosed();
-            if (input.size() + n > max_queued_bytes) throw ProtocolError("receive buffer limit");
             stats.socket_bytes_received += n;
             const auto copy_begin = Clock::now();
-            input.insert(input.end(), buffer, buffer + n);
+            input.append({buffer, static_cast<std::size_t>(n)});
             stats.copy_ns += nanos(Clock::now() - copy_begin);
         }
         std::size_t offset = 0, delivered_bytes = 0;
         for (int parsed = 0; parsed < 256 && input.size() - offset >= header_bytes; ++parsed) {
-            auto remaining = std::span<const std::uint8_t>(input).subspan(offset);
+            auto remaining = input.pending().subspan(offset);
             auto header = decode_header(remaining.first(header_bytes));
             if (remaining.size() < header_bytes + header.payload_bytes) break;
             auto payload = remaining.subspan(header_bytes, header.payload_bytes);
@@ -204,10 +203,7 @@ struct Endpoint::Impl {
             if (application || header.type == Type::bulk_ref) delivered_bytes += application_bytes;
             offset += header_bytes + header.payload_bytes;
         }
-        if (offset) {
-            const auto begin = Clock::now(); input.erase(input.begin(), input.begin() + offset);
-            stats.copy_ns += nanos(Clock::now() - begin);
-        }
+        if (offset) input.consume(offset);
     }
 };
 

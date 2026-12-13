@@ -239,7 +239,7 @@ void WriteWorkDiagnostics(std::ostream& out) {
                 <<",\"meanMs\":"<<(value.count?value.total_ms/value.count:0)
                 <<",\"maxMs\":"<<value.max_ms<<",\"totalMs\":"<<value.total_ms<<'}';
         }
-        snapshot<<"}}";work_snapshot=snapshot.str();
+        snapshot<<"}}";work_snapshot=std::move(snapshot).str();
         work_counters={};work_window_start=now;
     }
     out<<"\"nativeWork\":"<<work_snapshot;
@@ -706,7 +706,12 @@ void Status() {
 }
 void WriteDiagnostics() {
     if(diagnostic_io.status_enabled()) {
-        std::ostringstream out;
+        // Size the next report from the last complete one. Never retain an
+        // exceptional report's allocation across frames or connection changes.
+        static std::size_t reserve_bytes{};
+        std::string storage;
+        storage.reserve(reserve_bytes);
+        std::ostringstream out(std::move(storage));
         out<<'{'; control_trace.write(out);out<<',';write_transport_stats(out,link.transport_stats());out<<',';
         WriteWorkDiagnostics(out);out<<',';
         diagnostic_io.write_status(out);out<<',';
@@ -846,7 +851,9 @@ void WriteDiagnostics() {
            <<",\"minecraftFeet\":["<<minecraft_feet.x<<','<<minecraft_feet.y<<','<<minecraft_feet.z<<"],\"origin\":[";
         out<<observed_origin.x<<','<<observed_origin.y<<','<<observed_origin.z;
         out<<"],\"viewAngles\":["<<observed_angles.x<<','<<observed_angles.y<<','<<observed_angles.z<<"],\"viewReady\":"<<(have_view?"true":"false")<<"}";
-        diagnostic_io.snapshot(std::move(out).str());
+        const auto report=out.view();
+        reserve_bytes=(std::min)(report.size()+4096,std::size_t{256*1024});
+        diagnostic_io.snapshot(report);
         frame_work_max_ms=view_frame_max_ms=0;
     }
 }
@@ -917,12 +924,14 @@ bool MatchingHostProtocol(){
     static const auto expected=std::to_string(protocol_version);
     return value&&value==expected;
 }
-void UpdateLocalDiscovery(){
+bool UpdateLocalDiscovery(){
     net_status_t status{};
     if(gEngfuncs.pNetAPI&&gEngfuncs.pNetAPI->Status)gEngfuncs.pNetAPI->Status(&status);
-    const bool joined=status.connected&&MatchingHostProtocol()&&
-        !(gEngfuncs.pDemoAPI&&gEngfuncs.pDemoAPI->IsPlayingback());
+    const bool playing=status.connected&&gEngfuncs.pDemoAPI&&gEngfuncs.pDemoAPI->IsPlayingback();
+    const bool compatible=MatchingHostProtocol();
+    const bool joined=status.connected&&compatible&&!playing;
     discovery.state(joined?world:0,link.connected());
+    return compatible;
 }
 bool BenchmarkServer(unsigned short& port){
     if(!std::getenv("GOLDCRAFT_TEST_COMMAND")||!gEngfuncs.pNetAPI||!gEngfuncs.pNetAPI->Status||
@@ -1243,8 +1252,9 @@ void CalcRefDef(ref_params_t* params) {
             else motion_capture<<now-motion_start<<','<<minecraft_feet.x<<','<<minecraft_feet.y<<','<<minecraft_feet.z<<','<<pose.feet.x<<','<<pose.feet.y<<','<<pose.feet.z<<','<<pose.eye<<','<<pose_sequence<<','<<input_sequence<<','<<last_input_buttons<<','<<last_input_forward<<','<<last_input_side<<','<<input_latency_ms<<'\n';
         }
     }
-    const auto* distortion=link.view_distortion()&&MatchingHostProtocol()?view_distortion_frames.active(world,player_serial,server_player_life,now):nullptr;
-    const auto fallback=MatchingHostProtocol()&&params->health>0&&!params->spectator
+    const bool compatible=MatchingHostProtocol();
+    const auto* distortion=link.view_distortion()&&compatible?view_distortion_frames.active(world,player_serial,server_player_life,now):nullptr;
+    const auto fallback=compatible&&params->health>0&&!params->spectator
         ?native_nausea.sample(world,player_slot,player_serial,server_player_life,now):status_nausea::Sample{};
     const auto selected=status_nausea::select(distortion,fallback,link.view_distortion());
     render::update_scene_distortion({selected.intensity,selected.angle});
@@ -1728,12 +1738,12 @@ void Frame(double time) {
     {WorkScope timing(WorkStage::native_hud);gExportfuncs.HUD_Frame(time);}
     {WorkScope timing(WorkStage::audit_commands);input_audit::sample();TestCommands();}
     {WorkScope timing(WorkStage::transport);link.poll();}
-    UpdateLocalDiscovery();
     CheckBenchmarkFramerate();
+    const bool compatible=UpdateLocalDiscovery();
     static double next_ready=0;
     {
     WorkScope timing(WorkStage::map_edits);
-    if(MatchingHostProtocol()){
+    if(compatible){
         if(have_view&&Seconds()>=next_ready){
             const auto command="goldcraft_ready "+std::to_string(protocol_version)+"\n";
             gEngfuncs.pfnServerCmd(command.c_str());next_ready=Seconds()+1;

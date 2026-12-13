@@ -1,11 +1,48 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <ostream>
+#include <string_view>
+#include <type_traits>
 
 namespace goldcraft::timing {
+// Batch the JSON fragments shared by the game, host UI and edit histories.
+// Keep the default stream's six significant digits, independent of user locale.
+class HistoryWriter {
+    std::ostream& sink;
+    char storage[2048];
+    char* cursor=storage;
+    char* end() noexcept { return storage+sizeof storage; }
+public:
+    explicit HistoryWriter(std::ostream& out):sink(out){}
+    void flush(){
+        if(cursor!=storage)sink.write(storage,cursor-storage);
+        cursor=storage;
+    }
+    HistoryWriter& operator<<(std::string_view text){
+        if(text.size()>static_cast<std::size_t>(end()-cursor))flush();
+        if(text.size()>sizeof storage)sink.write(text.data(),text.size());
+        else cursor=std::copy(text.begin(),text.end(),cursor);
+        return *this;
+    }
+    HistoryWriter& operator<<(char value){
+        if(cursor==end())flush();
+        *cursor++=value;
+        return *this;
+    }
+    template<class T> requires std::is_arithmetic_v<T>
+    HistoryWriter& operator<<(T value){
+        // Decimal integers up to 64 bits and general-format doubles fit in 32.
+        if(end()-cursor<32)flush();
+        if constexpr(std::is_floating_point_v<T>)
+            cursor=std::to_chars(cursor,end(),value,std::chars_format::general,6).ptr;
+        else cursor=std::to_chars(cursor,end(),value).ptr;
+        return *this;
+    }
+};
 inline double seconds() noexcept {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -28,7 +65,8 @@ template<std::size_t Stages> struct History {
         ++counter.slow;
         calls[slow_calls++%capacity]={stage,elapsed_ms,finished,key};
     }
-    void write(std::ostream& out,const std::array<const char*,Stages>& names) const {
+    void write(std::ostream& stream,const std::array<const char*,Stages>& names) const {
+        HistoryWriter out(stream);
         out<<"{\"schema\":1,\"thresholdMs\":"<<threshold_ms
             <<",\"capacity\":"<<capacity<<",\"slowCalls\":"<<slow_calls
             <<",\"overwritten\":"<<(slow_calls>capacity?slow_calls-capacity:0)<<",\"stages\":{";
@@ -47,6 +85,7 @@ template<std::size_t Stages> struct History {
                 <<",\"completedSteadySeconds\":"<<call.finished<<",\"key\":"<<call.key<<'}';
         }
         out<<"]}";
+        out.flush();
     }
 };
 template<std::size_t Stages> class Scope {

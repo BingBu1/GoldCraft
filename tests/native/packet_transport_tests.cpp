@@ -1,4 +1,5 @@
 #include "goldcraft/packet_entities.hpp"
+#include "goldcraft/endpoint.hpp"
 #include <cassert>
 #include <iostream>
 #include <numeric>
@@ -17,6 +18,27 @@ Datagram packet(std::size_t size, unsigned sequence, unsigned index, std::size_t
 }
 }
 int main() {
+    {
+        goldcraft::transport_detail::ReceiveBuffer<32> queue;
+        std::array<std::uint8_t,32> bytes{};
+        std::iota(bytes.begin(),bytes.end(),0);
+        queue.append(bytes);
+        const auto first = queue.pending().data();
+        queue.consume(17);
+        assert(queue.pending().data() == first + 17 && queue.size() == 15);
+        bool rejected = false;
+        try { queue.append(bytes); } catch (const goldcraft::ProtocolError&) { rejected = true; }
+        assert(rejected && queue.pending().front() == 17);
+        queue.append(std::span(bytes).first(17));
+        for (unsigned i = 0; i < 32; ++i) assert(queue.pending()[i] == (i + 17) % 32);
+        queue.consume(32);
+        assert(queue.pending().empty());
+        queue.append(bytes);
+        queue.consume(7);
+        queue.clear();
+        queue.append(std::span(bytes).last(1));
+        assert(queue.size() == 1 && queue.pending()[0] == 31);
+    }
     for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = std::uint8_t(i * 31 + i / 251);
     unsigned cases = 0, sequence = 1;
     for (const auto size : {1u, 1379u, 1380u, 4000u, 6009u, 6010u, 11904u, 32000u, 65536u}) {

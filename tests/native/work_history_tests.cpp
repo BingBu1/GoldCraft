@@ -4,6 +4,21 @@
 #include <iostream>
 
 int main(){
+    const auto check_batch=[]{
+        std::ostringstream reference,encoded;
+        goldcraft::timing::HistoryWriter batch(encoded);
+        const std::string large(3000,'z');
+        for(int i=0;i<300;++i){
+            const double value=i%2 ? i*0.00000001 : i*12345.678;
+            reference<<i<<':'<<value<<','<<UINT64_MAX<<','<<INT32_MIN<<';';
+            batch<<i<<':'<<value<<','<<UINT64_MAX<<','<<INT32_MIN<<';';
+        }
+        reference<<large<<'!';
+        batch<<large<<'!';
+        batch.flush();
+        assert(reference.str()==encoded.str());
+    };
+    check_batch();
     goldcraft::timing::History<2> history;
     constexpr std::array<const char*,2> names{"native","plugin"};
     history.record(0,275,1,27);
