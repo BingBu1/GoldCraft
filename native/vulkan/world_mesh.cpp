@@ -31,11 +31,76 @@ std::span<const std::byte> lump(std::span<const std::byte> bsp, std::size_t id, 
     return bsp.subspan(start, size);
 }
 
+std::vector<std::uint8_t> world_visibility(std::span<const std::byte> bsp,
+        std::span<const std::byte> model, const std::array<float, 3>& eye, std::size_t face_count) {
+    const auto planes = lump(bsp, 1, 20);
+    const auto visibility = lump(bsp, 4, 1);
+    const auto nodes = lump(bsp, 5, 24);
+    const auto leaves = lump(bsp, 10, 28);
+    const auto marks = lump(bsp, 11, 2);
+    const auto visible_leaf_count = read32(model, 52);
+    if (visible_leaf_count >= leaves.size() / 28)
+        throw std::runtime_error("invalid BSP visibility leaf count");
+
+    std::int32_t node = std::bit_cast<std::int32_t>(read32(model, 36));
+    for (std::size_t visited = 0; node >= 0; ++visited) {
+        if (visited >= nodes.size() / 24 || static_cast<std::size_t>(node) >= nodes.size() / 24)
+            throw std::runtime_error("invalid BSP node tree");
+        const auto entry = nodes.subspan(static_cast<std::size_t>(node) * 24, 24);
+        const auto plane_index = read32(entry, 0);
+        if (plane_index >= planes.size() / 20)
+            throw std::runtime_error("invalid BSP splitting plane");
+        const auto plane = planes.subspan(static_cast<std::size_t>(plane_index) * 20, 20);
+        float distance = -std::bit_cast<float>(read32(plane, 12));
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            distance += std::bit_cast<float>(read32(plane, 4 * axis)) * eye[axis];
+        if (!std::isfinite(distance))
+            throw std::runtime_error("invalid BSP eye-plane distance");
+        node = std::bit_cast<std::int16_t>(read16(entry, distance > 0 ? 4 : 6));
+    }
+    const auto leaf = static_cast<std::size_t>(-1 - node);
+    if (leaf > visible_leaf_count)
+        throw std::runtime_error("invalid BSP camera leaf");
+    if (!leaf) return {};
+    auto cursor = static_cast<std::size_t>(read32(leaves, leaf * 28 + 4));
+    if (cursor == UINT32_MAX) return {};
+    const auto row_bytes = (visible_leaf_count + 7u) / 8;
+    std::vector<std::uint8_t> visible(face_count);
+    for (std::size_t row = 0; row < row_bytes; ++row) {
+        if (cursor >= visibility.size())
+            throw std::runtime_error("truncated BSP PVS");
+        const auto bits = std::to_integer<std::uint8_t>(visibility[cursor++]);
+        if (!bits) {
+            if (cursor >= visibility.size())
+                throw std::runtime_error("truncated BSP PVS run");
+            const auto run = std::to_integer<std::uint8_t>(visibility[cursor++]);
+            if (!run) throw std::runtime_error("empty BSP PVS run");
+            row += std::min<std::size_t>(run, row_bytes - row) - 1;
+            continue;
+        }
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            const auto other = row * 8 + bit + 1;
+            if (!(bits & (1u << bit)) || other > visible_leaf_count) continue;
+            const auto start = read16(leaves, other * 28 + 20);
+            const auto count = read16(leaves, other * 28 + 22);
+            if (start > marks.size() / 2 || count > marks.size() / 2 - start)
+                throw std::runtime_error("invalid BSP marksurface range");
+            for (std::size_t index = start; index < std::size_t(start) + count; ++index) {
+                const auto face = read16(marks, index * 2);
+                if (face >= visible.size()) throw std::runtime_error("invalid BSP marksurface");
+                visible[face] = 1;
+            }
+        }
+    }
+    return visible;
 }
 
-WorldMesh read_world_mesh(std::span<const std::byte> bsp) {
+}
+
+WorldMesh read_world_mesh(std::span<const std::byte> bsp, const std::array<float, 3>* eye) {
     if (bsp.size() < 124 || read32(bsp, 0) != 30)
         throw std::runtime_error("expected GoldSrc BSP v30");
+    const auto planes = lump(bsp, 1, 20);
     const auto positions = lump(bsp, 3, 12);
     const auto texinfo = lump(bsp, 6, 40);
     const auto faces = lump(bsp, 7, 20);
@@ -49,6 +114,8 @@ WorldMesh read_world_mesh(std::span<const std::byte> bsp) {
     const auto count = read32(models, 60);
     if (first > faces.size() / 20 || count > faces.size() / 20 - first)
         throw std::runtime_error("invalid BSP world face range");
+    const auto visible = eye ? world_visibility(bsp, models.first(64), *eye, faces.size() / 20)
+                             : std::vector<std::uint8_t>{};
 
     WorldMesh mesh;
     mesh.mins.fill(std::numeric_limits<float>::infinity());
@@ -56,12 +123,15 @@ WorldMesh read_world_mesh(std::span<const std::byte> bsp) {
     mesh.vertices.reserve(std::min<std::size_t>(std::size_t(count) * 4, surfedges.size() / 4));
     mesh.indices.reserve(std::min<std::size_t>(std::size_t(count) * 6, surfedges.size() / 4 * 3));
     for (std::size_t i = first; i < first + count; ++i) {
+        if (!visible.empty() && !visible[i]) continue;
         const auto face = faces.subspan(i * 20, 20);
         const auto edgeStart = read32(face, 4);
         const auto edgeCount = read16(face, 8);
         const auto material = read16(face, 10);
+        const auto plane_index = read16(face, 0);
         if (edgeCount < 3 || edgeStart > surfedges.size() / 4 ||
-            edgeCount > surfedges.size() / 4 - edgeStart || material >= texinfo.size() / 40)
+            edgeCount > surfedges.size() / 4 - edgeStart || material >= texinfo.size() / 40 ||
+            plane_index >= planes.size() / 20)
             throw std::runtime_error("invalid BSP world face");
         const auto texture = texinfo.subspan(std::size_t(material) * 40, 40);
         if (read32(texture, 36) & 1u) continue; // TEX_SPECIAL, including sky and liquid
@@ -93,10 +163,28 @@ WorldMesh read_world_mesh(std::span<const std::byte> bsp) {
             }
             mesh.vertices.push_back(v);
         }
+        const auto plane = planes.subspan(std::size_t(plane_index) * 20, 20);
+        std::array<float, 3> normal, origin = mesh.vertices[base].position;
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            normal[axis] = std::bit_cast<float>(read32(plane, 4 * axis));
+            if (!std::isfinite(normal[axis])) throw std::runtime_error("invalid BSP face normal");
+        }
+        const bool plane_back = read16(face, 2) != 0;
         for (std::uint32_t k = 1; k + 1 < edgeCount; ++k) {
+            auto a = mesh.vertices[base + k].position;
+            auto b = mesh.vertices[base + k + 1].position;
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                a[axis] -= origin[axis];
+                b[axis] -= origin[axis];
+            }
+            const float winding = normal[0] * (a[1] * b[2] - a[2] * b[1])
+                                + normal[1] * (a[2] * b[0] - a[0] * b[2])
+                                + normal[2] * (a[0] * b[1] - a[1] * b[0]);
+            if (winding == 0) continue;
+            const bool reverse = (winding < 0) != plane_back;
             mesh.indices.push_back(base);
-            mesh.indices.push_back(base + k);
-            mesh.indices.push_back(base + k + 1);
+            mesh.indices.push_back(base + k + static_cast<unsigned>(reverse));
+            mesh.indices.push_back(base + k + static_cast<unsigned>(!reverse));
         }
     }
     if (mesh.indices.empty())

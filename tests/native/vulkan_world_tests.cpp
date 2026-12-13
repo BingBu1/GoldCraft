@@ -1,9 +1,13 @@
 #include "native/vulkan/world_pass.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <numbers>
+#include <optional>
 #include <stdexcept>
 
 namespace {
@@ -64,6 +68,32 @@ std::array<float, 16> view_from_above(const WorldMesh& mesh) {
     return {sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0,
             -sx * (mesh.mins[0] + mesh.maxs[0]) / 2,
             -sy * (mesh.mins[1] + mesh.maxs[1]) / 2, 0.05f - sz * mesh.maxs[2], 1};
+}
+
+struct Camera {
+    std::array<float, 3> eye;
+    float yaw;
+
+    std::array<float, 16> projection() const {
+        const auto radians = yaw * (std::numbers::pi_v<float> / 180);
+        const auto x = std::cos(radians);
+        const auto y = std::sin(radians);
+        const auto position = x * eye[0] + y * eye[1];
+        constexpr auto aspect = static_cast<float>(extent.width) / extent.height;
+        constexpr float near_plane = 4, far_plane = 16384;
+        constexpr float depth = far_plane / (far_plane - near_plane);
+        return {y, 0, depth * x, x, -x, 0, depth * y, y, 0, -aspect, 0, 0,
+                -y * eye[0] + x * eye[1], aspect * eye[2], -depth * (position + near_plane), -position};
+    }
+};
+
+float parse_coordinate(const char* text) {
+    float value;
+    const auto end = text + std::strlen(text);
+    const auto [last, error] = std::from_chars(text, end, value);
+    if (error != std::errc{} || last != end || !std::isfinite(value))
+        throw std::runtime_error("invalid camera coordinate");
+    return value;
 }
 
 #ifdef VK_USE_PLATFORM_WIN32_KHR
@@ -154,7 +184,8 @@ void present_once(const vk::raii::PhysicalDevice& gpu, const vk::raii::Device& d
 }
 #endif
 
-void run(const WorldMesh& mesh, const char* vertex, const char* fragment, const char* output, bool present) {
+void run(const WorldMesh& mesh, const char* vertex, const char* fragment, const char* output,
+         bool present, const std::optional<Camera>& camera) {
     auto vertex_code = read_file<std::uint32_t>(vertex);
     auto fragment_code = read_file<std::uint32_t>(fragment);
     vk::raii::Context context;
@@ -255,7 +286,7 @@ void run(const WorldMesh& mesh, const char* vertex, const char* fragment, const 
         .setColorAttachments(color_attachment).setPDepthAttachment(&depth_attachment);
     constexpr auto attachment_stages = vk::PipelineStageFlagBits::eColorAttachmentOutput |
         vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests;
-    auto clip = view_from_above(mesh);
+    const auto clip = camera ? camera->projection() : view_from_above(mesh);
     render.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
     render.resetQueryPool(*timestamps, 0, 2 * draws);
     for (std::uint32_t i = 0; i < draws; ++i) {
@@ -305,7 +336,7 @@ void run(const WorldMesh& mesh, const char* vertex, const char* fragment, const 
         shaded += rgba[4 * i] != 0 || rgba[4 * i + 1] != 0 || rgba[4 * i + 2] != 0;
     }
     readback.memory().unmapMemory();
-    if (shaded < extent.width * extent.height / 100 || shaded == extent.width * extent.height)
+    if (shaded < extent.width * extent.height / 100 || (!camera && shaded == extent.width * extent.height))
         throw std::runtime_error("invalid world image coverage");
     std::ofstream ppm(output, std::ios::binary);
     ppm << "P6\n" << extent.width << ' ' << extent.height << "\n255\n";
@@ -322,13 +353,27 @@ void run(const WorldMesh& mesh, const char* vertex, const char* fragment, const 
 }
 
 int main(int argc, char** argv) try {
-    const bool present = argc == 6 && std::strcmp(argv[5], "--present") == 0;
-    if (argc != 5 && !present) {
-        std::cerr << "usage: vulkan_world_tests MAP.bsp VERT.spv FRAG.spv OUTPUT.ppm [--present]\n";
+    if (argc < 5) {
+        std::cerr << "usage: vulkan_world_tests MAP.bsp VERT.spv FRAG.spv OUTPUT.ppm "
+                     "[--present] [--camera X Y Z YAW [--pvs]]\n";
         return 2;
     }
+    bool present = false, pvs = false;
+    std::optional<Camera> camera;
+    for (int i = 5; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--present") == 0) present = true;
+        else if (std::strcmp(argv[i], "--pvs") == 0) pvs = true;
+        else if (std::strcmp(argv[i], "--camera") == 0 && argc - i >= 5) {
+            camera = Camera{{parse_coordinate(argv[i + 1]), parse_coordinate(argv[i + 2]),
+                             parse_coordinate(argv[i + 3])}, parse_coordinate(argv[i + 4])};
+            i += 4;
+        } else {
+            throw std::runtime_error("unrecognized test option");
+        }
+    }
+    if (pvs && !camera) throw std::runtime_error("PVS requires a camera origin");
     auto bytes = read_file<std::byte>(argv[1]);
-    run(read_world_mesh(bytes), argv[2], argv[3], argv[4], present);
+    run(read_world_mesh(bytes, pvs ? &camera->eye : nullptr), argv[2], argv[3], argv[4], present, camera);
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

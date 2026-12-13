@@ -22,6 +22,7 @@ struct WorldMesh {
 
 // Loads model 0 of a GoldSrc BSP v30. Colors identify material groups in
 // geometry validation. Inline entity models and sky are separate passes.
-WorldMesh read_world_mesh(std::span<const std::byte> bsp);
+// An optional eye limits the geometry to one camera leaf for offline comparisons.
+WorldMesh read_world_mesh(std::span<const std::byte> bsp, const std::array<float, 3>* eye = nullptr);
 
 }

@@ -48,7 +48,8 @@ WorldPass::WorldPass(const vk::raii::Device& device, const vk::PhysicalDeviceMem
         .setVertexAttributeDescriptions(attributes);
     const auto assembly = vk::PipelineInputAssemblyStateCreateInfo({}, vk::PrimitiveTopology::eTriangleList);
     const auto viewport = vk::PipelineViewportStateCreateInfo().setViewportCount(1).setScissorCount(1);
-    const auto raster = vk::PipelineRasterizationStateCreateInfo().setPolygonMode(vk::PolygonMode::eFill).setLineWidth(1);
+    const auto raster = vk::PipelineRasterizationStateCreateInfo().setPolygonMode(vk::PolygonMode::eFill)
+        .setCullMode(vk::CullModeFlagBits::eBack).setFrontFace(vk::FrontFace::eCounterClockwise).setLineWidth(1);
     const auto samples = vk::PipelineMultisampleStateCreateInfo({}, vk::SampleCountFlagBits::e1);
     const auto z = vk::PipelineDepthStencilStateCreateInfo().setDepthTestEnable(true).setDepthWriteEnable(true)
         .setDepthCompareOp(vk::CompareOp::eLess);
