@@ -1801,7 +1801,7 @@ index dd00fcc..a10767c 100644
 \ No newline at end of file
 +GLuint R_GetEmptyVAO();
 diff --git a/src/gl_local.h b/src/gl_local.h
-index 98d5cf9..7edf2a3 100644
+index 98d5cf9..86fb829 100644
 --- a/src/gl_local.h
 +++ b/src/gl_local.h
 @@ -43,6 +43,7 @@
@@ -1820,16 +1820,17 @@ index 98d5cf9..7edf2a3 100644
  
  extern cvar_t* v_texgamma;
  extern cvar_t* v_lightgamma;
-@@ -349,6 +351,8 @@ extern cvar_t* r_studio_unload;
+@@ -349,6 +351,9 @@ extern cvar_t* r_studio_unload;
  extern cvar_t* r_studio_parallel_load;
  
  extern cvar_t* r_wsurf_parallax_scale;
 +extern cvar_t* r_world_material_batch;
 +extern cvar_t* r_world_leaf_reuse;
++extern cvar_t* r_ring_frame_fence;
  
  extern cvar_t* r_wsurf_sky_fog;
  
-@@ -400,7 +404,11 @@ void            R_RenderFrameStart();
+@@ -400,7 +405,11 @@ void            R_RenderFrameStart();
  void            R_RenderEndFrame();
  mleaf_t*        Mod_PointInLeaf(vec3_t p, model_t* model);
  void            R_DrawParticles(void);
@@ -1842,7 +1843,7 @@ index 98d5cf9..7edf2a3 100644
  void            R_RotateForTransform(const float* in_origin, const float* in_angles, float out[4][4]);
  void            R_SetRenderMode(cl_entity_t* pEntity);
  float*          R_GetAttachmentPoint(int entity, int attachment);
-@@ -736,6 +744,7 @@ model_t*     EngineFindKnownModel(modtype_t type, const char* name);
+@@ -736,6 +745,7 @@ model_t*     EngineFindKnownModel(modtype_t type, const char* name);
  int          EngineGetMaxDLights(void);
  int          EngineGetMaxELights(void);
  int          EngineGetMaxClientModels(void);
@@ -1909,21 +1910,237 @@ index 807ddd8..ff45529 100644
  //Note that this only get called when switching client
  void Mod_UnloadSpriteTextures(model_t* mod)
 diff --git a/src/gl_ringbuffer.cpp b/src/gl_ringbuffer.cpp
-index db8b533..2e8c3ad 100644
+index db8b533..7b1dd04 100644
 --- a/src/gl_ringbuffer.cpp
 +++ b/src/gl_ringbuffer.cpp
-@@ -351,7 +351,9 @@ bool CPMBRingBuffer::WaitForAvailableSpace(size_t size)
+@@ -2,6 +2,19 @@
+ 
+ #include <deque>
+ 
++// All six Renderer slots are submitted on one context before the same
++// presentation. The last consumer owns deletion, including on HUD reset.
++// Pool pressure falls back to the original independent sync objects.
++struct RendererFrameFence
++{
++    GLsync   sync{};
++    unsigned users{};
++    bool     signaled{};
++    bool     polled{};
++    unsigned deferPoll{};
++};
++static RendererFrameFence s_FrameFences[16];
++
+ class CPMBRingBuffer : public IPMBRingBuffer
+ {
+ private:
+@@ -24,8 +37,21 @@ private:
+         size_t offset; // offset in current frame
+         size_t size;   // frame size
+ 
+-        FrameHeadAttribs(GLsync f, size_t off, size_t sz) : fence(f), offset(off), size(sz)
++        RendererFrameFence* shared;
++
++        FrameHeadAttribs(GLsync f, size_t off, size_t sz, RendererFrameFence* group)
++            : fence(f), offset(off), size(sz), shared(group)
++        {
++        }
++
++        void ReleaseFence()
+         {
++            if (shared)
++            {
++                if (--shared->users) return;
++                *shared = {};
++            }
++            glDeleteSync(fence);
+         }
+     };
+ 
+@@ -70,13 +96,7 @@ public:
+ 
+     ~CPMBRingBuffer()
+     {
+-        for (auto& frame : m_CompletedFrames)
+-        {
+-            if (frame.fence)
+-            {
+-                glDeleteSync(frame.fence);
+-            }
+-        }
++        for (auto& frame : m_CompletedFrames) frame.ReleaseFence();
+         m_CompletedFrames.clear();
+ 
+         if (m_MappedPtr)
+@@ -115,7 +135,8 @@ public:
+ 
+     bool Allocate(size_t size, CPMBRingBufferAllocation& allocation) override;
+     void BeginFrame() override;
+-    void EndFrame() override;
++    void EndFrame() override { FinishFrame(nullptr); }
++    bool FinishFrame(RendererFrameFence* shared);
+ 
+     GLuint GetGLBufferObject() const override { return m_hGLBufferObject; }
+ 
+@@ -167,7 +188,11 @@ bool CPMBRingBuffer::Allocate(size_t size, CPMBRingBufferAllocation& allocation)
+         return false;
+     }
+ 
+-    ReleaseCompletedFrames();
++    // A pending frame was already polled at BeginFrame. A shared ticket
++    // can stay pending until its bytes are needed. All overlap checks and
++    // blocking waits below remain mandatory.
++    if (!m_CompletedFrames.empty() && !m_CompletedFrames.front().shared)
++        ReleaseCompletedFrames();
+ 
+     while (!HasAvailableSpace(size))
+     {
+@@ -179,6 +204,9 @@ bool CPMBRingBuffer::Allocate(size_t size, CPMBRingBufferAllocation& allocation)
+ 
+     for (;;)
+     {
++        // A blocking wait may have drained a fragmented ring after
++        // BeginFrame. Rebase the frame's start together with the cursor.
++        if (IsEmpty()) m_FrameStartOffset = m_Head = m_Tail = 0;
+         size_t alignedHead = m_Head;
+ 
+         if (m_Head >= m_Tail)
+@@ -284,17 +312,22 @@ void CPMBRingBuffer::BeginFrame()
+     m_InFrame          = true;
+ }
+ 
+-void CPMBRingBuffer::EndFrame()
++bool CPMBRingBuffer::FinishFrame(RendererFrameFence* shared)
+ {
+     if (m_CurrFrameSize > 0)
+     {
+-        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++        GLsync fence = shared && shared->sync ? shared->sync : glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+         if (fence)
+         {
+-            m_CompletedFrames.emplace_back(fence, m_FrameStartOffset, m_CurrFrameSize);
++            m_CompletedFrames.emplace_back(fence, m_FrameStartOffset, m_CurrFrameSize, shared);
++            if (shared)
++            {
++                shared->sync = fence;
++                ++shared->users;
++            }
+             m_CurrFrameSize = 0;
+             m_InFrame       = false;
+-            return;
++            return true;
+         }
+ 
+         GLenum error = glGetError();
+@@ -311,6 +344,7 @@ void CPMBRingBuffer::EndFrame()
+     }
+ 
+     m_InFrame = false;
++    return false;
+ }
+ 
+ void CPMBRingBuffer::ReleaseCompletedFrames()
+@@ -351,12 +385,28 @@ bool CPMBRingBuffer::WaitForAvailableSpace(size_t size)
  
  bool CPMBRingBuffer::WaitAndReleaseFrame(std::deque<FrameHeadAttribs>::iterator it, GLuint64 timeout, const char* reason)
  {
+-    GLenum result = glClientWaitSync(it->fence, GL_SYNC_FLUSH_COMMANDS_BIT, timeout);
++    auto* shared = it->shared;
++    if (shared)
++    {
++        if (shared->signaled)
++        {
++            ReleaseFrame(it);
++            return true;
++        }
++        if (timeout == 0 && shared->polled) return false;
++    }
++
 +    const auto waitStart = R_ProfileBegin();
-     GLenum result = glClientWaitSync(it->fence, GL_SYNC_FLUSH_COMMANDS_BIT, timeout);
++    const GLbitfield flags = shared && !timeout ? 0 : GL_SYNC_FLUSH_COMMANDS_BIT;
++    GLenum result = glClientWaitSync(it->fence, flags, timeout);
 +    R_ProfileEnd(timeout == 0 ? RProfileStage::RingPoll : RProfileStage::RingWait, waitStart);
      if (result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED)
      {
++        if (shared) shared->signaled = true;
          ReleaseFrame(it);
+         return true;
+     }
++    if (shared && result == GL_TIMEOUT_EXPIRED && timeout == 0) shared->polled = true;
+ 
+     if (result == GL_WAIT_FAILED)
+     {
+@@ -385,23 +435,13 @@ void CPMBRingBuffer::ReleaseFrame(std::deque<FrameHeadAttribs>::iterator it)
+         m_Tail = frameEnd;
+     }
+ 
+-    if (it->fence)
+-    {
+-        glDeleteSync(it->fence);
+-    }
+-
++    it->ReleaseFence();
+     m_CompletedFrames.erase(it);
+ }
+ 
+ void CPMBRingBuffer::ResetAfterGpuDrain()
+ {
+-    for (auto& frame : m_CompletedFrames)
+-    {
+-        if (frame.fence)
+-        {
+-            glDeleteSync(frame.fence);
+-        }
+-    }
++    for (auto& frame : m_CompletedFrames) frame.ReleaseFence();
+     m_CompletedFrames.clear();
+ 
+     m_Head             = 0;
+@@ -525,6 +565,14 @@ IPMBRingBuffer* R_CreatePMBRingBuffer(const char* name, size_t bufferSize, GLenu
+ 
+ void R_BeginRingBufferFrame()
+ {
++    // A zero-time wait on the immediately preceding swap can still stall
++    // inside the driver. Keep the two newest ranges reserved. A real
++    // allocation conflict always performs a blocking, flushing wait.
++    for (auto& fence : s_FrameFences)
++    {
++        fence.polled = fence.deferPoll != 0;
++        if (fence.deferPoll) --fence.deferPoll;
++    }
+     for (auto buffer : s_RendererRingBuffers)
+     {
+         if (*buffer)
+@@ -536,9 +584,26 @@ void R_BeginRingBufferFrame()
+ void R_EndRingBufferFrame()
+ {
+     s_RendererRingBufferFrameActive = false;
++    const auto start = R_ProfileBegin();
++    RendererFrameFence* shared = nullptr;
++    if (r_ring_frame_fence && r_ring_frame_fence->value == 1.f)
++    {
++        for (auto& fence : s_FrameFences)
++        {
++            if (fence.users) continue;
++            shared = &fence;
++            break;
++        }
++    }
++
++    unsigned used{};
+     for (auto buffer : s_RendererRingBuffers)
+     {
+-        if (*buffer)
+-            (*buffer)->EndFrame();
++        // These private slots are populated only by R_CreatePMBRingBuffer.
++        // External GL_CreatePMBRingBuffer callers retain manual EndFrame.
++        if (*buffer && static_cast<CPMBRingBuffer*>(*buffer)->FinishFrame(shared))
++            ++used;
+     }
++    if (shared && used) shared->deferPoll = 2;
++    R_ProfileRingFrame(start, used, shared && used ? 1u : used);
+ }
 diff --git a/src/gl_rmain.cpp b/src/gl_rmain.cpp
-index d59b139..ba2a9a6 100644
+index d59b139..914e3c2 100644
 --- a/src/gl_rmain.cpp
 +++ b/src/gl_rmain.cpp
 @@ -1,5 +1,12 @@
@@ -1965,16 +2182,17 @@ index d59b139..ba2a9a6 100644
  cvar_t* sv_cheats         = nullptr;
  
  cvar_t* v_texgamma   = nullptr;
-@@ -416,6 +435,8 @@ cvar_t* r_studio_unload = nullptr;
+@@ -416,6 +435,9 @@ cvar_t* r_studio_unload = nullptr;
  cvar_t* r_studio_parallel_load = nullptr;
  
  cvar_t* r_wsurf_parallax_scale = nullptr;
 +cvar_t* r_world_material_batch = nullptr;
 +cvar_t* r_world_leaf_reuse = nullptr;
++cvar_t* r_ring_frame_fence = nullptr;
  
  cvar_t* r_wsurf_sky_fog = nullptr;
  
-@@ -479,7 +500,7 @@ bool R_IsRenderingManipulatedLightmap()
+@@ -479,7 +501,7 @@ bool R_IsRenderingManipulatedLightmap()
  
  bool R_IsRenderingGammaBlending()
  {
@@ -1983,7 +2201,7 @@ index d59b139..ba2a9a6 100644
  }
  
  /*
-@@ -786,10 +807,14 @@ bool AllowCheats()
+@@ -786,10 +808,14 @@ bool AllowCheats()
  
  qboolean R_CullBox(vec3_t mins, vec3_t maxs)
  {
@@ -1999,7 +2217,7 @@ index d59b139..ba2a9a6 100644
  }
  
  /*
-@@ -835,7 +860,7 @@ void R_RotateForTransform(const float* in_origin, const float* in_angles, float
+@@ -835,7 +861,7 @@ void R_RotateForTransform(const float* in_origin, const float* in_angles, float
  	output: GoldSrc's CPU-based calculation (col-major matrix)
  */
  
@@ -2008,7 +2226,7 @@ index d59b139..ba2a9a6 100644
  {
      int    i;
      vec3_t angles;
-@@ -889,7 +914,32 @@ void R_RotateForEntity(cl_entity_t* e, float out[4][4])
+@@ -889,7 +915,32 @@ void R_RotateForEntity(cl_entity_t* e, float out[4][4])
  
      memcpy(out, r_identity_matrix, sizeof(r_identity_matrix));
      Matrix4x4_CreateFromEntity(out, angles, modelpos, 1);
@@ -2042,7 +2260,7 @@ index d59b139..ba2a9a6 100644
  
  float GlowBlend(cl_entity_t* entity)
  {
-@@ -1739,6 +1789,7 @@ void triapi_End()
+@@ -1739,6 +1790,7 @@ void triapi_End()
  
      triapi_program_t prog{};
      R_UseTriAPIProgram(ProgramState, &prog);
@@ -2050,7 +2268,7 @@ index d59b139..ba2a9a6 100644
  
      if (gTriAPICommand.GLPrimitiveCode == GL_LINES)
      {
-@@ -1932,17 +1983,25 @@ void __stdcall CoreProfile_glColor4ub(unsigned char r, unsigned char g, unsigned
+@@ -1932,17 +1984,25 @@ void __stdcall CoreProfile_glColor4ub(unsigned char r, unsigned char g, unsigned
      g_GLColor[3] = a / 255.0f;
  }
  
@@ -2079,7 +2297,7 @@ index d59b139..ba2a9a6 100644
  }
  
  void R_DrawGlowStencil()
-@@ -2187,7 +2246,7 @@ entity_state_t* R_GetPlayerState(int playerIndex)
+@@ -2187,7 +2247,7 @@ entity_state_t* R_GetPlayerState(int playerIndex)
      return IEngineStudio.GetPlayerState(playerIndex);
  }
  
@@ -2088,7 +2306,7 @@ index d59b139..ba2a9a6 100644
  {
      if ((*currententity)->curstate.body)
      {
-@@ -2211,7 +2270,7 @@ void R_DrawSpriteEntity(bool bTransparent)
+@@ -2211,7 +2271,7 @@ void R_DrawSpriteEntity(bool bTransparent)
  
      if ((*r_blend) > 0)
      {
@@ -2097,7 +2315,7 @@ index d59b139..ba2a9a6 100644
      }
  }
  
-@@ -2362,6 +2421,11 @@ void R_DrawStudioEntity(bool bTransparent)
+@@ -2362,6 +2422,11 @@ void R_DrawStudioEntity(bool bTransparent)
  }
  
  void R_DrawCurrentEntity(bool bTransparent)
@@ -2109,7 +2327,7 @@ index d59b139..ba2a9a6 100644
  {
      if (!(r_draw_classify & DRAW_CLASSIFY_OPAQUE_ENTITIES) && !bTransparent)
          return;
-@@ -2390,7 +2454,7 @@ void R_DrawCurrentEntity(bool bTransparent)
+@@ -2390,7 +2455,7 @@ void R_DrawCurrentEntity(bool bTransparent)
      {
          case mod_sprite:
          {
@@ -2118,7 +2336,7 @@ index d59b139..ba2a9a6 100644
              break;
          }
          case mod_brush:
-@@ -2400,6 +2464,7 @@ void R_DrawCurrentEntity(bool bTransparent)
+@@ -2400,6 +2465,7 @@ void R_DrawCurrentEntity(bool bTransparent)
          }
          case mod_studio:
          {
@@ -2126,7 +2344,7 @@ index d59b139..ba2a9a6 100644
              R_DrawStudioEntity(bTransparent);
              break;
          }
-@@ -2948,6 +3013,7 @@ void R_RenderViewStart()
+@@ -2948,6 +3014,7 @@ void R_RenderViewStart()
              R_AddVisibleDynamicLight(dynamicLight);
          }
      }
@@ -2134,7 +2352,7 @@ index d59b139..ba2a9a6 100644
  }
  
  /*
-@@ -2960,6 +3026,7 @@ void R_RenderFrameStart()
+@@ -2960,6 +3027,7 @@ void R_RenderFrameStart()
      ++(*r_framecount);
  
      R_BeginRingBufferFrame();
@@ -2142,7 +2360,7 @@ index d59b139..ba2a9a6 100644
  
      g_PostProcessGlowStencilEntities.clear();
      g_PostProcessGlowEnableDepthTestStencilEntities.clear();
-@@ -3011,6 +3078,8 @@ void R_RenderEndFrame()
+@@ -3011,6 +3079,8 @@ void R_RenderEndFrame()
          cb->OnRenderEndFrame();
      }
  
@@ -2151,7 +2369,7 @@ index d59b139..ba2a9a6 100644
      R_EndRingBufferFrame();
  }
  
-@@ -3055,6 +3124,10 @@ void GL_Finish2D()
+@@ -3055,6 +3125,10 @@ void GL_Finish2D()
  
  void GL_BeginRendering(int* x, int* y, int* width, int* height)
  {
@@ -2162,7 +2380,7 @@ index d59b139..ba2a9a6 100644
      /*
  		if (gl_vsync.value != g_IsVSyncEnabled)
  		{
-@@ -3093,9 +3166,11 @@ void GL_BeginRendering(int* x, int* y, int* width, int* height)
+@@ -3093,9 +3167,11 @@ void GL_BeginRendering(int* x, int* y, int* width, int* height)
  
      R_RenderFrameStart();
  
@@ -2175,7 +2393,7 @@ index d59b139..ba2a9a6 100644
      }
      else
      {
-@@ -3133,10 +3208,16 @@ void R_PreRenderView()
+@@ -3133,10 +3209,16 @@ void R_PreRenderView()
      }
  
      R_RenderViewStart();
@@ -2195,7 +2413,7 @@ index d59b139..ba2a9a6 100644
  
      //Restore states because it might be corrupted by R_RenderWaterPass.
      if (R_IsGammaBlendEnabled())
-@@ -3391,9 +3472,68 @@ void R_ClearPortalClipPlanes(void)
+@@ -3391,9 +3473,68 @@ void R_ClearPortalClipPlanes(void)
      }
  }
  
@@ -2264,7 +2482,7 @@ index d59b139..ba2a9a6 100644
      g_bIsRenderingView          = true;
  
      GL_BeginDebugGroup("R_RenderView");
-@@ -3434,14 +3574,25 @@ void R_RenderView_SvEngine(int viewIdx)
+@@ -3434,14 +3575,25 @@ void R_RenderView_SvEngine(int viewIdx)
              R_PreDrawViewModel();
          }
  
@@ -2292,7 +2510,7 @@ index d59b139..ba2a9a6 100644
  
          //This will switch to final framebuffer (RGBA8)
          if (GL_GetCurrentSceneFBO() == &s_BackBufferFBO)
-@@ -3479,6 +3630,7 @@ void R_RenderView_SvEngine(int viewIdx)
+@@ -3479,6 +3631,7 @@ void R_RenderView_SvEngine(int viewIdx)
      GL_EndDebugGroup();
  
      g_bIsRenderingView = wasRenderingView;
@@ -2300,7 +2518,7 @@ index d59b139..ba2a9a6 100644
  }
  
  void R_RenderView(void)
-@@ -3506,7 +3658,10 @@ float GetYMouseAspectRatioAdjustment(void)
+@@ -3506,7 +3659,10 @@ float GetYMouseAspectRatioAdjustment(void)
  
  void GL_EndRendering(void)
  {
@@ -2312,7 +2530,7 @@ index d59b139..ba2a9a6 100644
  
      int srcWide = s_FinalBufferFBO.iWidth, srcTall = s_FinalBufferFBO.iHeight;
  
-@@ -3550,7 +3705,11 @@ void GL_EndRendering(void)
+@@ -3550,7 +3706,11 @@ void GL_EndRendering(void)
      glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
  
      //Let engine call VID_FlipScreen for us.
@@ -2325,7 +2543,7 @@ index d59b139..ba2a9a6 100644
  }
  
  #if 0
-@@ -3615,6 +3774,7 @@ void R_InitCvars(void)
+@@ -3615,6 +3775,7 @@ void R_InitCvars(void)
  
  
      developer = gEngfuncs.pfnGetCvarPointer("developer");
@@ -2333,16 +2551,17 @@ index d59b139..ba2a9a6 100644
  
      sv_cheats = gEngfuncs.pfnGetCvarPointer("sv_cheats");
  
-@@ -3734,6 +3894,8 @@ void R_InitCvars(void)
+@@ -3734,6 +3895,9 @@ void R_InitCvars(void)
      r_studio_parallel_load = gEngfuncs.pfnRegisterVariable("r_studio_parallel_load", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
  
      r_wsurf_parallax_scale = gEngfuncs.pfnRegisterVariable("r_wsurf_parallax_scale", "-0.02", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
 +    r_world_material_batch = gEngfuncs.pfnRegisterVariable("r_world_material_batch", "1", FCVAR_CLIENTDLL);
 +    r_world_leaf_reuse = gEngfuncs.pfnRegisterVariable("r_world_leaf_reuse", "1", FCVAR_CLIENTDLL);
++    r_ring_frame_fence = gEngfuncs.pfnRegisterVariable("r_ring_frame_fence", "1", FCVAR_CLIENTDLL);
      r_wsurf_sky_fog        = gEngfuncs.pfnRegisterVariable("r_wsurf_sky_fog", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
  
      /*
-@@ -3764,9 +3926,11 @@ void R_InitCvars(void)
+@@ -3764,9 +3928,11 @@ void R_InitCvars(void)
  
  void R_Init(void)
  {
@@ -2354,7 +2573,7 @@ index d59b139..ba2a9a6 100644
  
      R_InitWater();
      R_InitStudio();
-@@ -3783,6 +3947,9 @@ void R_Init(void)
+@@ -3783,6 +3949,9 @@ void R_Init(void)
  
  void R_Shutdown(void)
  {
@@ -2364,7 +2583,7 @@ index d59b139..ba2a9a6 100644
      g_RenderCallbacks.clear();
  
      R_ShutdownWater();
-@@ -3832,6 +3999,7 @@ void R_ForceCVars(qboolean mp)
+@@ -3832,6 +4001,7 @@ void R_ForceCVars(qboolean mp)
  void R_NewMap(void)
  {
      memset(&r_params, 0, sizeof(r_params));
@@ -2372,7 +2591,7 @@ index d59b139..ba2a9a6 100644
  
      R_GenerateSceneUBO();
      R_FreeWorldResources();
-@@ -4114,6 +4282,13 @@ float R_GetDefaultFOV()
+@@ -4114,6 +4284,13 @@ float R_GetDefaultFOV()
  
  void R_AdjustScopeFOVForViewModel(float& fov)
  {
@@ -2386,7 +2605,7 @@ index d59b139..ba2a9a6 100644
      if (viewmodel_fov->value > 0)
      {
          if (!g_bIsCounterStrike)
-@@ -4367,6 +4542,8 @@ void R_SetupGL(void)
+@@ -4367,6 +4544,8 @@ void R_SetupGL(void)
          }
      }
  
@@ -2395,7 +2614,7 @@ index d59b139..ba2a9a6 100644
      glCullFace(GL_FRONT);
  
      if (!gl_cull->value)
-@@ -4650,7 +4827,10 @@ void ClientDLL_DrawNormalTriangles(void)
+@@ -4650,7 +4829,10 @@ void ClientDLL_DrawNormalTriangles(void)
      //Call ClientDLL_DrawNormalTriangles instead of HUD_DrawNormalTriangles
      if (r_draw_classify & DRAW_CLASSIFY_OPAQUE_ENTITIES)
      {
@@ -2406,7 +2625,7 @@ index d59b139..ba2a9a6 100644
      }
  
      //Clear texture id cache since SC client dll bind texture id 0 but leave texture id cache non-zero
-@@ -4667,6 +4847,10 @@ void R_RenderScene(void)
+@@ -4667,6 +4849,10 @@ void R_RenderScene(void)
  {
      GL_BeginDebugGroup("R_RenderScene");
  
@@ -2417,7 +2636,7 @@ index d59b139..ba2a9a6 100644
      if (CL_IsDevOverviewMode())
          CL_SetDevOverView(R_GetRefDef());
  
-@@ -4682,9 +4866,15 @@ void R_RenderScene(void)
+@@ -4682,9 +4868,15 @@ void R_RenderScene(void)
      if (!(*r_refdef.onlyClientDraws))
      {
          R_DrawWorld();
@@ -2433,7 +2652,7 @@ index d59b139..ba2a9a6 100644
      R_EndRenderOpaque();
  
      R_InhibitRenderingFog();
-@@ -4720,13 +4910,17 @@ int EngineGetMaxGLTextures()
+@@ -4720,13 +4912,17 @@ int EngineGetMaxGLTextures()
      return MAX_GLTEXTURES;
  }
  
@@ -2451,7 +2670,7 @@ index d59b139..ba2a9a6 100644
      if (g_iEngineType == ENGINE_SVENGINE)
          return MAX_KNOWN_MODELS_SVENGINE;
  
-@@ -4735,6 +4929,7 @@ int EngineGetMaxKnownModel(void)
+@@ -4735,6 +4931,7 @@ int EngineGetMaxKnownModel(void)
  
  int EngineGetModelIndex(model_t* mod)
  {
@@ -2459,7 +2678,7 @@ index d59b139..ba2a9a6 100644
      int index = (mod - (model_t*)(mod_known));
  
      if (index >= 0 && index < *mod_numknown)
-@@ -4745,6 +4940,7 @@ int EngineGetModelIndex(model_t* mod)
+@@ -4745,6 +4942,7 @@ int EngineGetModelIndex(model_t* mod)
  
  model_t* EngineGetModelByIndex(int index)
  {
@@ -2467,7 +2686,7 @@ index d59b139..ba2a9a6 100644
      auto pmod_known = (model_t*)(mod_known);
  
      if (index >= 0 && index < *mod_numknown)
-@@ -4798,12 +4994,50 @@ int EngineGetMaxLightmapTextures(void)
+@@ -4798,12 +4996,50 @@ int EngineGetMaxLightmapTextures(void)
  
  int EngineGetMaxClientModels(void)
  {
@@ -2518,7 +2737,7 @@ index d59b139..ba2a9a6 100644
  //const int skytexorder_svengine[6] = { 0, 1, 2, 3, 4, 5 };
  //const int skytexorder_goldsrc[6] = { 0, 2, 1, 3, 4, 5 };
  
-@@ -5400,23 +5634,14 @@ void R_Reload_f(void)
+@@ -5400,23 +5636,14 @@ void R_Reload_f(void)
          delete ent;
      }
  
@@ -2547,7 +2766,7 @@ index d59b139..ba2a9a6 100644
  
      gEngfuncs.Con_Printf("Map entities reloaded\n");
  }
-@@ -5464,6 +5689,10 @@ void Mod_ClearModel(void)
+@@ -5464,6 +5691,10 @@ void Mod_ClearModel(void)
  
  void Host_ClearMemory(qboolean bQuite)
  {
@@ -2558,7 +2777,7 @@ index d59b139..ba2a9a6 100644
      Mod_ClearModel();
  
      gPrivateFuncs.Host_ClearMemory(bQuite);
-@@ -6601,6 +6830,214 @@ uint32_t R_GetSwapChainHeight()
+@@ -6601,6 +6832,214 @@ uint32_t R_GetSwapChainHeight()
      return glheight;
  }
  
@@ -9864,7 +10083,7 @@ index 4f14187..3143b87 100644
      void (*R_StudioRenderFinal)(void);
      void (*R_StudioSetupBones)(void);
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 93166e2..bbb4fbd 100644
+index 93166e2..59b669d 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -26,15 +26,143 @@ if(NOT TARGET glfw)
@@ -10013,7 +10232,7 @@ index 93166e2..bbb4fbd 100644
  
  # Unlike the CPU regression suites above nothing here is patched out: the probe
  # opens a real GL context through GLFW, so it links the vendored GLEW and GLFW
-@@ -47,3 +175,216 @@ add_test(NAME gl_parallel_shader_compile_tests COMMAND gl_parallel_shader_compil
+@@ -47,3 +175,225 @@ add_test(NAME gl_parallel_shader_compile_tests COMMAND gl_parallel_shader_compil
  # (WGL reports no OpenGL support, e.g. headless CI) exit with this code so CTest
  # marks the test skipped instead of failing the build.
  set_tests_properties(gl_parallel_shader_compile_tests PROPERTIES SKIP_RETURN_CODE 2)
@@ -10205,6 +10424,15 @@ index 93166e2..bbb4fbd 100644
 +add_test(NAME draw_parameter_stream_gl_tests COMMAND draw_parameter_stream_gl_tests)
 +set_tests_properties(draw_parameter_stream_gl_tests PROPERTIES SKIP_RETURN_CODE 2 TIMEOUT 60)
 +
++add_executable(ringbuffer_gl_tests "${GOLDCRAFT_INCLUDE_DIR}/../../tests/renderer-ring-fence/main.cpp"
++    "${PROJECT_SOURCE_DIR}/src/gl_ringbuffer.cpp")
++target_compile_definitions(ringbuffer_gl_tests PRIVATE GLEW_STATIC GLFW_INCLUDE_NONE NOMINMAX)
++target_compile_options(ringbuffer_gl_tests PRIVATE /UNDEBUG /Gy)
++target_link_options(ringbuffer_gl_tests PRIVATE /OPT:REF /INCREMENTAL:NO)
++target_link_libraries(ringbuffer_gl_tests PRIVATE renderer_settings libglew_static glfw)
++add_test(NAME ringbuffer_gl_tests COMMAND ringbuffer_gl_tests)
++set_tests_properties(ringbuffer_gl_tests PROPERTIES SKIP_RETURN_CODE 2 TIMEOUT 30)
++
 +add_executable(sprite_batch_gl_tests "${GOLDCRAFT_INCLUDE_DIR}/../../tests/renderer-sprite-batch/main.cpp")
 +target_compile_definitions(sprite_batch_gl_tests PRIVATE GLEW_STATIC GLFW_INCLUDE_NONE NOMINMAX)
 +target_compile_options(sprite_batch_gl_tests PRIVATE /UNDEBUG)
@@ -10231,18 +10459,233 @@ index 93166e2..bbb4fbd 100644
 +target_compile_options(world_prepare_budget_tests PRIVATE /UNDEBUG)
 +add_test(NAME world_prepare_budget_tests COMMAND world_prepare_budget_tests)
 diff --git a/tests/ringbuffer_tests.cpp b/tests/ringbuffer_tests.cpp
-index 9ae8b2f..2e0001e 100644
+index 9ae8b2f..fe31c02 100644
 --- a/tests/ringbuffer_tests.cpp
 +++ b/tests/ringbuffer_tests.cpp
-@@ -16,6 +16,8 @@ static GLenum TestGetError()
+@@ -1,10 +1,16 @@
+ // Exercise the production allocator and Renderer frame lifecycle without a GPU.
+ #include "../src/gl_local.h"
+-static void   TestFinish() { assert(false); }
++static bool     failFence{};
++static unsigned drains{};
++static void     TestFinish()
++{
++    assert(failFence);
++    ++drains;
++}
+ static GLenum TestGetError()
+ {
+-    assert(false);
+-    return GL_NO_ERROR;
++    assert(failFence);
++    return GL_OUT_OF_MEMORY;
+ }
+ #define glFinish   TestFinish
+ #define glGetError TestGetError
+@@ -16,6 +22,16 @@ static GLenum TestGetError()
  #include <cstdarg>
  
  cl_enginefunc_t gEngfuncs{};
 +double R_ProfileBegin() { return 0; }
 +void R_ProfileEnd(RProfileStage, double) {}
++static unsigned lastBuffers{}, lastFences{};
++void R_ProfileRingFrame(double, unsigned buffers, unsigned syncs)
++{
++    lastBuffers = buffers;
++    lastFences = syncs;
++}
++static cvar_t mode{};
++cvar_t* r_ring_frame_fence = &mode;
  IPMBRingBuffer* g_TriAPIVertexBuffer{};
  IPMBRingBuffer* g_TriAPIIndexBuffer{};
  IPMBRingBuffer* g_TexturedRectVertexBuffer{};
+@@ -26,6 +42,8 @@ IPMBRingBuffer* g_RectIndexBuffer{};
+ static unsigned char        mappedMemory[1024];
+ static unsigned             warnings{}, fences{}, deletedFences{};
+ static GLenum               waitResult = GL_ALREADY_SIGNALED;
++static unsigned             polls{}, waits{};
++static bool                 live[256]{};
+ static void                 ConsolePrint(const char*, ...) { ++warnings; }
+ GLuint                      GL_GenBuffer() { return 1; }
+ void                        GL_DeleteBuffer(GLuint) {}
+@@ -36,11 +54,27 @@ static void* GLAPIENTRY     MapBufferRange(GLenum, GLintptr, GLsizeiptr, GLbitfi
+ static GLboolean GLAPIENTRY UnmapBuffer(GLenum) { return GL_TRUE; }
+ static GLsync GLAPIENTRY    FenceSync(GLenum, GLbitfield)
+ {
+-    ++fences;
+-    return reinterpret_cast<GLsync>(1);
++    if (failFence) return nullptr;
++    assert(fences + 1 < std::size(live));
++    live[++fences] = true;
++    return reinterpret_cast<GLsync>(fences);
++}
++static void GLAPIENTRY DeleteSync(GLsync sync)
++{
++    const auto n = reinterpret_cast<uintptr_t>(sync);
++    assert(n && n <= fences && live[n]);
++    live[n] = false;
++    ++deletedFences;
++}
++static GLenum GLAPIENTRY ClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout)
++{
++    const auto n = reinterpret_cast<uintptr_t>(sync);
++    assert(n && n <= fences && live[n]);
++    assert(flags == GL_SYNC_FLUSH_COMMANDS_BIT || (!flags && !timeout));
++    if (timeout) ++waits;
++    else ++polls;
++    return waitResult;
+ }
+-static void GLAPIENTRY   DeleteSync(GLsync) { ++deletedFences; }
+-static GLenum GLAPIENTRY ClientWaitSync(GLsync, GLbitfield, GLuint64) { return waitResult; }
+ 
+ PFNGLBINDBUFFERPROC     __glewBindBuffer     = BindBuffer;
+ PFNGLBUFFERSTORAGEPROC  __glewBufferStorage  = BufferStorage;
+@@ -137,5 +171,144 @@ int main()
+         *slot = nullptr;
+     }
+     assert(fences == deletedFences);
+-    std::puts("ringbuffer_tests: passed");
++    assert(lastBuffers == 6 && lastFences == 6);
++
++    // Six slots share one sync. A failed zero-time poll is not retried by
++    // every small allocation. An overlapping request still has to wait.
++    mode.value = 1;
++    const auto initial = fences;
++    R_BeginRingBufferFrame();
++    for (auto slot : slots)
++    {
++        *slot = R_CreatePMBRingBuffer("Shared", sizeof(mappedMemory), GL_ARRAY_BUFFER);
++        assert((*slot)->Allocate(640, allocation));
++    }
++    R_EndRingBufferFrame();
++    assert(fences == initial + 1 && lastBuffers == 6 && lastFences == 1);
++    waitResult = GL_TIMEOUT_EXPIRED;
++    const auto beforePoll = polls;
++    const auto beforeWait = waits;
++    auto advanceTwoFrames = [] {
++        for (int i = 0; i < 2; ++i)
++        {
++            R_BeginRingBufferFrame();
++            R_EndRingBufferFrame();
++        }
++    };
++    advanceTwoFrames();
++    assert(polls == beforePoll && deletedFences == initial);
++    R_BeginRingBufferFrame();
++    for (auto slot : slots)
++        for (unsigned i = 0; i < 12; ++i)
++        {
++            assert((*slot)->Allocate(16, allocation));
++            assert(allocation.offset == 640 + i * 16);
++        }
++    assert(polls == beforePoll + 1);
++    assert(!g_RectInstanceBuffer->Allocate(256, allocation));
++    assert(!allocation.valid && waits == beforeWait + 1);
++    const auto beforeWarning = warnings;
++    waitResult = GL_WAIT_FAILED;
++    assert(!g_RectInstanceBuffer->Allocate(256, allocation));
++    assert(warnings == beforeWarning + 1 && waits == beforeWait + 2);
++    waitResult = GL_CONDITION_SATISFIED;
++    assert(g_RectInstanceBuffer->Allocate(256, allocation));
++    assert(allocation.offset == 0 && waits == beforeWait + 3);
++    for (auto slot : slots)
++    {
++        if (*slot == g_RectInstanceBuffer) continue;
++        assert((*slot)->Allocate(256, allocation));
++        assert(allocation.offset == 0);
++    }
++    assert(waits == beforeWait + 3 && deletedFences == initial + 1);
++    R_EndRingBufferFrame();
++    assert(fences == initial + 2);
++    g_RectIndexBuffer->Destroy();
++    g_RectIndexBuffer = nullptr;
++    assert(deletedFences == initial + 1);
++    advanceTwoFrames();
++    assert(deletedFences == initial + 1);
++    R_BeginRingBufferFrame();
++    assert(deletedFences == initial + 2);
++    R_EndRingBufferFrame();
++    assert(lastBuffers == 0 && lastFences == 0);
++
++    // A blocked first allocation can require rebasing the entire ring.
++    R_BeginRingBufferFrame();
++    assert(g_RectInstanceBuffer->Allocate(512, allocation));
++    R_EndRingBufferFrame();
++    waitResult = GL_TIMEOUT_EXPIRED;
++    R_BeginRingBufferFrame();
++    waitResult = GL_ALREADY_SIGNALED;
++    const auto forced = waits;
++    assert(g_RectInstanceBuffer->Allocate(sizeof(mappedMemory), allocation));
++    assert(waits == forced + 1);
++    assert(allocation.offset == 0 && g_RectInstanceBuffer->IsFull());
++    assert(!g_RectInstanceBuffer->Allocate(1, allocation));
++    R_EndRingBufferFrame();
++
++    // Disabled sharing and an independent public buffer keep their own
++    // fences while older renderer groups are still in flight.
++    const auto oldFence = fences;
++    mode.value = 0;
++    waitResult = GL_TIMEOUT_EXPIRED;
++    R_BeginRingBufferFrame();
++    assert(g_TriAPIVertexBuffer->Allocate(32, allocation));
++    assert(g_TriAPIIndexBuffer->Allocate(32, allocation));
++    manual = GL_CreatePMBRingBuffer("External", sizeof(mappedMemory), GL_ARRAY_BUFFER);
++    manual->BeginFrame();
++    assert(manual->Allocate(32, allocation));
++    manual->EndFrame();
++    R_EndRingBufferFrame();
++    assert(fences == oldFence + 3 && lastBuffers == 2 && lastFences == 2);
++    manual->Destroy();
++    mode.value = 1;
++    waitResult = GL_ALREADY_SIGNALED;
++    advanceTwoFrames();
++    R_BeginRingBufferFrame();
++    R_EndRingBufferFrame();
++    assert(fences == deletedFences);
++
++    // Exhaust the fixed pool. The overflow frame uses individual syncs
++    // and never overwrites a live ticket.
++    const auto poolStart = fences;
++    waitResult = GL_TIMEOUT_EXPIRED;
++    for (size_t i = 0; i <= std::size(s_FrameFences); ++i)
++    {
++        R_BeginRingBufferFrame();
++        assert(g_TriAPIVertexBuffer->Allocate(8, allocation));
++        assert(allocation.offset == i * 8);
++        assert(g_TriAPIIndexBuffer->Allocate(4, allocation));
++        assert(allocation.offset == i * 4);
++        R_EndRingBufferFrame();
++        assert(lastBuffers == 2 && lastFences == (i == std::size(s_FrameFences) ? 2u : 1u));
++    }
++    assert(fences == poolStart + std::size(s_FrameFences) + 2);
++    waitResult = GL_ALREADY_SIGNALED;
++    advanceTwoFrames();
++    R_BeginRingBufferFrame();
++    assert(fences == deletedFences);
++    assert(g_TriAPIVertexBuffer->Allocate(32, allocation));
++    assert(g_TriAPIIndexBuffer->Allocate(32, allocation));
++    R_EndRingBufferFrame();
++
++    // GL failures must drain before resetting, even when an older sync
++    // still belongs to another buffer.
++    waitResult = GL_TIMEOUT_EXPIRED;
++    R_BeginRingBufferFrame();
++    assert(g_TriAPIVertexBuffer->Allocate(32, allocation));
++    failFence = true;
++    R_EndRingBufferFrame();
++    failFence = false;
++    assert(drains == 1 && g_TriAPIVertexBuffer->IsEmpty());
++    assert(fences == deletedFences + 1);
++    for (auto slot : slots)
++    {
++        if (*slot) (*slot)->Destroy();
++        *slot = nullptr;
++    }
++    assert(fences == deletedFences);
++    for (const auto& ticket : s_FrameFences)
++        assert(!ticket.users && !ticket.sync && !ticket.signaled);
++    std::printf("ringbuffer_tests: passed, %u unique fences released, %u polls, %u waits\n", fences, polls, waits);
+ }
 diff --git a/tests/sc_client_tests.cpp b/tests/sc_client_tests.cpp
 index f6dbd9f..03194dd 100644
 --- a/tests/sc_client_tests.cpp
@@ -12977,10 +13420,10 @@ index 0000000..16f2faa
 +}
 diff --git a/src/studio_diagnostics.h b/src/studio_diagnostics.h
 new file mode 100644
-index 0000000..21ed953
+index 0000000..cf20463
 --- /dev/null
 +++ b/src/studio_diagnostics.h
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,76 @@
 +#pragma once
 +
 +void        R_StudioDiagnosticsInit();
@@ -13034,6 +13477,7 @@ index 0000000..21ed953
 +void   R_ProfileBoneCacheStore(bool reused, bool overflow);
 +void   R_ProfileCountStudioDepthPath(bool usedExecutor);
 +void   R_ProfileStudioBonePalette(bool reused, bool fallback, unsigned bytes);
++void   R_ProfileRingFrame(double start, unsigned buffers, unsigned fences);
 +void   R_ProfileWorldMaterialSubmit(unsigned chains, bool reused, double start);
 +void   R_ProfileSpriteSubmit(double start, unsigned count, bool instanced);
 +int    R_ProfileGpuBegin(RProfileStage stage);
@@ -13058,10 +13502,10 @@ index 0000000..21ed953
 +};
 diff --git a/src/studio_diagnostics.cpp b/src/studio_diagnostics.cpp
 new file mode 100644
-index 0000000..6108b2b
+index 0000000..7422b99
 --- /dev/null
 +++ b/src/studio_diagnostics.cpp
-@@ -0,0 +1,720 @@
+@@ -0,0 +1,730 @@
 +#include "gl_local.h"
 +#include "draw_parameter_dispatch.h"
 +#include "draw_parameter_stream.h"
@@ -13394,6 +13838,8 @@ index 0000000..6108b2b
 +    unsigned                            boneCacheAllocations{}, boneCacheReuses{}, boneCacheOverflows{};
 +    unsigned                            studioDepthFastMeshes{}, studioDepthFallbackMeshes{};
 +    unsigned                            studioBonePaletteUploads{}, studioBonePaletteReuses{}, studioBonePaletteUploadBytes{}, studioBonePaletteFallbacks{};
++    double                              ringEnd{};
++    unsigned                            ringBuffers{}, ringFences{};
 +    double                              spriteSubmit{};
 +    unsigned                            spriteDraws{}, spriteBuffered{}, spriteCalls{};
 +    unsigned                            worldMaterialChains{}, worldMaterialSubmissions{}, worldMaterialBatches{};
@@ -13467,6 +13913,7 @@ index 0000000..6108b2b
 +        << ",\"drawParameterFallbacks\":" << f.drawParameters.fallbacks
 +        << ",\"drawParameterBusyFallbacks\":" << f.drawParameters.busyFallbacks
 +        << ",\"drawParameterSyncFailures\":" << f.drawParameters.syncFailures;
++    out << ",\"ringEnd\":" << f.ringEnd << ",\"ringBuffers\":" << f.ringBuffers << ",\"ringFences\":" << f.ringFences;
 +    out << ",\"spriteSubmit\":" << f.spriteSubmit
 +        << ",\"spriteDraws\":" << f.spriteDraws << ",\"spriteBuffered\":" << f.spriteBuffered
 +        << ",\"spriteCalls\":" << f.spriteCalls;
@@ -13684,6 +14131,13 @@ index 0000000..6108b2b
 +    else ++profileFrame.studioBonePaletteUploads;
 +    if (fallback) ++profileFrame.studioBonePaletteFallbacks;
 +    profileFrame.studioBonePaletteUploadBytes += bytes;
++}
++void R_ProfileRingFrame(double start, unsigned buffers, unsigned fences)
++{
++    if (!profileActive || !start) return;
++    profileFrame.ringEnd += (ProfileNow() - start) * 1000;
++    profileFrame.ringBuffers += buffers;
++    profileFrame.ringFences += fences;
 +}
 +void R_ProfileSpriteSubmit(double start, unsigned count, bool instanced)
 +{
