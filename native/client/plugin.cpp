@@ -8,6 +8,7 @@
 #include "work_history.hpp"
 #include "async_diagnostics.hpp"
 #include "test_command_reader.hpp"
+#include "native_frame_profile.hpp"
 #include "steam_async.hpp"
 #include "server_hud.hpp"
 #include "hud_sprites.hpp"
@@ -33,6 +34,7 @@
 #include <metahook.h>
 #include "client_initialize.hpp"
 #include <cl_entity.h>
+#include <com_model.h>
 #include <usercmd.h>
 #include <ref_params.h>
 #include <r_efx.h>
@@ -314,13 +316,7 @@ std::uint32_t host_use_life=0;
 double next_host_use=0;
 float last_input_forward=0,last_input_side=0;
 std::uint64_t test_command_id=0;
-struct NativeProfileFrame {
-    double elapsed, cpu;
-    float clientTime;
-    Vec3 origin, angles;
-    bool focused, playback;
-};
-std::vector<NativeProfileFrame> native_profile;
+diagnostics::NativeFrameProfile native_profile;
 double native_profile_start=0,native_profile_end=0,native_profile_cpu=0;
 int NativeMouseLookState() {
     return input_audit::mouse_look_state();
@@ -335,24 +331,11 @@ void NativeProfileFrameEnd(float clientTime) {
     if(!native_profile_end)return;
     const double now=Seconds(),cpu=NativeThreadCpuMs();
     DWORD foreground=0;GetWindowThreadProcessId(GetForegroundWindow(),&foreground);
-    native_profile.push_back({(now-native_profile_start)*1000,cpu<0?-1:cpu-native_profile_cpu,
-        clientTime,observed_origin,observed_angles,foreground==GetCurrentProcessId(),
-        gEngfuncs.pDemoAPI&&gEngfuncs.pDemoAPI->IsPlayingback()!=0});
-    if(now<native_profile_end&&native_profile.size()<8192)return;
-    native_profile_end=0;
-    if(const char* path=std::getenv("GOLDCRAFT_MOTION_CAPTURE")) {
-        std::ofstream out(std::filesystem::path(path).parent_path()/"native-frame-profile.json");
-        out<<"{\"schema\":1,\"scope\":\"Main-thread CPU and wall time between HUD callbacks, inclusive of native engine and plugins\",\"frames\":[";
-        bool first=true;
-        for(const auto& f:native_profile){
-            if(!first)out<<',';first=false;
-            out<<"{\"time\":"<<f.elapsed<<",\"cpu\":"<<f.cpu<<",\"clientTime\":"<<f.clientTime
-               <<",\"focused\":"<<(f.focused?1:0)<<",\"playback\":"<<(f.playback?1:0)
-               <<",\"origin\":["<<f.origin.x<<','<<f.origin.y<<','<<f.origin.z
-               <<"],\"angles\":["<<f.angles.x<<','<<f.angles.y<<','<<f.angles.z<<"]}";
-        }
-        out<<"]}";
-    }
+    if(!native_profile.record({(now-native_profile_start)*1000,cpu<0?-1:cpu-native_profile_cpu,
+        clientTime,{observed_origin.x,observed_origin.y,observed_origin.z},
+        {observed_angles.x,observed_angles.y,observed_angles.z},foreground==GetCurrentProcessId(),
+        gEngfuncs.pDemoAPI&&gEngfuncs.pDemoAPI->IsPlayingback()!=0},now>=native_profile_end))
+        native_profile_end=0;
 }
 bool capture_requested=false;
 std::vector<SceneLight> lamps;
@@ -1048,6 +1031,9 @@ int AvatarMessage(const char*,int size,void* data) {
 }
 int AddEntity(int type,cl_entity_t* entity,const char* model) {
     const int accepted=gExportfuncs.HUD_AddEntity?gExportfuncs.HUD_AddEntity(type,entity,model):1;
+    if(native_profile_end&&accepted&&entity&&!entity->player&&entity->index>0&&
+       entity->model&&entity->model->type==mod_studio&&entity->curstate.number>0)
+        native_profile.observe(entity->curstate.messagenum,entity->curstate.msg_time);
     if(!accepted||!entity||!entity->player||entity->index<1||entity->index>64||!link.connected()
        ||!world||!atlas_texture||(replace_players&&replace_players->value==0)||!EntityFrameFresh())return accepted;
     if(Seconds()-presentation_times[entity->index]>3)return accepted;
@@ -1563,6 +1549,7 @@ void TestCommands() {
     static std::string stop_command;
     if(!stop_command.empty()&&std::chrono::steady_clock::now()>=release){gEngfuncs.pfnClientCmd(stop_command.data());stop_command.clear();}
     diagnostics::TestCommandReader::Command next;
+    if(native_profile.take_failure())Log("Native profile write failed");
     if(!test_commands.take(next)||next.id<=test_command_id)return;
     test_command_id=next.id;
     const auto& action=next.action;
@@ -1675,13 +1662,13 @@ void TestCommands() {
         if(input>>seconds&&std::isfinite(seconds)&&seconds>=3&&seconds<=30&&!native_profile_end&&
            std::getenv("GOLDCRAFT_MOTION_CAPTURE")){
             const double cpu=NativeThreadCpuMs();
-            if(cpu>=0){
-                native_profile.clear();native_profile.reserve(8192);
-                native_profile_start=Seconds();native_profile_end=native_profile_start+seconds;native_profile_cpu=cpu;
-            }
+            if(cpu>=0&&native_profile.begin(std::getenv("GOLDCRAFT_MOTION_CAPTURE"))){
+                native_profile_start=Seconds();native_profile_end=native_profile_start+seconds;
+                native_profile_cpu=NativeThreadCpuMs();
+            }else Log("Native profile is busy or could not start");
         }
     }
-    else if(action=="native_profile_stop"){native_profile_end=0;native_profile.clear();}
+    else if(action=="native_profile_stop"){native_profile_end=0;native_profile.cancel();}
     else if(action=="native_mlook"){
         int enabled=-1;
         if(input>>enabled&&(enabled==0||enabled==1)&&NativeMouseLookState()>=0)
@@ -2303,6 +2290,7 @@ void IPluginsV4::LoadClient(cl_exportfuncs_t* functions) {
 }
 void IPluginsV4::ExitGame(int) {
     test_commands.stop();
+    native_profile_end=0;native_profile.stop();
     goldcraft::client_precache::invalidate_connection_observer();
     // MetaHook unloads hw.dll between ExitGame and Shutdown. Restore engine
     // patches and release every engine/renderer callback while it is mapped.
@@ -2326,6 +2314,7 @@ void IPluginsV4::ExitGame(int) {
 }
 void IPluginsV4::Shutdown() {
     test_commands.stop();
+    native_profile_end=0;native_profile.stop();
     goldcraft::client_precache::invalidate_connection_observer();
     // Only plugin-owned services are valid after engine unload. In particular,
     // repeating StopPostScene here calls Cvar_SetValue in the unloaded module.
