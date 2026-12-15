@@ -1801,7 +1801,7 @@ index dd00fcc..a10767c 100644
 \ No newline at end of file
 +GLuint R_GetEmptyVAO();
 diff --git a/src/gl_local.h b/src/gl_local.h
-index 98d5cf9..c78ca72 100644
+index 98d5cf9..7edf2a3 100644
 --- a/src/gl_local.h
 +++ b/src/gl_local.h
 @@ -43,6 +43,7 @@
@@ -1820,15 +1820,16 @@ index 98d5cf9..c78ca72 100644
  
  extern cvar_t* v_texgamma;
  extern cvar_t* v_lightgamma;
-@@ -349,6 +351,7 @@ extern cvar_t* r_studio_unload;
+@@ -349,6 +351,8 @@ extern cvar_t* r_studio_unload;
  extern cvar_t* r_studio_parallel_load;
  
  extern cvar_t* r_wsurf_parallax_scale;
 +extern cvar_t* r_world_material_batch;
++extern cvar_t* r_world_leaf_reuse;
  
  extern cvar_t* r_wsurf_sky_fog;
  
-@@ -400,7 +403,11 @@ void            R_RenderFrameStart();
+@@ -400,7 +404,11 @@ void            R_RenderFrameStart();
  void            R_RenderEndFrame();
  mleaf_t*        Mod_PointInLeaf(vec3_t p, model_t* model);
  void            R_DrawParticles(void);
@@ -1841,7 +1842,7 @@ index 98d5cf9..c78ca72 100644
  void            R_RotateForTransform(const float* in_origin, const float* in_angles, float out[4][4]);
  void            R_SetRenderMode(cl_entity_t* pEntity);
  float*          R_GetAttachmentPoint(int entity, int attachment);
-@@ -736,6 +743,7 @@ model_t*     EngineFindKnownModel(modtype_t type, const char* name);
+@@ -736,6 +744,7 @@ model_t*     EngineFindKnownModel(modtype_t type, const char* name);
  int          EngineGetMaxDLights(void);
  int          EngineGetMaxELights(void);
  int          EngineGetMaxClientModels(void);
@@ -1922,7 +1923,7 @@ index db8b533..2e8c3ad 100644
      {
          ReleaseFrame(it);
 diff --git a/src/gl_rmain.cpp b/src/gl_rmain.cpp
-index d59b139..96a940b 100644
+index d59b139..ba2a9a6 100644
 --- a/src/gl_rmain.cpp
 +++ b/src/gl_rmain.cpp
 @@ -1,5 +1,12 @@
@@ -1964,15 +1965,16 @@ index d59b139..96a940b 100644
  cvar_t* sv_cheats         = nullptr;
  
  cvar_t* v_texgamma   = nullptr;
-@@ -416,6 +435,7 @@ cvar_t* r_studio_unload = nullptr;
+@@ -416,6 +435,8 @@ cvar_t* r_studio_unload = nullptr;
  cvar_t* r_studio_parallel_load = nullptr;
  
  cvar_t* r_wsurf_parallax_scale = nullptr;
 +cvar_t* r_world_material_batch = nullptr;
++cvar_t* r_world_leaf_reuse = nullptr;
  
  cvar_t* r_wsurf_sky_fog = nullptr;
  
-@@ -479,7 +499,7 @@ bool R_IsRenderingManipulatedLightmap()
+@@ -479,7 +500,7 @@ bool R_IsRenderingManipulatedLightmap()
  
  bool R_IsRenderingGammaBlending()
  {
@@ -1981,7 +1983,7 @@ index d59b139..96a940b 100644
  }
  
  /*
-@@ -786,10 +806,14 @@ bool AllowCheats()
+@@ -786,10 +807,14 @@ bool AllowCheats()
  
  qboolean R_CullBox(vec3_t mins, vec3_t maxs)
  {
@@ -1997,7 +1999,7 @@ index d59b139..96a940b 100644
  }
  
  /*
-@@ -835,7 +859,7 @@ void R_RotateForTransform(const float* in_origin, const float* in_angles, float
+@@ -835,7 +860,7 @@ void R_RotateForTransform(const float* in_origin, const float* in_angles, float
  	output: GoldSrc's CPU-based calculation (col-major matrix)
  */
  
@@ -2006,7 +2008,7 @@ index d59b139..96a940b 100644
  {
      int    i;
      vec3_t angles;
-@@ -889,7 +913,32 @@ void R_RotateForEntity(cl_entity_t* e, float out[4][4])
+@@ -889,7 +914,32 @@ void R_RotateForEntity(cl_entity_t* e, float out[4][4])
  
      memcpy(out, r_identity_matrix, sizeof(r_identity_matrix));
      Matrix4x4_CreateFromEntity(out, angles, modelpos, 1);
@@ -2040,7 +2042,7 @@ index d59b139..96a940b 100644
  
  float GlowBlend(cl_entity_t* entity)
  {
-@@ -1739,6 +1788,7 @@ void triapi_End()
+@@ -1739,6 +1789,7 @@ void triapi_End()
  
      triapi_program_t prog{};
      R_UseTriAPIProgram(ProgramState, &prog);
@@ -2048,7 +2050,7 @@ index d59b139..96a940b 100644
  
      if (gTriAPICommand.GLPrimitiveCode == GL_LINES)
      {
-@@ -1932,17 +1982,25 @@ void __stdcall CoreProfile_glColor4ub(unsigned char r, unsigned char g, unsigned
+@@ -1932,17 +1983,25 @@ void __stdcall CoreProfile_glColor4ub(unsigned char r, unsigned char g, unsigned
      g_GLColor[3] = a / 255.0f;
  }
  
@@ -2077,7 +2079,7 @@ index d59b139..96a940b 100644
  }
  
  void R_DrawGlowStencil()
-@@ -2187,7 +2245,7 @@ entity_state_t* R_GetPlayerState(int playerIndex)
+@@ -2187,7 +2246,7 @@ entity_state_t* R_GetPlayerState(int playerIndex)
      return IEngineStudio.GetPlayerState(playerIndex);
  }
  
@@ -2086,7 +2088,7 @@ index d59b139..96a940b 100644
  {
      if ((*currententity)->curstate.body)
      {
-@@ -2211,7 +2269,7 @@ void R_DrawSpriteEntity(bool bTransparent)
+@@ -2211,7 +2270,7 @@ void R_DrawSpriteEntity(bool bTransparent)
  
      if ((*r_blend) > 0)
      {
@@ -2095,7 +2097,7 @@ index d59b139..96a940b 100644
      }
  }
  
-@@ -2362,6 +2420,11 @@ void R_DrawStudioEntity(bool bTransparent)
+@@ -2362,6 +2421,11 @@ void R_DrawStudioEntity(bool bTransparent)
  }
  
  void R_DrawCurrentEntity(bool bTransparent)
@@ -2107,7 +2109,7 @@ index d59b139..96a940b 100644
  {
      if (!(r_draw_classify & DRAW_CLASSIFY_OPAQUE_ENTITIES) && !bTransparent)
          return;
-@@ -2390,7 +2453,7 @@ void R_DrawCurrentEntity(bool bTransparent)
+@@ -2390,7 +2454,7 @@ void R_DrawCurrentEntity(bool bTransparent)
      {
          case mod_sprite:
          {
@@ -2116,7 +2118,7 @@ index d59b139..96a940b 100644
              break;
          }
          case mod_brush:
-@@ -2400,6 +2463,7 @@ void R_DrawCurrentEntity(bool bTransparent)
+@@ -2400,6 +2464,7 @@ void R_DrawCurrentEntity(bool bTransparent)
          }
          case mod_studio:
          {
@@ -2124,7 +2126,7 @@ index d59b139..96a940b 100644
              R_DrawStudioEntity(bTransparent);
              break;
          }
-@@ -2948,6 +3012,7 @@ void R_RenderViewStart()
+@@ -2948,6 +3013,7 @@ void R_RenderViewStart()
              R_AddVisibleDynamicLight(dynamicLight);
          }
      }
@@ -2132,7 +2134,7 @@ index d59b139..96a940b 100644
  }
  
  /*
-@@ -2960,6 +3025,7 @@ void R_RenderFrameStart()
+@@ -2960,6 +3026,7 @@ void R_RenderFrameStart()
      ++(*r_framecount);
  
      R_BeginRingBufferFrame();
@@ -2140,7 +2142,7 @@ index d59b139..96a940b 100644
  
      g_PostProcessGlowStencilEntities.clear();
      g_PostProcessGlowEnableDepthTestStencilEntities.clear();
-@@ -3011,6 +3077,8 @@ void R_RenderEndFrame()
+@@ -3011,6 +3078,8 @@ void R_RenderEndFrame()
          cb->OnRenderEndFrame();
      }
  
@@ -2149,7 +2151,7 @@ index d59b139..96a940b 100644
      R_EndRingBufferFrame();
  }
  
-@@ -3055,6 +3123,10 @@ void GL_Finish2D()
+@@ -3055,6 +3124,10 @@ void GL_Finish2D()
  
  void GL_BeginRendering(int* x, int* y, int* width, int* height)
  {
@@ -2160,7 +2162,7 @@ index d59b139..96a940b 100644
      /*
  		if (gl_vsync.value != g_IsVSyncEnabled)
  		{
-@@ -3093,9 +3165,11 @@ void GL_BeginRendering(int* x, int* y, int* width, int* height)
+@@ -3093,9 +3166,11 @@ void GL_BeginRendering(int* x, int* y, int* width, int* height)
  
      R_RenderFrameStart();
  
@@ -2173,7 +2175,7 @@ index d59b139..96a940b 100644
      }
      else
      {
-@@ -3133,10 +3207,16 @@ void R_PreRenderView()
+@@ -3133,10 +3208,16 @@ void R_PreRenderView()
      }
  
      R_RenderViewStart();
@@ -2193,7 +2195,7 @@ index d59b139..96a940b 100644
  
      //Restore states because it might be corrupted by R_RenderWaterPass.
      if (R_IsGammaBlendEnabled())
-@@ -3391,9 +3471,68 @@ void R_ClearPortalClipPlanes(void)
+@@ -3391,9 +3472,68 @@ void R_ClearPortalClipPlanes(void)
      }
  }
  
@@ -2262,7 +2264,7 @@ index d59b139..96a940b 100644
      g_bIsRenderingView          = true;
  
      GL_BeginDebugGroup("R_RenderView");
-@@ -3434,14 +3573,25 @@ void R_RenderView_SvEngine(int viewIdx)
+@@ -3434,14 +3574,25 @@ void R_RenderView_SvEngine(int viewIdx)
              R_PreDrawViewModel();
          }
  
@@ -2290,7 +2292,7 @@ index d59b139..96a940b 100644
  
          //This will switch to final framebuffer (RGBA8)
          if (GL_GetCurrentSceneFBO() == &s_BackBufferFBO)
-@@ -3479,6 +3629,7 @@ void R_RenderView_SvEngine(int viewIdx)
+@@ -3479,6 +3630,7 @@ void R_RenderView_SvEngine(int viewIdx)
      GL_EndDebugGroup();
  
      g_bIsRenderingView = wasRenderingView;
@@ -2298,7 +2300,7 @@ index d59b139..96a940b 100644
  }
  
  void R_RenderView(void)
-@@ -3506,7 +3657,10 @@ float GetYMouseAspectRatioAdjustment(void)
+@@ -3506,7 +3658,10 @@ float GetYMouseAspectRatioAdjustment(void)
  
  void GL_EndRendering(void)
  {
@@ -2310,7 +2312,7 @@ index d59b139..96a940b 100644
  
      int srcWide = s_FinalBufferFBO.iWidth, srcTall = s_FinalBufferFBO.iHeight;
  
-@@ -3550,7 +3704,11 @@ void GL_EndRendering(void)
+@@ -3550,7 +3705,11 @@ void GL_EndRendering(void)
      glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
  
      //Let engine call VID_FlipScreen for us.
@@ -2323,7 +2325,7 @@ index d59b139..96a940b 100644
  }
  
  #if 0
-@@ -3615,6 +3773,7 @@ void R_InitCvars(void)
+@@ -3615,6 +3774,7 @@ void R_InitCvars(void)
  
  
      developer = gEngfuncs.pfnGetCvarPointer("developer");
@@ -2331,15 +2333,16 @@ index d59b139..96a940b 100644
  
      sv_cheats = gEngfuncs.pfnGetCvarPointer("sv_cheats");
  
-@@ -3734,6 +3893,7 @@ void R_InitCvars(void)
+@@ -3734,6 +3894,8 @@ void R_InitCvars(void)
      r_studio_parallel_load = gEngfuncs.pfnRegisterVariable("r_studio_parallel_load", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
  
      r_wsurf_parallax_scale = gEngfuncs.pfnRegisterVariable("r_wsurf_parallax_scale", "-0.02", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
 +    r_world_material_batch = gEngfuncs.pfnRegisterVariable("r_world_material_batch", "1", FCVAR_CLIENTDLL);
++    r_world_leaf_reuse = gEngfuncs.pfnRegisterVariable("r_world_leaf_reuse", "1", FCVAR_CLIENTDLL);
      r_wsurf_sky_fog        = gEngfuncs.pfnRegisterVariable("r_wsurf_sky_fog", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
  
      /*
-@@ -3764,9 +3924,11 @@ void R_InitCvars(void)
+@@ -3764,9 +3926,11 @@ void R_InitCvars(void)
  
  void R_Init(void)
  {
@@ -2351,7 +2354,7 @@ index d59b139..96a940b 100644
  
      R_InitWater();
      R_InitStudio();
-@@ -3783,6 +3945,9 @@ void R_Init(void)
+@@ -3783,6 +3947,9 @@ void R_Init(void)
  
  void R_Shutdown(void)
  {
@@ -2361,7 +2364,7 @@ index d59b139..96a940b 100644
      g_RenderCallbacks.clear();
  
      R_ShutdownWater();
-@@ -3832,6 +3997,7 @@ void R_ForceCVars(qboolean mp)
+@@ -3832,6 +3999,7 @@ void R_ForceCVars(qboolean mp)
  void R_NewMap(void)
  {
      memset(&r_params, 0, sizeof(r_params));
@@ -2369,7 +2372,7 @@ index d59b139..96a940b 100644
  
      R_GenerateSceneUBO();
      R_FreeWorldResources();
-@@ -4114,6 +4280,13 @@ float R_GetDefaultFOV()
+@@ -4114,6 +4282,13 @@ float R_GetDefaultFOV()
  
  void R_AdjustScopeFOVForViewModel(float& fov)
  {
@@ -2383,7 +2386,7 @@ index d59b139..96a940b 100644
      if (viewmodel_fov->value > 0)
      {
          if (!g_bIsCounterStrike)
-@@ -4367,6 +4540,8 @@ void R_SetupGL(void)
+@@ -4367,6 +4542,8 @@ void R_SetupGL(void)
          }
      }
  
@@ -2392,7 +2395,7 @@ index d59b139..96a940b 100644
      glCullFace(GL_FRONT);
  
      if (!gl_cull->value)
-@@ -4650,7 +4825,10 @@ void ClientDLL_DrawNormalTriangles(void)
+@@ -4650,7 +4827,10 @@ void ClientDLL_DrawNormalTriangles(void)
      //Call ClientDLL_DrawNormalTriangles instead of HUD_DrawNormalTriangles
      if (r_draw_classify & DRAW_CLASSIFY_OPAQUE_ENTITIES)
      {
@@ -2403,7 +2406,7 @@ index d59b139..96a940b 100644
      }
  
      //Clear texture id cache since SC client dll bind texture id 0 but leave texture id cache non-zero
-@@ -4667,6 +4845,10 @@ void R_RenderScene(void)
+@@ -4667,6 +4847,10 @@ void R_RenderScene(void)
  {
      GL_BeginDebugGroup("R_RenderScene");
  
@@ -2414,7 +2417,7 @@ index d59b139..96a940b 100644
      if (CL_IsDevOverviewMode())
          CL_SetDevOverView(R_GetRefDef());
  
-@@ -4682,9 +4864,15 @@ void R_RenderScene(void)
+@@ -4682,9 +4866,15 @@ void R_RenderScene(void)
      if (!(*r_refdef.onlyClientDraws))
      {
          R_DrawWorld();
@@ -2430,7 +2433,7 @@ index d59b139..96a940b 100644
      R_EndRenderOpaque();
  
      R_InhibitRenderingFog();
-@@ -4720,13 +4908,17 @@ int EngineGetMaxGLTextures()
+@@ -4720,13 +4910,17 @@ int EngineGetMaxGLTextures()
      return MAX_GLTEXTURES;
  }
  
@@ -2448,7 +2451,7 @@ index d59b139..96a940b 100644
      if (g_iEngineType == ENGINE_SVENGINE)
          return MAX_KNOWN_MODELS_SVENGINE;
  
-@@ -4735,6 +4927,7 @@ int EngineGetMaxKnownModel(void)
+@@ -4735,6 +4929,7 @@ int EngineGetMaxKnownModel(void)
  
  int EngineGetModelIndex(model_t* mod)
  {
@@ -2456,7 +2459,7 @@ index d59b139..96a940b 100644
      int index = (mod - (model_t*)(mod_known));
  
      if (index >= 0 && index < *mod_numknown)
-@@ -4745,6 +4938,7 @@ int EngineGetModelIndex(model_t* mod)
+@@ -4745,6 +4940,7 @@ int EngineGetModelIndex(model_t* mod)
  
  model_t* EngineGetModelByIndex(int index)
  {
@@ -2464,7 +2467,7 @@ index d59b139..96a940b 100644
      auto pmod_known = (model_t*)(mod_known);
  
      if (index >= 0 && index < *mod_numknown)
-@@ -4798,12 +4992,50 @@ int EngineGetMaxLightmapTextures(void)
+@@ -4798,12 +4994,50 @@ int EngineGetMaxLightmapTextures(void)
  
  int EngineGetMaxClientModels(void)
  {
@@ -2515,7 +2518,7 @@ index d59b139..96a940b 100644
  //const int skytexorder_svengine[6] = { 0, 1, 2, 3, 4, 5 };
  //const int skytexorder_goldsrc[6] = { 0, 2, 1, 3, 4, 5 };
  
-@@ -5400,23 +5632,14 @@ void R_Reload_f(void)
+@@ -5400,23 +5634,14 @@ void R_Reload_f(void)
          delete ent;
      }
  
@@ -2544,7 +2547,7 @@ index d59b139..96a940b 100644
  
      gEngfuncs.Con_Printf("Map entities reloaded\n");
  }
-@@ -5464,6 +5687,10 @@ void Mod_ClearModel(void)
+@@ -5464,6 +5689,10 @@ void Mod_ClearModel(void)
  
  void Host_ClearMemory(qboolean bQuite)
  {
@@ -2555,7 +2558,7 @@ index d59b139..96a940b 100644
      Mod_ClearModel();
  
      gPrivateFuncs.Host_ClearMemory(bQuite);
-@@ -6601,6 +6828,214 @@ uint32_t R_GetSwapChainHeight()
+@@ -6601,6 +6830,214 @@ uint32_t R_GetSwapChainHeight()
      return glheight;
  }
  
@@ -12974,7 +12977,7 @@ index 0000000..16f2faa
 +}
 diff --git a/src/studio_diagnostics.h b/src/studio_diagnostics.h
 new file mode 100644
-index 0000000..e5f0b28
+index 0000000..21ed953
 --- /dev/null
 +++ b/src/studio_diagnostics.h
 @@ -0,0 +1,75 @@
@@ -13031,7 +13034,7 @@ index 0000000..e5f0b28
 +void   R_ProfileBoneCacheStore(bool reused, bool overflow);
 +void   R_ProfileCountStudioDepthPath(bool usedExecutor);
 +void   R_ProfileStudioBonePalette(bool reused, bool fallback, unsigned bytes);
-+void   R_ProfileWorldMaterialSubmit(unsigned chains);
++void   R_ProfileWorldMaterialSubmit(unsigned chains, bool reused, double start);
 +void   R_ProfileSpriteSubmit(double start, unsigned count, bool instanced);
 +int    R_ProfileGpuBegin(RProfileStage stage);
 +void   R_ProfileGpuEnd(int span);
@@ -13055,10 +13058,10 @@ index 0000000..e5f0b28
 +};
 diff --git a/src/studio_diagnostics.cpp b/src/studio_diagnostics.cpp
 new file mode 100644
-index 0000000..f34da30
+index 0000000..15ff876
 --- /dev/null
 +++ b/src/studio_diagnostics.cpp
-@@ -0,0 +1,713 @@
+@@ -0,0 +1,718 @@
 +#include "gl_local.h"
 +#include "draw_parameter_dispatch.h"
 +#include "draw_parameter_stream.h"
@@ -13394,6 +13397,8 @@ index 0000000..f34da30
 +    double                              spriteSubmit{};
 +    unsigned                            spriteDraws{}, spriteBuffered{}, spriteCalls{};
 +    unsigned                            worldMaterialChains{}, worldMaterialSubmissions{}, worldMaterialBatches{};
++    unsigned                            worldProgramReuses{};
++    double                              worldSubmit{};
 +    vec3_t                              origin{}, angles{};
 +    int                                 focused{}, deferred{}, diagnostics{}, shadows{}, lights{}, width{}, height{};
 +    int                                 shadowCull{}, studioFaceCull{}, studioDepthExecutor{}, views{}, gpuReady{};
@@ -13468,7 +13473,8 @@ index 0000000..f34da30
 +    out << ",\"worldMaterialBatch\":" << f.worldMaterialBatch
 +        << ",\"worldMaterialChains\":" << f.worldMaterialChains
 +        << ",\"worldMaterialSubmissions\":" << f.worldMaterialSubmissions
-+        << ",\"worldMaterialBatches\":" << f.worldMaterialBatches;
++        << ",\"worldMaterialBatches\":" << f.worldMaterialBatches
++        << ",\"worldProgramReuses\":" << f.worldProgramReuses << ",\"worldSubmit\":" << f.worldSubmit;
 +    out << ",\"shadowCull\":" << f.shadowCull << ",\"mainViews\":" << f.views << ",\"gpuReady\":" << f.gpuReady
 +        << ",\"studioFaceCull\":" << f.studioFaceCull
 +        << ",\"studioDepthExecutor\":" << f.studioDepthExecutor
@@ -13685,9 +13691,11 @@ index 0000000..f34da30
 +    if (instanced) profileFrame.spriteBuffered += count;
 +    ++profileFrame.spriteCalls;
 +}
-+void R_ProfileWorldMaterialSubmit(unsigned chains)
++void R_ProfileWorldMaterialSubmit(unsigned chains, bool reused, double start)
 +{
-+    if (!profileActive) return;
++    if (!profileActive || !start) return;
++    profileFrame.worldSubmit += (ProfileNow() - start) * 1000;
++    profileFrame.worldProgramReuses += reused;
 +    profileFrame.worldMaterialChains += chains;
 +    ++profileFrame.worldMaterialSubmissions;
 +    if (chains > 1) ++profileFrame.worldMaterialBatches;
@@ -17394,10 +17402,10 @@ index 0000000..dd6a3b8
 +}
 diff --git a/src/world_leaf_draw.cpp b/src/world_leaf_draw.cpp
 new file mode 100644
-index 0000000..d5768fe
+index 0000000..61945e2
 --- /dev/null
 +++ b/src/world_leaf_draw.cpp
-@@ -0,0 +1,658 @@
+@@ -0,0 +1,678 @@
 +#include "gl_local.h"
 +
 +namespace
@@ -17458,10 +17466,18 @@ index 0000000..d5768fe
 +    if (!vTexChainList.empty()) R_DrawWorldSurfaceLeafBegin(pLeaf);
 +
 +    const bool allowBatch = R_CanBatchWorldMaterials();
++    // The renderer owns a contiguous static leaf until LeafEnd. Do not
++    // retain any GL state across leaves or across an external callback.
++    const bool reuse = allowBatch && r_world_leaf_reuse && r_world_leaf_reuse->value == 1.f;
++    const bool multiBind = GLEW_VERSION_4_4 || GLEW_ARB_multi_bind;
++    bool batchBound = false;
++    wsurf_program_t prog{};
++    program_state_t activeState{};
 +    std::size_t batchIndex = 0;
 +
 +    for (size_t i = 0; i < vTexChainList.size(); ++i)
 +    {
++        const auto start = R_ProfileBegin();
 +        const auto& texchain = vTexChainList[i];
 +
 +        auto texture = texchain.texture;
@@ -17474,6 +17490,14 @@ index 0000000..d5768fe
 +        {
 +            const auto& prepared = pLeaf->vStaticMaterialBatches[batchIndex];
 +            if (prepared.firstChain == i && R_ResolveWorldMaterialBatch(prepared, vTexChainList, batchTextures)) batch = &prepared;
++        }
++
++        // Multi-bind replaces the full reserved range, including unused
++        // slots. A scalar material must see the original unbound range.
++        if (!batch && batchBound)
++        {
++            glBindTextures(world_batch::TextureUnit, world_batch::TextureCount, nullptr);
++            batchBound = false;
 +        }
 +
 +        program_state_t WSurfProgramState = 0;
@@ -17652,75 +17676,78 @@ index 0000000..d5768fe
 +            WSurfProgramState |= WSURF_OIT_BLEND_ENABLED;
 +        }
 +
-+        if (R_ShouldDrawGlowColorWallHackBehindWallOnly())
++        if (batch) WSurfProgramState |= WSURF_MATERIAL_BATCH_ENABLED;
++        const bool sameState = reuse && prog.program && activeState == WSurfProgramState;
++        if (!sameState)
 +        {
-+            GL_BeginStencilCompareNotEqual(STENCIL_MASK_NO_GLOW_COLOR, STENCIL_MASK_NO_GLOW_COLOR);
-+        }
-+        else if (R_ShouldDrawGlowColorWallHack())
-+        {
-+        }
-+        else if (R_ShouldDrawGlowColor())
-+        {
-+        }
-+        else
-+        {
-+            if (r_draw_opaque)
++            if (R_ShouldDrawGlowColorWallHackBehindWallOnly())
 +            {
-+                int iStencilRef  = STENCIL_MASK_HAS_DECAL;
-+                int iStencilMask = STENCIL_MASK_ALL;
-+
-+                if (WSurfProgramState & WSURF_STENCIL_NO_GLOW_BLUR_ENABLED)
-+                    iStencilRef |= STENCIL_MASK_NO_GLOW_BLUR;
-+
-+                if (WSurfProgramState & WSURF_STENCIL_NO_GLOW_COLOR_ENABLED)
-+                    iStencilRef |= STENCIL_MASK_NO_GLOW_COLOR;
-+
-+                GL_BeginStencilWrite(iStencilRef, iStencilMask);
++                GL_BeginStencilCompareNotEqual(STENCIL_MASK_NO_GLOW_COLOR, STENCIL_MASK_NO_GLOW_COLOR);
++            }
++            else if (R_ShouldDrawGlowColorWallHack())
++            {
++            }
++            else if (R_ShouldDrawGlowColor())
++            {
 +            }
 +            else
 +            {
-+                int iStencilRef  = STENCIL_MASK_HAS_DECAL;
-+                int iStencilMask = STENCIL_MASK_HAS_DECAL;
-+
-+                if (WSurfProgramState & WSURF_STENCIL_NO_GLOW_BLUR_ENABLED)
++                if (r_draw_opaque)
 +                {
-+                    iStencilRef |= STENCIL_MASK_NO_GLOW_BLUR;
-+                    iStencilMask |= STENCIL_MASK_NO_GLOW_BLUR;
-+                }
++                    int iStencilRef  = STENCIL_MASK_HAS_DECAL;
++                    int iStencilMask = STENCIL_MASK_ALL;
 +
-+                if (WSurfProgramState & WSURF_STENCIL_NO_GLOW_COLOR_ENABLED)
++                    if (WSurfProgramState & WSURF_STENCIL_NO_GLOW_BLUR_ENABLED)
++                        iStencilRef |= STENCIL_MASK_NO_GLOW_BLUR;
++
++                    if (WSurfProgramState & WSURF_STENCIL_NO_GLOW_COLOR_ENABLED)
++                        iStencilRef |= STENCIL_MASK_NO_GLOW_COLOR;
++
++                    GL_BeginStencilWrite(iStencilRef, iStencilMask);
++                }
++                else
 +                {
-+                    iStencilRef |= STENCIL_MASK_NO_GLOW_COLOR;
-+                    iStencilMask |= STENCIL_MASK_NO_GLOW_COLOR;
-+                }
++                    int iStencilRef  = STENCIL_MASK_HAS_DECAL;
++                    int iStencilMask = STENCIL_MASK_HAS_DECAL;
 +
-+                GL_BeginStencilWrite(iStencilRef, iStencilMask);
++                    if (WSurfProgramState & WSURF_STENCIL_NO_GLOW_BLUR_ENABLED)
++                    {
++                        iStencilRef |= STENCIL_MASK_NO_GLOW_BLUR;
++                        iStencilMask |= STENCIL_MASK_NO_GLOW_BLUR;
++                    }
++
++                    if (WSurfProgramState & WSURF_STENCIL_NO_GLOW_COLOR_ENABLED)
++                    {
++                        iStencilRef |= STENCIL_MASK_NO_GLOW_COLOR;
++                        iStencilMask |= STENCIL_MASK_NO_GLOW_COLOR;
++                    }
++
++                    GL_BeginStencilWrite(iStencilRef, iStencilMask);
++                }
 +            }
++
++            R_UseWSurfProgram(WSurfProgramState, &prog);
++            activeState = WSurfProgramState;
 +        }
 +
-+        if (WSurfProgramState & WSURF_DOUBLE_FACE_ENABLED)
-+        {
-+            glDisable(GL_CULL_FACE);
-+        }
-+
-+        wsurf_program_t prog = {0};
-+        if (batch) WSurfProgramState |= WSURF_MATERIAL_BATCH_ENABLED;
-+        R_UseWSurfProgram(WSurfProgramState, &prog);
-+
++        const bool doubleSided = (WSurfProgramState & WSURF_DOUBLE_FACE_ENABLED) != 0;
++        if (doubleSided) glDisable(GL_CULL_FACE);
++        const bool firstDraw = i == 0;
 +        if (batch)
 +        {
 +            auto ends = batch->drawEnds;
 +            for (unsigned slot = batch->chainCount; slot < world_batch::TextureCount; ++slot) ends[slot] = batch->drawCount;
-+            if (GLEW_VERSION_4_4 || GLEW_ARB_multi_bind)
++            if (multiBind)
 +                glBindTextures(world_batch::TextureUnit, world_batch::TextureCount, batchTextures.data());
 +            else
 +                for (unsigned slot = 0; slot < batch->chainCount; ++slot)
 +                    GL_BindTextureUnit(world_batch::TextureUnit + slot, GL_TEXTURE_2D, batchTextures[slot]);
 +            glUniform1uiv(prog.u_batchDrawEnds, world_batch::TextureCount - 1, ends.data());
-+            R_ProfileWorldMaterialSubmit(batch->chainCount);
 +            glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, (void*)(batch->offset), batch->drawCount, 0);
 +            (*c_brush_polys) += batch->polyCount;
-+            if (GLEW_VERSION_4_4 || GLEW_ARB_multi_bind)
++            if (multiBind && reuse)
++                batchBound = true;
++            else if (multiBind)
 +                glBindTextures(world_batch::TextureUnit, world_batch::TextureCount, nullptr);
 +            else
 +                for (unsigned slot = 0; slot < batch->chainCount; ++slot)
@@ -17730,17 +17757,18 @@ index 0000000..d5768fe
 +        else
 +        {
 +            glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, (void*)(texchain.startDrawOffset), texchain.drawCount, 0);
-+            R_ProfileWorldMaterialSubmit(1);
 +            (*c_brush_polys) += texchain.polyCount;
 +        }
 +
 +        R_EndDetailTexture(WSurfProgramState);
 +
-+        GL_UseProgram(0);
-+
-+        glEnable(GL_CULL_FACE);
++        if (!reuse) GL_UseProgram(0);
++        if (!reuse || firstDraw || doubleSided) glEnable(GL_CULL_FACE);
++        R_ProfileWorldMaterialSubmit(batch ? batch->chainCount : 1, sameState, start);
 +    }
 +
++    if (batchBound) glBindTextures(world_batch::TextureUnit, world_batch::TextureCount, nullptr);
++    if (reuse && prog.program) GL_UseProgram(0);
 +    if (!vTexChainList.empty()) R_DrawWorldSurfaceLeafEnd();
 +
 +    GL_EndDebugGroup();
@@ -18058,10 +18086,10 @@ index 0000000..d5768fe
 +}
 diff --git a/tests/world_leaf_gl_tests.cpp b/tests/world_leaf_gl_tests.cpp
 new file mode 100644
-index 0000000..b2aad90
+index 0000000..4a92f66
 --- /dev/null
 +++ b/tests/world_leaf_gl_tests.cpp
-@@ -0,0 +1,1882 @@
+@@ -0,0 +1,1884 @@
 +// Production leaf preparation/draw/cache code with real Win32 worker threads
 +// and a hidden OpenGL driver context. Engine services are narrow test adapters;
 +// this is not an in-game FPS or actual hw.dll lifecycle acceptance test.
@@ -18120,8 +18148,10 @@ index 0000000..b2aad90
 +cvar_t* r_fog_trans        = &fogTrans;
 +cvar_t* r_linear_fog_shift = &fogShift;
 +cvar_t* r_world_material_batch{};
++cvar_t* r_world_leaf_reuse{};
 +cvar_t* r_detailtextures{};
-+void R_ProfileWorldMaterialSubmit(unsigned) {}
++double R_ProfileBegin() { return 0; }
++void R_ProfileWorldMaterialSubmit(unsigned, bool, double) {}
 +int     r_draw_classify    = DRAW_CLASSIFY_LIGHTMAP;
 +int     r_fog_mode         = GL_LINEAR;
 +bool    r_draw_opaque = true, r_draw_oitblend = false;
@@ -20002,10 +20032,10 @@ index 0000000..f3a992c
 +} // namespace world_batch
 diff --git a/tests/world_material_batch_gl_tests.cpp b/tests/world_material_batch_gl_tests.cpp
 new file mode 100644
-index 0000000..67ea7ab
+index 0000000..78170fa
 --- /dev/null
 +++ b/tests/world_material_batch_gl_tests.cpp
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,328 @@
 +// Executes the production BSP submission path and complete world shaders.
 +// Host pass decisions/file loading are adapters; pixels and draws use real GL.
 +#include "../src/gl_local.h"
@@ -20032,6 +20062,8 @@ index 0000000..67ea7ab
 +cvar_t* r_fog_trans = &fogTrans;
 +cvar_t* r_linear_fog_shift = &fogShift;
 +cvar_t* r_world_material_batch = &batchCvar;
++cvar_t  reuseCvar{};
++cvar_t* r_world_leaf_reuse = &reuseCvar;
 +cvar_t* r_detailtextures = &detailCvar;
 +cvar_t* r_wsurf_parallax_scale = &parallaxCvar;
 +int r_draw_classify = DRAW_CLASSIFY_LIGHTMAP, r_fog_mode = GL_LINEAR;
@@ -20054,11 +20086,19 @@ index 0000000..67ea7ab
 +bool R_ShouldDrawGlowColorWallHackBehindWallOnly() { return false; }
 +void GL_BindVAO(GLuint v) { glBindVertexArray(v); }
 +void GL_BindABO(GLuint v) { glBindBuffer(GL_DRAW_INDIRECT_BUFFER, v); }
-+void GL_UseProgram(GLuint p) { glUseProgram(p); }
++unsigned programBinds{}, programResets{}, reusedPrograms{};
++void GL_UseProgram(GLuint p) { if (p) ++programBinds; else ++programResets; glUseProgram(p); }
 +void GL_BeginDebugGroup(const char*) {}
 +void GL_EndDebugGroup() {}
 +unsigned submissions{}, commands{}, profileChains{}, profileSubmissions{};
-+void R_ProfileWorldMaterialSubmit(unsigned n) { profileChains += n; ++profileSubmissions; }
++double R_ProfileBegin() { return 1; }
++void R_ProfileWorldMaterialSubmit(unsigned n, bool reused, double start)
++{
++    assert(start == 1);
++    profileChains += n;
++    ++profileSubmissions;
++    reusedPrograms += reused;
++}
 +CWorldSurfaceLeaf::~CWorldSurfaceLeaf() = default;
 +CWorldSurfaceWorldModel::~CWorldSurfaceWorldModel() = default;
 +
@@ -20150,6 +20190,7 @@ index 0000000..67ea7ab
 +}
 +Image Render(CWorldSurfaceLeaf& leaf, bool batch)
 +{
++    programBinds = programResets = reusedPrograms = 0;
 +    batchCvar.value = batch ? 1 : 0; submissions = commands = profileChains = profileSubmissions = 0; polys = 0;
 +    glActiveTexture(GL_TEXTURE0); glDepthMask(GL_TRUE); glStencilMask(255); glEnable(GL_DEPTH_TEST);
 +    glClearColor(.013f, .027f, .041f, 1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
@@ -20165,11 +20206,27 @@ index 0000000..67ea7ab
 +    glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &binding); assert(!binding);
 +    glGetIntegerv(GL_CURRENT_PROGRAM, &binding); assert(!binding);
 +    glGetIntegerv(GL_ACTIVE_TEXTURE, &binding); assert(binding == GL_TEXTURE0);
++    assert(glIsEnabled(GL_CULL_FACE));
++    assert(programBinds + reusedPrograms == submissions);
++    if (batch && submissions < Chains) for (unsigned unit = 9; unit <= 14; ++unit) {
++        glActiveTexture(GL_TEXTURE0 + unit);
++        glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
++        assert(!binding);
++    }
++    glActiveTexture(GL_TEXTURE0);
 +    return result;
 +}
 +void Compare(CWorldSurfaceLeaf& leaf, const char* name, unsigned expected)
 +{
-+    const auto before = Render(leaf, false), after = Render(leaf, true);
++    reuseCvar.value = 0;
++    const auto before = Render(leaf, false), ordinary = Render(leaf, true);
++    assert(!reusedPrograms && programResets == ordinary.calls);
++    reuseCvar.value = 1;
++    const auto after = Render(leaf, true);
++    assert(ordinary.color == after.color && ordinary.depth == after.depth && ordinary.stencil == after.stencil);
++    assert(ordinary.count == after.count && ordinary.calls == after.calls && ordinary.polys == after.polys);
++    if (expected == 2) assert(reusedPrograms == 1 && programBinds == 1 && programResets == 1);
++    if (expected == 12) assert(!reusedPrograms && programResets == after.calls);
 +    assert(before.calls == Chains && after.calls == expected && before.count == after.count && before.polys == after.polys);
 +    assert(before.depth == after.depth && before.stencil == after.stencil);
 +    float error{};
