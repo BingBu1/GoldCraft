@@ -7,6 +7,7 @@
 #include "host_text.hpp"
 #include "work_history.hpp"
 #include "async_diagnostics.hpp"
+#include "test_command_reader.hpp"
 #include "steam_async.hpp"
 #include "server_hud.hpp"
 #include "hud_sprites.hpp"
@@ -105,6 +106,7 @@ double last_colliders=0;
 unsigned prediction_objects=0,prediction_overflow=0;
 std::string last_error;
 diagnostics::Dispatcher diagnostic_io;
+diagnostics::TestCommandReader test_commands;
 GLuint atlas_texture = 0;
 unsigned atlas_width=0,atlas_height=0;
 std::vector<std::uint8_t> atlas_alpha;
@@ -209,7 +211,9 @@ void RecordWork(WorkStage stage,double started) noexcept {
 }
 class WorkScope {
 public:
-    explicit WorkScope(WorkStage stage) noexcept:stage_(stage),started_(Seconds()) {
+    explicit WorkScope(WorkStage stage) noexcept:stage_(stage) {
+        if(!diagnostic_io.status_enabled())return;
+        started_=Seconds();
         if(!work_window_start)work_window_start=started_;
         if(stage==WorkStage::frame){
             if(last_frame_start)work_history.record(static_cast<std::size_t>(WorkStage::frame_gap),
@@ -217,11 +221,11 @@ public:
             last_frame_start=started_;
         }
     }
-    ~WorkScope(){RecordWork(stage_,started_);}
+    ~WorkScope(){if(started_)RecordWork(stage_,started_);}
     WorkScope(const WorkScope&)=delete;
     WorkScope& operator=(const WorkScope&)=delete;
 private:
-    WorkStage stage_;double started_;
+    WorkStage stage_;double started_{};
 };
 // Main-thread elapsed timings include driver/IO waits. Nested scopes are inclusive;
 // no CPU/GPU synchronization or per-vertex clock reads are introduced.
@@ -1554,14 +1558,16 @@ void ReadPostEffects(Reader& r){
     last_post_frame=Seconds();++post_frames;
 }
 void TestCommands() {
-    const char* path=std::getenv("GOLDCRAFT_TEST_COMMAND");if(!path)return;
-    static auto next_poll=std::chrono::steady_clock::now(),release=next_poll;
+    if(!test_commands.running())return;
+    static std::chrono::steady_clock::time_point release;
     static std::string stop_command;
-    auto now=std::chrono::steady_clock::now();
-    if(!stop_command.empty()&&now>=release){gEngfuncs.pfnClientCmd(stop_command.data());stop_command.clear();}
-    if(now<next_poll)return;next_poll=now+std::chrono::milliseconds(50);
-    std::ifstream input(path);std::uint64_t id=0;std::string action;
-    if(!(input>>id>>action)||id<=test_command_id)return;test_command_id=id;
+    if(!stop_command.empty()&&std::chrono::steady_clock::now()>=release){gEngfuncs.pfnClientCmd(stop_command.data());stop_command.clear();}
+    diagnostics::TestCommandReader::Command next;
+    if(!test_commands.take(next)||next.id<=test_command_id)return;
+    test_command_id=next.id;
+    const auto& action=next.action;
+    std::istringstream input(std::move(next.arguments));
+    const auto now=std::chrono::steady_clock::now();
     if(action=="userinfo_set") {client_userinfo::test_command(input);return;}
     if(action=="view") {float yaw=0,pitch=0;if(input>>yaw>>pitch&&std::isfinite(yaw)&&std::isfinite(pitch)&&std::abs(pitch)<=89){float angles[3]{pitch,yaw,0};gEngfuncs.SetViewAngles(angles);}}
     else if(action=="capture")capture_requested=true;
@@ -1727,7 +1733,7 @@ void TestCommands() {
             gEngfuncs.pfnClientCmd(command.data());release=now+std::chrono::milliseconds(static_cast<int>(seconds*1000));
         }
     }
-    Log("sandbox CS command "+std::to_string(id)+": "+action);
+    Log("sandbox CS command "+std::to_string(next.id)+": "+action);
 }
 void Frame(double time) {
     WorkScope frame_timing(WorkStage::frame);
@@ -2247,6 +2253,8 @@ void IPluginsV4::Init(metahook_api_t* pApi,mh_interface_t* interfaces,mh_engines
     if(const char* path=std::getenv("GOLDCRAFT_CLIENT_LOG")) diagnostics_config.log_path=path;
     if(const char* path=std::getenv("GOLDCRAFT_CLIENT_STATUS")) diagnostics_config.status_path=path;
     diagnostic_io.start(std::move(diagnostics_config));
+    if(const char* path=std::getenv("GOLDCRAFT_TEST_COMMAND");path&&*path&&!test_commands.start(path,test_command_id))
+        Log("test command reader unavailable");
     Log("plugin Init, protocol "+std::to_string(protocol_version));
 }
 void IPluginsV4::LoadEngine(cl_enginefunc_t* engine) {
@@ -2294,6 +2302,7 @@ void IPluginsV4::LoadClient(cl_exportfuncs_t* functions) {
     Log("LoadClient complete, engine build "+std::to_string(api->GetEngineBuildnum()));
 }
 void IPluginsV4::ExitGame(int) {
+    test_commands.stop();
     goldcraft::client_precache::invalidate_connection_observer();
     // MetaHook unloads hw.dll between ExitGame and Shutdown. Restore engine
     // patches and release every engine/renderer callback while it is mapped.
@@ -2316,6 +2325,7 @@ void IPluginsV4::ExitGame(int) {
     Log("ExitGame");
 }
 void IPluginsV4::Shutdown() {
+    test_commands.stop();
     goldcraft::client_precache::invalidate_connection_observer();
     // Only plugin-owned services are valid after engine unload. In particular,
     // repeating StopPostScene here calls Cvar_SetValue in the unloaded module.

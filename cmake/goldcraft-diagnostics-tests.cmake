@@ -17,3 +17,9 @@ target_compile_options(goldcraft_async_diagnostics_unload_tests PRIVATE /W4 /WX 
 add_test(NAME goldcraft_async_diagnostics_unload COMMAND goldcraft_async_diagnostics_unload_tests
     "$<TARGET_FILE:goldcraft_async_diagnostics_fixture>" "${CMAKE_CURRENT_BINARY_DIR}/async-unload-fixture")
 set_tests_properties(goldcraft_async_diagnostics_unload PROPERTIES TIMEOUT 25)
+
+add_executable(goldcraft_test_command_reader_tests tests/native/test_command_reader_tests.cpp)
+target_compile_definitions(goldcraft_test_command_reader_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(goldcraft_test_command_reader_tests PRIVATE /W4 /WX /utf-8 /UNDEBUG)
+add_test(NAME goldcraft_test_command_reader COMMAND goldcraft_test_command_reader_tests)
+set_tests_properties(goldcraft_test_command_reader PROPERTIES TIMEOUT 30)
