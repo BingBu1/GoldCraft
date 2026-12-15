@@ -1032,8 +1032,14 @@ int AvatarMessage(const char*,int size,void* data) {
 int AddEntity(int type,cl_entity_t* entity,const char* model) {
     const int accepted=gExportfuncs.HUD_AddEntity?gExportfuncs.HUD_AddEntity(type,entity,model):1;
     if(native_profile_end&&accepted&&entity&&!entity->player&&entity->index>0&&
-       entity->model&&entity->model->type==mod_studio&&entity->curstate.number>0)
-        native_profile.observe(entity->curstate.messagenum,entity->curstate.msg_time);
+       entity->model&&entity->model->type==mod_studio&&entity->curstate.number>0) {
+        const auto& state=entity->curstate;
+        native_profile.observe(state.messagenum,state.msg_time);
+        if(state.movetype==MOVETYPE_STEP&&state.number==entity->index)
+            native_profile.observe_step(static_cast<unsigned>(entity->index),state.modelindex,state.messagenum,
+                {state.origin[0],state.origin[1],state.origin[2]},
+                {entity->origin[0],entity->origin[1],entity->origin[2]});
+    }
     if(!accepted||!entity||!entity->player||entity->index<1||entity->index>64||!link.connected()
        ||!world||!atlas_texture||(replace_players&&replace_players->value==0)||!EntityFrameFresh())return accepted;
     if(Seconds()-presentation_times[entity->index]>3)return accepted;
@@ -1662,7 +1668,12 @@ void TestCommands() {
         if(input>>seconds&&std::isfinite(seconds)&&seconds>=3&&seconds<=30&&!native_profile_end&&
            std::getenv("GOLDCRAFT_MOTION_CAPTURE")){
             const double cpu=NativeThreadCpuMs();
-            if(cpu>=0&&native_profile.begin(std::getenv("GOLDCRAFT_MOTION_CAPTURE"))){
+            const auto read_setting=[](const char* key) {
+                const float value=gEngfuncs.pfnGetCvarFloat?gEngfuncs.pfnGetCvarFloat(key):0.0f;
+                return std::isfinite(value)?value:0.0f;
+            };
+            if(cpu>=0&&native_profile.begin(std::getenv("GOLDCRAFT_MOTION_CAPTURE"),
+                {read_setting("rate"),read_setting("cl_updaterate"),read_setting("ex_interp")})){
                 native_profile_start=Seconds();native_profile_end=native_profile_start+seconds;
                 native_profile_cpu=NativeThreadCpuMs();
             }else Log("Native profile is busy or could not start");

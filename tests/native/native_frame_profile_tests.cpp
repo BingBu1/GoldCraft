@@ -19,20 +19,45 @@ int main(int argc, char** argv) {
         return std::string(std::istreambuf_iterator<char>(in), {});
     };
 
+    // Only one sample per entity per frame. Missing submissions, model
+    // replacements, older messages and capture restarts break continuity.
+    StepMotion steps;
+    SubmittedMotion counts;
+    const StepMotion::Point still{}, moving{1,2,3}, later{4,5,6};
+    steps.begin();
+    steps.observe(counts, 1, 200, 1, 7, moving, still);
+    steps.observe(counts, 1, 200, 1, 7, moving, moving);
+    steps.observe(counts, 2, 200, 1, 7, moving, moving);
+    steps.observe(counts, 3, 200, 1, 8, later, moving);
+    steps.observe(counts, 4, 200, 1, 9, later, later);
+    steps.observe(counts, 5, 200, 1, 6, still, still);
+    steps.observe(counts, 6, 200, 2, 7, moving, moving);
+    steps.observe(counts, 8, 200, 2, 7, later, later);
+    steps.observe(counts, 9, StepMotion::slotCount, 1, 7, later, later);
+    steps.observe(counts, 9, 0, 1, 7, later, later);
+    steps.begin();
+    steps.observe(counts, 9, 200, 2, 8, moving, moving);
+    assert(counts.compared == 3 && counts.moved == 2 && counts.snapshots == 2);
+    assert(counts.networkMoved == 1 && counts.movedBetween == 1);
+
     NativeFrameProfile capture;
     assert(!capture.begin(nullptr) && !capture.begin(""));
     assert(!capture.record({}, true));
-    assert(capture.begin(dest.c_str()));
+    assert(capture.begin(dest.c_str(), {50000, 60, 0.125f}));
     assert(!capture.begin(dest.c_str()));
+    capture.observe_step(1, 1, 5, moving, still);
     capture.observe(19, 0.125f);
     capture.observe(15, 0.25f);
     capture.observe(19, 0.125f);
     assert(capture.record({1.5, 0.25, 3.0f, {1,2,3}, {4,5,6}, false, true}, false));
+    capture.observe_step(1, 1, 5, moving, moving);
     assert(!capture.record({}, true));
     assert(!capture.record({}, true));
     capture.stop();
     assert(!capture.take_failure());
     const auto first = contents();
+    assert(first.find(R"("rate":50000,"cl_updaterate":60,"ex_interp":0.125)") != std::string::npos);
+    assert(first.find(R"("stepPairs":1,"stepMoves":1,"stepUpdates":0,"stepServerMoves":0,"stepBetweenMoves":1)") != std::string::npos);
     assert(first.starts_with(R"({"schema":1,"scope":)"));
     assert(first.find(R"("origin":[1,2,3],"angles":[4,5,6],"studioAdds":3,"studioMessage":19,"studioTime":0.125})") != std::string::npos);
     assert(first.ends_with(R"("studioAdds":0,"studioMessage":0,"studioTime":0}]})"));
