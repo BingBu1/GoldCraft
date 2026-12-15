@@ -13629,13 +13629,16 @@ index 0000000..ea9e3c7
 +}
 diff --git a/src/studio_bone_cache.cpp b/src/studio_bone_cache.cpp
 new file mode 100644
-index 0000000..d190ac5
+index 0000000..a5617eb
 --- /dev/null
 +++ b/src/studio_bone_cache.cpp
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,148 @@
 +#include "gl_local.h"
 +#include <array>
 +#include <optional>
++#if defined(__AVX2__)
++#include <immintrin.h>
++#endif
 +
 +namespace
 +{
@@ -13644,13 +13647,57 @@ index 0000000..d190ac5
 +    std::optional<CStudioBoneCacheHandle> key;
 +    std::size_t hash{};
 +    unsigned next{};
++    unsigned tail{};
 +};
 +
 +// Bucket links are one-based; zero denotes an empty chain, including before
 +// the first frame reset. Only the index is cleared, never the matrix arena.
 +std::array<unsigned, MAX_STUDIO_BONE_CACHES * 2> buckets{};
 +std::array<BoneCacheIndexEntry, MAX_STUDIO_BONE_CACHES> entries;
-+CStudioBoneCache storage[MAX_STUDIO_BONE_CACHES];
++// A pose always restores both complete native arrays, including any inactive
++// rows. Store identical upper halves once per frame. After a second pose is
++// inserted, shared block 0 stays immutable until the next reset.
++constexpr unsigned splitBone = MAXSTUDIOBONES / 2;
++static_assert(splitBone * 2 == MAXSTUDIOBONES);
++struct alignas(64) MatrixBlock
++{
++    float bones[splitBone][3][4];
++    float lights[splitBone][3][4];
++};
++MatrixBlock firstHalf[MAX_STUDIO_BONE_CACHES];
++MatrixBlock secondHalf[MAX_STUDIO_BONE_CACHES + 1];
++
++// Use a bitwise comparison, including the sign of zero and NaN payloads.
++// Scan a cache-line group at a time and stop on the first different group.
++template <std::size_t Rows>
++bool SameMatrices(const float (&a)[Rows][3][4], const float (*b)[3][4])
++{
++#if defined(__AVX2__)
++    constexpr std::size_t group = 8 * sizeof(__m256i);
++    static_assert(sizeof(a) % group == 0);
++    const auto* left = reinterpret_cast<const unsigned char*>(&a);
++    const auto* right = reinterpret_cast<const unsigned char*>(b);
++    for (std::size_t offset = 0; offset < sizeof(a); offset += group)
++    {
++        auto diff = _mm256_setzero_si256();
++        for (std::size_t i = 0; i < group; i += sizeof(__m256i))
++        {
++            const auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(left + offset + i));
++            const auto y = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(right + offset + i));
++            diff = _mm256_or_si256(diff, _mm256_xor_si256(x, y));
++        }
++        if (!_mm256_testz_si256(diff, diff)) return false;
++    }
++    return true;
++#else
++    // Win32 library memcmp is slower than storing a distinct upper block.
++    // Preserve the full direct-copy path when vector comparisons are unavailable.
++    (void)a;
++    (void)b;
++    return false;
++#endif
++}
++
 +unsigned used{};
 +bool overflowReported{};
 +
@@ -13703,9 +13750,22 @@ index 0000000..d190ac5
 +        bucket = link;
 +        R_ProfileBoneCacheStore(false, false);
 +    }
-+    auto& cache = storage[link - 1];
-+    memcpy(cache.m_bonetransform, (*pbonetransform), sizeof(cache.m_bonetransform));
-+    memcpy(cache.m_lighttransform, (*plighttransform), sizeof(cache.m_lighttransform));
++    auto& head = firstHalf[link - 1];
++    memcpy(head.bones, *pbonetransform, sizeof(head.bones));
++    memcpy(head.lights, *plighttransform, sizeof(head.lights));
++    const auto* bones = *pbonetransform + splitBone;
++    const auto* lights = *plighttransform + splitBone;
++    const auto& shared = secondHalf[0];
++    if (used > 1 && SameMatrices(shared.bones, bones) && SameMatrices(shared.lights, lights))
++    {
++        entries[link - 1].tail = 0;
++        return;
++    }
++    const unsigned tail = used == 1 ? 0 : link;
++    entries[link - 1].tail = tail;
++    auto& block = secondHalf[tail];
++    memcpy(block.bones, bones, sizeof(block.bones));
++    memcpy(block.lights, lights, sizeof(block.lights));
 +}
 +
 +bool R_StudioLoadBoneCache(studiohdr_t*, int modelindex, int sequence, int gaitsequence, float frame, const float* origin, const float* angles)
@@ -13713,17 +13773,20 @@ index 0000000..d190ac5
 +    const CStudioBoneCacheHandle handle(modelindex, sequence, gaitsequence, frame, origin, angles);
 +    const unsigned link = FindBoneCache(handle, CStudioBoneCacheHasher{}(handle));
 +    if (!link) return false;
-+    const auto& cache = storage[link - 1];
-+    memcpy((*pbonetransform), cache.m_bonetransform, sizeof(cache.m_bonetransform));
-+    memcpy((*plighttransform), cache.m_lighttransform, sizeof(cache.m_lighttransform));
++    const auto& head = firstHalf[link - 1];
++    const auto& tail = secondHalf[entries[link - 1].tail];
++    memcpy(*pbonetransform, head.bones, sizeof(head.bones));
++    memcpy(*plighttransform, head.lights, sizeof(head.lights));
++    memcpy(*pbonetransform + splitBone, tail.bones, sizeof(tail.bones));
++    memcpy(*plighttransform + splitBone, tail.lights, sizeof(tail.lights));
 +    return true;
 +}
 diff --git a/tests/studio_bone_cache_tests.cpp b/tests/studio_bone_cache_tests.cpp
 new file mode 100644
-index 0000000..9b92fd6
+index 0000000..5351948
 --- /dev/null
 +++ b/tests/studio_bone_cache_tests.cpp
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,298 @@
 +// Exercise the actual per-frame cache under repeated point-shadow passes.
 +#include "../src/studio_bone_cache.cpp"
 +#include <cassert>
@@ -13892,6 +13955,39 @@ index 0000000..9b92fd6
 +    VerifyTransforms(-333.f);
 +}
 +
++// Same bytes can be shared, but the first save's upper rows may later be
++// overwritten. Verify both complete native buffers, including signed zero.
++static void VerifySharedTails()
++{
++    const float a[]{1.f, 2.f, 3.f};
++    R_StudioClearAllBoneCaches();
++    Transforms(1.f);
++    bones[MAXSTUDIOBONES-1][2][3] = -0.f;
++    lights[MAXSTUDIOBONES-1][2][3] = 0.f;
++    R_StudioSaveBoneCache(nullptr, 11, 0, 0, 0.f, a, a);
++    bones[0][0][0] = 22.f;
++    R_StudioSaveBoneCache(nullptr, 22, 0, 0, 0.f, a, a);
++    bones[MAXSTUDIOBONES-1][2][3] = 0.f;
++    R_StudioSaveBoneCache(nullptr, 33, 0, 0, 0.f, a, a);
++    bones[MAXSTUDIOBONES-1][2][3] = -0.f;
++    lights[MAXSTUDIOBONES-1][2][3] = -0.f;
++    R_StudioSaveBoneCache(nullptr, 44, 0, 0, 0.f, a, a);
++    Transforms(777.f);
++    R_StudioSaveBoneCache(nullptr, 11, 0, 0, 0.f, a, a);
++    for (int id : {22, 33, 44})
++    {
++        Transforms(123.f);
++        assert(R_StudioLoadBoneCache(nullptr, id, 0, 0, 0.f, a, a));
++        assert(bones[0][0][0] == 22.f);
++        assert(std::signbit(bones[MAXSTUDIOBONES-1][2][3]) == (id != 33));
++        assert(std::signbit(lights[MAXSTUDIOBONES-1][2][3]) == (id == 44));
++    }
++    assert(R_StudioLoadBoneCache(nullptr, 11, 0, 0, 0.f, a, a));
++    VerifyTransforms(777.f);
++    R_StudioClearAllBoneCaches();
++    assert(!R_StudioLoadBoneCache(nullptr, 22, 0, 0, 0.f, a, a));
++}
++
 +int main()
 +{
 +    _set_error_mode(_OUT_TO_STDERR);
@@ -13981,6 +14077,7 @@ index 0000000..9b92fd6
 +    assert(warnings == 2);
 +    VerifyCollidingBuckets();
 +    VerifyReferenceReplay();
++    VerifySharedTails();
 +    R_StudioClearAllBoneCaches();
 +    trackHeap = false;
 +    std::printf("Tracked heap: %zu allocations, %zu frees\n", heapAllocations, heapFrees);
