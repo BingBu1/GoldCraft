@@ -2580,7 +2580,7 @@ index d59b139..e465b99 100644
  {
  public:
 diff --git a/src/gl_rsurf.cpp b/src/gl_rsurf.cpp
-index 32334ba..34ea15c 100644
+index 32334ba..164d7db 100644
 --- a/src/gl_rsurf.cpp
 +++ b/src/gl_rsurf.cpp
 @@ -38,6 +38,9 @@ static void R_ClearCachedDecalDrawData(CCachedDecal& cachedDecal)
@@ -2593,7 +2593,7 @@ index 32334ba..34ea15c 100644
  }
  
  static void R_BuildCachedDecalBounds(float* v, int vertCount, CCachedDecal& cachedDecal)
-@@ -75,23 +78,85 @@ int EngineGetMaxDecalCount()
+@@ -75,23 +78,92 @@ int EngineGetMaxDecalCount()
      return MAX_DECALS;
  }
  
@@ -2624,6 +2624,10 @@ index 32334ba..34ea15c 100644
 +    }
 +};
 +static CPreparedDecalIdentity preparedDecals[MAX_DECALS];
++// The native pool has no dirty list. Scan its slots in order but only
++// release renderer state once per retirement. Even a rejected texture
++// or interrupted preparation can leave data for the next frame to clear.
++static bool decalCacheTouched[MAX_DECALS];
 +static void R_PrepareDecal(int index, decal_t& decal, cl_entity_t& ent,
 +    const std::shared_ptr<CWorldSurfaceWorldModel>& geometry);
 +
@@ -2674,7 +2678,9 @@ index 32334ba..34ea15c 100644
 -            }
 +            // Do not mark an unavailable surface as an empty prepared decal:
 +            // it must rebuild when native map/GL geometry becomes ready again.
-+            decal.flags &= ~FDECAL_VBO;
++            if (decal.flags & FDECAL_VBO) decal.flags &= ~FDECAL_VBO;
++            if (!decalCacheTouched[i]) continue;
++            decalCacheTouched[i] = false;
 +            preparedDecals[i] = {};
 +            R_ClearCachedDecalDrawData(g_WorldSurfaceRenderer.vCachedDecals[i]);
 +            R_ClearCachedDecalBounds(g_WorldSurfaceRenderer.vCachedDecals[i]);
@@ -2684,13 +2690,14 @@ index 32334ba..34ea15c 100644
 +        if (!model) model = R_GetWorldSurfaceModel(ent->model);
 +        auto geometry = model ? model->m_pWorldModel.lock() : nullptr;
 +        if (!geometry) continue;
++        decalCacheTouched[i] = true;
 +        R_PrepareDecal(i, decal, *ent, geometry);
 +        if (auto components = R_GetEntityComponentContainer(ent, true))
 +            components->Decals.emplace_back(&decal);
      }
  }
  
-@@ -351,20 +416,14 @@ void GL_BuildLightmaps(void)
+@@ -351,20 +423,14 @@ void GL_BuildLightmaps(void)
      //This moved to end of R_NewMap
      //(*r_framecount) = 1;
  
@@ -2714,7 +2721,7 @@ index 32334ba..34ea15c 100644
  
      for (auto mod : g_WorldSurfaceRenderer.vWorldModels)
      {
-@@ -750,6 +809,7 @@ int SHClip(float* vert, int vertCount, float* out, int edge)
+@@ -750,6 +816,7 @@ int SHClip(float* vert, int vertCount, float* out, int edge)
      float *s, *p;
  
      outCount = 0;
@@ -2722,7 +2729,7 @@ index 32334ba..34ea15c 100644
  
      s = &vert[(vertCount - 1) * VERTEXSIZE];
      for (j = 0; j < vertCount; j++)
-@@ -959,33 +1019,39 @@ void R_UploadDecalTextures(int decalIndex, texture_t* ptexture, const std::share
+@@ -959,33 +1026,39 @@ void R_UploadDecalTextures(int decalIndex, texture_t* ptexture, const std::share
      g_WorldSurfaceRenderer.vCachedDecals[decalIndex].matId = matId;
  }
  
@@ -2781,7 +2788,7 @@ index 32334ba..34ea15c 100644
  
      std::vector<vertex3f_t>       vPolyVertices;
      std::vector<decalvertex_t>    vVertexDataBuffer;
-@@ -1052,27 +1118,88 @@ void R_UploadDecalVertexBuffer(int decalIndex, int vertCount, float* v, msurface
+@@ -1052,27 +1125,88 @@ void R_UploadDecalVertexBuffer(int decalIndex, int vertCount, float* v, msurface
      g_WorldSurfaceRenderer.vCachedDecals[decalIndex].indiceCount   = vTriangleListIndices.size();
      g_WorldSurfaceRenderer.vCachedDecals[decalIndex].startInstance = decalIndex;
      g_WorldSurfaceRenderer.vCachedDecals[decalIndex].instanceCount = 1;
@@ -2806,7 +2813,8 @@ index 32334ba..34ea15c 100644
 +    auto& identity = preparedDecals[index];
 +    auto texture = Draw_DecalTexture(decal.texture);
 +    if (!texture || !texture->width || !texture->height)
-+    {
+     {
+-        return true;
 +        decal.flags &= ~FDECAL_VBO;
 +        R_ClearCachedDecalDrawData(cached);
 +        return;
@@ -2818,8 +2826,7 @@ index 32334ba..34ea15c 100644
 +        identity.material.lock() == material &&
 +        (identity.geometry.lock() == geometry ||
 +            (!identity.geometry.expired() && !R_IsDecalCacheInvalidated(index, texture, material, *geometry))))
-     {
--        return true;
++    {
 +        identity.geometry = geometry;
 +        return;
      }
@@ -2859,9 +2866,8 @@ index 32334ba..34ea15c 100644
 +    identity.textureWidth = texture->width;
 +    identity.textureHeight = texture->height;
 +    identity.material = material;
- }
- 
--void R_DrawDecals(cl_entity_t* ent)
++}
++
 +static void R_DecalWorldBounds(const CCachedDecal& cached, vec3_t mins, vec3_t maxs)
 +{
 +    // The caller just selected this entity's interpolated render matrix.
@@ -2877,13 +2883,14 @@ index 32334ba..34ea15c 100644
 +            maxs[axis] += (std::max)(a, b);
 +        }
 +    }
-+}
-+
+ }
+ 
+-void R_DrawDecals(cl_entity_t* ent)
 +void R_DrawDecals(cl_entity_t* ent, const std::shared_ptr<CWorldSurfaceWorldModel>& geometry)
  {
      if (CL_IsDevOverviewMode())
          return;
-@@ -1095,6 +1222,14 @@ void R_DrawDecals(cl_entity_t* ent)
+@@ -1095,6 +1229,14 @@ void R_DrawDecals(cl_entity_t* ent)
          return;
  
      g_DecalDrawBatch.BatchCount = 0;
@@ -2898,7 +2905,7 @@ index 32334ba..34ea15c 100644
  
      for (size_t i = 0; i < pEntityComponentContainer->Decals.size(); i++)
      {
-@@ -1105,55 +1240,26 @@ void R_DrawDecals(cl_entity_t* ent)
+@@ -1105,55 +1247,26 @@ void R_DrawDecals(cl_entity_t* ent)
              int   decalIndex  = R_DecalIndex(plist);
              auto& cachedDecal = g_WorldSurfaceRenderer.vCachedDecals[decalIndex];
  
@@ -2969,7 +2976,7 @@ index 32334ba..34ea15c 100644
  
                  if (g_DecalDrawBatch.BatchCount < MAX_DECALS)
                  {
-@@ -1163,6 +1269,8 @@ void R_DrawDecals(cl_entity_t* ent)
+@@ -1163,6 +1276,8 @@ void R_DrawDecals(cl_entity_t* ent)
                      g_DecalDrawBatch.pRenderMaterial[g_DecalDrawBatch.BatchCount] = cachedDecal.pRenderMaterial.get();
                      g_DecalDrawBatch.StartInstance[g_DecalDrawBatch.BatchCount]   = cachedDecal.startInstance;
                      g_DecalDrawBatch.InstanceCount[g_DecalDrawBatch.BatchCount]   = cachedDecal.instanceCount;
@@ -2978,7 +2985,7 @@ index 32334ba..34ea15c 100644
                      ++g_DecalDrawBatch.BatchCount;
                  }
              }
-@@ -1294,12 +1402,17 @@ void R_DrawDecals(cl_entity_t* ent)
+@@ -1294,12 +1409,17 @@ void R_DrawDecals(cl_entity_t* ent)
          WSurfProgramState &= ~(WSURF_LEGACY_DLIGHT_ENABLED);
      }
  
@@ -17578,10 +17585,10 @@ index 0000000..d5768fe
 +}
 diff --git a/tests/world_leaf_gl_tests.cpp b/tests/world_leaf_gl_tests.cpp
 new file mode 100644
-index 0000000..8bd2de0
+index 0000000..b2aad90
 --- /dev/null
 +++ b/tests/world_leaf_gl_tests.cpp
-@@ -0,0 +1,1856 @@
+@@ -0,0 +1,1882 @@
 +// Production leaf preparation/draw/cache code with real Win32 worker threads
 +// and a hidden OpenGL driver context. Engine services are narrow test adapters;
 +// this is not an in-game FPS or actual hw.dll lifecycle acceptance test.
@@ -18089,6 +18096,10 @@ index 0000000..8bd2de0
 +void R_DrawSkyBox() { assert(false); }
 +int EngineGetMaxLightmapTextures() { assert(false); return 0; }
 +int EngineGetMaxClientModels() { assert(false); return 0; }
++// No model scan or opaque snapshot consumer is installed in this fixture.
++void EngineForEachClientBrushModel(void (*)(model_t*)) { assert(false); }
++bool R_OpaqueBrushSnapshotsEnabled() { return false; }
++void R_RecordOpaqueBrush(cl_entity_t*, const float*, const float*, const float*) { assert(false); }
 +void* Hunk_AllocName(int, const char*) { assert(false); return nullptr; }
 +GLuint GL_GenTexture() { assert(false); return 0; }
 +model_t* R_FindWorldModelByNode(mnode_t*) { assert(false); return nullptr; }
@@ -19015,6 +19026,28 @@ index 0000000..8bd2de0
 +    before=uploads; beforeEntity=entityUploads; prepare(); draw(first);
 +    assert(uploads-before==entityUploads-beforeEntity);
 +    fixtureDecals[0].dx=0; prepare(); assert(blue(draw(first))==3840);
++    // Empty native slots may regain the VBO flag without any corresponding
++    // renderer data. Retirement must also work for the very last pool slot.
++    auto& last = fixtureDecals.back();
++    auto& cachedLast = g_WorldSurfaceRenderer.vCachedDecals[MAX_DECALS - 1];
++    for (int reuse = 0; reuse < 3; ++reuse)
++    {
++        last = fixtureDecals[0];
++        prepare();
++        assert(cachedLast.geometryReady && cachedLast.boundsValid && cachedLast.indiceCount);
++        assert(fixtureComponents[10].Decals.back() == &last);
++        last.psurface = nullptr;
++        for (int frame = 0; frame < 3; ++frame)
++        {
++            last.flags |= FDECAL_VBO;
++            prepare();
++            assert(!(last.flags & FDECAL_VBO));
++            assert(!cachedLast.geometryReady && !cachedLast.boundsValid && !cachedLast.indiceCount);
++            assert(!cachedLast.pRenderMaterial && !cachedLast.carvedGeometry && cachedLast.worldMesh.expired());
++            assert(fixtureComponents[10].Decals.size() == 1);
++        }
++        assert(blue(draw(first)) == 3840);
++    }
 +    // Removed/native slots release carved resources and cannot draw dangling
 +    // per-entity lists left from an earlier preparation within this frame.
 +    fixtureDecals[0].psurface=nullptr; assert(blue(draw(first))==0);
