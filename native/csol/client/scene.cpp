@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "assets.hpp"
+#include "sequence_guard.hpp"
 #include "scenario/core/siren_wave.hpp"
 #include "characters.hpp"
 #include "buy_menu.hpp"
@@ -1077,6 +1078,7 @@ bool EnsureGraphics(){return EnsureGL();}
 void InitializeScene()
 {
     enabled=engine.pfnRegisterVariable("csol_enable","1",FCVAR_ARCHIVE);InitializeHands();
+    InitializeStudioPoses();
     studioSoundDiagnostics=engine.pfnRegisterVariable("csol_studio_sound_diagnostics","0",0);
     // HookUserMsg only replaces an existing message; CsolPart is a new message.
     engine.pfnHookUserMsg("CsolPart",PartMessage);
@@ -1098,6 +1100,7 @@ void ShutdownSceneDiagnostics() noexcept
 }
 void ClearScene()
 {
+    ResetStudioPoses();
     ResetCofLightEquipment();
     InvalidateGuestCofAdmission();
     ClearGuestCofScene();
@@ -1127,6 +1130,7 @@ void ForgetSceneEntity(const cl_entity_t* entity)
 }
 void SceneFrame()
 {
+    StudioPoseFrame();
     GuestCofSceneFrame();
     PruneBeamEffects();
     int frame;double time,old;studio.GetTimes(&frame,&time,&old);
@@ -1144,6 +1148,7 @@ void SceneFrame()
     file<<"],\"bodyGroups\":[";
     if(state)for(size_t i=0;i<state->body.Groups.size();++i){if(i)file<<',';const auto& group=state->body.Groups[i];file<<'['<<group.Body<<','<<group.Alpha<<']';}
     file<<']';WeaponDiagnostics(file);GuestCofAdmissionDiagnostics(file);CameraDiagnostics(file);ProjectileDiagnostics(file);CharacterDiagnostics(file);PlayerAnimationDiagnostics(file);StockHandDiagnostics(file);BuyMenuDiagnostics(file);Balrog11FlameDiagnostics(file);RenderSettingsDiagnostics(file);StudioSoundDiagnostics(file);
+    StudioPoseDiagnostics(file);
     SirenWaveDiagnostics(file);
     const auto* hands=ViewCharacter() && state && state->asset?state->asset:nullptr;
     const int handBody=ent?ent->curstate.body:0;

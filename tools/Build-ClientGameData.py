@@ -23,6 +23,10 @@ FUNCTIONS = (
     ("StudioSetupBones", 6, 0x4BF00, 0xCF3),
     ("StudioSaveBones", 8, 0x68620, 0xB7),
     ("StudioMergeBones", 9, 0x67D70, 0x280),
+    ("StudioEstimateInterpolant", 10, 0x67B20, 0x65),
+    ("StudioCalcBoneAdj", 14, 0x662F0, 0x23A),
+    ("StudioCalcBoneQuaternion", 15, 0x66720, 0x1EC),
+    ("StudioCalcBonePosition", 16, 0x66560, 0x1B6),
     ("StudioCalcRotations", 17, 0x66910, 0x23D),
     ("StudioRenderModel", 18, 0x68580, 0x98),
     ("StudioRenderFinal", 19, 0x68390, 0x18),
@@ -168,6 +172,25 @@ def main():
             "payload": {"vfunc_index": slot, "vtable_name": "GameStudioRenderer",
                         "func_rva": hex(rva), "func_size": hex(size)},
         })
+
+    # StudioCalcBoneQuaternion calls the client's precise CRT and slerp
+    # helpers. Verify the implementations and all call sites for this build.
+    for name, rva, size, digest, callers in (
+        ("AngleQuaternion", 0x14E80, 0x13C,
+         "08a3d8b80d79c0e98736b34d70b9997dabade9e4ebc4391ea8a7662cc5d66cae",
+         (0x668AA, 0x668B7, 0x668F4)),
+        ("QuaternionSlerp", 0x15440, 0x344,
+         "66d2968f2ad529d0ddc33de4d0cc00d53ccf2d78967d8e538cd7b0cb24f8858c",
+         (0x668D5,)),
+    ):
+        if hashlib.sha256(raw(rva, size)).hexdigest() != digest:
+            raise ValueError("Studio helper changed: " + name)
+        for site in callers:
+            if raw(site, 5) != b"\xe8" + struct.pack("<i", rva - site - 5):
+                raise ValueError(f"Studio helper call changed at {site:#x}")
+        records.append({"platform": "windows", "module": "client",
+                        "symbolName": "GoldCraftStudio_" + name, "kind": "function",
+                        "payload": {"func_rva": hex(rva), "func_size": hex(size)}})
 
     # Matched Setup/GetAnim object reads. Merge uses its explicit model argument.
     for name, member, offset in (("Header", "studioHeader", 0x44), ("SetupModel", "setupModel", 0x34)):

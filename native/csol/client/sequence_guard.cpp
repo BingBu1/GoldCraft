@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sequence_guard.hpp"
+#include "studio_pose_host.hpp"
 #include <cstdlib>
 #include <cstring>
 
@@ -8,6 +9,8 @@ namespace csol::client
 namespace
 {
 SequenceOwnerRegistry owners;
+StudioPoseHost poses;
+thread_local StudioPoseHost* renderPoses{};
 std::uint32_t headerMember{},modelMember{};
 studiohdr_t** engineHeader{};
 model_t** engineModel{};
@@ -74,20 +77,22 @@ SequenceOwnerCheck Selected(model_t* model,studiohdr_t* header,mstudioseqdesc_t*
     if(result!=SequenceOwnerCheck::Ordinary && result!=SequenceOwnerCheck::Ready)Fatal(model,"animation selection",result);
     return result;
 }
-void CheckRotations(studiohdr_t* header,mstudioseqdesc_t* descriptor,mstudioanim_t* animation,float frame)
+StudioSample CheckRotations(studiohdr_t* header,mstudioseqdesc_t* descriptor,mstudioanim_t* animation,float frame)
 {
     auto* scope=SamplingScope::current;
     if(!scope)Fatal(nullptr,"sampler outside setup",SequenceOwnerCheck::MissingOwner);
     SequenceSample sample;
-    if(Selected(scope->model,header,descriptor,sample)==SequenceOwnerCheck::Ordinary)return;
+    if(Selected(scope->model,header,descriptor,sample)==SequenceOwnerCheck::Ordinary)return {};
     float integer{},fraction{};
     if(!ClientSequenceFrame(frame,sample.selection.frames,integer,fraction))
         Fatal(scope->model,"nonfinite frame",SequenceOwnerCheck::InvalidFrame);
     const auto checked=owners.Sample(sample,Base(scope->model),animation,integer,fraction,true);
     if(checked!=SequenceOwnerCheck::Ready)Fatal(scope->model,"sampler",checked);
+    return {sample.generation, static_cast<int>(integer), fraction};
 }
 void* CacheAlloc(cache_user_t* cache,int bytes,const char* name)
 {
+    if (renderPoses) renderPoses->Invalidate();
     try{owners.Allocating(reinterpret_cast<std::uintptr_t>(cache),bytes>0?std::size_t(bytes):0);}
     catch(const std::exception& e){api->SysError("CSOLSupport: cache ownership: %s",e.what());std::abort();}
     return cacheAlloc(cache,bytes,name);
@@ -111,7 +116,12 @@ mstudioanim_t* __fastcall GetClientAnim(void* self,int,model_t* model,mstudioseq
 void __fastcall ClientCalc(void* self,int,float (*positions)[3],float (*quaternions)[4],
     mstudioseqdesc_t* descriptor,mstudioanim_t* animation,float frame)
 {
-    CheckRotations(Member<studiohdr_t>(self,headerMember),descriptor,animation,frame);
+    auto* header = Member<studiohdr_t>(self, headerMember);
+    const auto sample = CheckRotations(header, descriptor, animation, frame);
+    auto* active = renderPoses;
+    if (active && active->Enabled() && active->Calculate(self, SamplingScope::current->model,
+            sample, header, descriptor, animation, frame, positions, quaternions, clientRotations))
+        return;
     clientRotations(self,0,positions,quaternions,descriptor,animation,frame);
 }
 void EngineSetup(){SamplingScope scope(*engineModel,*engineHeader);engineSetup();}
@@ -189,6 +199,7 @@ SequenceLoadScope::SequenceLoadScope(model_t* model,std::span<const std::byte> b
     // Validate the owned append result once, before replacing an existing owner.
     if(requireTagged && !prepared_.Tagged())
         throw std::runtime_error("converted studio model lacks valid sequence safety data");
+    if (renderPoses) renderPoses->Invalidate();
     token_=owners.BeginLoad(Owner(model));
 }
 SequenceLoadScope::~SequenceLoadScope(){if(!completed_)owners.CancelLoad(Owner(model_),token_);}
@@ -201,9 +212,28 @@ void SequenceLoadScope::Complete()
 }
 void ResetSequenceOwners()
 {
+    if (renderPoses) renderPoses->Invalidate();
     try{owners.Reset();}
     catch(const std::exception& e){api->SysError("CSOLSupport: studio owner reset: %s",e.what());std::abort();}
 }
+void InitializeStudioPoses()
+{
+    const auto bindings = StudioPoseBindings::Resolve(api, headerMember, modelMember);
+    renderPoses = poses.Initialize(bindings, engine) ? &poses : nullptr;
+}
+void ResetStudioPoses()
+{
+    if (renderPoses) renderPoses->ResetScene();
+}
+void StudioPoseFrame()
+{
+    if (renderPoses) renderPoses->Frame(engine);
+}
+void StudioPoseDiagnostics(std::ostream& out)
+{
+    poses.Diagnostics(out);
+}
+
 void InstallSequenceEngineGuards()
 {
     engineHeader=static_cast<studiohdr_t**>(Resolve("pstudiohdr",MH_GAMESYMBOL_KIND_GLOBAL));
@@ -240,12 +270,15 @@ void InstallSequenceStudioGuards()
 void RemoveSequenceStudioGuards()
 {
     for(auto it=studioHooks.rbegin();it!=studioHooks.rend();++it)if(*it){RemoveHook(*it);*it=nullptr;}
+    ResetStudioPoses();
     studioGuardsInstalled=false;boneCache=nullptr;
 }
 void RemoveSequenceClientGuards()
 {
     RemoveSequenceStudioGuards();
     for(auto it=clientHooks.rbegin();it!=clientHooks.rend();++it)if(*it){RemoveHook(*it);*it=nullptr;}
+    renderPoses = nullptr;
+    poses.Shutdown();
     headerMember=modelMember=0;
 }
 }

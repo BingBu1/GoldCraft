@@ -58,6 +58,10 @@ void PruneBeamEffects(){}void DrawBeamgunTracers(){}void DrawCannonSmoke(){}
 void DrawScenarioSmoke(){}void DrawEliteVisuals(){}void DrawFrozenSmoke(){}
 void DrawBalrog11Flame(){}void ResetBalrog11Flame(){}void ResetEmotionVoices(){}
 void DrawGuestCofOpaqueScene() noexcept{}void DrawParticleEffects(){}void ResetParticleEffects(){}
+void InitializeStudioPoses(){}
+void ResetStudioPoses(){}
+void StudioPoseFrame(){}
+void StudioPoseDiagnostics(std::ostream&){}
 void InvalidateGuestCofAdmission() noexcept{}void ClearGuestCofScene() noexcept{}void GuestCofSceneFrame() noexcept{}
 void GuestCofAdmissionDiagnostics(std::ostream&){}
 bool GuestCofMuzzleStudioEvent(const mstudioevent_t*,const cl_entity_t*) noexcept{return false;}

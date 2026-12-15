@@ -10,6 +10,10 @@ void InstallSequenceClientGuards();
 void InstallSequenceStudioGuards();
 void RemoveSequenceStudioGuards();
 void RemoveSequenceClientGuards();
+void InitializeStudioPoses();
+void StudioPoseFrame();
+void StudioPoseDiagnostics(std::ostream& out);
+void ResetStudioPoses();
 void ResetSequenceOwners();
 // A nested load token is local to the exact model cache owner. The original
 // loader call must finish within this scope before publishing a receipt.
