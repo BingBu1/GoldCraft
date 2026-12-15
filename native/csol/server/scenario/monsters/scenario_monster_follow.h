@@ -84,7 +84,7 @@ public:
 
 private:
     struct Query;
-    bool SameOwner(CSOLMonsterSpawnCall& call) const;
+    CCSOLScenarioMonster* ActiveOwner(CSOLMonsterSpawnCall& call) const;
     int FindClosest(Query& query, Vector& close) const;
     int FindPoint(Query& query, Vector& point, int& behind) const;
     bool AdjustFeelers(Query& query, Vector& goal) const;

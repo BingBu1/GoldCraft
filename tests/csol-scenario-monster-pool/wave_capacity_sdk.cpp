@@ -5,6 +5,10 @@
 #include "native/csol/server/scenario/core/scenario_spawn_occupancy.h"
 #include "native/csol/scenario/custom/refund_cap.hpp"
 
+#include "native/csol/server/scenario/core/scenario_spawn_points.h"
+#include "native/csol/server/scenario/core/scenario_trigger.h"
+#include "native/csol/server/scenario/monsters/scenario_monster_factory.h"
+
 #include <numeric>
 #include <string_view>
 
@@ -30,6 +34,96 @@ struct Clear : CCSOLSpawnClearDeaths
         return true;
     }
 };
+
+struct RoundObserver final : TriggerWaveEvents
+{
+    int changes{};
+    bool Check(ConfigError&) const override { return true; }
+    void WaveActivated(std::uint16_t) override { throw std::runtime_error("unexpected wave activation"); }
+    void BeforeSpatialWaveEnd(std::uint16_t) override { throw std::runtime_error("unexpected wave end"); }
+    void WavesChanged(std::span<const std::uint16_t>) override { ++changes; }
+    void GoalReached(const GoalTrigger&) override { throw std::runtime_error("unexpected goal"); }
+};
+
+struct DeathObserver final : CCSOLMonsterDeathExecutor
+{
+    bool ExecuteDeath(CCSOLScenarioMonster&, const CSOLMonsterDeathArguments&) override
+    { throw std::runtime_error("unexpected death during lease resolution"); }
+};
+
+struct SpawnOwner final : CCSOLMonsterSpawnOwner
+{
+    bool valid{true};
+    bool OwnerCurrent() const override { return valid; }
+};
+
+void CheckOwners(Engine& engine, CCSOLMonsterPool& pool, MonsterType& ordinary, SpawnPoints& points)
+{
+    CCSOLScenarioMap map;
+    Require(map.BeginMap(RulesProfile::StandardVer2, "map_session_test"), "read real session fixture");
+    for (const char* name : {"playerspawn", "zombiespawn", "zbstrigger"})
+        for (int id : {1, 2, 30})
+        {
+            if (id != 1 && std::strcmp(name, "zbstrigger") != 0) continue;
+            auto* ed = CREATE_NAMED_ENTITY(Engine::String(name));
+            auto* base = CBaseEntity::Instance(ed);
+            if (auto* human = dynamic_cast<CCSOLPlayerSpawn*>(base))
+            { human->m_iId = id; human->m_iTeam = 2; }
+            if (auto* spawn = dynamic_cast<CCSOLMonsterSpawn*>(base))
+            { spawn->m_iId = id; spawn->m_iTeam = 1; spawn->m_iMaxSpawn = 5; }
+            if (auto* trigger = dynamic_cast<CCSOLScenarioTrigger*>(base))
+            { trigger->m_iId = id; ed->v.model = Engine::String("*1"); }
+            Require(engine.api.pfnSpawn(ed) == 0, "dispatch map marker");
+            ed->v.mins = Vector(-8,-8,-8);
+            ed->v.maxs = Vector(8,8,8);
+        }
+    RoundObserver observer;
+    Require(map.CollectEntities() && map.BeginRound(0, 0, 0, observer), "start session round");
+    DeathObserver executor;
+    CCSOLMonsterDeathRequests deaths(executor);
+    auto* monster = pool.At(Capacity - 1);
+    auto* other = pool.At(0);
+    monster->pev->deadflag = other->pev->deadflag = DEAD_NO;
+    const auto lease = pool.Lease(*monster);
+    Require(pool.ResolveLease(Capacity - 1, lease, true) == monster &&
+        !pool.ResolveLease(Capacity - 1, 0) && !pool.ResolveLease(Capacity - 1, lease + 1) &&
+        !pool.ResolveLease(std::size_t(-1), lease), "reject invalid and stale leases");
+
+    auto owner = std::make_shared<SpawnOwner>();
+    CSOLMonsterSpawnCall retained(map, pool, deaths, *monster, nullptr, owner);
+    CSOLMonsterSpawnCall current(map, pool, deaths, *monster);
+    CSOLMonsterSpawnCall different(map, pool, deaths, *other);
+    Require(current.CurrentActive(&retained) == monster && !different.CurrentActive(&retained),
+        "retained follower must own the same slot");
+    owner->valid = false;
+    Require(current.CurrentActive() == monster && !current.CurrentActive(&retained),
+        "recheck the independent retained owner");
+    owner.reset();
+    Require(!current.CurrentActive(&retained), "expired owner cancels the follower");
+    monster->pev->deadflag = DEAD_DEAD;
+    Require(current.Current() == monster && !current.CurrentActive(), "death cancels only active access");
+    monster->pev->deadflag = DEAD_NO;
+    auto* edict = monster->edict();
+    ++edict->serialnumber;
+    Require(!current.Current() && !pool.ResolveLease(Capacity - 1, lease), "stale engine serial");
+    --edict->serialnumber;
+    const auto oldClass = edict->v.classname;
+    edict->v.classname = Engine::String("worldspawn");
+    Require(!current.CurrentActive(), "wrong classname cannot reuse a numeric lease");
+    edict->v.classname = oldClass;
+    Require(current.CurrentActive() == monster && pool.Free(*monster) && !current.CurrentActive(),
+        "returned slot cannot move");
+    Require(pool.Acquire(ordinary, 7, points) == monster, "reuse the only idle edict");
+    monster->pev->deadflag = DEAD_NO;
+    CSOLMonsterSpawnCall replacement(map, pool, deaths, *monster);
+    Require(replacement.CurrentActive() == monster && !replacement.CurrentActive(&current) &&
+        !current.Current() && !pool.ResolveLease(Capacity - 1, lease), "same address with new lease");
+    Require(deaths.Reset() && !replacement.CurrentActive(), "death dispatcher generation invalidates calls");
+    CSOLMonsterSpawnCall next(map, pool, deaths, *monster);
+    Require(next.CurrentActive() == monster && map.BeginRound(0, 1, 0, observer) &&
+        !next.CurrentActive(), "restarting the same round invalidates old movement");
+    Require(map.EndMap(), "release map markers");
+}
 
 void Exercise()
 {
@@ -118,7 +212,9 @@ void Exercise()
         "round reset clears grid and restores the entire FIFO");
     for (std::size_t i = 0; i < Capacity; ++i)
         Require(pool.Acquire(ordinary, 7, points) == pool.At(i), "restart reuses existing edicts in order");
-    Require(grid.Shutdown() && pool.Shutdown(), "release grid and entities");
+    Require(grid.Shutdown(), "release grid");
+    CheckOwners(*engine, pool, ordinary, points);
+    Require(pool.Shutdown(), "release entities");
     engine->Clear();
     Require(pool.ForgetMap(), "detach the past map");
 }

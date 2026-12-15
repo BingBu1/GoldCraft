@@ -367,7 +367,7 @@ struct Fixture
     {
         while (pool.AvailableCount())
         {
-            const int priority = pool.CategoryCount(0) < 39 ? 0 : pool.CategoryCount(1) < 4 ? 1 : 2;
+            const int priority = pool.CategoryCount(0) < pool.Capacity - 6 ? 0 : pool.CategoryCount(1) < 4 ? 1 : 2;
             Monster(State("filler"), priority, static_cast<int>(types.size()) + 100);
         }
         const auto* type = old.Type(); const auto lease = pool.Lease(old);

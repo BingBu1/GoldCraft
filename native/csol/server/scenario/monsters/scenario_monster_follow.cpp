@@ -29,9 +29,7 @@ float Normalize(Vector& v, const Vector& zero)
 }
 CCSOLScenarioMonster* Active(CSOLMonsterSpawnCall& call)
 {
-    auto* monster = call.Current();
-    return monster && monster->pev->deadflag != DEAD_DEAD &&
-        monster->Pool()->Borrowed(*monster) ? monster : nullptr;
+    return call.CurrentActive();
 }
 bool StopAhead(const CNavPath::PathSegment& segment)
 {
@@ -50,23 +48,25 @@ struct CCSOLMonsterPathFollower::Query
     float feetZ{}, centroidZ{}, eyesZ{};
     bool failed{}, cancelled{};
 
-    bool Current()
+    CCSOLScenarioMonster* Current()
     {
         // Check world/revision before resolving entity handles or NAV pointers.
-        if (world.Generation() != generation || follower.m_revision != revision || !follower.SameOwner(call))
-            cancelled = true;
-        return !cancelled;
+        if (!cancelled && world.Generation() == generation && follower.m_revision == revision)
+            if (auto* monster = follower.ActiveOwner(call)) return monster;
+        cancelled = true;
+        return nullptr;
     }
 
-    bool Positions()
+    CCSOLScenarioMonster* Positions()
     {
-        if (!Current()) return false;
-        const Vector origin = Active(call)->pev->origin;
+        auto* monster = Current();
+        if (!monster) return nullptr;
+        const Vector origin = monster->pev->origin;
         feet = origin + Vector(0, 0, feetZ);
         centroid = origin + Vector(0, 0, centroidZ);
         eyes = origin + Vector(0, 0, eyesZ);
         if (!Finite(feet) || !Finite(centroid) || !Finite(eyes)) failed = true;
-        return !failed;
+        return failed ? nullptr : monster;
     }
 
     bool Clear(const Vector& from, const Vector& to, unsigned flags)
@@ -118,17 +118,15 @@ void CCSOLMonsterPathFollower::Reset()
     ResetStuck();
 }
 
-bool CCSOLMonsterPathFollower::SameOwner(CSOLMonsterSpawnCall& call) const
+CCSOLScenarioMonster* CCSOLMonsterPathFollower::ActiveOwner(CSOLMonsterSpawnCall& call) const
 {
-    if (!m_owner) return false;
-    auto* original = m_owner->Current();
-    return original && original == Active(call);
+    return m_owner ? call.CurrentActive(&*m_owner) : nullptr;
 }
 
 std::optional<NavDirType> CCSOLMonsterPathFollower::LadderDirection(CSOLMonsterSpawnCall& call,
     const CCSOLScenarioNavWorld& world) const
 {
-    if (m_route.generation != world.Generation() || !SameOwner(call) ||
+    if (m_route.generation != world.Generation() || !ActiveOwner(call) ||
         m_segment < 0 || m_segment >= m_route.count) return std::nullopt;
     const auto* ladder = m_route.segments[m_segment].ladder;
     if (!ladder || ladder->m_dir < NORTH || ladder->m_dir > WEST) return std::nullopt;
@@ -359,8 +357,8 @@ bool CCSOLMonsterPathFollower::StandUp(Query& q, CSOLMonsterFollowStep& step) co
     for (int y = -24; y <= 24; y += 12)
         for (int x = -24; x <= 24; x += 12)
         {
-            if (!q.Positions()) return false;
-            auto* monster = Active(q.call);
+            auto* monster = q.Positions();
+            if (!monster) return false;
             TraceResult trace{};
             csol::scenario::perf::Add(csol::scenario::perf::Counter::FollowTraces);
             UTIL_TraceLine(q.feet + Vector(0, 0, 3), q.feet + Vector(float(x), float(y), 72),
@@ -384,11 +382,12 @@ CSOLMonsterFollowStep CCSOLMonsterPathFollower::Update(CSOLMonsterSpawnCall& cal
     step.segment = m_segment;
     step.crouch = input.crouching;
     if (!m_route.count) return step;
-    if (world.Generation() != m_route.generation || !SameOwner(call))
+    auto* current = world.Generation() == m_route.generation ? ActiveOwner(call) : nullptr;
+    if (!current)
     { step.result = Result::Cancelled; Reset(); return step; }
     if (m_segment < 0 || m_segment >= m_route.count)
     { step.result = Result::InvalidPath; Reset(); return step; }
-    const Vector origin = Active(call)->pev->origin;
+    const Vector origin = current->pev->origin;
     Query q{*this, call, world, input, m_revision, m_route.generation,
         origin + Vector(0, 0, appearance.feetZ),
         origin + Vector(0, 0, appearance.centroidZ),
@@ -472,7 +471,7 @@ bool CCSOLMonsterPathFollower::CompleteLadder(CSOLMonsterSpawnCall& call, const 
 {
     if (step.result != CSOLMonsterFollowResult::Ladder || step.revision != m_revision ||
         step.segment != m_segment || m_route.generation != world.Generation() ||
-        !SameOwner(call) || m_segment < 0 || m_segment >= m_route.count ||
+        !ActiveOwner(call) || m_segment < 0 || m_segment >= m_route.count ||
         m_route.segments[m_segment].ladder != step.ladder)
         return false;
     ++m_segment;
@@ -501,9 +500,10 @@ CSOLMonsterFollowResult CCSOLMonsterPathFollower::Advance(CSOLMonsterSpawnCall& 
         step.result == Result::Stuck || step.result == Result::FellOff;
     // A trace callback may reset/reborrow this same behavior. Do not write
     // the previous step's pose into the new owner's movement state.
-    if (generation != world.Generation() || !owner || !owner->Current() ||
-        owner->Current() != Active(call) || m_revision != revision + (terminal ? 1 : 0))
+    if (generation != world.Generation() || !owner || m_revision != revision + (terminal ? 1 : 0))
         return Result::Cancelled;
+    auto* monster = call.CurrentActive(&*owner);
+    if (!monster) return Result::Cancelled;
     if (step.clearClimb) motion.climbSequence = false;
     motion.crouching = step.crouch;
     // The ordinary animation owner consumes this command before its next
@@ -512,9 +512,9 @@ CSOLMonsterFollowResult CCSOLMonsterPathFollower::Advance(CSOLMonsterSpawnCall& 
     if (step.clearAnimationQueue) motion.clearAnimationQueue = true;
     if (step.result == Result::Arrived) { motion.moveState = 2; return step.result; }
     if (step.result != Result::Moving && step.result != Result::Ladder) return step.result;
-    if (step.revision != m_revision || !SameOwner(call) || world.Generation() != m_route.generation)
+    // Only motion fields have changed since validation. No callback occurs here.
+    if (step.revision != m_revision || world.Generation() != m_route.generation)
         return Result::Cancelled;
-    auto* monster = Active(call);
     const Vector feet = monster->pev->origin + Vector(0, 0, appearance.feetZ);
     Vector goal = step.goal;
     if (step.result == Result::Ladder)

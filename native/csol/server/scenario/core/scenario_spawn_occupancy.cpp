@@ -259,8 +259,7 @@ CCSOLScenarioMonster* CCSOLScenarioOccupancy::ResolveNeighbor(const Neighbor& ne
 {
     if (!Ready() || m_busy || neighbor.slot >= m_slots.size() || !neighbor.lease ||
         m_slots[neighbor.slot].lease != neighbor.lease) return nullptr;
-    auto* monster = m_pool.At(neighbor.slot);
-    return monster && m_pool.Lease(*monster) == neighbor.lease ? monster : nullptr;
+    return m_pool.ResolveLease(neighbor.slot, neighbor.lease);
 }
 
 bool CCSOLScenarioOccupancy::SpawnNeighbors(const Vector& origin,

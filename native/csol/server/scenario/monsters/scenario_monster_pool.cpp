@@ -499,6 +499,16 @@ CCSOLScenarioMonster* CCSOLMonsterPool::At(std::size_t slot) const
     return entity && entity->m_pool == this && entity->m_slot == slot ? entity : nullptr;
 }
 
+CCSOLScenarioMonster* CCSOLMonsterPool::ResolveLease(std::size_t slot, std::uint64_t lease,
+    bool requireBorrowed) const
+{
+    if (!lease || m_state != CSOLMonsterPoolState::Ready || slot >= m_slots.size()) return nullptr;
+    const auto& entry = m_slots[slot];
+    if (entry.lease != lease || (requireBorrowed && !entry.borrowed)) return nullptr;
+    // At validates entity access, handle serial, classname, RTTI, slot and pool.
+    return At(slot);
+}
+
 bool CCSOLMonsterPool::Borrowed(const CCSOLScenarioMonster& monster) const
 {
     return EntityAccessAllowed() && m_state == CSOLMonsterPoolState::Ready && monster.m_slot < m_slots.size() &&

@@ -205,6 +205,9 @@ public:
     // Think/Touch. Its captured death continues and installs the final Think.
     bool ParkForDeath(CCSOLScenarioMonster& monster);
     CCSOLScenarioMonster* At(std::size_t slot) const;
+    // The returned entity is valid only until the next engine or plugin callback.
+    CCSOLScenarioMonster* ResolveLease(std::size_t slot, std::uint64_t lease,
+        bool requireBorrowed = false) const;
     bool HasSolidMonster(int type) const;
     bool Borrowed(const CCSOLScenarioMonster& monster) const;
     // Free retains this identity so an early pool return can finish its death

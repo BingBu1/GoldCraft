@@ -144,15 +144,32 @@ bool CSOLMonsterSpawnCall::SameMap() const
         m_mapGeneration == m_map.SpawnPoints().Generation();
 }
 
+CCSOLScenarioMonster* CSOLMonsterSpawnCall::ResolveCurrent(bool requireBorrowed) const
+{
+    if (!SameSession() || !m_deaths.Error().empty() || m_pool.Busy()) return nullptr;
+    auto* monster = m_pool.ResolveLease(m_slot, m_lease, requireBorrowed);
+    if (!monster || m_entity.Get<CBaseEntity>() != monster || !monster->Type() ||
+        (m_expectedBehavior && monster->Behavior() != m_expectedBehavior)) return nullptr;
+    return monster;
+}
+
 CCSOLScenarioMonster* CSOLMonsterSpawnCall::Current() const
 {
-    if (!SameSession() || !m_deaths.Error().empty()) return nullptr;
-    auto* base = m_entity.Get<CBaseEntity>();
-    auto* monster = base ? dynamic_cast<CCSOLScenarioMonster*>(base) : nullptr;
-    if (!monster || monster->Pool() != &m_pool || !monster->Type() ||
-        (m_expectedBehavior && monster->Behavior() != m_expectedBehavior) ||
-        m_pool.State() != CSOLMonsterPoolState::Ready ||
-        m_pool.Busy() || m_pool.Lease(*monster) != m_lease) return nullptr;
+    return ResolveCurrent(false);
+}
+
+CCSOLScenarioMonster* CSOLMonsterSpawnCall::CurrentActive(const CSOLMonsterSpawnCall* retained) const
+{
+    // SameSession and handle reads are callback-free. Both calls must prove
+    // ownership, but only one typed lookup is needed for an identical lease.
+    if (retained && (&retained->m_pool != &m_pool || retained->m_slot != m_slot ||
+        retained->m_lease != m_lease || !retained->SameSession() || !retained->m_deaths.Error().empty()))
+        return nullptr;
+    auto* monster = ResolveCurrent(true);
+    if (!monster || monster->pev->deadflag == DEAD_DEAD) return nullptr;
+    if (retained && (retained->m_entity.Get<CBaseEntity>() != monster ||
+        (retained->m_expectedBehavior && monster->Behavior() != retained->m_expectedBehavior)))
+        return nullptr;
     return monster;
 }
 

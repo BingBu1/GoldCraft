@@ -11,9 +11,7 @@ namespace
 {
 CCSOLScenarioMonster* Active(CSOLMonsterSpawnCall& call)
 {
-    auto* monster = call.Current();
-    return monster && monster->pev->deadflag != DEAD_DEAD &&
-        monster->Pool()->Borrowed(*monster) ? monster : nullptr;
+    return call.CurrentActive();
 }
 bool Finite(const Vector& v)
 {

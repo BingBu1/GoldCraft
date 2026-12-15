@@ -67,9 +67,12 @@ public:
     // this borrow/round was cancelled. Does not authorize gameplay callbacks.
     bool SameMap() const;
     CCSOLScenarioMonster* Current() const;
+    // Revalidate the retained follower owner, if any, against the same entity.
+    CCSOLScenarioMonster* CurrentActive(const CSOLMonsterSpawnCall* retained = nullptr) const;
     void ReturnIncomplete() const;
 
 private:
+    CCSOLScenarioMonster* ResolveCurrent(bool requireBorrowed) const;
     CCSOLScenarioMap& m_map;
     CCSOLMonsterPool& m_pool;
     CCSOLMonsterDeathRequests& m_deaths;

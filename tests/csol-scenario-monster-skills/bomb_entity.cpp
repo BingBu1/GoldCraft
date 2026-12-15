@@ -187,7 +187,7 @@ void LifetimeCases(Engine& e) {
         Case s(e);Require(s.Create(),"ownership bomb");auto old=s.owner;
         if(kind==0){s.owner->pev->deadflag=DEAD_DEAD;s.owner->pev->health=0;}
         if(kind==1)s.session->Monsters().Free(*s.owner);
-        if(kind==2){auto& pool=s.session->Monsters();while(pool.AvailableCount()){s.type.priority=pool.CategoryCount(0)<39?0:pool.CategoryCount(1)<4?1:2;Require(pool.Acquire(s.type,7,s.session->Map().SpawnPoints().Points()),"fill real pool");}Require(pool.Free(*s.owner),"return creator");Require(pool.Acquire(s.type,7,s.session->Map().SpawnPoints().Points())==old,"creator edict reused with new lease");}
+        if(kind==2){auto& pool=s.session->Monsters();while(pool.AvailableCount()){s.type.priority=pool.CategoryCount(0) < pool.Capacity - 6 ? 0 : pool.CategoryCount(1) < 4 ? 1 : 2;Require(pool.Acquire(s.type,7,s.session->Map().SpawnPoints().Points()),"fill real pool");}Require(pool.Free(*s.owner),"return creator");Require(pool.Acquire(s.type,7,s.session->Map().SpawnPoints().Points())==old,"creator edict reused with new lease");}
         if(kind==3)Engine::Remove(s.owner->edict());
         Expect(s.Bomb().DamageCreator()==(kind==0?old:nullptr),"creator death retains identity, return/reuse/free lose credit");
         s.Tick(100.2f);Expect(!s.Removed()&&s.Bomb().pev->owner==(kind==0?old->edict():nullptr),"flight independent of creator survival");
