@@ -82,7 +82,7 @@ void PrivateFreeCases()
 
     // The pool remains real. Tag only newly added effect nodes, excluding
     // logging/maps owned by the engine fixture, then exercise its real map
-    // shutdown and delayed private-data removal for every one of 45 slots.
+    // shutdown and delayed private-data removal for every wave slot.
     {
         PoolFixture fixture;
         std::array<edict_t*, CCSOLMonsterPool::Capacity> edicts{};

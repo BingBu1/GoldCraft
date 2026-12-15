@@ -98,8 +98,8 @@ void Lifecycle()
     Check(s.Deactivate() && s.Deactivate(), "empty repeated deactivate");
     int reentries{}; e.callback = [&] { ++reentries; DenyReentry(s); };
     Check(s.Precache("map_session_test"), "precache real five resources and pool"); e.callback = {};
-    Check(reentries > 45 && e.creates == 45 && e.dispatches == 45, "load and creation callbacks exercised with 45 initial dispatches");
-    Check(s.State() == CSOLScenarioSessionState::Precached && s.Monsters().AvailableCount() == 45 && s.Models().Ready(), "precache commits state and resources");
+    Check(reentries > CCSOLMonsterPool::Capacity && e.creates == CCSOLMonsterPool::Capacity && e.dispatches == CCSOLMonsterPool::Capacity, "load and creation callbacks exercised with one dispatch per slot");
+    Check(s.State() == CSOLScenarioSessionState::Precached && s.Monsters().AvailableCount() == CCSOLMonsterPool::Capacity && s.Models().Ready(), "precache commits state and resources");
     auto model = std::find(e.order.begin(), e.order.end(), "model"), message = std::find(e.order.begin(), e.order.end(), "message"), pool = std::find(e.order.begin(), e.order.end(), "pool");
     Check(model != e.order.end() && model < message && message < pool, "models before message before pool");
     Check(!s.Precache("map_session_test"), "duplicate precache rejected"); e.Markers();
@@ -135,7 +135,7 @@ void Failures()
         if (fault == 0) e.files.erase("maps/zbs_wave_map_session_test.cso");
         if (fault == 1) e.modelFailureAt = 1;
         if (fault == 2) e.messageId = 63;
-        if (fault >= 3) { e.failAt = fault == 3 ? 1 : fault == 4 ? 22 : 45; e.createFault = Engine::CreateFailure::Null; }
+        if (fault >= 3) { e.failAt = fault == 3 ? 1 : fault == 4 ? 22 : static_cast<int>(CCSOLMonsterPool::Capacity); e.createFault = Engine::CreateFailure::Null; }
         Check(!s.Precache("map_session_test") && s.State() == CSOLScenarioSessionState::Failed, "precache stage failure is explicit");
         const auto error = s.Error().detail.message; Check(!error.empty(), "failure records error");
         Check(!s.Activate() && !s.Precache("map_session_test") && s.Error().detail.message == error, "failed state cannot continue or lose original error");

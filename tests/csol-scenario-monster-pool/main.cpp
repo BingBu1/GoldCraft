@@ -19,8 +19,8 @@ bool Parked(const CCSOLScenarioMonster& monster)
 }
 void CheckCounts(const PoolFixture& fixture, std::size_t total, std::size_t p0, std::size_t p1, std::size_t p2)
 {
-    Check(fixture.pool.ActiveCount() == total && fixture.pool.AvailableCount() + total == 45,
-        "borrowed plus idle slots remain exactly forty-five");
+    Check(fixture.pool.ActiveCount() == total && fixture.pool.AvailableCount() + total == CCSOLMonsterPool::Capacity,
+        "borrowed plus idle slots remain exactly 200");
     Check(fixture.pool.CategoryCount(0) == p0 && fixture.pool.CategoryCount(1) == p1 &&
         fixture.pool.CategoryCount(2) == p2 && fixture.pool.CategoryCount(3) == 0,
         "priority counters match borrowed slots independently of category thresholds");
@@ -30,11 +30,11 @@ void Initialization()
     PoolFixture fixture(false);
     Check(fixture.pool.State() == CSOLMonsterPoolState::Empty && !fixture.pool.At(0), "pool begins empty");
     Check(fixture.pool.Initialize() && fixture.pool.State() == CSOLMonsterPoolState::Ready, "real exported monster objects initialize pool");
-    Check(fixture.engine.creates == 45 && fixture.engine.exports == 45 && fixture.engine.dispatches == 45 &&
-        fixture.engine.precaches.size() == 45 && fixture.engine.modelCalls.size() == 45,
-        "exactly forty-five creations exports and initial Spawn calls, without double Spawn");
+    Check(fixture.engine.creates == CCSOLMonsterPool::Capacity && fixture.engine.exports == CCSOLMonsterPool::Capacity && fixture.engine.dispatches == CCSOLMonsterPool::Capacity &&
+        fixture.engine.precaches.size() == CCSOLMonsterPool::Capacity && fixture.engine.modelCalls.size() == CCSOLMonsterPool::Capacity,
+        "exactly 200 creations exports and initial Spawn calls, without double Spawn");
     std::set<const edict_t*> edicts;
-    for (std::size_t i = 0; i < 45; ++i)
+    for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity; ++i)
     {
         auto* monster = fixture.pool.At(i);
         Check(monster && monster->Slot() == i && monster->Pool() == &fixture.pool && !fixture.pool.Borrowed(*monster),
@@ -49,18 +49,18 @@ void Initialization()
             fixture.engine.modelCalls[i].path == "models/player/zombi_origin/zombi_origin.mdl",
             "initial model callback and velocity use actual production Spawn");
     }
-    Check(edicts.size() == 45 && !fixture.pool.At(45), "all slot edicts are distinct and out-of-range lookup fails");
-    Check(!fixture.pool.Initialize() && fixture.engine.creates == 45, "duplicate Initialize cannot append another pool");
+    Check(edicts.size() == CCSOLMonsterPool::Capacity && !fixture.pool.At(CCSOLMonsterPool::Capacity), "all slot edicts are distinct and out-of-range lookup fails");
+    Check(!fixture.pool.Initialize() && fixture.engine.creates == CCSOLMonsterPool::Capacity, "duplicate Initialize cannot append another pool");
     CheckCounts(fixture, 0, 0, 0, 0);
-    Check(fixture.pool.Shutdown() && fixture.pool.State() == CSOLMonsterPoolState::Empty && fixture.engine.removes == 45,
+    Check(fixture.pool.Shutdown() && fixture.pool.State() == CSOLMonsterPoolState::Empty && fixture.engine.removes == CCSOLMonsterPool::Capacity,
         "Shutdown marks all owned live edicts for removal and clears pool");
-    Check(fixture.pool.Shutdown() && fixture.engine.removes == 45, "repeat Shutdown does not remove twice");
+    Check(fixture.pool.Shutdown() && fixture.engine.removes == CCSOLMonsterPool::Capacity, "repeat Shutdown does not remove twice");
 }
 void AllocationAndCapacity()
 {
     {
         PoolFixture fixture;
-        for (std::size_t i = 0; i < 39; ++i)
+        for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity; ++i)
         {
             auto* monster = fixture.Acquire(0);
             Check(monster && monster->Slot() == i && monster->Type() == &fixture.types[0] && monster->TypeId() == 1,
@@ -69,21 +69,29 @@ void AllocationAndCapacity()
                 monster->pev->takedamage == DAMAGE_NO && !monster->m_pfnThink && !monster->m_pfnTouch,
                 "low-level acquisition remains inert until real factory installation");
         }
-        Check(!fixture.Acquire(0), "ordinary category hard-rejects fortieth slot while idle slots remain");
-        CheckCounts(fixture, 39, 39, 0, 0);
-        for (std::size_t i = 39; i < 45; ++i) Check(fixture.Acquire(1)->Slot() == i, "priority one passes nominal four threshold until total pool full");
-        CheckCounts(fixture, 45, 39, 6, 0);
-        Check(fixture.engine.creates == 45 && fixture.engine.dispatches == 45 && fixture.engine.modelCalls.size() == 45,
+        Check(!fixture.Acquire(0), "reject the 201st ordinary monster without changing the queue");
+        CheckCounts(fixture, 200, 200, 0, 0);
+        auto* last = fixture.pool.At(199);
+        const auto lease = fixture.pool.Lease(*last);
+        Check(fixture.pool.Free(*last) && fixture.Acquire(0) == last && fixture.pool.Lease(*last) != lease,
+            "last ordinary slot is returned and reborrowed with a fresh lease");
+    }
+    {
+        PoolFixture fixture;
+        for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity - 6; ++i) Check(fixture.Acquire(0) != nullptr, "mixed wave ordinary");
+        for (std::size_t i = CCSOLMonsterPool::Capacity - 6; i < CCSOLMonsterPool::Capacity; ++i) Check(fixture.Acquire(1)->Slot() == i, "priority one passes nominal four threshold until total pool full");
+        CheckCounts(fixture, CCSOLMonsterPool::Capacity, CCSOLMonsterPool::Capacity - 6, 6, 0);
+        Check(fixture.engine.creates == CCSOLMonsterPool::Capacity && fixture.engine.dispatches == CCSOLMonsterPool::Capacity && fixture.engine.modelCalls.size() == CCSOLMonsterPool::Capacity,
             "acquisition never allocates edicts or repeats Spawn/model setup");
         Check(fixture.points.FindMonsterPoint(1, 7)->consumed == 0, "low-level Acquire does not secretly perform upstream quota consumption");
     }
     {
         PoolFixture fixture;
-        for (std::size_t i = 0; i < 45; ++i) Check(fixture.Acquire(2)->Slot() == i, "priority two passes nominal two threshold through forty-five slots");
-        CheckCounts(fixture, 45, 0, 0, 45);
+        for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity; ++i) Check(fixture.Acquire(2)->Slot() == i, "priority two passes nominal two threshold through 200 slots");
+        CheckCounts(fixture, CCSOLMonsterPool::Capacity, 0, 0, CCSOLMonsterPool::Capacity);
         Check(!fixture.Acquire(2) && !fixture.Acquire(1) && !fixture.Acquire(0),
             "full pool without ordinary eviction candidate refuses every priority");
-        CheckCounts(fixture, 45, 0, 0, 45);
+        CheckCounts(fixture, CCSOLMonsterPool::Capacity, 0, 0, CCSOLMonsterPool::Capacity);
     }
     for (std::int8_t priority : {std::int8_t(-1), std::int8_t(3)})
     {
@@ -106,7 +114,7 @@ void FlagFields()
     auto* borrowed = fixture.Acquire(0);
     Check(borrowed == initial && borrowed->pev->flags == FL_MONSTER && borrowed->pev->spawnflags == 0x1357,
         "pool reuse assigns ordinary flags FL_MONSTER without mapping CSO flags_mp into them");
-    fixture.Fill(38); borrowed->pev->flags |= FL_FLY | FL_ONGROUND;
+    fixture.Fill(CCSOLMonsterPool::Capacity - 7); borrowed->pev->flags |= FL_FLY | FL_ONGROUND;
     fixture.pool.Free(*borrowed);
     Check(fixture.Acquire(2) == borrowed && borrowed->pev->flags == FL_MONSTER && borrowed->pev->spawnflags == 0x1357,
         "reuse of a previous behavior's slot clears ordinary transient flags only");
@@ -178,18 +186,18 @@ void EvictionAndRestart()
             "full pool selects first ordinary slot even when dying, then reuses it inertly");
         Check(fixture.points.FindMonsterPoint(1, 7)->consumed == 0xfffffffeu,
             "original eviction path returns dying ordinary quota a second time");
-        CheckCounts(fixture, 45, 38, 6, 1);
+        CheckCounts(fixture, CCSOLMonsterPool::Capacity, CCSOLMonsterPool::Capacity - 7, 6, 1);
     }
     {
         PoolFixture fixture; fixture.Fill();
         const std::array<std::size_t, 2> protectedSlots{0, 1};
         Check(fixture.Acquire(2, 7, protectedSlots)->Slot() == 2, "protected slots skip to first unprotected ordinary slot");
-        std::array<std::size_t, 45> all{};
+        std::array<std::size_t, CCSOLMonsterPool::Capacity> all{};
         for (std::size_t i = 0; i < all.size(); ++i) all[i] = i;
         const auto quota = fixture.points.FindMonsterPoint(1, 7)->consumed;
         Check(!fixture.Acquire(1, 7, all) && fixture.points.FindMonsterPoint(1, 7)->consumed == quota,
             "all candidates protected refuses without untracked edict or victim quota change");
-        CheckCounts(fixture, 45, 38, 6, 1);
+        CheckCounts(fixture, CCSOLMonsterPool::Capacity, CCSOLMonsterPool::Capacity - 7, 6, 1);
     }
     {
         BehaviorStats stats; PoolFixture fixture; fixture.Fill();
@@ -197,25 +205,25 @@ void EvictionAndRestart()
         fixture.pool.Free(*seventh); fixture.pool.Free(*second);
         auto* dying = fixture.pool.At(0); fixture.pool.BeginDeath(*dying, 123, fixture.points);
         auto* probe = fixture.pool.At(1); Check(probe->InstallBehavior(std::make_unique<BehaviorProbe>(stats)), "install ownership probe before formal restart");
-        for (std::size_t i = 0; i < 45; ++i) fixture.pool.At(i)->SetTouch(&CBaseEntity::Blocked);
+        for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity; ++i) fixture.pool.At(i)->SetTouch(&CBaseEntity::Blocked);
         Check(fixture.pool.RestartRound(), "formal restart returns all remaining borrowed slots");
         CheckCounts(fixture, 0, 0, 0, 0);
-        for (std::size_t i = 0; i < 45; ++i)
+        for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity; ++i)
             Check(Parked(*fixture.pool.At(i)) && !fixture.pool.At(i)->Type(), "restart parks all and clears type Think and Touch");
         Check(dying->pev->nextthink == 123 && !dying->m_pfnThink && stats.kills == 0 && stats.destroyed == 0 && probe->Behavior(),
             "restart cancels pending Free by Think pointer, preserves behavior and emits no simulated death");
         dying->Think(); CheckCounts(fixture, 0, 0, 0, 0);
         Check(fixture.pool.RestartRound(), "repeat restart does not append parked slots twice");
         std::vector<std::size_t> wanted{7, 2};
-        for (std::size_t i = 0; i < 45; ++i) if (i != 7 && i != 2) wanted.push_back(i);
+        for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity; ++i) if (i != 7 && i != 2) wanted.push_back(i);
         for (const auto slot : wanted) Check(fixture.Acquire(2)->Slot() == slot, "formal restart preserves old idle FIFO then appends borrowed slots in index order");
-        CheckCounts(fixture, 45, 0, 0, 45);
-        Check(fixture.engine.creates == 45 && fixture.engine.dispatches == 45, "restart and reuse never reinitialize engine objects");
+        CheckCounts(fixture, CCSOLMonsterPool::Capacity, 0, 0, CCSOLMonsterPool::Capacity);
+        Check(fixture.engine.creates == CCSOLMonsterPool::Capacity && fixture.engine.dispatches == CCSOLMonsterPool::Capacity, "restart and reuse never reinitialize engine objects");
     }
 }
 void FailureAndIdentity()
 {
-    for (const int at : {1, 7, 45})
+    for (const int at : {1, 7, static_cast<int>(CCSOLMonsterPool::Capacity)})
     for (int fault = 0; fault < 10; ++fault)
     {
         PoolFixture fixture(false); fixture.engine.failAt = at;
@@ -229,8 +237,8 @@ void FailureAndIdentity()
             "partial initialization failure clears previous pool records and queue");
         Check(!fixture.pool.Initialize(), "failed pool needs explicit shutdown before retry");
         fixture.engine.failAt = 0; fixture.engine.createFault = {}; fixture.engine.spawnFault = {}; fixture.engine.wrongPrivate = false;
-        Check(fixture.pool.Shutdown() && fixture.pool.Initialize() && fixture.pool.AvailableCount() == 45,
-            "explicit shutdown enables clean retry with forty-five newly owned slots");
+        Check(fixture.pool.Shutdown() && fixture.pool.Initialize() && fixture.pool.AvailableCount() == CCSOLMonsterPool::Capacity,
+            "explicit shutdown enables clean retry with 200 newly owned slots");
     }
     for (int invalidation = 0; invalidation < 5; ++invalidation)
     {
@@ -324,7 +332,7 @@ void DestructionAndForwardingGuards()
         Check(fixture.engine.modelCalls.size() == (duringPrecache ? 6u : 7u),
             "failed precache identity stops before model setup; model callback is the last Spawn operation");
     }
-    for (const int allocation : {2, 7, 45})
+    for (const int allocation : {2, 7, static_cast<int>(CCSOLMonsterPool::Capacity)})
     for (const bool realDestroy : {false, true})
     {
         PoolFixture fixture(false);
@@ -355,7 +363,7 @@ void DestructionAndForwardingGuards()
         Check(stats.destroyed == 1 && !monster->Pool() && !monster->Behavior() &&
             fixture.pool.State() == CSOLMonsterPoolState::Failed && !fixture.pool.At(0),
             "OnDestroy detaches before release and repeated or destructor-reentrant calls release only once");
-        Check(!fixture.pool.ForgetMap(), "one destroyed slot cannot permit forgetting forty-four live owners");
+        Check(!fixture.pool.ForgetMap(), "one destroyed slot cannot permit forgetting remaining live owners");
         fixture.engine.DestroyWorld();
         Check(fixture.pool.ForgetMap() && fixture.pool.State() == CSOLMonsterPoolState::Empty,
             "all actual engine destruction notifications allow forgetting without stale edict access");
@@ -454,8 +462,8 @@ void MapLifecycleAndGuards()
     fixture.engine.DestroyWorld();
     Check(fixture.pool.ForgetMap() && fixture.pool.State() == CSOLMonsterPoolState::Empty && fixture.pool.Error().empty(),
         "ForgetMap after engine destroys previous edicts dereferences no stale map handles");
-    Check(fixture.pool.Initialize() && fixture.pool.AvailableCount() == 45 && fixture.engine.creates == 90,
-        "same-name or different map session can initialize forty-five fresh identities");
+    Check(fixture.pool.Initialize() && fixture.pool.AvailableCount() == CCSOLMonsterPool::Capacity && fixture.engine.creates == 2 * CCSOLMonsterPool::Capacity,
+        "same-name or different map session can initialize 200 fresh identities");
 }
 }
 int main(int argc, char** argv)

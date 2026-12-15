@@ -1888,7 +1888,7 @@ void SessionModelFiles(Engine& engine)
         else
         {
             Check(loaded && f.session.State() == CSOLScenarioSessionState::Precached &&
-                f.session.Models().Ready() && f.session.Monsters().RegisteredCount() == 45 &&
+                f.session.Models().Ready() && f.session.Monsters().RegisteredCount() == CCSOLMonsterPool::Capacity &&
                 f.session.ScenarioNavigation(),
                 "nonempty fixed and catalog model fixtures allow the actual Combat model, NAV and pool stages");
             // Pool Spawn legitimately precaches its initial origin model again.
@@ -1974,14 +1974,14 @@ void SessionBossSkills(Engine& engine)
             const auto skills = f.session.BossSkills();
             Require(skills && skills->Table().rows.size() == (variant == 3 ? 1u : 0u),
                 "successful Combat owns the current parsed or explicitly empty shared SK table");
-            Check(f.session.Monsters().RegisteredCount() == 45 && busyObserved,
-                "successful SK stage precedes the actual 45-slot combat pool");
+            Check(f.session.Monsters().RegisteredCount() == CCSOLMonsterPool::Capacity && busyObserved,
+                "successful SK stage precedes the actual wave pool");
             if (variant == 3)
             {
                 csol::scenario::BossSkillClocks clocks;
                 Require(skills->CommitSelection(0,10,clocks) && skills->CacheSequence(0,7),
                     "Session borrower owns shared cooldown and animation cache");
-                Check(f.session.BossSkills() == skills && f.session.Monsters().RegisteredCount() == 45 &&
+                Check(f.session.BossSkills() == skills && f.session.Monsters().RegisteredCount() == CCSOLMonsterPool::Capacity &&
                     skills->State(0)->cooldownDeadline == 13 && skills->State(0)->sequence == 7,
                     "before Deactivate the Session owns SK state beside its registered pool");
                 // UTIL_Remove marks FL_KILLME; it does not synchronously free

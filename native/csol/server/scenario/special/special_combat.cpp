@@ -9,6 +9,7 @@
 #include "../core/scenario_runtime.h"
 #include "../monsters/scenario_monster_damage.h"
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 
 namespace csol::special
@@ -382,8 +383,7 @@ bool PushLane(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const Crow
         return m && (m->pev->flags & FL_ONGROUND) && pool.Lease(*m) == entry.lease ? m : nullptr;
     };
     std::array<CrowdMember, CCSOLMonsterPool::Capacity> lane;
-    std::uint64_t visited{};
-    static_assert(CCSOLMonsterPool::Capacity <= 64);
+    std::bitset<CCSOLMonsterPool::Capacity> visited;
     lane[0] = first;
     std::size_t count = 1;
     bool moved = false;
@@ -392,7 +392,7 @@ bool PushLane(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const Crow
         const auto& entry = lane[count-1];
         auto* m = resolve(entry);
         if (!m) break;
-        visited |= std::uint64_t{1} << m->Slot();
+        visited[m->Slot()] = true;
         const Vector start = m->pev->origin, end = start + push * stride;
         TraceResult tr{};
         TRACE_MONSTER_HULL(m->edict(), start, end, dont_ignore_monsters, m->edict(), &tr);
@@ -401,7 +401,7 @@ bool PushLane(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const Crow
         {
             if (!pushChain || !tr.pHit || count == lane.size()) break;
             auto* next = OrdinaryBlocker(pool, CBaseEntity::Instance(tr.pHit));
-            if (!next || (visited & (std::uint64_t{1} << next->Slot())) ||
+            if (!next || visited[next->Slot()] ||
                 DotProduct(next->pev->origin - start, push) <= 0.f) break;
             lane[count++] = {EHANDLE(next), pool.Lease(*next)};
             continue;

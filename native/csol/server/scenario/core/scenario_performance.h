@@ -13,22 +13,22 @@ namespace csol::scenario::perf
 {
 enum class Timer : std::size_t
 {
-    Think, Behavior, Position, Follow, Route, Search, Ground, Nearest, Diagnostics, Count
+    Think, Behavior, Position, Follow, Route, Search, Ground, Nearest, Diagnostics, Avoidance, Occupancy, Count
 };
 enum class Counter : std::size_t
 {
     Rebuild, RouteFailed, RouteCancelled, SearchExpanded, SearchEdges,
     SearchInsert, SearchDecrease, SearchReached, SearchPartial,
     AreaCandidates, NearestCandidates, GroundTraces, SimpleGroundTraces,
-    NearestTraces, FollowTraces, Count
+    NearestTraces, FollowTraces, NeighborVisits, NeighborForces, Count
 };
 inline constexpr std::array<std::string_view, std::size_t(Timer::Count)> TimerNames{
-    "think", "behavior", "position", "follow", "route", "search", "ground", "nearest", "diagnostics"};
+    "think", "behavior", "position", "follow", "route", "search", "ground", "nearest", "diagnostics", "avoidance", "occupancy"};
 inline constexpr std::array<std::string_view, std::size_t(Counter::Count)> CounterNames{
     "rebuild", "route_failed", "route_cancelled", "search_expanded", "search_edges",
     "search_insert", "search_decrease", "search_reached", "search_partial",
     "area_candidates", "nearest_candidates", "ground_traces", "simple_ground_traces",
-    "nearest_traces", "follow_traces"};
+    "nearest_traces", "follow_traces", "neighbor_visits", "neighbor_forces"};
 struct Sample { std::uint64_t calls{}, nanoseconds{}, maximum{}; };
 struct Measurements
 {

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_spawn_occupancy.h"
+#include "scenario_performance.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <limits>
 #include <new>
@@ -80,7 +82,7 @@ bool CCSOLScenarioOccupancy::Initialize(const std::list<CNavArea*>& areas)
     // Invalid NAV extents must not exhaust the x86 server address space. This
     // explicit 16 MiB bound is a host resource limit, not an original CSO cap.
     if (cells > 16 * 1024 * 1024) return Fail("scenario occupancy grid exceeds host memory limit");
-    try { m_heads.assign(cells, -1); }
+    try { m_heads.assign(cells, Empty); }
     catch (const std::bad_alloc&) { return Fail("scenario occupancy grid allocation failed"); }
     m_minX = minX;
     m_minY = minY;
@@ -89,7 +91,7 @@ bool CCSOLScenarioOccupancy::Initialize(const std::list<CNavArea*>& areas)
     m_height = height;
     for (auto& slot : m_slots)
     {
-        slot.previous = slot.next = -1;
+        slot.previous = slot.next = Empty;
         slot.x = slot.y = -1;
     }
     m_ready = true;
@@ -99,10 +101,10 @@ bool CCSOLScenarioOccupancy::Initialize(const std::list<CNavArea*>& areas)
 bool CCSOLScenarioOccupancy::ResetGrid()
 {
     if (m_busy || !Ready()) return false;
-    std::fill(m_heads.begin(), m_heads.end(), -1);
+    std::fill(m_heads.begin(), m_heads.end(), Empty);
     for (auto& slot : m_slots)
     {
-        slot.previous = slot.next = -1;
+        slot.previous = slot.next = Empty;
         slot.x = slot.y = -1;
     }
     return true;
@@ -157,30 +159,30 @@ bool CCSOLScenarioOccupancy::Move(std::size_t index, const Vector& origin)
     if (slot.x != -1 && slot.y != -1)
     {
         if (slot.x < 0 || slot.x >= m_width || slot.y < 0 || slot.y >= m_height ||
-            (slot.previous != -1 && !Index(slot.previous)) ||
-            (slot.next != -1 && !Index(slot.next)))
+            (slot.previous != Empty && !Index(slot.previous)) ||
+            (slot.next != Empty && !Index(slot.next)))
             return Fail("scenario occupancy slot has corrupt links");
-        if (slot.previous == -1)
+        if (slot.previous == Empty)
         {
-            if (Head(slot.x, slot.y) != static_cast<std::int8_t>(index))
+            if (Head(slot.x, slot.y) != static_cast<Link>(index))
                 return Fail("scenario occupancy head does not own its slot");
         }
-        else if (m_slots[slot.previous].next != static_cast<std::int8_t>(index))
+        else if (m_slots[slot.previous].next != static_cast<Link>(index))
             return Fail("scenario occupancy predecessor does not own its slot");
-        if (slot.next != -1 && m_slots[slot.next].previous != static_cast<std::int8_t>(index))
+        if (slot.next != Empty && m_slots[slot.next].previous != static_cast<Link>(index))
             return Fail("scenario occupancy successor does not own its slot");
-        if (slot.previous == -1) Head(slot.x, slot.y) = slot.next;
+        if (slot.previous == Empty) Head(slot.x, slot.y) = slot.next;
         else m_slots[slot.previous].next = slot.next;
-        if (slot.next != -1) m_slots[slot.next].previous = slot.previous;
+        if (slot.next != Empty) m_slots[slot.next].previous = slot.previous;
     }
     const auto head = Head(x, y);
-    if (head != -1 && !Index(head)) return Fail("scenario occupancy destination head is corrupt");
+    if (head != Empty && !Index(head)) return Fail("scenario occupancy destination head is corrupt");
     slot.x = static_cast<std::int16_t>(x);
     slot.y = static_cast<std::int16_t>(y);
-    slot.previous = -1;
+    slot.previous = Empty;
     slot.next = head;
-    if (head != -1) m_slots[head].previous = static_cast<std::int8_t>(index);
-    Head(x, y) = static_cast<std::int8_t>(index);
+    if (head != Empty) m_slots[head].previous = static_cast<Link>(index);
+    Head(x, y) = static_cast<Link>(index);
     return true;
 }
 
@@ -198,6 +200,7 @@ bool CCSOLScenarioOccupancy::Register(CCSOLScenarioMonster& monster, bool allowR
 
 bool CCSOLScenarioOccupancy::RefreshOccupancy()
 {
+    csol::scenario::perf::Scope timing(csol::scenario::perf::Timer::Occupancy);
     if (m_busy || !Ready() || !PoolReady()) return false;
     OccupancyOperation operation(m_busy);
     for (std::size_t index = 0; index < m_slots.size(); ++index)
@@ -218,15 +221,15 @@ bool CCSOLScenarioOccupancy::RefreshOccupancy()
 }
 
 bool CCSOLScenarioOccupancy::Neighbors(int x, int y, int radius,
-    std::array<std::size_t, CCSOLMonsterPool::Capacity>& output, std::size_t& count)
+    std::array<Neighbor, CCSOLMonsterPool::Capacity>& output, std::size_t& count)
 {
     count = 0;
-    std::array<bool, CCSOLMonsterPool::Capacity> visited{};
+    std::bitset<CCSOLMonsterPool::Capacity> visited;
     for (int row = std::max(0, y - radius); row <= std::min(m_height - 1, y + radius); ++row)
     for (int column = std::max(0, x - radius); column <= std::min(m_width - 1, x + radius); ++column)
     {
-        int previous = -1;
-        for (int index = Head(column, row); index != -1; index = m_slots[index].next)
+        Link previous = Empty;
+        for (Link index = Head(column, row); index != Empty; index = m_slots[index].next)
         {
             if (!Index(index) || visited[index] || count == output.size())
                 return Fail("scenario occupancy contains an invalid or cyclic chain");
@@ -234,7 +237,7 @@ bool CCSOLScenarioOccupancy::Neighbors(int x, int y, int radius,
             if (slot.x != column || slot.y != row || slot.previous != previous)
                 return Fail("scenario occupancy cell and slot links disagree");
             visited[index] = true;
-            output[count++] = static_cast<std::size_t>(index);
+            output[count++] = {index, slot.lease};
             previous = index;
         }
     }
@@ -249,13 +252,7 @@ bool CCSOLScenarioOccupancy::MovementNeighbors(const Vector& origin,
     OccupancyOperation operation(m_busy);
     int x{}, y{};
     if (!Cell(origin, x, y)) return false;
-    std::array<std::size_t, CCSOLMonsterPool::Capacity> slots{};
-    std::size_t found{};
-    if (!Neighbors(x, y, 1, slots, found)) return false;
-    for (std::size_t i = 0; i < found; ++i)
-        output[i] = {slots[i], m_slots[slots[i]].lease};
-    count = found;
-    return true;
+    return Neighbors(x, y, 1, output, count);
 }
 
 CCSOLScenarioMonster* CCSOLScenarioOccupancy::ResolveNeighbor(const Neighbor& neighbor) const
@@ -274,13 +271,7 @@ bool CCSOLScenarioOccupancy::SpawnNeighbors(const Vector& origin,
     OccupancyOperation operation(m_busy);
     int x{}, y{};
     if (!Cell(origin, x, y)) return false;
-    std::array<std::size_t, CCSOLMonsterPool::Capacity> slots{};
-    std::size_t found{};
-    if (!Neighbors(x, y, 2, slots, found)) return false;
-    for (std::size_t i = 0; i < found; ++i)
-        output[i] = {slots[i], m_slots[slots[i]].lease};
-    count = found;
-    return true;
+    return Neighbors(x, y, 2, output, count);
 }
 
 bool CCSOLScenarioOccupancy::MakeRoom(const Vector& origin)
@@ -290,16 +281,14 @@ bool CCSOLScenarioOccupancy::MakeRoom(const Vector& origin)
     OccupancyOperation operation(m_busy);
     int x{}, y{};
     if (!Cell(origin, x, y)) return false;
-    std::array<std::size_t, CCSOLMonsterPool::Capacity> neighbors{};
+    std::array<Neighbor, CCSOLMonsterPool::Capacity> neighbors;
     std::array<EntityHandle<CCSOLScenarioMonster>, CCSOLMonsterPool::Capacity> candidates{};
-    std::array<std::size_t, CCSOLMonsterPool::Capacity> candidateSlots{};
-    std::array<const csol::scenario::MonsterType*, CCSOLMonsterPool::Capacity> candidateTypes{};
-    std::array<std::uint64_t, CCSOLMonsterPool::Capacity> candidateLeases{};
+    std::array<const csol::scenario::MonsterType*, CCSOLMonsterPool::Capacity> candidateTypes;
     std::size_t count{}, candidateCount{};
     if (!Neighbors(x, y, 2, neighbors, count)) return false;
     for (std::size_t i = 0; i < count; ++i)
     {
-        const auto index = neighbors[i];
+        const auto index = neighbors[i].slot;
         auto* monster = m_pool.At(index);
         if (!monster) return Fail("scenario occupancy query lost a pool entity");
         if (monster->pev->solid == SOLID_NOT) continue;
@@ -320,30 +309,30 @@ bool CCSOLScenarioOccupancy::MakeRoom(const Vector& origin)
         if (m_slots[index].priority != 0) return false;
         candidates[candidateCount] = monster;
         candidateTypes[candidateCount] = monster->Type();
-        candidateLeases[candidateCount] = m_slots[index].lease;
-        candidateSlots[candidateCount++] = index;
+        // Compact the validated snapshot in place before invoking callbacks.
+        neighbors[candidateCount++] = neighbors[i];
     }
     for (std::size_t i = 0; i < candidateCount; ++i)
     {
         if (!access->Allowed() || !PoolReady()) return false;
         auto* monster = candidates[i].Get<CCSOLScenarioMonster>();
-        if (!monster || m_pool.At(candidateSlots[i]) != monster || !PoolReady() ||
-            monster->Type() != candidateTypes[i] || m_pool.Lease(*monster) != candidateLeases[i])
+        if (!monster || m_pool.At(neighbors[i].slot) != monster || !PoolReady() ||
+            monster->Type() != candidateTypes[i] || m_pool.Lease(*monster) != neighbors[i].lease)
             return Fail("scenario occupancy death callback changed the pool");
         const auto* type = monster->Type();
         if (type && (type->skill >= 1000 || type->eventClass > 149)) continue;
         const bool prepared = m_deaths.BeforeSpawnClear(*monster);
         if (!access->Allowed() || !PoolReady() || candidates[i].Get<CBaseEntity>() != monster ||
-            m_pool.At(candidateSlots[i]) != monster ||
-            monster->Type() != candidateTypes[i] || m_pool.Lease(*monster) != candidateLeases[i])
+            m_pool.At(neighbors[i].slot) != monster ||
+            monster->Type() != candidateTypes[i] || m_pool.Lease(*monster) != neighbors[i].lease)
             return Fail("scenario pre-death callback changed a pool lease");
         if (!prepared) return Fail("scenario spawn-clear preparation failed");
         const bool requested = m_deaths.RequestSpawnClearDeath(*monster);
         // Golden-monster death may restore the original type in this same
         // lease. Only a new lease/entity invalidates the completed request.
         if (!access->Allowed() || !PoolReady() || candidates[i].Get<CBaseEntity>() != monster ||
-            m_pool.At(candidateSlots[i]) != monster ||
-            m_pool.Lease(*monster) != candidateLeases[i])
+            m_pool.At(neighbors[i].slot) != monster ||
+            m_pool.Lease(*monster) != neighbors[i].lease)
             return Fail("scenario death callback changed a pool lease");
         if (!requested) return Fail("scenario spawn-clear death request failed");
     }

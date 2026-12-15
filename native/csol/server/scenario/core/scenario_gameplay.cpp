@@ -359,7 +359,7 @@ bool CCSOLScenarioGameplay::ResolveSpawnOverlap(CSOLMonsterSpawnCall& call,
             return fail(m_deaths.Requests().Error().c_str());
         return true;
     };
-    std::array<CCSOLScenarioOccupancy::Neighbor, CCSOLMonsterPool::Capacity> neighbors{};
+    std::array<CCSOLScenarioOccupancy::Neighbor, CCSOLMonsterPool::Capacity> neighbors;
     std::size_t count{};
     if (!m_occupancy.SpawnNeighbors(current->pev->origin, neighbors, count))
         return fail(m_occupancy.Error().c_str());

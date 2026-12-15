@@ -42,8 +42,9 @@ public:
     bool Register(CCSOLScenarioMonster& monster, bool allowReturnedDeath = false);
     struct Neighbor
     {
-        std::size_t slot{};
-        std::uint64_t lease{};
+        // Only the [0, count) prefix of a query result is initialized.
+        std::size_t slot;
+        std::uint64_t lease;
     };
     // Movement uses the original radius1 query, without MakeRoom's solid or
     // priority filters. Entries follow row, column, then the existing chain.
@@ -64,9 +65,14 @@ public:
     const std::string& Error() const { return m_error; }
 
 private:
+    // FF remains the empty chain marker. Slots 128..199 must not sign-extend.
+    using Link = std::uint8_t;
+    static constexpr Link Empty = 0xff;
+    static_assert(CCSOLMonsterPool::Capacity <= Empty);
     struct Slot
     {
-        std::int8_t previous{-1}, next{-1}, priority{};
+        Link previous{Empty}, next{Empty};
+        std::int8_t priority{};
         std::int16_t x{-1}, y{-1};
         const csol::scenario::MonsterType* type{};
         std::uint64_t lease{};
@@ -75,15 +81,15 @@ private:
     bool PoolReady();
     bool Cell(const Vector& origin, int& x, int& y);
     bool Move(std::size_t slot, const Vector& origin);
-    bool Neighbors(int x, int y, int radius, std::array<std::size_t, CCSOLMonsterPool::Capacity>& slots,
+    bool Neighbors(int x, int y, int radius, std::array<Neighbor, CCSOLMonsterPool::Capacity>& slots,
         std::size_t& count);
-    std::int8_t& Head(int x, int y) { return m_heads[static_cast<std::size_t>(y) * m_width + x]; }
-    bool Index(int index) const { return index >= 0 && index < static_cast<int>(m_slots.size()); }
+    Link& Head(int x, int y) { return m_heads[static_cast<std::size_t>(y) * m_width + x]; }
+    bool Index(Link index) const { return index < m_slots.size(); }
 
     CCSOLMonsterPool& m_pool;
     CCSOLSpawnClearDeaths& m_deaths;
     std::array<Slot, CCSOLMonsterPool::Capacity> m_slots{};
-    std::vector<std::int8_t> m_heads;
+    std::vector<Link> m_heads;
     float m_minX{}, m_minY{}, m_inverseCell{};
     int m_width{}, m_height{};
     bool m_ready{}, m_busy{};

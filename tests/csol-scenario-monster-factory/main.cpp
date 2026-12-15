@@ -315,10 +315,11 @@ void ReplacementCases()
         Require(f.Spawn()==Result::Spawned,"both candidates exhausted");Check(f.Last().Type()->id==40,"only successful replacement decrements remaining");
     }
     {
-        Fixture f;for(int i=0;i<39;++i)Require(f.pool.Acquire(f.Row(40),7,f.map.SpawnPoints().Points()),"ordinary category filled");
+        Fixture f;for(std::size_t i=0;i<f.pool.Capacity;++i)Require(f.pool.Acquire(f.Row(40),7,f.map.SpawnPoints().Points()),"ordinary category filled");
         Check(f.Spawn()==Result::Skipped&&f.Quota()==1&&f.services.protectedQueries==0,"quota consumed before category cap");
         Check(f.Spawn(999)==Result::Skipped&&f.Quota()==1,"unknown type consumes no quota");
         Check(f.Spawn(40,0,999)==Result::Skipped&&f.Quota()==1,"missing point skips before type/quota");
+        Require(f.pool.Free(*f.pool.At(f.pool.Capacity-1)),"release last slot for independent priority2 quota case");
         Require(f.Spawn(42)==Result::Spawned,"priority2 bypasses quota");Check(f.Quota()==1,"priority2 quota unchanged");
     }
 }
@@ -392,7 +393,7 @@ void ReuseAndEarlyDeath()
         old->onDestroy=[&]{Require(f.owner->Reset(),"retained behavior destructor cancels dispatcher");};
         Check(f.Spawn(41)==Result::Cancelled&&replacement->resets==1&&old->destroyed==1,
             "query replacement reset uses current behavior; final destructor cancellation rechecked");
-        Check(f.pool.ActiveCount()==44,"cancelled same lease returned without touching other slots");
+        Check(f.pool.ActiveCount()==f.pool.Capacity-1,"cancelled same lease returned without touching other slots");
     }
     {
         Fixture f;Require(f.Spawn()==Result::Spawned,"spawn before reset gates");auto& m=f.Last();
@@ -498,7 +499,7 @@ void ClearPointCases()
         Fixture f; f.Row(40).clearPoint = 100;
         if (failure == 0) f.Fill();
         else if (failure == 1)
-            for (int i = 0; i < 39; ++i)
+            for (std::size_t i = 0; i < f.pool.Capacity; ++i)
                 Require(f.pool.Acquire(f.Row(40), 7, f.map.SpawnPoints().Points()) != nullptr, "fill actual ordinary category");
         else f.services.onEffects = [](auto&, auto&)->bool { throw std::runtime_error("pre-tail effect fault"); };
         Check(f.Spawn() == (failure == 2 ? Result::Failed : Result::Skipped) &&
@@ -530,7 +531,7 @@ void Cancellation()
     }
     for(int mode=0;mode<3;++mode)
     {
-        Fixture f;f.Hooked();auto* other=f.pool.At(44);Require(other!=nullptr,"independent redirected entity");
+        Fixture f;f.Hooked();auto* other=f.pool.At(f.pool.Capacity-1);Require(other!=nullptr,"independent redirected entity");
         f.onHook=[&](Hook* chain,CBaseAnimating* m)
         { if(mode==0)return;if(mode==1)chain->callOriginal(m);else chain->callOriginal(other); };
         const auto result=f.Spawn();
@@ -542,7 +543,7 @@ void Cancellation()
     }
     {
         Fixture f;f.services.onEffects=[&](auto& call,auto&){f.Reborrow(*call.Current());return true;};
-        Check(f.Spawn()==Result::Failed&&f.pool.ActiveCount()==45,"same-slot reborrow is not returned as incomplete old lease");
+        Check(f.Spawn()==Result::Failed&&f.pool.ActiveCount()==f.pool.Capacity,"same-slot reborrow is not returned as incomplete old lease");
     }
     {
         Fixture f;f.services.onEffects=[](auto&,auto&)->bool{throw std::runtime_error("explicit effect fault");};

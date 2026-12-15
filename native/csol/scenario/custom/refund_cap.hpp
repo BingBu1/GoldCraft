@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "../monsters/wave_capacity.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -25,7 +27,7 @@ struct RefundPair
 class RefundCap final
 {
 public:
-    static constexpr std::size_t MonsterCount = 45, PlayerCount = 33;
+    static constexpr std::size_t MonsterCount = WaveMonsterCapacity, PlayerCount = 33;
     explicit RefundCap(int limit) : limit_(limit), valid_(limit >= 0 && limit <= 32000) {}
     void Invalidate() { valid_ = false; }
     std::optional<int> Remaining(const RefundPair&);

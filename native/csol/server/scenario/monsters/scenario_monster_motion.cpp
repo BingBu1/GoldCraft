@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_monster_motion.h"
+#include "../core/scenario_performance.h"
 
 #include <algorithm>
 #include <bit>
@@ -81,23 +82,28 @@ CSOLMonsterMotionResult CSOL_CommitMonsterMotion(CSOLMonsterSpawnCall& call,
 
     if (now > avoidanceUntil)
     {
-        std::array<CCSOLScenarioOccupancy::Neighbor, CCSOLMonsterPool::Capacity> neighbors{};
+        namespace perf = csol::scenario::perf;
+        perf::Scope timing(perf::Timer::Avoidance);
+        std::array<CCSOLScenarioOccupancy::Neighbor, CCSOLMonsterPool::Capacity> neighbors;
         std::size_t count{};
         if (!occupancy.MovementNeighbors(monster->pev->origin, neighbors, count)) return Result::Failed;
-        // The spatial query performs no engine callbacks. Preserve its chain
-        // order; self/dead filtering belongs here, not to the occupancy layer.
+        perf::Add(perf::Counter::NeighborVisits, count);
+        // The grid, handle checks and vector math cannot invoke engine callbacks.
+        // Validate the owner at the batch boundary and again before committing.
+        // Each neighbor retains its own lease check in the original chain order.
+        if (count && Active(call) != monster) return Result::Cancelled;
+        const Vector centroid = monster->pev->origin + Vector(0, 0, appearance.centroidZ);
         for (std::size_t i = 0; i < count; ++i)
         {
-            if (!call.SameSession() || Active(call) != monster) return Result::Cancelled;
             auto* neighbor = occupancy.ResolveNeighbor(neighbors[i]);
             if (!neighbor || neighbor == monster || neighbor->pev->deadflag == DEAD_DEAD) continue;
-            const Vector centroid = monster->pev->origin + Vector(0, 0, appearance.centroidZ);
             const Vector delta = neighbor->pev->origin - centroid;
             if (!Finite(delta)) return Result::Failed;
             const float squared = (delta.y * delta.y + delta.x * delta.x) + delta.z * delta.z;
             if (!(squared < 6199.9873046875f)) continue;
             const float inverse = InverseLength(squared);
             if (inverse == 0) continue;
+            perf::Add(perf::Counter::NeighborForces);
             const float amount = (1.0f / inverse) - 78.73999786376953f;
             planar.x += amount * (delta.x * inverse);
             planar.y += amount * (delta.y * inverse);

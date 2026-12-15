@@ -95,9 +95,9 @@ void Population(Clock::time_point now, Phase phase)
 void PrintDistribution(const char* kind, const char* phase, const Distribution& value)
 {
     if (!value.count) return;
-    SERVER_PRINT(UTIL_VarArgs("[csol_perf] %s phase=%s n=%llu mean_ms=%.6f p50_bucket_upper_ms=%.3f p95_bucket_upper_ms=%.3f max_ms=%.6f rate_hz=%.3f\n",
+    SERVER_PRINT(UTIL_VarArgs("[csol_perf] %s phase=%s n=%llu mean_ms=%.6f p50_bucket_upper_ms=%.3f p95_bucket_upper_ms=%.3f p99_bucket_upper_ms=%.3f max_ms=%.6f rate_hz=%.3f\n",
         kind, phase, static_cast<unsigned long long>(value.count), value.total / (1.0e6 * value.count),
-        value.Percentile(50), value.Percentile(95), value.maximum / 1.0e6,
+        value.Percentile(50), value.Percentile(95), value.Percentile(99), value.maximum / 1.0e6,
         value.total ? value.count * 1.0e9 / value.total : 0));
 }
 void Report()

@@ -34,7 +34,7 @@ void Ledger()
     Check(cap.Commit(reconnect, 80), "replacement registration is current");
     Check(cap.Remaining(reborrow) == 1000, "reborrow has a new monster budget");
     Check(!cap.Remaining(reconnect) && !cap.Commit(reconnect, 0), "old lease cannot reset a replacement");
-    Check(!cap.Remaining({45, 1, {1, 1}}) && !cap.Remaining({0, 0, {1, 1}}) &&
+    Check(!cap.Remaining({RefundCap::MonsterCount, 1, {1, 1}}) && !cap.Remaining({0, 0, {1, 1}}) &&
         !cap.Remaining({0, 1, {0, 1}}) && !cap.Remaining({0, 1, {33, 1}}) &&
         !cap.Remaining({0, 1, {1, 0}}), "invalid identities never index the ledger");
     Check(!cap.Commit(reborrow, -1), "negative commits never restore budget");

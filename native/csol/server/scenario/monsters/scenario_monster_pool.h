@@ -9,6 +9,7 @@
 #include "scenario_monster_speed.h"
 #include "../../../scenario/monsters/monster_types.hpp"
 #include "../../../scenario/monsters/champion_budget.hpp"
+#include "../../../scenario/monsters/wave_capacity.hpp"
 
 #include <array>
 #include <cstdint>
@@ -170,8 +171,8 @@ enum class CSOLMonsterPoolState { Empty, Ready, Failed };
 class CCSOLMonsterPool
 {
 public:
-    static constexpr std::size_t Capacity = 45;
-    static constexpr std::array<int, 3> CategoryLimits{39, 4, 2};
+    static constexpr std::size_t Capacity = csol::scenario::WaveMonsterCapacity;
+    static constexpr std::array<int, 3> CategoryLimits{static_cast<int>(Capacity), 4, 2};
     CCSOLMonsterPool() = default;
     ~CCSOLMonsterPool();
     CCSOLMonsterPool(const CCSOLMonsterPool&) = delete;

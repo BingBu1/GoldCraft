@@ -583,7 +583,7 @@ void World(Engine& e)
         Check(e.nextEntity>originalCount,"collection appended proxy after captured edictCount");
         Check(poolAllocations==CCSOLMonsterPool::Capacity&&std::count(
             e.events.begin()+static_cast<std::ptrdiff_t>(firstEvent),e.events.end(),"load:maps/zs_deadend.nav")==1,
-            "actual Combat world precaches its 45-slot monster pool and navigation once");
+            "actual Combat world precaches its wave monster pool and navigation once");
         if(validGroup)
         {
             auto* rules=dynamic_cast<CHalfLifeMultiplay*>(g_pGameRules);

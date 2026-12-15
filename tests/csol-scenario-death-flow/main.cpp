@@ -150,7 +150,7 @@ struct Fixture
     {
         engine.Markers();
         Require(map.BeginMap("map_session_test") && map.CollectEntities() && map.BeginRound(0, 0, 0, events), "real map and round initialize");
-        Require(pool.Initialize(), "real 45-slot pool initializes"); events.Clear();
+        Require(pool.Initialize(), "real wave pool initializes"); events.Clear();
     }
     ~Fixture()
     {
@@ -269,7 +269,7 @@ void Requests()
     }
     {
         Fixture f; std::vector<CCSOLScenarioMonster*> monsters;
-        for (int i = 0; i < 45; ++i) monsters.push_back(&f.Get(i < 39 ? 0 : 1));
+        for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity; ++i) monsters.push_back(&f.Get(i < CCSOLMonsterPool::Capacity - 6 ? 0 : 1));
         auto& a = *monsters[0]; const auto oldLease = f.pool.Lease(a);
         const auto global = f.requests.BeginTimedEvents(); Require(bool(global), "queued lease scope"); f.requests.Request(a, f.Args(11));
         Require(f.pool.Free(a), "return old lease"); auto& replacement = f.Get();

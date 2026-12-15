@@ -135,7 +135,7 @@ struct Fixture
         }
         Require(map.BeginMap("map_session_test")&&map.CollectEntities()&&map.BeginRound(0,10,0,events),
             "real Map/TRG owns a live round generation");
-        Require(pool.BindEntityAccess(map.EntityAccess())&&pool.Initialize(),"actual45-slot pool shares map access");
+        Require(pool.BindEntityAccess(map.EntityAccess())&&pool.Initialize(),"actual wave pool shares map access");
         type.id=30200;type.skill=1002;type.appearance="zbs_bossL_big02";type.priority=2;
         type.speed=175;type.color={71,72,73};type.column21={2,3,155};
         monster=pool.Acquire(type,1,map.SpawnPoints().Points());
@@ -180,7 +180,7 @@ struct Fixture
         if(pool.EntityAccessAllowed())
             Check(pool.Shutdown()&&pool.RegisteredCount()==0,"live controller fixture detaches pool registrations before map end");
         else
-            Check(!pool.Shutdown()&&pool.RegisteredCount()==45,
+            Check(!pool.Shutdown()&&pool.RegisteredCount()==pool.Capacity,
                 "revoked map retains all pool registrations for engine-owned OnDestroy callbacks");
         // All controller/map operations have returned; EndMap can reset its
         // handle snapshots without accessing revoked private entity storage.
