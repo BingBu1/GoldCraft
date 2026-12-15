@@ -12588,16 +12588,21 @@ index 0000000..5ea67d8
 +};
 diff --git a/src/studio_diagnostics.cpp b/src/studio_diagnostics.cpp
 new file mode 100644
-index 0000000..2cc0b84
+index 0000000..0ceff89
 --- /dev/null
 +++ b/src/studio_diagnostics.cpp
-@@ -0,0 +1,636 @@
+@@ -0,0 +1,700 @@
 +#include "gl_local.h"
 +#include "draw_parameter_dispatch.h"
 +#include "draw_parameter_stream.h"
 +#include <algorithm>
 +#include <array>
++#include <charconv>
 +#include <chrono>
++#include <cstring>
++#include <memory_resource>
++#include <string_view>
++#include <type_traits>
 +#include <iomanip>
 +#include <vector>
 +
@@ -12929,7 +12934,89 @@ index 0000000..2cc0b84
 +    int                                 studioShadowPlan{};
 +    float                               fpsMax{}, fpsOverride{}, vsync{};
 +};
-+std::vector<ProfileFrame> profileFrames;
++// Encode a sample as soon as its GPU timestamps are complete. GL and VFS
++// calls stay on the render thread. The last frame only has to serialize the
++// still-pending query slots, even for a MaxProfileFrames capture.
++struct ProfileText
++{
++    std::string bytes;
++    ProfileText& operator<<(std::string_view value) { bytes.append(value); return *this; }
++    ProfileText& operator<<(char value) { bytes.push_back(value); return *this; }
++    template<typename T> requires std::is_arithmetic_v<T>
++    ProfileText& operator<<(T value)
++    {
++        // Enough for the sign, all 309 integer digits of a double and .dddd.
++        char buffer[320];
++        std::to_chars_result result;
++        if constexpr (std::is_floating_point_v<T>)
++            result = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, 4);
++        else
++            result = std::to_chars(buffer, buffer + sizeof(buffer), value);
++        bytes.append(buffer, result.ptr);
++        return *this;
++    }
++};
++
++std::pmr::monotonic_buffer_resource profileStorage{256 * 1024};
++std::vector<std::string_view>       profileRows;
++ProfileText                         profileText;
++
++void EncodeProfileFrame(ProfileText& out, const ProfileFrame& f)
++{
++    out << "{\"time\":" << f.time << ",\"interval\":" << f.interval << ",\"render\":" << f.render
++        << ",\"focused\":" << f.focused << ",\"deferred\":" << f.deferred << ",\"diagnostics\":" << f.diagnostics
++        << ",\"shadows\":" << f.shadows << ",\"lightsVisible\":" << f.lights << ",\"width\":" << f.width << ",\"height\":" << f.height
++        << ",\"origin\":[" << f.origin[0] << ',' << f.origin[1] << ',' << f.origin[2]
++        << "],\"angles\":[" << f.angles[0] << ',' << f.angles[1] << ',' << f.angles[2] << ']';
++    out << ",\"shadowCullTests\":" << f.cullTests << ",\"shadowCulled\":" << f.culled;
++    out << ",\"boneCacheHits\":" << f.boneCacheHits << ",\"boneCacheMisses\":" << f.boneCacheMisses;
++    out << ",\"studioBoneMergeHits\":" << f.studioBoneMergeHits
++        << ",\"studioBoneMergeMisses\":" << f.studioBoneMergeMisses
++        << ",\"studioBoneMergeBypasses\":" << f.studioBoneMergeBypasses;
++    out << ",\"boneCacheAllocations\":" << f.boneCacheAllocations
++        << ",\"boneCacheReuses\":" << f.boneCacheReuses << ",\"boneCacheOverflows\":" << f.boneCacheOverflows;
++    out << ",\"studioDepthFastMeshes\":" << f.studioDepthFastMeshes
++        << ",\"studioDepthFallbackMeshes\":" << f.studioDepthFallbackMeshes;
++    out << ",\"studioBonePaletteUploads\":" << f.studioBonePaletteUploads
++        << ",\"studioBonePaletteReuses\":" << f.studioBonePaletteReuses
++        << ",\"studioBonePaletteUploadBytes\":" << f.studioBonePaletteUploadBytes
++        << ",\"studioBonePaletteFallbacks\":" << f.studioBonePaletteFallbacks
++        << ",\"studioBonePaletteCache\":" << f.studioBonePaletteCache;
++    out << ",\"studioShadowPlan\":" << f.studioShadowPlan
++        << ",\"studioShadowPlanBuilds\":" << f.shadowPlan.builds
++        << ",\"studioShadowPlanReuses\":" << f.shadowPlan.reuses
++        << ",\"studioShadowPlanInvalidations\":" << f.shadowPlan.invalidations
++        << ",\"studioShadowPlanFallbackModels\":" << f.shadowPlan.fallbackModels;
++    out << ",\"drawParameterStream\":" << f.drawParameterStream
++        << ",\"drawParameterUploads\":" << f.drawParameters.streamedDraws
++        << ",\"drawParameterBytes\":" << f.drawParameters.streamedBytes
++        << ",\"drawParameterFallbacks\":" << f.drawParameters.fallbacks
++        << ",\"drawParameterBusyFallbacks\":" << f.drawParameters.busyFallbacks
++        << ",\"drawParameterSyncFailures\":" << f.drawParameters.syncFailures;
++    out << ",\"worldMaterialBatch\":" << f.worldMaterialBatch
++        << ",\"worldMaterialChains\":" << f.worldMaterialChains
++        << ",\"worldMaterialSubmissions\":" << f.worldMaterialSubmissions
++        << ",\"worldMaterialBatches\":" << f.worldMaterialBatches;
++    out << ",\"shadowCull\":" << f.shadowCull << ",\"mainViews\":" << f.views << ",\"gpuReady\":" << f.gpuReady
++        << ",\"studioFaceCull\":" << f.studioFaceCull
++        << ",\"studioDepthExecutor\":" << f.studioDepthExecutor
++        << ",\"fpsMax\":" << f.fpsMax << ",\"fpsOverride\":" << f.fpsOverride << ",\"vsync\":" << f.vsync;
++    for (size_t i = 0; i < ProfileStages; ++i)
++        out << ",\"" << ProfileNames[i] << "\":" << f.stages[i] << ",\"" << ProfileNames[i] << "Calls\":" << f.calls[i]
++            << ",\"gpu_" << ProfileNames[i] << "\":" << f.gpuStages[i];
++    out << '}';
++}
++
++void StoreProfileFrame(size_t index, const ProfileFrame& frame)
++{
++    auto& bytes = profileText.bytes;
++    bytes.clear();
++    EncodeProfileFrame(profileText, frame);
++    auto* text = static_cast<char*>(profileStorage.allocate(bytes.size(), 1));
++    std::memcpy(text, bytes.data(), bytes.size());
++    profileRows[index] = {text, bytes.size()};
++}
++
 +ProfileFrame              profileFrame{};
 +DrawParameterStreamStats  drawParameterStart{};
 +StudioShadowPlanStats     shadowPlanStart{};
@@ -12944,6 +13031,7 @@ index 0000000..2cc0b84
 +    std::array<RProfileStage, GpuSpans> stages{};
 +    size_t                              frame{}, count{};
 +    bool                                pending{};
++    ProfileFrame                        sample{};
 +};
 +std::array<GpuFrame, GpuSlots> gpuFrames{};
 +GpuFrame*                      gpuFrame{};
@@ -12968,7 +13056,7 @@ index 0000000..2cc0b84
 +            }
 +        }
 +        if (!ready) continue;
-+        auto& frame = profileFrames[slot.frame];
++        auto& frame = slot.sample;
 +        for (size_t i = 0; i < slot.count; ++i)
 +        {
 +            GLuint64 begin{}, end{};
@@ -12977,6 +13065,7 @@ index 0000000..2cc0b84
 +            if (end >= begin) frame.gpuStages[static_cast<size_t>(slot.stages[i])] += double(end - begin) / 1000000;
 +        }
 +        frame.gpuReady = 1;
++        StoreProfileFrame(slot.frame, frame);
 +        slot.pending   = false;
 +    }
 +}
@@ -12989,65 +13078,32 @@ index 0000000..2cc0b84
 +    if (compareCulling) gEngfuncs.Cvar_SetValue("r_shadow_caster_cull", savedCulling);
 +    compareCulling = false;
 +    gEngfuncs.Cvar_SetValue("r_renderer_profile_compare", 0);
-+    std::ostringstream out;
-+    out << std::fixed << std::setprecision(4)
-+        << "{\"schema\":2,\"clock\":\"steady_clock\",\"unit\":\"milliseconds\","
++    for (const auto& slot : gpuFrames)
++        if (slot.pending) StoreProfileFrame(slot.frame, slot.sample);
++
++    auto& bytes = profileText.bytes;
++    bytes.clear();
++    profileText << "{\"schema\":2,\"clock\":\"steady_clock\",\"unit\":\"milliseconds\","
 +        << "\"stageTimesInclusive\":true,\"gpuClock\":\"GL_TIMESTAMP\",\"gpuWaits\":false,\"frames\":[";
-+    bool first = true;
-+    for (const auto& f : profileFrames)
-+    {
-+        if (!first) out << ',';
-+        first = false;
-+        out << "{\"time\":" << f.time << ",\"interval\":" << f.interval << ",\"render\":" << f.render
-+            << ",\"focused\":" << f.focused << ",\"deferred\":" << f.deferred << ",\"diagnostics\":" << f.diagnostics
-+            << ",\"shadows\":" << f.shadows << ",\"lightsVisible\":" << f.lights << ",\"width\":" << f.width << ",\"height\":" << f.height
-+            << ",\"origin\":[" << f.origin[0] << ',' << f.origin[1] << ',' << f.origin[2]
-+            << "],\"angles\":[" << f.angles[0] << ',' << f.angles[1] << ',' << f.angles[2] << ']';
-+        out << ",\"shadowCullTests\":" << f.cullTests << ",\"shadowCulled\":" << f.culled;
-+        out << ",\"boneCacheHits\":" << f.boneCacheHits << ",\"boneCacheMisses\":" << f.boneCacheMisses;
-+        out << ",\"studioBoneMergeHits\":" << f.studioBoneMergeHits
-+            << ",\"studioBoneMergeMisses\":" << f.studioBoneMergeMisses
-+            << ",\"studioBoneMergeBypasses\":" << f.studioBoneMergeBypasses;
-+        out << ",\"boneCacheAllocations\":" << f.boneCacheAllocations
-+            << ",\"boneCacheReuses\":" << f.boneCacheReuses << ",\"boneCacheOverflows\":" << f.boneCacheOverflows;
-+        out << ",\"studioDepthFastMeshes\":" << f.studioDepthFastMeshes
-+            << ",\"studioDepthFallbackMeshes\":" << f.studioDepthFallbackMeshes;
-+        out << ",\"studioBonePaletteUploads\":" << f.studioBonePaletteUploads
-+            << ",\"studioBonePaletteReuses\":" << f.studioBonePaletteReuses
-+            << ",\"studioBonePaletteUploadBytes\":" << f.studioBonePaletteUploadBytes
-+            << ",\"studioBonePaletteFallbacks\":" << f.studioBonePaletteFallbacks
-+            << ",\"studioBonePaletteCache\":" << f.studioBonePaletteCache;
-+        out << ",\"studioShadowPlan\":" << f.studioShadowPlan
-+            << ",\"studioShadowPlanBuilds\":" << f.shadowPlan.builds
-+            << ",\"studioShadowPlanReuses\":" << f.shadowPlan.reuses
-+            << ",\"studioShadowPlanInvalidations\":" << f.shadowPlan.invalidations
-+            << ",\"studioShadowPlanFallbackModels\":" << f.shadowPlan.fallbackModels;
-+        out << ",\"drawParameterStream\":" << f.drawParameterStream
-+            << ",\"drawParameterUploads\":" << f.drawParameters.streamedDraws
-+            << ",\"drawParameterBytes\":" << f.drawParameters.streamedBytes
-+            << ",\"drawParameterFallbacks\":" << f.drawParameters.fallbacks
-+            << ",\"drawParameterBusyFallbacks\":" << f.drawParameters.busyFallbacks
-+            << ",\"drawParameterSyncFailures\":" << f.drawParameters.syncFailures;
-+        out << ",\"worldMaterialBatch\":" << f.worldMaterialBatch
-+            << ",\"worldMaterialChains\":" << f.worldMaterialChains
-+            << ",\"worldMaterialSubmissions\":" << f.worldMaterialSubmissions
-+            << ",\"worldMaterialBatches\":" << f.worldMaterialBatches;
-+        out << ",\"shadowCull\":" << f.shadowCull << ",\"mainViews\":" << f.views << ",\"gpuReady\":" << f.gpuReady
-+            << ",\"studioFaceCull\":" << f.studioFaceCull
-+            << ",\"studioDepthExecutor\":" << f.studioDepthExecutor
-+            << ",\"fpsMax\":" << f.fpsMax << ",\"fpsOverride\":" << f.fpsOverride << ",\"vsync\":" << f.vsync;
-+        for (size_t i = 0; i < ProfileStages; ++i)
-+            out << ",\"" << ProfileNames[i] << "\":" << f.stages[i] << ",\"" << ProfileNames[i] << "Calls\":" << f.calls[i]
-+                << ",\"gpu_" << ProfileNames[i] << "\":" << f.gpuStages[i];
-+        out << '}';
-+    }
-+    out << "],\"mapEdits\":";
-+    WriteEditHistory(out);
-+    out << '}';
 +    if (auto file = FILESYSTEM_ANY_OPEN("renderer/frame-profile.json", "wt", "GAMECONFIG"))
 +    {
-+        const auto result = out.str();
-+        FILESYSTEM_ANY_WRITE(result.data(), result.size(), file);
++        auto flush = [&] {
++            FILESYSTEM_ANY_WRITE(bytes.data(), bytes.size(), file);
++            bytes.clear();
++        };
++        bool first = true;
++        for (auto row : profileRows)
++        {
++            if (!first) bytes.push_back(',');
++            first = false;
++            bytes.append(row);
++            if (bytes.size() >= 256 * 1024) flush();
++        }
++        std::ostringstream edits;
++        edits << std::fixed << std::setprecision(4);
++        WriteEditHistory(edits);
++        profileText << "],\"mapEdits\":" << edits.str() << '}';
++        flush();
 +        FILESYSTEM_ANY_CLOSE(file);
 +    }
 +    R_ProfileShutdown();
@@ -13084,6 +13140,9 @@ index 0000000..2cc0b84
 +    compareCulling = false;
 +    profileActive  = false;
 +    gpuFrame       = nullptr;
++    profileRows.clear();
++    profileStorage.release();
++    std::string{}.swap(profileText.bytes);
 +    for (auto& slot : gpuFrames)
 +    {
 +        if (slot.queries[0]) glDeleteQueries(static_cast<GLsizei>(slot.queries.size()), slot.queries.data());
@@ -13159,8 +13218,8 @@ index 0000000..2cc0b84
 +    if (!profileActive)
 +    {
 +        if (!(profile->value > 0)) return;
-+        profileFrames.clear();
-+        profileFrames.reserve(MaxProfileFrames);
++        profileRows.clear();
++        profileRows.reserve(MaxProfileFrames);
 +        profileStart   = ProfileNow();
 +        profileStop    = profileStart + (std::min)(profile->value, 30.0f);
 +        previousFrame  = 0;
@@ -13169,12 +13228,12 @@ index 0000000..2cc0b84
 +        profileActive  = true;
 +    }
 +    CollectGpuProfile();
-+    if (compareCulling) gEngfuncs.Cvar_SetValue("r_shadow_caster_cull", static_cast<float>(profileFrames.size() % 2));
++    if (compareCulling) gEngfuncs.Cvar_SetValue("r_shadow_caster_cull", static_cast<float>(profileRows.size() % 2));
 +    gpuFrame = nullptr;
 +    for (auto& slot : gpuFrames)
 +    {
 +        if (slot.pending) continue;
-+        slot.frame = profileFrames.size();
++        slot.frame = profileRows.size();
 +        slot.count = 0;
 +        gpuFrame   = &slot;
 +        break;
@@ -13223,10 +13282,15 @@ index 0000000..2cc0b84
 +    profileFrame.fpsMax      = gEngfuncs.pfnGetCvarFloat("fps_max");
 +    profileFrame.fpsOverride = gEngfuncs.pfnGetCvarFloat("fps_override");
 +    profileFrame.vsync       = gEngfuncs.pfnGetCvarFloat("gl_vsync");
-+    profileFrames.push_back(profileFrame);
-+    if (gpuFrame) gpuFrame->pending = gpuFrame->count > 0;
++    profileRows.emplace_back();
++    if (gpuFrame && gpuFrame->count)
++    {
++        gpuFrame->sample = profileFrame;
++        gpuFrame->pending = true;
++    }
++    else StoreProfileFrame(profileRows.size() - 1, profileFrame);
 +    gpuFrame = nullptr;
-+    if (now >= profileStop || profileFrames.size() >= MaxProfileFrames || profile->value <= 0) WriteProfile();
++    if (now >= profileStop || profileRows.size() >= MaxProfileFrames || profile->value <= 0) WriteProfile();
 +}
 diff --git a/tests/studio_player_tests.cpp b/tests/studio_player_tests.cpp
 new file mode 100644
