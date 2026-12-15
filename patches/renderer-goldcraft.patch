@@ -272,10 +272,89 @@ index df2097c..f61be0b 100644
 \ No newline at end of file
 +}
 diff --git a/assets/svencoop/renderer/shader/sprite_shader.frag.glsl b/assets/svencoop/renderer/shader/sprite_shader.frag.glsl
-index d9bb651..e7815d2 100644
+index d9bb651..1aecfd0 100644
 --- a/assets/svencoop/renderer/shader/sprite_shader.frag.glsl
 +++ b/assets/svencoop/renderer/shader/sprite_shader.frag.glsl
-@@ -73,7 +73,7 @@ void main(void)
+@@ -1,7 +1,14 @@
+ #version 430
+ 
++#define GOLDCRAFT_SPRITE_BATCH_ABI 1
++
+ #include "common.h"
+ 
++#ifdef SPRITE_BATCH_ENABLED
++layout(binding = 16) uniform sampler2D spriteTextures[8];
++flat in uvec2 v_textures;
++flat in float v_lerp;
++#else
+ layout (location = SPRITE_VA_UP_DOWN_LEFT_RIGHT) uniform vec4 in_up_down_left_right;
+ layout (location = SPRITE_VA_COLOR) uniform vec4 in_color;
+ layout (location = SPRITE_VA_ORIGIN) uniform vec3 in_origin;
+@@ -14,6 +21,7 @@ layout(binding = 0) uniform sampler2D baseTex;
+ #if defined(LERP_ENABLED)
+ layout(binding = 1) uniform sampler2D oldTex;
+ #endif
++#endif
+ 
+ in vec3 v_worldpos;
+ in vec3 v_normal;
+@@ -29,11 +37,35 @@ layout(location = 2) out vec4 out_WorldNorm;
+ layout(location = 3) out vec4 out_Specular;
+ #endif
+ 
++#ifdef SPRITE_BATCH_ENABLED
++vec4 SampleSprite(uint slot, vec2 uv, vec2 dx, vec2 dy)
++{
++    // Constant sampler indices keep this valid for nonuniform sprite IDs.
++    switch (slot)
++    {
++        case 0u: return textureGrad(spriteTextures[0], uv, dx, dy);
++        case 1u: return textureGrad(spriteTextures[1], uv, dx, dy);
++        case 2u: return textureGrad(spriteTextures[2], uv, dx, dy);
++        case 3u: return textureGrad(spriteTextures[3], uv, dx, dy);
++        case 4u: return textureGrad(spriteTextures[4], uv, dx, dy);
++        case 5u: return textureGrad(spriteTextures[5], uv, dx, dy);
++        case 6u: return textureGrad(spriteTextures[6], uv, dx, dy);
++        default: return textureGrad(spriteTextures[7], uv, dx, dy);
++    }
++}
++#endif
++
+ void main(void)
+ {
+ 	ClipPlaneTest(v_worldpos.xyz, v_normal.xyz);
+ 
++#ifdef SPRITE_BATCH_ENABLED
++    // Compute gradients outside the sampler switch and before alpha testing.
++    vec2 dx = dFdx(v_texcoord), dy = dFdy(v_texcoord);
++    vec4 baseColor = SampleSprite(v_textures.x, v_texcoord, dx, dy);
++#else
+ 	vec4 baseColor = texture(baseTex, v_texcoord);
++#endif
+ 	
+ 	#if defined(ALPHA_TEST_ENABLED)
+         float alpha = baseColor.a;
+@@ -45,11 +77,19 @@ void main(void)
+ 
+ 	#if defined(LERP_ENABLED)
+ 		
++#ifdef SPRITE_BATCH_ENABLED
++        vec4 oldColor = SampleSprite(v_textures.y, v_texcoord, dx, dy);
++#else
+ 		vec4 oldColor = texture(oldTex, v_texcoord);
++#endif
+ 
+ 		oldColor = ProcessDiffuseColor(oldColor);
+ 
++#ifdef SPRITE_BATCH_ENABLED
++        baseColor = mix(oldColor, baseColor, v_lerp);
++#else
+ 		baseColor = mix(oldColor, baseColor, in_lerp);
++#endif
+ 
+ 	#endif
+ 
+@@ -73,7 +113,7 @@ void main(void)
  	out_Diffuse = baseColor;
  	out_Lightmap = lightmapColor;
  	out_WorldNorm = vec4(vOctNormal.x, vOctNormal.y, flDistanceToFragment, 0.0);
@@ -284,6 +363,50 @@ index d9bb651..e7815d2 100644
  
  #else
  
+diff --git a/assets/svencoop/renderer/shader/sprite_shader.vert.glsl b/assets/svencoop/renderer/shader/sprite_shader.vert.glsl
+index 5f77827..08a7ddd 100644
+--- a/assets/svencoop/renderer/shader/sprite_shader.vert.glsl
++++ b/assets/svencoop/renderer/shader/sprite_shader.vert.glsl
+@@ -1,13 +1,28 @@
+ #version 430
+ 
++#define GOLDCRAFT_SPRITE_BATCH_ABI 1
++
+ #include "common.h"
+ 
++#ifdef SPRITE_BATCH_ENABLED
++layout(location = 0) in vec4 in_up_down_left_right;
++layout(location = 1) in vec4 in_color;
++layout(location = 2) in vec4 in_origin_scale;
++layout(location = 3) in float in_lerp;
++layout(location = 4) in uvec2 in_textures;
++#define in_origin in_origin_scale.xyz
++#define in_scale in_origin_scale.w
++#define in_angles vec3(0.0)
++flat out uvec2 v_textures;
++flat out float v_lerp;
++#else
+ layout (location = SPRITE_VA_UP_DOWN_LEFT_RIGHT) uniform vec4 in_up_down_left_right;
+ layout (location = SPRITE_VA_COLOR) uniform vec4 in_color;
+ layout (location = SPRITE_VA_ORIGIN) uniform vec3 in_origin;
+ layout (location = SPRITE_VA_ANGLES) uniform vec3 in_angles;
+ layout (location = SPRITE_VA_SCALE) uniform float in_scale;
+ layout (location = SPRITE_VA_LERP) uniform float in_lerp;
++#endif
+ 
+ out vec3 v_worldpos;
+ out vec3 v_normal;
+@@ -90,6 +105,10 @@ void R_GetSpriteAxes_Oriented(vec3 angles, inout vec3 forward, inout vec3 right,
+ 
+ void main()
+ {
++#ifdef SPRITE_BATCH_ENABLED
++    v_textures = in_textures;
++    v_lerp = in_lerp;
++#endif
+ 	float up = in_up_down_left_right.x;
+ 	float down = in_up_down_left_right.y;
+ 	float left = in_up_down_left_right.z;
 diff --git a/assets/svencoop/renderer/shader/studio_shader.frag.glsl b/assets/svencoop/renderer/shader/studio_shader.frag.glsl
 index 2fb67ac..b02bc5c 100644
 --- a/assets/svencoop/renderer/shader/studio_shader.frag.glsl
@@ -1799,7 +1922,7 @@ index db8b533..2e8c3ad 100644
      {
          ReleaseFrame(it);
 diff --git a/src/gl_rmain.cpp b/src/gl_rmain.cpp
-index d59b139..e465b99 100644
+index d59b139..96a940b 100644
 --- a/src/gl_rmain.cpp
 +++ b/src/gl_rmain.cpp
 @@ -1,5 +1,12 @@
@@ -1925,7 +2048,75 @@ index d59b139..e465b99 100644
  
      if (gTriAPICommand.GLPrimitiveCode == GL_LINES)
      {
-@@ -2400,6 +2450,7 @@ void R_DrawCurrentEntity(bool bTransparent)
+@@ -1932,17 +1982,25 @@ void __stdcall CoreProfile_glColor4ub(unsigned char r, unsigned char g, unsigned
+     g_GLColor[3] = a / 255.0f;
+ }
+ 
++static void DrawCurrentEntity(bool transparent, SpriteDrawList* list);
++
+ void R_DrawTEntitiesOnList(int onlyClientDraw)
+ {
+     if (onlyClientDraw)
+         return;
+ 
++    SpriteDrawList sprites;
++    auto* list = g_bIsRenderingView && !opaqueNestedView && !g_bIsRenderingPortalViews &&
++        !CL_IsDevOverviewMode() && R_CanBatchSprites() ? &sprites : nullptr;
+     for (int i = 0; i < (*numTransObjs); i++)
+     {
+-        (*currententity) = (*transObjects)[i].pEnt;
+-
+-        R_DrawCurrentEntity(true);
++        auto* entity = (*transObjects)[i].pEnt;
++        if (list && (!entity->model || entity->model->type != mod_sprite))
++            list->boundary();
++        (*currententity) = entity;
++        DrawCurrentEntity(true, list);
+     }
++    if (list) list->boundary();
+ }
+ 
+ void R_DrawGlowStencil()
+@@ -2187,7 +2245,7 @@ entity_state_t* R_GetPlayerState(int playerIndex)
+     return IEngineStudio.GetPlayerState(playerIndex);
+ }
+ 
+-void R_DrawSpriteEntity(bool bTransparent)
++static void R_DrawSpriteEntity(bool bTransparent, SpriteDrawList* list)
+ {
+     if ((*currententity)->curstate.body)
+     {
+@@ -2211,7 +2269,7 @@ void R_DrawSpriteEntity(bool bTransparent)
+ 
+     if ((*r_blend) > 0)
+     {
+-        R_DrawSpriteModel((*currententity));
++        R_DrawSpriteModel((*currententity), list);
+     }
+ }
+ 
+@@ -2362,6 +2420,11 @@ void R_DrawStudioEntity(bool bTransparent)
+ }
+ 
+ void R_DrawCurrentEntity(bool bTransparent)
++{
++    DrawCurrentEntity(bTransparent, nullptr);
++}
++
++static void DrawCurrentEntity(bool bTransparent, SpriteDrawList* list)
+ {
+     if (!(r_draw_classify & DRAW_CLASSIFY_OPAQUE_ENTITIES) && !bTransparent)
+         return;
+@@ -2390,7 +2453,7 @@ void R_DrawCurrentEntity(bool bTransparent)
+     {
+         case mod_sprite:
+         {
+-            R_DrawSpriteEntity(bTransparent);
++            R_DrawSpriteEntity(bTransparent, list);
+             break;
+         }
+         case mod_brush:
+@@ -2400,6 +2463,7 @@ void R_DrawCurrentEntity(bool bTransparent)
          }
          case mod_studio:
          {
@@ -1933,7 +2124,7 @@ index d59b139..e465b99 100644
              R_DrawStudioEntity(bTransparent);
              break;
          }
-@@ -2948,6 +2999,7 @@ void R_RenderViewStart()
+@@ -2948,6 +3012,7 @@ void R_RenderViewStart()
              R_AddVisibleDynamicLight(dynamicLight);
          }
      }
@@ -1941,7 +2132,7 @@ index d59b139..e465b99 100644
  }
  
  /*
-@@ -2960,6 +3012,7 @@ void R_RenderFrameStart()
+@@ -2960,6 +3025,7 @@ void R_RenderFrameStart()
      ++(*r_framecount);
  
      R_BeginRingBufferFrame();
@@ -1949,7 +2140,7 @@ index d59b139..e465b99 100644
  
      g_PostProcessGlowStencilEntities.clear();
      g_PostProcessGlowEnableDepthTestStencilEntities.clear();
-@@ -3011,6 +3064,8 @@ void R_RenderEndFrame()
+@@ -3011,6 +3077,8 @@ void R_RenderEndFrame()
          cb->OnRenderEndFrame();
      }
  
@@ -1958,7 +2149,7 @@ index d59b139..e465b99 100644
      R_EndRingBufferFrame();
  }
  
-@@ -3055,6 +3110,10 @@ void GL_Finish2D()
+@@ -3055,6 +3123,10 @@ void GL_Finish2D()
  
  void GL_BeginRendering(int* x, int* y, int* width, int* height)
  {
@@ -1969,7 +2160,7 @@ index d59b139..e465b99 100644
      /*
  		if (gl_vsync.value != g_IsVSyncEnabled)
  		{
-@@ -3093,9 +3152,11 @@ void GL_BeginRendering(int* x, int* y, int* width, int* height)
+@@ -3093,9 +3165,11 @@ void GL_BeginRendering(int* x, int* y, int* width, int* height)
  
      R_RenderFrameStart();
  
@@ -1982,7 +2173,7 @@ index d59b139..e465b99 100644
      }
      else
      {
-@@ -3133,10 +3194,16 @@ void R_PreRenderView()
+@@ -3133,10 +3207,16 @@ void R_PreRenderView()
      }
  
      R_RenderViewStart();
@@ -2002,7 +2193,7 @@ index d59b139..e465b99 100644
  
      //Restore states because it might be corrupted by R_RenderWaterPass.
      if (R_IsGammaBlendEnabled())
-@@ -3391,9 +3458,68 @@ void R_ClearPortalClipPlanes(void)
+@@ -3391,9 +3471,68 @@ void R_ClearPortalClipPlanes(void)
      }
  }
  
@@ -2071,7 +2262,7 @@ index d59b139..e465b99 100644
      g_bIsRenderingView          = true;
  
      GL_BeginDebugGroup("R_RenderView");
-@@ -3434,14 +3560,25 @@ void R_RenderView_SvEngine(int viewIdx)
+@@ -3434,14 +3573,25 @@ void R_RenderView_SvEngine(int viewIdx)
              R_PreDrawViewModel();
          }
  
@@ -2099,7 +2290,7 @@ index d59b139..e465b99 100644
  
          //This will switch to final framebuffer (RGBA8)
          if (GL_GetCurrentSceneFBO() == &s_BackBufferFBO)
-@@ -3479,6 +3616,7 @@ void R_RenderView_SvEngine(int viewIdx)
+@@ -3479,6 +3629,7 @@ void R_RenderView_SvEngine(int viewIdx)
      GL_EndDebugGroup();
  
      g_bIsRenderingView = wasRenderingView;
@@ -2107,7 +2298,7 @@ index d59b139..e465b99 100644
  }
  
  void R_RenderView(void)
-@@ -3506,7 +3644,10 @@ float GetYMouseAspectRatioAdjustment(void)
+@@ -3506,7 +3657,10 @@ float GetYMouseAspectRatioAdjustment(void)
  
  void GL_EndRendering(void)
  {
@@ -2119,7 +2310,7 @@ index d59b139..e465b99 100644
  
      int srcWide = s_FinalBufferFBO.iWidth, srcTall = s_FinalBufferFBO.iHeight;
  
-@@ -3550,7 +3691,11 @@ void GL_EndRendering(void)
+@@ -3550,7 +3704,11 @@ void GL_EndRendering(void)
      glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
  
      //Let engine call VID_FlipScreen for us.
@@ -2132,7 +2323,7 @@ index d59b139..e465b99 100644
  }
  
  #if 0
-@@ -3615,6 +3760,7 @@ void R_InitCvars(void)
+@@ -3615,6 +3773,7 @@ void R_InitCvars(void)
  
  
      developer = gEngfuncs.pfnGetCvarPointer("developer");
@@ -2140,7 +2331,7 @@ index d59b139..e465b99 100644
  
      sv_cheats = gEngfuncs.pfnGetCvarPointer("sv_cheats");
  
-@@ -3734,6 +3880,7 @@ void R_InitCvars(void)
+@@ -3734,6 +3893,7 @@ void R_InitCvars(void)
      r_studio_parallel_load = gEngfuncs.pfnRegisterVariable("r_studio_parallel_load", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
  
      r_wsurf_parallax_scale = gEngfuncs.pfnRegisterVariable("r_wsurf_parallax_scale", "-0.02", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
@@ -2148,7 +2339,7 @@ index d59b139..e465b99 100644
      r_wsurf_sky_fog        = gEngfuncs.pfnRegisterVariable("r_wsurf_sky_fog", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE);
  
      /*
-@@ -3764,9 +3911,11 @@ void R_InitCvars(void)
+@@ -3764,9 +3924,11 @@ void R_InitCvars(void)
  
  void R_Init(void)
  {
@@ -2160,7 +2351,7 @@ index d59b139..e465b99 100644
  
      R_InitWater();
      R_InitStudio();
-@@ -3783,6 +3932,9 @@ void R_Init(void)
+@@ -3783,6 +3945,9 @@ void R_Init(void)
  
  void R_Shutdown(void)
  {
@@ -2170,7 +2361,7 @@ index d59b139..e465b99 100644
      g_RenderCallbacks.clear();
  
      R_ShutdownWater();
-@@ -3832,6 +3984,7 @@ void R_ForceCVars(qboolean mp)
+@@ -3832,6 +3997,7 @@ void R_ForceCVars(qboolean mp)
  void R_NewMap(void)
  {
      memset(&r_params, 0, sizeof(r_params));
@@ -2178,7 +2369,7 @@ index d59b139..e465b99 100644
  
      R_GenerateSceneUBO();
      R_FreeWorldResources();
-@@ -4114,6 +4267,13 @@ float R_GetDefaultFOV()
+@@ -4114,6 +4280,13 @@ float R_GetDefaultFOV()
  
  void R_AdjustScopeFOVForViewModel(float& fov)
  {
@@ -2192,7 +2383,7 @@ index d59b139..e465b99 100644
      if (viewmodel_fov->value > 0)
      {
          if (!g_bIsCounterStrike)
-@@ -4367,6 +4527,8 @@ void R_SetupGL(void)
+@@ -4367,6 +4540,8 @@ void R_SetupGL(void)
          }
      }
  
@@ -2201,7 +2392,7 @@ index d59b139..e465b99 100644
      glCullFace(GL_FRONT);
  
      if (!gl_cull->value)
-@@ -4650,7 +4812,10 @@ void ClientDLL_DrawNormalTriangles(void)
+@@ -4650,7 +4825,10 @@ void ClientDLL_DrawNormalTriangles(void)
      //Call ClientDLL_DrawNormalTriangles instead of HUD_DrawNormalTriangles
      if (r_draw_classify & DRAW_CLASSIFY_OPAQUE_ENTITIES)
      {
@@ -2212,7 +2403,7 @@ index d59b139..e465b99 100644
      }
  
      //Clear texture id cache since SC client dll bind texture id 0 but leave texture id cache non-zero
-@@ -4667,6 +4832,10 @@ void R_RenderScene(void)
+@@ -4667,6 +4845,10 @@ void R_RenderScene(void)
  {
      GL_BeginDebugGroup("R_RenderScene");
  
@@ -2223,7 +2414,7 @@ index d59b139..e465b99 100644
      if (CL_IsDevOverviewMode())
          CL_SetDevOverView(R_GetRefDef());
  
-@@ -4682,9 +4851,15 @@ void R_RenderScene(void)
+@@ -4682,9 +4864,15 @@ void R_RenderScene(void)
      if (!(*r_refdef.onlyClientDraws))
      {
          R_DrawWorld();
@@ -2239,7 +2430,7 @@ index d59b139..e465b99 100644
      R_EndRenderOpaque();
  
      R_InhibitRenderingFog();
-@@ -4720,13 +4895,17 @@ int EngineGetMaxGLTextures()
+@@ -4720,13 +4908,17 @@ int EngineGetMaxGLTextures()
      return MAX_GLTEXTURES;
  }
  
@@ -2257,7 +2448,7 @@ index d59b139..e465b99 100644
      if (g_iEngineType == ENGINE_SVENGINE)
          return MAX_KNOWN_MODELS_SVENGINE;
  
-@@ -4735,6 +4914,7 @@ int EngineGetMaxKnownModel(void)
+@@ -4735,6 +4927,7 @@ int EngineGetMaxKnownModel(void)
  
  int EngineGetModelIndex(model_t* mod)
  {
@@ -2265,7 +2456,7 @@ index d59b139..e465b99 100644
      int index = (mod - (model_t*)(mod_known));
  
      if (index >= 0 && index < *mod_numknown)
-@@ -4745,6 +4925,7 @@ int EngineGetModelIndex(model_t* mod)
+@@ -4745,6 +4938,7 @@ int EngineGetModelIndex(model_t* mod)
  
  model_t* EngineGetModelByIndex(int index)
  {
@@ -2273,7 +2464,7 @@ index d59b139..e465b99 100644
      auto pmod_known = (model_t*)(mod_known);
  
      if (index >= 0 && index < *mod_numknown)
-@@ -4798,12 +4979,50 @@ int EngineGetMaxLightmapTextures(void)
+@@ -4798,12 +4992,50 @@ int EngineGetMaxLightmapTextures(void)
  
  int EngineGetMaxClientModels(void)
  {
@@ -2324,7 +2515,7 @@ index d59b139..e465b99 100644
  //const int skytexorder_svengine[6] = { 0, 1, 2, 3, 4, 5 };
  //const int skytexorder_goldsrc[6] = { 0, 2, 1, 3, 4, 5 };
  
-@@ -5400,23 +5619,14 @@ void R_Reload_f(void)
+@@ -5400,23 +5632,14 @@ void R_Reload_f(void)
          delete ent;
      }
  
@@ -2353,7 +2544,7 @@ index d59b139..e465b99 100644
  
      gEngfuncs.Con_Printf("Map entities reloaded\n");
  }
-@@ -5464,6 +5674,10 @@ void Mod_ClearModel(void)
+@@ -5464,6 +5687,10 @@ void Mod_ClearModel(void)
  
  void Host_ClearMemory(qboolean bQuite)
  {
@@ -2364,7 +2555,7 @@ index d59b139..e465b99 100644
      Mod_ClearModel();
  
      gPrivateFuncs.Host_ClearMemory(bQuite);
-@@ -6601,6 +6815,214 @@ uint32_t R_GetSwapChainHeight()
+@@ -6601,6 +6828,214 @@ uint32_t R_GetSwapChainHeight()
      return glheight;
  }
  
@@ -3122,29 +3313,289 @@ index 0683b11..86310b2 100644
 \ No newline at end of file
 +}
 diff --git a/src/gl_sprite.cpp b/src/gl_sprite.cpp
-index b6681b3..0e402f9 100644
+index b6681b3..94c8972 100644
 --- a/src/gl_sprite.cpp
 +++ b/src/gl_sprite.cpp
-@@ -485,6 +485,8 @@ bool R_SpriteAllowLerping(cl_entity_t* ent, msprite_t* pSprite)
+@@ -1,4 +1,5 @@
+ #include "gl_local.h"
++#include "goldcraft/visible_entities_api.h"
+ #include <sstream>
+ #include <algorithm>
+ 
+@@ -26,6 +27,32 @@ std::shared_ptr<CSpriteModelRenderMaterial> R_SpriteGetMaterial(CSpriteModelRend
+     return pRenderData->vSpriteMaterials[frameIndex];
+ }
+ 
++namespace
++{
++constexpr program_state_t BatchState =
++    SPRITE_GAMMA_BLEND_ENABLED | SPRITE_ADDITIVE_BLEND_ENABLED | SPRITE_ALPHA_TEST_ENABLED | SPRITE_PARALLEL_ENABLED;
++constexpr program_state_t BatchFlag = 1ull << 32;
++goldcraft::SpriteBatch::Stream spriteStream;
++cvar_t* r_sprite_batch{};
++std::array<GLuint, 2> batchPrograms{};
++
++bool BatchShaderAvailable(const char* path)
++{
++    int length{};
++    auto* source = gEngfuncs.COM_LoadFile(path, 5, &length);
++    if (!source) return false;
++    const bool supported = length > 0 && goldcraft::supportsSpriteBatch(
++        {reinterpret_cast<const char*>(source), static_cast<std::size_t>(length)});
++    gEngfuncs.COM_FreeFile(source);
++    return supported;
++}
++
++void ReportSpriteDraw(const cl_entity_t* entity)
++{
++    if (auto gc = GoldCraftVisibleEntitiesInterface()) gc->sprite_drawn(entity);
++}
++} // namespace
++
+ void R_UseSpriteProgram(program_state_t state, sprite_program_t* progOutput)
+ {
+     sprite_program_t prog = {0};
+@@ -88,6 +115,9 @@ void R_UseSpriteProgram(program_state_t state, sprite_program_t* progOutput)
+         if (state & SPRITE_ORIENTED_ENABLED)
+             defs << "#define ORIENTED_ENABLED\n";
+ 
++        if (state & BatchFlag)
++            defs << "#define SPRITE_BATCH_ENABLED\n";
++
+         auto def = defs.str();
+ 
+         CCompileShaderArgs args;
+@@ -169,7 +199,7 @@ void R_SaveSpriteProgramStates(void)
+     std::vector<program_state_t> states;
+     for (auto& p : g_SpriteProgramTable)
+     {
+-        states.emplace_back(p.first);
++        if (!(p.first & BatchFlag)) states.emplace_back(p.first);
+     }
+     R_SaveProgramStatesCaches("renderer/shader/sprite_cache.txt", states, s_SpriteProgramStateName, _ARRAYSIZE(s_SpriteProgramStateName));
+ }
+@@ -292,10 +322,86 @@ void R_LoadTriAPIProgramStates(void)
+ 
+ void R_InitSprite(void)
+ {
++    r_sprite_batch = gEngfuncs.pfnRegisterVariable("r_sprite_batch", "1", FCVAR_CLIENTDLL);
++    if (!BatchShaderAvailable("renderer\\shader\\sprite_shader.vert.glsl") ||
++        !BatchShaderAvailable("renderer\\shader\\sprite_shader.frag.glsl") || !spriteStream.init())
++        return;
++
++    for (unsigned i = 0; i < batchPrograms.size(); ++i)
++    {
++        sprite_program_t program{};
++        R_UseSpriteProgram(BatchState | BatchFlag | (i ? SPRITE_LERP_ENABLED : 0), &program);
++        batchPrograms[i] = program.program;
++    }
++    GL_UseProgram(0);
+ }
+ 
+ void R_ShutdownSprite(void)
+ {
++    spriteStream.shutdown();
++    batchPrograms = {};
++    r_sprite_batch = nullptr;
++}
++
++bool R_CanBatchSprites()
++{
++    return r_sprite_batch && r_sprite_batch->value == 1.0f && batchPrograms[0] && batchPrograms[1] &&
++        !r_draw_opaque && !r_draw_oitblend && !R_IsRenderingGBuffer() && !R_IsRenderingShadowView() &&
++        !R_IsRenderingLinearDepth() && !R_IsRenderingWaterView() && !R_IsRenderingPortal() && !R_IsRenderingMultiView();
++}
++
++void SpriteDrawList::flush()
++{
++    const unsigned count = sprites.count();
++    if (!count) return;
++    const double start = R_ProfileBegin();
++    glDepthMask(GL_FALSE);
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++    GL_BeginStencilWrite(noBloomState ? STENCIL_MASK_NO_BLOOM : 0, STENCIL_MASK_NO_BLOOM);
++    GL_UseProgram(batchPrograms[lerpState]);
++    spriteStream.submit(sprites);
++    if (start) R_ProfileSpriteSubmit(start, count, true);
++    for (unsigned i = 0; i < count; ++i) ReportSpriteDraw(entities[i]);
++    if (lerpState) GL_BindTextureUnit(1, GL_TEXTURE_2D, 0);
++    GL_BindTextureUnit(0, GL_TEXTURE_2D, 0);
++    GL_BindVAO(0);
++    GL_UseProgram(0);
++    glDisable(GL_BLEND);
++    glDepthMask(GL_TRUE);
++    glEnable(GL_DEPTH_TEST);
++    GL_EndStencil();
++    sprites.clear();
++}
++
++bool SpriteDrawList::queue(const cl_entity_t* entity, const goldcraft::SpriteInstance& instance, bool noBloom,
++                           bool lerping, GLuint current, GLuint previous)
++{
++    if (!primed)
++    {
++        // The first native sprite establishes depth, blend, stencil and the
++        // texture cache after crossing an external draw boundary.
++        primed = true;
++        return false;
++    }
++
++    if (sprites.count() && (lerpState != lerping || noBloomState != noBloom))
++        flush();
++    if (!sprites.append(instance, current, previous))
++    {
++        flush();
++        if (!sprites.append(instance, current, previous)) return false;
++    }
++    lerpState = lerping;
++    noBloomState = noBloom;
++    entities[sprites.count() - 1] = entity;
++    return true;
++}
++
++void SpriteDrawList::boundary()
++{
++    flush();
++    primed = false;
+ }
+ 
+ void R_SpriteColor(colorVec* pColor, cl_entity_t* pEntity, int alpha)
+@@ -485,10 +591,8 @@ bool R_SpriteAllowLerping(cl_entity_t* ent, msprite_t* pSprite)
      return true;
  }
  
-+#include "goldcraft/visible_entities_api.h"
-+
- void R_DrawSpriteModelInterpFrames(cl_entity_t* ent, CSpriteModelRenderData* pRenderData, msprite_t* pSprite, mspriteframe_t* frame, mspriteframe_t* oldframe, float lerp)
+-void R_DrawSpriteModelInterpFrames(cl_entity_t* ent, CSpriteModelRenderData* pRenderData, msprite_t* pSprite, mspriteframe_t* frame, mspriteframe_t* oldframe, float lerp)
++void R_DrawSpriteModelInterpFrames(cl_entity_t* ent, CSpriteModelRenderData* pRenderData, msprite_t* pSprite, mspriteframe_t* frame, mspriteframe_t* oldframe, float lerp, SpriteDrawList* list)
  {
-     GL_BeginDebugGroupFormat("R_DrawSpriteModelInterpFrames - %s", ent->model ? ent->model->name : "<empty>");
-@@ -773,6 +775,10 @@ void R_DrawSpriteModelInterpFrames(cl_entity_t* ent, CSpriteModelRenderData* pRe
-         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, indices);
-     }
+-    GL_BeginDebugGroupFormat("R_DrawSpriteModelInterpFrames - %s", ent->model ? ent->model->name : "<empty>");
+-
+     program_state_t SpriteProgramState = 0;
  
+     auto scale = ent->curstate.scale;
+@@ -502,6 +606,31 @@ void R_DrawSpriteModelInterpFrames(cl_entity_t* ent, CSpriteModelRenderData* pRe
+     colorVec color = {0};
+     R_SpriteColor(&color, ent, (*r_blend) * 255);
+ 
++    if (list)
++    {
++        // The measured additive effects have no angle, clip or fog variation.
++        // Keep all other sprite modes on the original path.
++        const bool eligible = ent->curstate.rendermode == kRenderTransAdd &&
++            pSprite->type == SPR_VP_PARALLEL && ent->angles[2] == 0 &&
++            (g_iEngineType != ENGINE_SVENGINE || !(ent->curstate.effects & EF_SPRITE_CUSTOM_VP)) &&
++            R_IsRenderingGammaBlending() && ((int)r_fog_trans->value <= 1 || !R_IsRenderingFog()) &&
++            frame->gl_texturenum > 0 && oldframe && oldframe->gl_texturenum > 0;
++        if (eligible)
++        {
++            const goldcraft::SpriteInstance instance{
++                {frame->up, frame->down, frame->left, frame->right},
++                {color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, 1.0f},
++                {r_entorigin[0], r_entorigin[1], r_entorigin[2], scale},
++                math_clamp(lerp, 0.0f, 1.0f), 0, 0
++            };
++            if (list->queue(ent, instance, (pRenderData->flags & FMODEL_NOBLOOM) != 0,
++                    frame != oldframe, frame->gl_texturenum, oldframe->gl_texturenum))
++                return;
++        }
++        else list->boundary();
++    }
++
++    GL_BeginDebugGroupFormat("R_DrawSpriteModelInterpFrames - %s", ent->model ? ent->model->name : "<empty>");
+     float u_color[4] = {0};
+ 
+     if (!gl_spriteblend->value && ent->curstate.rendermode == kRenderNormal)
+@@ -754,24 +883,22 @@ void R_DrawSpriteModelInterpFrames(cl_entity_t* ent, CSpriteModelRenderData* pRe
+     if (prog.in_lerp != -1)
+         glUniform1f(prog.in_lerp, math_clamp(lerp, 0.0f, 1.0f));
+ 
+-    const uint32_t indices[] = {0, 1, 2, 2, 3, 0};
+-
++    const double submitStart = R_ProfileBegin();
++    constexpr GLuint indices[] = {0, 1, 2, 2, 3, 0};
+     GL_BindVAO(r_empty_vao);
+-
+     GL_BindTextureUnit(0, GL_TEXTURE_2D, frame->gl_texturenum);
+-
+     if (SpriteProgramState & SPRITE_LERP_ENABLED)
+-    {
+         GL_BindTextureUnit(1, GL_TEXTURE_2D, oldframe->gl_texturenum);
+ 
+-        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, indices);
++    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, indices);
+ 
++    if (SpriteProgramState & SPRITE_LERP_ENABLED)
+         GL_BindTextureUnit(1, GL_TEXTURE_2D, 0);
+-    }
+-    else
+-    {
+-        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, indices);
+-    }
++    if (submitStart) R_ProfileSpriteSubmit(submitStart, 1, false);
++
 +    if (!R_IsRenderingShadowView() && !R_IsRenderingLinearDepth() &&
 +        !R_IsRenderingWaterView() && !R_IsRenderingPortal())
-+        if (auto gc = GoldCraftVisibleEntitiesInterface()) gc->sprite_drawn(ent);
-+
++        ReportSpriteDraw(ent);
+ 
      GL_BindTextureUnit(0, GL_TEXTURE_2D, 0);
  
-     GL_BindVAO(0);
+@@ -789,6 +916,11 @@ void R_DrawSpriteModelInterpFrames(cl_entity_t* ent, CSpriteModelRenderData* pRe
+ }
+ 
+ void R_DrawSpriteModel(cl_entity_t* ent)
++{
++    R_DrawSpriteModel(ent, nullptr);
++}
++
++void R_DrawSpriteModel(cl_entity_t* ent, SpriteDrawList* list)
+ {
+     auto pSprite = (msprite_t*)ent->model->cache.data;
+ 
+@@ -820,7 +952,7 @@ void R_DrawSpriteModel(cl_entity_t* ent)
+         return;
+     }
+ 
+-    R_DrawSpriteModelInterpFrames(ent, pSpriteRenderData.get(), pSprite, frame, oldframe, lerp);
++    R_DrawSpriteModelInterpFrames(ent, pSpriteRenderData.get(), pSprite, frame, oldframe, lerp, list);
+ }
+ 
+ void R_SpriteLoadExternalFile_Efx(bspentity_t* ent, msprite_t* pSprite, CSpriteModelRenderData* pRenderData)
+diff --git a/src/gl_sprite.h b/src/gl_sprite.h
+index 1ef925c..a41d387 100644
+--- a/src/gl_sprite.h
++++ b/src/gl_sprite.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "gl_model.h"
++#include "goldcraft/sprite_batch.hpp"
+ 
+ typedef struct sprite_program_s
+ {
+@@ -50,6 +51,23 @@ public:
+ 
+ void                                    R_UseSpriteProgram(program_state_t state, sprite_program_t* progOutput);
+ void                                    R_UseTriAPIProgram(program_state_t state, triapi_program_t* progOutput);
++class SpriteDrawList
++{
++public:
++    bool queue(const cl_entity_t* entity, const goldcraft::SpriteInstance& instance, bool noBloom,
++               bool lerping, GLuint current, GLuint previous);
++    void boundary();
++
++private:
++    void flush();
++    goldcraft::SpriteBatch sprites;
++    std::array<const cl_entity_t*, goldcraft::SpriteBatch::instanceCapacity> entities;
++    bool primed{}, noBloomState{}, lerpState{};
++};
++
++bool R_CanBatchSprites();
++void R_DrawSpriteModel(cl_entity_t* entity, SpriteDrawList* list);
++
+ void                                    R_InitSprite(void);
+ void                                    R_ShutdownSprite(void);
+ void                                    R_LoadSpriteProgramStates(void);
 diff --git a/src/gl_studio.cpp b/src/gl_studio.cpp
 index fa85f25..27f9a21 100644
 --- a/src/gl_studio.cpp
@@ -9410,7 +9861,7 @@ index 4f14187..3143b87 100644
      void (*R_StudioRenderFinal)(void);
      void (*R_StudioSetupBones)(void);
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 93166e2..088880b 100644
+index 93166e2..bbb4fbd 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -26,15 +26,143 @@ if(NOT TARGET glfw)
@@ -9559,7 +10010,7 @@ index 93166e2..088880b 100644
  
  # Unlike the CPU regression suites above nothing here is patched out: the probe
  # opens a real GL context through GLFW, so it links the vendored GLEW and GLFW
-@@ -47,3 +175,208 @@ add_test(NAME gl_parallel_shader_compile_tests COMMAND gl_parallel_shader_compil
+@@ -47,3 +175,216 @@ add_test(NAME gl_parallel_shader_compile_tests COMMAND gl_parallel_shader_compil
  # (WGL reports no OpenGL support, e.g. headless CI) exit with this code so CTest
  # marks the test skipped instead of failing the build.
  set_tests_properties(gl_parallel_shader_compile_tests PROPERTIES SKIP_RETURN_CODE 2)
@@ -9750,6 +10201,14 @@ index 93166e2..088880b 100644
 +target_link_libraries(draw_parameter_stream_gl_tests PRIVATE renderer_settings libglew_static glfw)
 +add_test(NAME draw_parameter_stream_gl_tests COMMAND draw_parameter_stream_gl_tests)
 +set_tests_properties(draw_parameter_stream_gl_tests PROPERTIES SKIP_RETURN_CODE 2 TIMEOUT 60)
++
++add_executable(sprite_batch_gl_tests "${GOLDCRAFT_INCLUDE_DIR}/../../tests/renderer-sprite-batch/main.cpp")
++target_compile_definitions(sprite_batch_gl_tests PRIVATE GLEW_STATIC GLFW_INCLUDE_NONE NOMINMAX)
++target_compile_options(sprite_batch_gl_tests PRIVATE /UNDEBUG)
++target_link_libraries(sprite_batch_gl_tests PRIVATE renderer_settings libglew_static glfw)
++add_test(NAME sprite_batch_gl_tests COMMAND sprite_batch_gl_tests
++    "${PROJECT_SOURCE_DIR}/assets/svencoop/renderer/shader")
++set_tests_properties(sprite_batch_gl_tests PROPERTIES SKIP_RETURN_CODE 2 TIMEOUT 30)
 +
 +add_executable(world_edit_prepare_tests world_edit_prepare_tests.cpp
 +    "${PROJECT_SOURCE_DIR}/src/world_edit_prepare.cpp"
@@ -12515,10 +12974,10 @@ index 0000000..16f2faa
 +}
 diff --git a/src/studio_diagnostics.h b/src/studio_diagnostics.h
 new file mode 100644
-index 0000000..5ea67d8
+index 0000000..e5f0b28
 --- /dev/null
 +++ b/src/studio_diagnostics.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,75 @@
 +#pragma once
 +
 +void        R_StudioDiagnosticsInit();
@@ -12573,6 +13032,7 @@ index 0000000..5ea67d8
 +void   R_ProfileCountStudioDepthPath(bool usedExecutor);
 +void   R_ProfileStudioBonePalette(bool reused, bool fallback, unsigned bytes);
 +void   R_ProfileWorldMaterialSubmit(unsigned chains);
++void   R_ProfileSpriteSubmit(double start, unsigned count, bool instanced);
 +int    R_ProfileGpuBegin(RProfileStage stage);
 +void   R_ProfileGpuEnd(int span);
 +void   R_ProfileMainView();
@@ -12595,10 +13055,10 @@ index 0000000..5ea67d8
 +};
 diff --git a/src/studio_diagnostics.cpp b/src/studio_diagnostics.cpp
 new file mode 100644
-index 0000000..0ceff89
+index 0000000..f34da30
 --- /dev/null
 +++ b/src/studio_diagnostics.cpp
-@@ -0,0 +1,700 @@
+@@ -0,0 +1,713 @@
 +#include "gl_local.h"
 +#include "draw_parameter_dispatch.h"
 +#include "draw_parameter_stream.h"
@@ -12931,6 +13391,8 @@ index 0000000..0ceff89
 +    unsigned                            boneCacheAllocations{}, boneCacheReuses{}, boneCacheOverflows{};
 +    unsigned                            studioDepthFastMeshes{}, studioDepthFallbackMeshes{};
 +    unsigned                            studioBonePaletteUploads{}, studioBonePaletteReuses{}, studioBonePaletteUploadBytes{}, studioBonePaletteFallbacks{};
++    double                              spriteSubmit{};
++    unsigned                            spriteDraws{}, spriteBuffered{}, spriteCalls{};
 +    unsigned                            worldMaterialChains{}, worldMaterialSubmissions{}, worldMaterialBatches{};
 +    vec3_t                              origin{}, angles{};
 +    int                                 focused{}, deferred{}, diagnostics{}, shadows{}, lights{}, width{}, height{};
@@ -13000,6 +13462,9 @@ index 0000000..0ceff89
 +        << ",\"drawParameterFallbacks\":" << f.drawParameters.fallbacks
 +        << ",\"drawParameterBusyFallbacks\":" << f.drawParameters.busyFallbacks
 +        << ",\"drawParameterSyncFailures\":" << f.drawParameters.syncFailures;
++    out << ",\"spriteSubmit\":" << f.spriteSubmit
++        << ",\"spriteDraws\":" << f.spriteDraws << ",\"spriteBuffered\":" << f.spriteBuffered
++        << ",\"spriteCalls\":" << f.spriteCalls;
 +    out << ",\"worldMaterialBatch\":" << f.worldMaterialBatch
 +        << ",\"worldMaterialChains\":" << f.worldMaterialChains
 +        << ",\"worldMaterialSubmissions\":" << f.worldMaterialSubmissions
@@ -13211,6 +13676,14 @@ index 0000000..0ceff89
 +    else ++profileFrame.studioBonePaletteUploads;
 +    if (fallback) ++profileFrame.studioBonePaletteFallbacks;
 +    profileFrame.studioBonePaletteUploadBytes += bytes;
++}
++void R_ProfileSpriteSubmit(double start, unsigned count, bool instanced)
++{
++    if (!profileActive) return;
++    profileFrame.spriteSubmit += (ProfileNow() - start) * 1000;
++    profileFrame.spriteDraws += count;
++    if (instanced) profileFrame.spriteBuffered += count;
++    ++profileFrame.spriteCalls;
 +}
 +void R_ProfileWorldMaterialSubmit(unsigned chains)
 +{
