@@ -13058,10 +13058,10 @@ index 0000000..21ed953
 +};
 diff --git a/src/studio_diagnostics.cpp b/src/studio_diagnostics.cpp
 new file mode 100644
-index 0000000..15ff876
+index 0000000..6108b2b
 --- /dev/null
 +++ b/src/studio_diagnostics.cpp
-@@ -0,0 +1,718 @@
+@@ -0,0 +1,720 @@
 +#include "gl_local.h"
 +#include "draw_parameter_dispatch.h"
 +#include "draw_parameter_stream.h"
@@ -13563,7 +13563,9 @@ index 0000000..15ff876
 +    bytes.clear();
 +    profileText << "{\"schema\":2,\"clock\":\"steady_clock\",\"unit\":\"milliseconds\","
 +        << "\"stageTimesInclusive\":true,\"gpuClock\":\"GL_TIMESTAMP\",\"gpuWaits\":false,\"frames\":[";
-+    if (auto file = FILESYSTEM_ANY_OPEN("renderer/frame-profile.json", "wt", "GAMECONFIG"))
++    // Rows are already encoded as one JSON document. Avoid the Windows
++    // CRT's per-byte newline conversion when the capture is published.
++    if (auto file = FILESYSTEM_ANY_OPEN("renderer/frame-profile.json", "wb", "GAMECONFIG"))
 +    {
 +        auto flush = [&] {
 +            FILESYSTEM_ANY_WRITE(bytes.data(), bytes.size(), file);
