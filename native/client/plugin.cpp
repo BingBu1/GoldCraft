@@ -330,12 +330,17 @@ double NativeThreadCpuMs() {
 void NativeProfileFrameEnd(float clientTime) {
     if(!native_profile_end)return;
     const double now=Seconds(),cpu=NativeThreadCpuMs();
+    ULONG64 cycles{};
+    if(!QueryThreadCycleTime(GetCurrentThread(),&cycles))cycles=0;
     DWORD foreground=0;GetWindowThreadProcessId(GetForegroundWindow(),&foreground);
     if(!native_profile.record({(now-native_profile_start)*1000,cpu<0?-1:cpu-native_profile_cpu,
         clientTime,{observed_origin.x,observed_origin.y,observed_origin.z},
         {observed_angles.x,observed_angles.y,observed_angles.z},foreground==GetCurrentProcessId(),
-        gEngfuncs.pDemoAPI&&gEngfuncs.pDemoAPI->IsPlayingback()!=0},now>=native_profile_end))
+        gEngfuncs.pDemoAPI&&gEngfuncs.pDemoAPI->IsPlayingback()!=0,{}, {},
+        diagnostics::frame_timeline.take(),cycles},now>=native_profile_end)){
         native_profile_end=0;
+        diagnostics::frame_timeline.stop();
+    }
 }
 bool capture_requested=false;
 std::vector<SceneLight> lamps;
@@ -1227,6 +1232,7 @@ int VidInit() {
     return result;
 }
 void CalcRefDef(ref_params_t* params) {
+    if(native_profile_end)diagnostics::frame_timeline.mark(&diagnostics::FrameMarkers::view,Seconds());
     gExportfuncs.V_CalcRefdef(params);
     UpdateViewModel();if(viewmodel_suppressed)++suppressed_viewmodel_frames;
     const double now=Seconds();
@@ -1676,10 +1682,11 @@ void TestCommands() {
                 {read_setting("rate"),read_setting("cl_updaterate"),read_setting("ex_interp")})){
                 native_profile_start=Seconds();native_profile_end=native_profile_start+seconds;
                 native_profile_cpu=NativeThreadCpuMs();
+                diagnostics::frame_timeline.begin(native_profile_start);
             }else Log("Native profile is busy or could not start");
         }
     }
-    else if(action=="native_profile_stop"){native_profile_end=0;native_profile.cancel();}
+    else if(action=="native_profile_stop"){native_profile_end=0;diagnostics::frame_timeline.stop();native_profile.cancel();}
     else if(action=="native_mlook"){
         int enabled=-1;
         if(input>>enabled&&(enabled==0||enabled==1)&&NativeMouseLookState()>=0)
@@ -1736,6 +1743,7 @@ void TestCommands() {
 void Frame(double time) {
     WorkScope frame_timing(WorkStage::frame);
     const double began=Seconds();
+    if(native_profile_end)diagnostics::frame_timeline.mark(&diagnostics::FrameMarkers::hud,began);
     steam_async::frame();
     client_userinfo::frame();
     control_trace.observe(SampleControl());
@@ -1844,6 +1852,7 @@ void Frame(double time) {
     frame_work_ms=(Seconds()-began)*1000;frame_work_max_ms=std::max(frame_work_max_ms,frame_work_ms);
 }
 void CreateMove(float frame_time,usercmd_t* cmd,int active) {
+    if(native_profile_end)diagnostics::frame_timeline.mark(&diagnostics::FrameMarkers::move,Seconds());
     WorkScope work(WorkStage::create_move);
     // GoldSrc's active argument describes a game connection, not OS focus.
     // Keep each paired MC runtime's input/audio lease tied to its own window.
@@ -2187,6 +2196,7 @@ int Redraw(float time,int intermission) {
     if(resource_bridge::paused())return 0;
     WorkScope timing(WorkStage::hud_redraw);
     const double began=Seconds();
+    if(native_profile_end)diagnostics::frame_timeline.mark(&diagnostics::FrameMarkers::redraw,began);
     const bool visible=HudFresh();
     const bool pending=MinecraftPresentationPending();
     const bool native_hud=(!visible||(hud_flags&8))&&!pending;
@@ -2213,13 +2223,17 @@ int Redraw(float time,int intermission) {
     }
     hud_work_ms=(Seconds()-began)*1000;last_gl_error=render::statistics().error;
     NativeProfileFrameEnd(time);
+    if(!capture_requested)return result;
     const char* path=std::getenv("GOLDCRAFT_CAPTURE_PATH");
-    if(!path||!capture_requested)return result;
+    if(!path)return result;
     capture_requested=false;
     render::capture(path);
     return result;
 }
-void DrawNormal() { gExportfuncs.HUD_DrawNormalTriangles(); if(!render::scene_active())Draw(false); }
+void DrawNormal() {
+    if(native_profile_end)diagnostics::frame_timeline.mark(&diagnostics::FrameMarkers::normal,Seconds());
+    gExportfuncs.HUD_DrawNormalTriangles(); if(!render::scene_active())Draw(false);
+}
 void CreateEntities() {
     if(MatchingHostProtocol())PublishBrushSnapshot();
     else if(map_edits.state().epoch){
@@ -2301,7 +2315,7 @@ void IPluginsV4::LoadClient(cl_exportfuncs_t* functions) {
 }
 void IPluginsV4::ExitGame(int) {
     test_commands.stop();
-    native_profile_end=0;native_profile.stop();
+    native_profile_end=0;diagnostics::frame_timeline.stop();native_profile.stop();
     goldcraft::client_precache::invalidate_connection_observer();
     // MetaHook unloads hw.dll between ExitGame and Shutdown. Restore engine
     // patches and release every engine/renderer callback while it is mapped.
@@ -2325,7 +2339,7 @@ void IPluginsV4::ExitGame(int) {
 }
 void IPluginsV4::Shutdown() {
     test_commands.stop();
-    native_profile_end=0;native_profile.stop();
+    native_profile_end=0;diagnostics::frame_timeline.stop();native_profile.stop();
     goldcraft::client_precache::invalidate_connection_observer();
     // Only plugin-owned services are valid after engine unload. In particular,
     // repeating StopPostScene here calls Cvar_SetValue in the unloaded module.

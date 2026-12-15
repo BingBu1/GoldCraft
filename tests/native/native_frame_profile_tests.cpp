@@ -21,6 +21,29 @@ int main(int argc, char** argv) {
 
     // Only one sample per entity per frame. Missing submissions, model
     // replacements, older messages and capture restarts break continuity.
+    FrameTimeline timeline;
+    timeline.enter(1);
+    timeline.leave(2);
+    assert(timeline.take().calls == 0);
+    timeline.begin(10);
+    timeline.leave(10.125);
+    timeline.enter(10.25);
+    timeline.leave(10.375);
+    timeline.enter(10.5);
+    timeline.mark(&FrameMarkers::view, 10.625);
+    timeline.mark(&FrameMarkers::view, 10.75);
+    auto markers = timeline.take();
+    assert(markers.calls == 2 && markers.returns == 2 && markers.hostBegin == 500);
+    assert(markers.firstReturn == 125 && markers.lastReturn == 375);
+    assert(markers.view == 625 && markers.normal == -1);
+    auto empty = timeline.take();
+    assert(empty.calls == 0 && empty.firstReturn == -1 && empty.view == -1);
+    timeline.enter(11);
+    timeline.stop();
+    timeline.begin(12);
+    assert(timeline.take().hostBegin == -1);
+    timeline.stop();
+
     StepMotion steps;
     SubmittedMotion counts;
     const StepMotion::Point still{}, moving{1,2,3}, later{4,5,6};
@@ -58,6 +81,7 @@ int main(int argc, char** argv) {
     const auto first = contents();
     assert(first.find(R"("rate":50000,"cl_updaterate":60,"ex_interp":0.125)") != std::string::npos);
     assert(first.find(R"("stepPairs":1,"stepMoves":1,"stepUpdates":0,"stepServerMoves":0,"stepBetweenMoves":1)") != std::string::npos);
+    assert(first.find(R"("hostBegin":-1,"hostFirstReturn":-1,"hostLastReturn":-1,"hostCalls":0)") != std::string::npos);
     assert(first.starts_with(R"({"schema":1,"scope":)"));
     assert(first.find(R"("origin":[1,2,3],"angles":[4,5,6],"studioAdds":3,"studioMessage":19,"studioTime":0.125})") != std::string::npos);
     assert(first.ends_with(R"("studioAdds":0,"studioMessage":0,"studioTime":0}]})"));

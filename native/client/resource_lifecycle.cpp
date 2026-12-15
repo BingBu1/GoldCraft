@@ -2,6 +2,7 @@
 #include <metahook.h>
 #include "precache_client.hpp"
 #include "resource_lifecycle.hpp"
+#include "native_frame_trace.hpp"
 
 #include <atomic>
 #include <cstring>
@@ -168,7 +169,10 @@ int __cdecl frame(float time, int state, int* output) {
     const auto token = next();
     if (!token) return original_frame(time, state, output);
     active_frame = token;
+    auto& timeline = diagnostics::frame_timeline;
+    if (timeline.active()) timeline.enter(diagnostics::FrameTimeline::seconds());
     const int result = original_frame(time, state, output);
+    if (timeline.active()) timeline.leave(diagnostics::FrameTimeline::seconds());
     if (on_thread() && active_frame == token) {
         if (pending_callback() && invocation.frame == token)
             invocation.completion = Completion::frame_returned;

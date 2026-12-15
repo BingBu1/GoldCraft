@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "native_frame_trace.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -80,6 +82,8 @@ struct NativeFrame {
     bool focused, playback;
     StudioMessages studio{};
     SubmittedMotion motion{};
+    FrameMarkers markers{};
+    unsigned long long threadCycles{};
 };
 
 // One immutable capture at a time. The game thread fills a preallocated buffer,
@@ -165,7 +169,13 @@ private:
         for (const auto& f : frames_) {
             if (!first) out << ',';
             first = false;
+            const auto& t = f.markers;
             out << R"({"time":)" << f.elapsed << R"(,"cpu":)" << f.cpu << R"(,"clientTime":)" << f.clientTime
+                << R"(,"hostBegin":)" << t.hostBegin << R"(,"hostFirstReturn":)" << t.firstReturn
+                << R"(,"hostLastReturn":)" << t.lastReturn << R"(,"hostCalls":)" << t.calls
+                << R"(,"hostReturns":)" << t.returns << R"(,"hudFrame":)" << t.hud
+                << R"(,"createMove":)" << t.move << R"(,"view":)" << t.view << R"(,"normal":)" << t.normal
+                << R"(,"redraw":)" << t.redraw << R"(,"threadCycles":)" << f.threadCycles
                 << R"(,"focused":)" << (f.focused ? 1 : 0) << R"(,"playback":)" << (f.playback ? 1 : 0)
                 << R"(,"stepPairs":)" << f.motion.compared << R"(,"stepMoves":)" << f.motion.moved
                 << R"(,"stepUpdates":)" << f.motion.snapshots << R"(,"stepServerMoves":)" << f.motion.networkMoved
