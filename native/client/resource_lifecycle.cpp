@@ -3,6 +3,7 @@
 #include "precache_client.hpp"
 #include "resource_lifecycle.hpp"
 #include "native_frame_trace.hpp"
+#include "host_frame_pacing.hpp"
 
 #include <atomic>
 #include <cstring>
@@ -67,6 +68,7 @@ int untracked_vidinit() {
 
 void clear_returned() noexcept {
     if (!on_thread()) return;
+    frame_pacing::schedule.join(0);
     clear_epoch = next();
     initial_vidinit = 0;
     // ClearState occurs BEFORE Host_Error's longjmp. Neither invocation nor
@@ -160,6 +162,21 @@ int __cdecl engine_vidinit() {
     return result;
 }
 
+void wait_for_frame() noexcept {
+    using namespace frame_pacing;
+    if (blocked.load(std::memory_order_relaxed) || pending_callback() || error.load(std::memory_order_relaxed)) return;
+    const double start = diagnostics::FrameTimeline::seconds();
+    const auto us = schedule.budget(start, client_precache::connection_generation());
+    if (!us) return;
+    ++waits;
+    const auto wake = timer.wait(us);
+    const double elapsed = (diagnostics::FrameTimeline::seconds() - start) * 1'000'000;
+    if (wake == Wake::timeout) ++timeoutWakes;
+    if (wake == Wake::message) ++messageWakes;
+    if (wake == Wake::timer || wake == Wake::timeout) schedule.feedback(us, elapsed);
+    diagnostics::frame_timeline.wait(us, elapsed, static_cast<unsigned>(wake));
+}
+
 int __cdecl frame(float time, int state, int* output) {
     if (!on_thread()) return original_frame(time, state, output);
     if (active_frame) {
@@ -183,6 +200,7 @@ int __cdecl frame(float time, int state, int* output) {
         if (engine_dispatch && engine_frame == token)
             engine_dispatch = engine_frame = engine_epoch = 0;
         active_frame = 0;
+        if (frame_pacing::schedule.due()) wait_for_frame();
     }
     // This is a return proof only. It does not refresh/free resources, report
     // successful native initialization, or resume a download/signon gate.

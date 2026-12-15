@@ -173,7 +173,9 @@ private:
             out << R"({"time":)" << f.elapsed << R"(,"cpu":)" << f.cpu << R"(,"clientTime":)" << f.clientTime
                 << R"(,"hostBegin":)" << t.hostBegin << R"(,"hostFirstReturn":)" << t.firstReturn
                 << R"(,"hostLastReturn":)" << t.lastReturn << R"(,"hostCalls":)" << t.calls
-                << R"(,"hostReturns":)" << t.returns << R"(,"hudFrame":)" << t.hud
+                << R"(,"hostReturns":)" << t.returns << R"(,"waitUs":)" << t.waitUs
+                << R"(,"waitedUs":)" << t.waitedUs << R"(,"wake":)" << t.wake
+                << R"(,"hudFrame":)" << t.hud
                 << R"(,"createMove":)" << t.move << R"(,"view":)" << t.view << R"(,"normal":)" << t.normal
                 << R"(,"redraw":)" << t.redraw << R"(,"threadCycles":)" << f.threadCycles
                 << R"(,"focused":)" << (f.focused ? 1 : 0) << R"(,"playback":)" << (f.playback ? 1 : 0)

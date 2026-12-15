@@ -9,6 +9,7 @@
 #include "async_diagnostics.hpp"
 #include "test_command_reader.hpp"
 #include "native_frame_profile.hpp"
+#include "host_frame_pacing.hpp"
 #include "steam_async.hpp"
 #include "server_hud.hpp"
 #include "hud_sprites.hpp"
@@ -147,6 +148,16 @@ cvar_t* replace_players=nullptr;
 cvar_t* minecraft_hud=nullptr;
 cvar_t* gui_scale=nullptr;
 cvar_t* host_viewmodel=nullptr;
+cvar_t *pace_enabled=nullptr, *pace_limit=nullptr, *pace_vsync=nullptr;
+std::uint64_t pace_connection{};
+bool ScenarioServer(){
+    const char* marker=gEngfuncs.ServerInfo_ValueForKey?gEngfuncs.ServerInfo_ValueForKey("gc_sc_keys"):nullptr;
+    return marker && std::strcmp(marker,"1")==0;
+}
+void PaceConnection(std::uint64_t connection){
+    pace_connection=connection;
+    frame_pacing::schedule.join(connection && ScenarioServer() ? connection : 0);
+}
 cvar_t* render_particles=nullptr;
 cvar_t* render_post_effects=nullptr;
 cvar_t* render_scene_cull=nullptr;
@@ -707,6 +718,13 @@ void WriteDiagnostics() {
         out<<'{'; control_trace.write(out);out<<',';write_transport_stats(out,link.transport_stats());out<<',';
         WriteWorkDiagnostics(out);out<<',';
         diagnostic_io.write_status(out);out<<',';
+        out << R"("framePacing":{"scenarioConnection":)" << frame_pacing::schedule.joined()
+            << R"(,"timerReady":)" << frame_pacing::timer.ready()
+            << R"(,"enabled":)" << (pace_enabled && pace_enabled->value > 0)
+            << R"(,"waits":)" << frame_pacing::waits
+            << R"(,"timeoutWakes":)" << frame_pacing::timeoutWakes
+            << R"(,"messageWakes":)" << frame_pacing::messageWakes
+            << R"(,"timerError":)" << frame_pacing::timer.error() << "},";
         client_precache::write_status(out); out<<',';
         resource_bridge::write_status(out); out<<',';
         visible_entities::write_status(out); out<<',';
@@ -920,6 +938,8 @@ bool UpdateLocalDiscovery(){
     net_status_t status{};
     if(gEngfuncs.pNetAPI&&gEngfuncs.pNetAPI->Status)gEngfuncs.pNetAPI->Status(&status);
     const bool playing=status.connected&&gEngfuncs.pDemoAPI&&gEngfuncs.pDemoAPI->IsPlayingback();
+    const auto connection=status.connected && !playing?client_precache::connection_generation():0;
+    if (connection != pace_connection) PaceConnection(connection);
     const bool compatible=MatchingHostProtocol();
     const bool joined=status.connected&&compatible&&!playing;
     discovery.state(joined?world:0,link.connected());
@@ -1124,7 +1144,9 @@ void InitHud() {
     });
     previous_reset_hud=api->HookUserMsg("ResetHUD",[](const char* name,int size,void* data)->int {
         form_menu.clear();
-        scenario_keys::apply_on_join(api,gEngfuncs,client_precache::connection_generation());
+        const auto connection=client_precache::connection_generation();
+        PaceConnection(connection);
+        scenario_keys::apply_on_join(api,gEngfuncs,connection);
         return previous_reset_hud?previous_reset_hud(name,size,data):1;
     });
     gEngfuncs.pfnAddCommand("+goldcraft_use",BeginHostUse);
@@ -1134,6 +1156,10 @@ void InitHud() {
     minecraft_hud=gEngfuncs.pfnRegisterVariable("mc_hud","1",0);
     gui_scale=gEngfuncs.pfnRegisterVariable("mc_gui_scale","0",0);
     host_viewmodel=gEngfuncs.pfnGetCvarPointer("r_drawviewmodel");
+    pace_enabled=gEngfuncs.pfnRegisterVariable("gc_frame_pacing","1",0);
+    pace_limit=gEngfuncs.pfnGetCvarPointer("fps_max");
+    pace_vsync=gEngfuncs.pfnGetCvarPointer("gl_vsync");
+    if (pace_enabled && pace_limit && pace_vsync) frame_pacing::timer.open();
     render_particles=gEngfuncs.pfnRegisterVariable("mc_particles","1",0);
     render_post_effects=gEngfuncs.pfnRegisterVariable("mc_post_effects","1",0);
     render_scene_cull=gEngfuncs.pfnRegisterVariable("mc_scene_cull","1",0);
@@ -1193,6 +1219,7 @@ void InitHud() {
     Log("client HUD hooks registered");
 }
 int VidInit() {
+    frame_pacing::schedule.reset();
     WorkScope work(WorkStage::vid_init);
     {
     WorkScope cleanup(WorkStage::vid_cleanup);
@@ -1233,6 +1260,7 @@ int VidInit() {
 }
 void CalcRefDef(ref_params_t* params) {
     if(native_profile_end)diagnostics::frame_timeline.mark(&diagnostics::FrameMarkers::view,Seconds());
+    frame_pacing::schedule.view(params && !params->paused && !params->intermission);
     gExportfuncs.V_CalcRefdef(params);
     UpdateViewModel();if(viewmodel_suppressed)++suppressed_viewmodel_frames;
     const double now=Seconds();
@@ -1852,7 +1880,11 @@ void Frame(double time) {
     frame_work_ms=(Seconds()-began)*1000;frame_work_max_ms=std::max(frame_work_max_ms,frame_work_ms);
 }
 void CreateMove(float frame_time,usercmd_t* cmd,int active) {
-    if(native_profile_end)diagnostics::frame_timeline.mark(&diagnostics::FrameMarkers::move,Seconds());
+    if (frame_pacing::schedule.joined() || native_profile_end) {
+        const double now=Seconds();
+        frame_pacing::schedule.move(now, active != 0);
+        if(native_profile_end)diagnostics::frame_timeline.mark(&diagnostics::FrameMarkers::move,now);
+    }
     WorkScope work(WorkStage::create_move);
     // GoldSrc's active argument describes a game connection, not OS focus.
     // Keep each paired MC runtime's input/audio lease tied to its own window.
@@ -2223,6 +2255,10 @@ int Redraw(float time,int intermission) {
     }
     hud_work_ms=(Seconds()-began)*1000;last_gl_error=render::statistics().error;
     NativeProfileFrameEnd(time);
+    if (frame_pacing::schedule.joined() && frame_pacing::timer.ready()) {
+        frame_pacing::schedule.redraw(client_precache::connection_generation(),
+            pace_enabled->value > 0 && !intermission && !capture_requested, pace_limit->value, pace_vsync->value);
+    }
     if(!capture_requested)return result;
     const char* path=std::getenv("GOLDCRAFT_CAPTURE_PATH");
     if(!path)return result;
@@ -2247,6 +2283,7 @@ void CreateEntities() {
 }
 void DrawTransparent() { gExportfuncs.HUD_DrawTransparentTriangles(); Draw(true); }
 void ShutdownClient() {
+    frame_pacing::shutdown();
     client_precache::invalidate_connection_observer();
     // Engine shutdown still calls Steam after unloading the client DLL. Release
     // context hooks while their IAT slots and client descriptors remain mapped.
@@ -2314,6 +2351,7 @@ void IPluginsV4::LoadClient(cl_exportfuncs_t* functions) {
     Log("LoadClient complete, engine build "+std::to_string(api->GetEngineBuildnum()));
 }
 void IPluginsV4::ExitGame(int) {
+    frame_pacing::shutdown();
     test_commands.stop();
     native_profile_end=0;diagnostics::frame_timeline.stop();native_profile.stop();
     goldcraft::client_precache::invalidate_connection_observer();
@@ -2338,6 +2376,7 @@ void IPluginsV4::ExitGame(int) {
     Log("ExitGame");
 }
 void IPluginsV4::Shutdown() {
+    frame_pacing::shutdown();
     test_commands.stop();
     native_profile_end=0;diagnostics::frame_timeline.stop();native_profile.stop();
     goldcraft::client_precache::invalidate_connection_observer();

@@ -31,3 +31,11 @@ target_compile_options(goldcraft_native_frame_profile_tests PRIVATE /W4 /WX /utf
 add_test(NAME goldcraft_native_frame_profile COMMAND goldcraft_native_frame_profile_tests
     "${CMAKE_CURRENT_BINARY_DIR}/native-frame-profile-fixture")
 set_tests_properties(goldcraft_native_frame_profile PROPERTIES TIMEOUT 30)
+
+add_executable(goldcraft_host_frame_pacing_tests tests/native/host_frame_pacing_tests.cpp)
+target_compile_features(goldcraft_host_frame_pacing_tests PRIVATE cxx_std_20)
+target_compile_definitions(goldcraft_host_frame_pacing_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(goldcraft_host_frame_pacing_tests PRIVATE /W4 /WX /utf-8 /UNDEBUG)
+target_link_libraries(goldcraft_host_frame_pacing_tests PRIVATE user32)
+add_test(NAME goldcraft_host_frame_pacing COMMAND goldcraft_host_frame_pacing_tests)
+set_tests_properties(goldcraft_host_frame_pacing PROPERTIES TIMEOUT 30)

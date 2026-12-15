@@ -13,6 +13,8 @@ struct FrameMarkers {
     double hostBegin{-1}, firstReturn{-1}, lastReturn{-1};
     double hud{-1}, move{-1}, view{-1}, normal{-1}, redraw{-1};
     unsigned calls{}, returns{};
+    unsigned waitUs{}, wake{};
+    double waitedUs{};
 };
 
 class FrameTimeline {
@@ -38,6 +40,12 @@ public:
     }
     void mark(double FrameMarkers::*marker, double now) noexcept {
         if (active_ && markers_.*marker < 0) markers_.*marker = elapsed(now);
+    }
+    void wait(unsigned us, double actual, unsigned reason) noexcept {
+        if (!active_) return;
+        markers_.waitUs = us;
+        markers_.waitedUs = actual;
+        markers_.wake = reason;
     }
     static double seconds() noexcept {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
