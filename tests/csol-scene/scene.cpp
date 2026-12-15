@@ -105,6 +105,7 @@ int main(int argc,char** argv)
     glewReady=true;graphicsContext=wglGetCurrentContext();RendererFixture host;renderer=&host;
     struct Post final:IMetaRendererPostScene {bool RegisterPostSceneCallbacks(IMetaRendererPostSceneCallbacks*)noexcept override{return true;}bool UnregisterPostSceneCallbacks(IMetaRendererPostSceneCallbacks*)noexcept override{return true;}} post;
     postRenderer=&post;cvar_t enable{};enable.value=1;enabled=&enable;
+    cvar_t batchOption{};batchOption.value=1;studioWorldBatch=&batchOption;
     engine.GetViewModel=[](){return &viewmodel;};engine.GetClientTime=[]()->float{return float(sceneTime);};
     engine.GetLocalPlayer=[](){return local;};
     downstream.HUD_StudioEvent=[](const mstudioevent_t*,const cl_entity_t*){++nativeEventCalls;};
@@ -319,6 +320,72 @@ int main(int argc,char** argv)
         ClearScene();glewReady=true;graphicsContext=wglGetCurrentContext();renderer=&host;postRenderer=&post;
         Program();render(zero,true,false,true,false,"new-session-zero");render(blue,false,true,true,false,"new-session-blue");
         std::printf("PASS world tint %d checks; GPU=%s\n",checks,glGetString(GL_RENDERER));
+        ClearScene();glfwDestroyWindow(window);glfwTerminate();return 0;
+    }
+    if(argc>=2 && std::string_view(argv[1])=="--world-batch")
+    {
+        EnsureGeometry(asset);Program();
+        asset.materials[0].blend=asset.materials[1].blend=Blend::Opaque;
+        auto compare=[&](bool gamma,bool batched)
+        {
+            gammaTarget=gamma;
+            worldStats={};
+            clear();
+            GLState save;
+            opaquePrepass=true;
+            WorldSubmission pass;
+            auto* sink=batched?&pass:nullptr;
+            State instance;
+            instance.asset=&asset;
+            instance.model=&model;
+            instance.bones=bones;
+            instance.lightColor={1,1,1};
+            instance.ambient=255;
+            std::vector<std::array<unsigned char,4>> colors;
+            for(int i=0;i<200;++i)
+            {
+                entity.curstate.skin=(i/4)&1;
+                auto& mat=asset.materials[entity.curstate.skin];
+                mat.flags=(i&1)?STUDIO_NF_FLATSHADE:0;
+                mat.depth=(i%3)!=1;
+                mat.cull=(i%5)==3;
+                if(i==100)
+                {
+                    // An intervening engine draw can replace all these states.
+                    glUseProgram(0);glActiveTexture(GL_TEXTURE1);glBindVertexArray(0);
+                    glDisable(GL_DEPTH_TEST);glCullFace(GL_BACK);pass.Invalidate();
+                }
+                glDepthMask(GL_TRUE);glClear(GL_DEPTH_BUFFER_BIT);
+                if(i)glDepthMask(((i-1)%3)!=1);
+                DrawAsset(&entity,asset,instance,0,sink);
+                colors.push_back(pixel());
+                check(glGetError()==GL_NO_ERROR);
+                GLboolean depthMask{};
+                glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask);
+                check(bool(depthMask)==mat.depth);
+                check(bool(glIsEnabled(GL_CULL_FACE))==mat.cull);
+            }
+            opaquePrepass=false;
+            postFrame=&descriptor;
+            WorldSubmission transparent;
+            for(int i=0;i<200;++i)
+                DrawAsset(&entity,asset,instance,1,batched?&transparent:nullptr);
+            postFrame=nullptr;
+            check(worldStats.meshes==200 && worldStats.assets==400);
+            check(worldStats.cameras==(batched?2:400));
+            check(worldStats.palettes==(batched?200:400));
+            check(worldStats.paletteBytes==worldStats.palettes*48);
+            check(worldStats.materials==(batched?50:200));
+            check(worldStats.empty==(batched?200:0));
+            check(colors[0][0]>0 && colors[4][1]>0 && colors[0]!=colors[4]);
+            return colors;
+        };
+        for(bool gamma:{false,true})
+        {
+            const auto reference=compare(gamma,false);
+            check(reference==compare(gamma,true));
+        }
+        std::printf("PASS studio world batch %d checks, GPU=%s\n",checks,glGetString(GL_RENDERER));
         ClearScene();glfwDestroyWindow(window);glfwTerminate();return 0;
     }
     if(opaqueGamma)

@@ -170,6 +170,11 @@ model_t* presentationModel{};
 goldcraft::diagnostics::Dispatcher diagnosticIo;
 double nextDiagnostic{};
 cvar_t* enabled{};
+cvar_t* studioWorldBatch{};
+struct WorldSubmissionStats
+{
+    std::uint64_t assets{}, meshes{}, cameras{}, palettes{}, paletteBytes{}, materials{}, empty{};
+} worldStats;
 cvar_t* studioSoundDiagnostics{};
 struct StudioSoundRecord
 {
@@ -477,7 +482,8 @@ void LoadParts(cl_entity_t* entity,Asset& primary)
         EnsureGeometry(*asset);part.model=model;part.asset=asset;part.definition=definition;part.start=engine.GetClientTime();
     }
 }
-void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass=-1);
+struct WorldSubmission;
+void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass=-1,WorldSubmission* submission=nullptr);
 void DrawParts(cl_entity_t* entity,Asset& primary,const State& parent,int (*original)(int))
 {
     LoadParts(entity,primary);
@@ -560,9 +566,77 @@ void Blending(Blend blend)
     else if(blend==Blend::AddAlpha)glBlendFunc(GL_SRC_ALPHA,GL_ONE);
     else glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
 }
-void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass)
+// Owned by one opaque or post-scene pass. Never reuse a previous target's
+// projection, color space, or GL bindings after an external callback.
+struct WorldSubmission
 {
-    const auto& h=asset.Header();Camera();glUniform4fv(uniform.bones,h.numbones*3,(float*)state.bones.data());
+    bool cameraReady{}, materialReady{};
+    GLuint vao{}, diffuse{}, cube{};
+    Blend blend{};
+    bool depth{}, cull{}, fullbright{}, masked{}, flatshade{};
+    float environmentAdd{};
+    std::array<float,4> uv{}, color{};
+
+    void Invalidate() { cameraReady = materialReady = false; }
+
+    void Begin()
+    {
+        if (cameraReady) return;
+        Camera();
+        ++worldStats.cameras;
+        glEnable(GL_DEPTH_TEST);
+        glCullFace(GL_FRONT);
+        cameraReady = true;
+    }
+
+    void MaterialState(GLuint geometry, GLuint texture, const Material& material,
+        const MaterialDraw& draw, bool writesDepth, bool culls, const std::array<float,4>& mapping)
+    {
+        const bool first = !materialReady;
+        if (first || vao != geometry) glBindVertexArray(vao = geometry);
+        if (first || blend != draw.blend) Blending(blend = draw.blend);
+        if (first || depth != writesDepth) glDepthMask(depth = writesDepth);
+        if (first || cull != culls) GLState::Enable(GL_CULL_FACE, cull = culls);
+        if (first || diffuse != texture)
+        {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, diffuse = texture);
+            ++worldStats.materials;
+        }
+        if (first || cube != material.environment)
+        {
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_CUBE_MAP, cube = material.environment);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(uniform.environment, cube != 0);
+        }
+        // Compare float bits so a change in signed zero is observable.
+        if (first || std::memcmp(uv.data(),mapping.data(),sizeof(uv)))
+        {
+            uv = mapping;
+            glUniform4fv(uniform.uv,1,uv.data());
+        }
+        if (first || std::memcmp(color.data(),draw.color.data(),sizeof(color)))
+        {
+            color = draw.color;
+            glUniform4fv(uniform.color,1,color.data());
+        }
+        if (first || fullbright != draw.fullbright) glUniform1i(uniform.fullbright, fullbright = draw.fullbright);
+        if (first || masked != draw.masked) glUniform1i(uniform.masked, masked = draw.masked);
+        const bool flat = (material.flags & STUDIO_NF_FLATSHADE) != 0;
+        if (first || flatshade != flat) glUniform1i(uniform.flatshade, flatshade = flat);
+        if (first || std::memcmp(&environmentAdd,&material.environmentAdd,sizeof(float)))
+            glUniform1f(uniform.environmentAdd, environmentAdd = material.environmentAdd);
+        materialReady = true;
+    }
+};
+
+void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubmission* submission)
+{
+    const auto& h=asset.Header();
+    const bool world = postFrame || opaquePrepass;
+    const bool viewModel = ent == engine.GetViewModel();
+    if (world) ++worldStats.assets;
     const auto* wrapper=WorldWeaponFor(ent);
     const auto modelTint=WorldModelTint(ent,wrapper);
     const auto* surfaceEntity = wrapper ? wrapper->source : ent;
@@ -570,7 +644,6 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass)
     goldcraft::studio_stain::Contact contacts[goldcraft::studio_stain::MaxContacts];
     const auto contactCount = ProjectMonsterStains(surfaceEntity, ent->model,
         reinterpret_cast<const float (*)[3][4]>(state.bones.data()), h.numbones, contacts);
-    if (contactCount) glUniform4fv(contactStains, contactCount * 2, contacts[0].point);
     bool drawContacts = false;
     struct StainBinding
     {
@@ -595,8 +668,30 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass)
         alight_t lighting{};lighting.plightvec=state.lightDirection.data();studio.StudioDynamicLight(ent,&lighting);studio.StudioEntityLight(&lighting);
         std::copy_n(lighting.color,3,state.lightColor.begin());state.ambient=lighting.ambientlight;state.shade=lighting.shadelight;
     }
-    glUniform3fv(uniform.light,1,state.lightDirection.data());glUniform3fv(uniform.lightColor,1,state.lightColor.data());glUniform1f(uniform.ambient,float(state.ambient));glUniform1f(uniform.shade,float(state.shade));
-    glBindVertexArray(asset.vao);glEnable(GL_DEPTH_TEST);
+    bool uploaded = false;
+    auto upload = [&]
+    {
+        if (submission) submission->Begin();
+        else
+        {
+            Camera();
+            if (world) ++worldStats.cameras;
+        }
+        glUniform4fv(uniform.bones,h.numbones*3,reinterpret_cast<const float*>(state.bones.data()));
+        if (contactCount) glUniform4fv(contactStains, contactCount * 2, contacts[0].point);
+        glUniform3fv(uniform.light,1,state.lightDirection.data());
+        glUniform3fv(uniform.lightColor,1,state.lightColor.data());
+        glUniform1f(uniform.ambient,float(state.ambient));
+        glUniform1f(uniform.shade,float(state.shade));
+        if (!submission) { glBindVertexArray(asset.vao); glEnable(GL_DEPTH_TEST); }
+        if (world)
+        {
+            ++worldStats.palettes;
+            worldStats.paletteBytes += h.numbones * 12 * sizeof(float);
+        }
+        uploaded = true;
+    };
+    if (!submission) upload();
     const auto groups=asset.Data<mstudiobodyparts_t>(h.bodypartindex,h.numbodyparts);
     const auto skins=asset.Data<int16_t>(h.skinindex,h.numskinref*h.numskinfamilies);
     const int skin=std::clamp(int(ent->curstate.skin),0,h.numskinfamilies-1);
@@ -619,7 +714,7 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass)
         const auto& group=groups[batch.group];int body=ent->curstate.body;
         if(batch.group<state.body.Groups.size() && state.body.Groups[batch.group].Body>=0)body=state.body.Groups[batch.group].Body;
         int selected=(std::max(0,body)/group.base)%group.nummodels;
-        if(ent==engine.GetViewModel())selected=CharacterHandSubmodel(asset,batch.group,selected,ent->curstate.body);
+        if(viewModel)selected=CharacterHandSubmodel(asset,batch.group,selected,ent->curstate.body);
         if(batch.submodel!=selected)continue;
         const int index=skins[skin*h.numskinref+batch.skinref];const auto& m=asset.materials[index];
         auto scroll=state.body.Scroll(batch.group);
@@ -633,14 +728,24 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass)
         if(materialAlpha<=0)continue;
         GLuint texture=m.texture;float width=float(m.width),height=float(m.height);
         texture=SpriteTexture(asset,m,state,ent->curstate.sequence,texture);
-        if(ent==engine.GetViewModel())ApplyHand(m,texture,width,height,scroll.data());
-        Blending(draw.blend);glDepthMask(postFrame ? (onlyPass==0 && draw.depth) : draw.depth);GLState::Enable(GL_CULL_FACE,draw.cull);glCullFace(GL_FRONT);
-        const auto* right=engine.pfnGetCvarPointer("cl_righthand");if(ent==engine.GetViewModel() && right && right->value>0)glDisable(GL_CULL_FACE);
-        glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_CUBE_MAP,m.environment);glActiveTexture(GL_TEXTURE0);
-        glUniform4f(uniform.uv,1/width,1/height,scroll[0],scroll[1]);glUniform4fv(uniform.color,1,draw.color.data());
-        glUniform1i(uniform.fullbright,draw.fullbright);glUniform1i(uniform.masked,draw.masked);
-        glUniform1i(uniform.flatshade,(m.flags&STUDIO_NF_FLATSHADE)!=0);
-        glUniform1i(uniform.environment,m.environment!=0);glUniform1f(uniform.environmentAdd,m.environmentAdd);
+        if(viewModel)ApplyHand(m,texture,width,height,scroll.data());
+        if (!uploaded) upload();
+        const auto* right = viewModel ? engine.pfnGetCvarPointer("cl_righthand") : nullptr;
+        const bool culls = draw.cull && !(right && right->value > 0);
+        const bool writesDepth = draw.depth && (!postFrame || onlyPass == 0);
+        if (submission)
+            submission->MaterialState(asset.vao,texture,m,draw,writesDepth,culls,
+                {1/width,1/height,scroll[0],scroll[1]});
+        else
+        {
+            Blending(draw.blend);glDepthMask(writesDepth);GLState::Enable(GL_CULL_FACE,culls);glCullFace(GL_FRONT);
+            glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_CUBE_MAP,m.environment);glActiveTexture(GL_TEXTURE0);
+            glUniform4f(uniform.uv,1/width,1/height,scroll[0],scroll[1]);glUniform4fv(uniform.color,1,draw.color.data());
+            glUniform1i(uniform.fullbright,draw.fullbright);glUniform1i(uniform.masked,draw.masked);
+            glUniform1i(uniform.flatshade,(m.flags&STUDIO_NF_FLATSHADE)!=0);
+            glUniform1i(uniform.environment,m.environment!=0);glUniform1f(uniform.environmentAdd,m.environmentAdd);
+            if (world) ++worldStats.materials;
+        }
         if (stain)
         {
             MetaRendererStudioStain material{};
@@ -657,11 +762,13 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass)
                 glUniform1i(contactStainCount, solid ? contactCount : 0);
             }
         }
+        if (world) ++worldStats.meshes;
         glDrawElements(GL_TRIANGLES,batch.count,GL_UNSIGNED_INT,(void*)(size_t(batch.offset)*4));
     }
     if(bodyAlpha)materialAlpha=savedAlpha;bodyAlpha=false;
     }
     if (drawContacts) glUniform1i(contactStainCount, 0);
+    if (!uploaded) ++worldStats.empty;
     ++draws;
 }
 void Quad(model_t* model,int index,const float* origin,float scale,float alpha,float angle,bool alphaBlend,bool overlay,bool flip)
@@ -681,7 +788,7 @@ void Quad(model_t* model,int index,const float* origin,float scale,float alpha,f
     glUniform1i(uniform.fullbright,1);glUniform1i(uniform.masked,0);glUniform1i(uniform.environment,0);Blending(alphaBlend?Blend::Alpha:Blend::AddAlpha);
     glDepthMask(GL_FALSE);glDisable(GL_CULL_FACE);GLState::Enable(GL_DEPTH_TEST,!overlay);glDrawArrays(GL_TRIANGLES,0,6);
 }
-void DrawEffects(const cl_entity_t* owner,double now)
+void DrawEffects(const cl_entity_t* owner,double now,WorldSubmission* submission=nullptr)
 {
     std::erase_if(effects,[&](const Effect& e){return now<e.birth || now-e.birth>=e.rule.Duration(e.sprite->numframes) || e.owner->model!=e.ownerModel || (e.rule.SequenceOnly && e.owner->curstate.sequence!=e.sequence) || (e.rule.Animate && !e.rule.Loop && e.first+(now-e.birth)*e.rule.FPS>=e.sprite->numframes);});
     for(auto& e:effects)
@@ -690,6 +797,12 @@ void DrawEffects(const cl_entity_t* owner,double now)
         if(e.rule.Follow>=0){const auto it=states.find(e.owner);if(it==states.end() || e.rule.Follow>=it->second.attachments.size())continue;e.position=it->second.attachments[e.rule.Follow];}
         int frame=e.first;if(e.rule.Animate)frame+=int((now-e.birth)*e.rule.FPS);if(e.rule.Loop)frame%=e.sprite->numframes;
         const auto* hand=engine.pfnGetCvarPointer("cl_righthand");const bool viewmodel=owner==engine.GetViewModel();
+        if (submission)
+        {
+            // Effects can be the only draw for an otherwise empty asset pass.
+            submission->Begin();
+            submission->Invalidate();
+        }
         Quad(e.sprite,frame,e.position.data(),e.rule.Scale,1,e.angle,e.rule.Alpha,viewmodel && e.rule.Overlay,viewmodel && e.rule.HandFlip && hand && hand->value==0);
     }
 }
@@ -708,6 +821,8 @@ void DrawOwnedWorld(const MetaRendererPostSceneFrame& frame) noexcept
     try
     {
         GLState save;postFrame=&frame;
+        WorldSubmission pass;
+        auto* submission = studioWorldBatch && studioWorldBatch->value == 1 ? &pass : nullptr;
         glDisable(GL_STENCIL_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);
         // Host transparency/OIT has resolved and world depth is still intact.
         // No Renderer changes or viewmodel depth/projection are involved.
@@ -728,7 +843,7 @@ void DrawOwnedWorld(const MetaRendererPostSceneFrame& frame) noexcept
         for(size_t i=0;i<count;++i)if(WorldWeaponFor(visible[i].entity) && !visible[i].opaqueDrawn)
         {
             const auto found=states.find(visible[i].entity);
-            if(found!=states.end())DrawAsset(visible[i].entity,*found->second.asset,found->second,0);
+            if(found!=states.end())DrawAsset(visible[i].entity,*found->second.asset,found->second,0,submission);
         }
         for(size_t i=0;i<count;++i)
         {
@@ -748,6 +863,7 @@ void DrawOwnedWorld(const MetaRendererPostSceneFrame& frame) noexcept
                 memcpy(studio.StudioGetBoneTransform(),state.bones.data(),sizeof(Bones));
                 memcpy(studio.StudioGetLightTransform(),state.bones.data(),sizeof(Bones));
                 renderer->SetCurrentEntity(entity);studio.StudioSetHeader(studio.Mod_Extradata(entity->model));studio.SetRenderModel(entity->model);
+                pass.Invalidate();
                 studio.StudioClientEvents();state.eventFrame=state.frame;
                 renderer->SetCurrentEntity(previous);
                 studio.StudioSetHeader(previousHeader);studio.SetRenderModel(previousModel);
@@ -755,8 +871,8 @@ void DrawOwnedWorld(const MetaRendererPostSceneFrame& frame) noexcept
                 memcpy(studio.StudioGetLightTransform(),previousLights.data(),sizeof(Bones));
             }
             if(!visible[i].effectsOnly)
-                DrawAsset(entity,*state.asset,state,WorldWeaponFor(entity) || visible[i].opaqueDrawn?1:-1);
-            DrawEffects(entity,state.time);
+                DrawAsset(entity,*state.asset,state,WorldWeaponFor(entity) || visible[i].opaqueDrawn?1:-1,submission);
+            DrawEffects(entity,state.time,submission);
         }
     }
     catch(const std::exception& e){engine.Con_Printf("CSOLSupport: world effects: %s\n",e.what());}
@@ -783,6 +899,8 @@ void DrawOwnedOpaque()
     try
     {
         GLState save;opaquePrepass=true;
+        WorldSubmission pass;
+        auto* submission = studioWorldBatch && studioWorldBatch->value == 1 ? &pass : nullptr;
         struct Reset{~Reset(){opaquePrepass=false;}} reset;
         glDisable(GL_STENCIL_TEST);glDepthFunc(GL_LEQUAL);
         for(auto& draw:worldDraws)
@@ -792,7 +910,7 @@ void DrawOwnedOpaque()
                 !std::equal(draw.projection.begin(),draw.projection.end(),projection))continue;
             const auto found=states.find(draw.entity);
             if(found==states.end() || !found->second.asset)continue;
-            DrawAsset(draw.entity,*found->second.asset,found->second,0);
+            DrawAsset(draw.entity,*found->second.asset,found->second,0,submission);
             draw.opaqueDrawn=true;++opaquePrepassDraws;
         }
     }
@@ -1079,6 +1197,7 @@ void InitializeScene()
 {
     enabled=engine.pfnRegisterVariable("csol_enable","1",FCVAR_ARCHIVE);InitializeHands();
     InitializeStudioPoses();
+    studioWorldBatch=engine.pfnRegisterVariable("csol_studio_world_batch","1",0);
     studioSoundDiagnostics=engine.pfnRegisterVariable("csol_studio_sound_diagnostics","0",0);
     // HookUserMsg only replaces an existing message; CsolPart is a new message.
     engine.pfnHookUserMsg("CsolPart",PartMessage);
@@ -1149,6 +1268,11 @@ void SceneFrame()
     if(state)for(size_t i=0;i<state->body.Groups.size();++i){if(i)file<<',';const auto& group=state->body.Groups[i];file<<'['<<group.Body<<','<<group.Alpha<<']';}
     file<<']';WeaponDiagnostics(file);GuestCofAdmissionDiagnostics(file);CameraDiagnostics(file);ProjectileDiagnostics(file);CharacterDiagnostics(file);PlayerAnimationDiagnostics(file);StockHandDiagnostics(file);BuyMenuDiagnostics(file);Balrog11FlameDiagnostics(file);RenderSettingsDiagnostics(file);StudioSoundDiagnostics(file);
     StudioPoseDiagnostics(file);
+    file<<",\"studioWorld\":{\"batched\":"<<(studioWorldBatch && studioWorldBatch->value == 1)
+        <<",\"assets\":"<<worldStats.assets<<",\"meshes\":"<<worldStats.meshes
+        <<",\"cameras\":"<<worldStats.cameras<<",\"palettes\":"<<worldStats.palettes
+        <<",\"paletteBytes\":"<<worldStats.paletteBytes<<",\"diffuseBinds\":"<<worldStats.materials
+        <<",\"empty\":"<<worldStats.empty<<'}';
     SirenWaveDiagnostics(file);
     const auto* hands=ViewCharacter() && state && state->asset?state->asset:nullptr;
     const int handBody=ent?ent->curstate.body:0;
