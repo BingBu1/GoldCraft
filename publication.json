@@ -2277,6 +2277,7 @@
     "tools/client-launcher/LauncherWindow.xaml.cs",
     "tools/client-launcher/OutbreakScene.cs",
     "tools/client-launcher/cinematic/README.md",
+    "tools/client-launcher/cinematic/living_poster.py",
     "tools/client-launcher/cinematic/pack.py",
     "tools/client-launcher/cinematic/painted_scene.py",
     "tools/client-launcher/.gitignore",

@@ -4,7 +4,7 @@ Windows 10/11 x64 启动器。WPF 界面、背景短片、MetaHook 安装资源�
 
 2026.11.08.2 起支持长期更新协议：同一个启动器自动获取核心 DLL、配套符号目录和 shader，以及新增插件的加载顺序。35 项协议/最终 EXE/旧记录迁移检查、15 项 WinPS 安装器、9 项发布预检及52项原回归通过；正式服入服仍单独验收。原游戏资产由服务器既有 FastDL 提供，Minecraft 整合包独立管理。
 
-首页左侧是游戏总览、服务器和设置。主视觉旁可切换服务器，底栏持续显示组件状态和启动按钮。背景是 12 秒的二维写实无声循环，首页右上角可暂停和继续播放，默认沿用 Windows 的动画偏好。单 EXE 使用写实裂骨图标，由 `icon.py` 适配 16～256 像素共 9 个尺寸。
+左侧为总览、服务器和设置。总览用满铺右侧的二维动态画面，标题在左上，MetaHook 状态在左下，选服和启动按钮在右下。右上可暂停或隐藏标题，按 Esc 恢复标题。背景为 12 秒无声循环，自动播放默认沿用 Windows 的动画偏好，也能在启动器内单独开启。单 EXE 保留裂骨图标，由 `icon.py` 适配 16～256 像素共 9 个尺寸。
 
 ## 玩家使用
 
@@ -96,7 +96,7 @@ bash tools/client-launcher/Build.sh \
   --bundle build/client-launcher-next/assets \
   --artwork build/client-launcher-next/artwork \
   --intermediate build/client-launcher-next/compile \
-  --output build/client-launcher-next/publish --version 2026.12.20.2
+  --output build/client-launcher-next/publish --version 2026.12.20.4
 ```
 
 交付目录只放 `冰桑启动器.exe`。渲染帧、程序及组件构建输入、完整发布记录均保留在内部工作区。
@@ -106,7 +106,7 @@ bash tools/client-launcher/Build.sh \
 | 功能 | 源码 | 验证方式 |
 | --- | --- | --- |
 | 窗口、服务器和启动锁 | `LauncherWindow.xaml.cs`、`LauncherState.cs` | WPF 控件回归，启动调用由测试替身记录 |
-| 动画 | `OutbreakScene.cs`、`cinematic/painted_scene.py` | WPF 逐帧预览、逐帧解码和隔离桌面播放 |
+| 动画 | `OutbreakScene.cs`、`cinematic/living_poster.py` | WPF 逐帧预览、逐帧解码和隔离桌面播放 |
 | 安装检查和游戏识别 | `Bundle.cs`、`SteamDiscovery.cs` | 安装资源 SHA-256、组件完整性、旧 CPU 别名和 DLL 搜索路径 |
 | 签名更新与回滚 | `Updates.cs`、`SafeFiles.cs` | 回环 HTTP、实际签名发行、路径与事务回归 |
 | 同端口服务 | `native/engine/launcher_http.cpp` | 原生 socket、路径限制及既有下载隔离回归 |

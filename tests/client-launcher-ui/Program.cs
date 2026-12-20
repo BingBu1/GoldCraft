@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -18,7 +19,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length is < 1 or > 2 || (args.Length == 2 && args[1] is not ("--raw-preview" or "--real-time"))) return 2;
+        if (args.Length is < 1 or > 2 || (args.Length == 2 && args[1] is not ("--raw-preview" or "--real-time" or "--design-screens"))) return 2;
         _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var dispatcher = Dispatcher.CurrentDispatcher;
         Exception? failure = null;
@@ -146,7 +147,7 @@ internal static class Program
             "duplicate bookmark is refused without enabling launch");
         Click("CancelServerButton");
         var reopened = new LauncherWindow(bundle, profile, game, () => true, (_, _) => throw new Exception("Unexpected process."));
-        Check(((TextBlock)reopened.FindName("HeroServer")).Text == "测试服改名", "selected edited bookmark survives restart");
+        Check(((TextBlock)reopened.FindName("FooterServer")).Text == "测试服改名", "selected edited bookmark survives restart");
         reopened.Close();
         Check(ServerBookmarks.Parse(" 测试 ", " LOCALHOST:02108 ").Address == "localhost:2108",
             "bookmark normalizes whitespace, case and port");
@@ -208,8 +209,53 @@ internal static class Program
         Check(Enabled() && bundle.Installed(game)?.Sequence == 1,
             "repair applies the signed release and restores readiness only after recheck");
 
+        Click("FooterServerButton");
+        Check(Find<RadioButton>("ServersNav").IsChecked == true && Find<ListBox>("ServerList").IsEnabled,
+            "the bottom server control opens the real selection page");
+        Find<RadioButton>("PlayNav").RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        foreach ((int w, int h) in new[] { (956, 634), (1248, 776), (1920, 790), (1920, 1080) })
+        {
+            var size = new Size(w, h);
+            var surface = Arrange(window, size);
+            Rect At(string name) => Bounds(surface, Find<FrameworkElement>(name));
+            var picture = At("FilmViewport");
+            var mainTitle = At("MainTitle");
+            var launch = At("LaunchButton");
+            var choice = At("FooterServerButton");
+            var status = At("LauncherStatus");
+            var home = At("PlayPage");
+            var filmArea = OutbreakScene.GetFilmBounds(picture.Size, 1440, 810);
+            var lead = new Point(picture.Left + filmArea.X + filmArea.Width * .42,
+                                 picture.Top + filmArea.Y + filmArea.Height * .29);
+            Check(picture == home && picture.Width >= w - 129 && picture.Bottom == h - 1 &&
+                  filmArea.Top <= 0 && filmArea.Bottom >= picture.Height &&
+                  filmArea.Right >= picture.Width - .05,
+                $"{w}x{h}: the art fills the content vertically and reaches its right edge");
+            Check(picture.Contains(mainTitle) && mainTitle.Width >= 200 &&
+                  (mainTitle.Right + 15 < lead.X || mainTitle.Bottom + 12 <= lead.Y),
+                $"{w}x{h}: the large headline clears the nearest special infected");
+            Check(picture.Contains(launch) && status.Right <= choice.Left && choice.Right < launch.Left &&
+                  launch.Bottom <= h - 18 && choice.Bottom < h,
+                $"{w}x{h}: launch, verify status and server UI remain inside the hero without overlap");
+        }
+        var defaultSize = new Size(1248, 776);
+        var sceneSurface = Arrange(window, defaultSize);
+        var filmElement = Find<FrameworkElement>("FilmViewport");
+        Rect originalFilm = Bounds(sceneSurface, filmElement);
+        Click("SceneExpandButton");
+        Arrange(window, defaultSize);
+        Check(Find<StackPanel>("HeroCopy").Visibility == Visibility.Collapsed &&
+              Find<FrameworkElement>("HeroTreatment").Visibility == Visibility.Collapsed &&
+              Bounds(sceneSurface, filmElement) == originalFilm && Enabled(),
+            "clean scene view hides only the headline and its scrim and preserves the launch gate");
+        Click("SceneExpandButton");
+        Arrange(window, defaultSize);
+        Check(Find<StackPanel>("HeroCopy").Visibility == Visibility.Visible &&
+              Bounds(sceneSurface, filmElement) == originalFilm,
+            "restoring the headline keeps the same full-bleed image bounds");
+
         var film = OutbreakMovie.Embedded.Value;
-        Check(film.Fps == 24 && film.FrameCount == 288 && film.Duration == 12,
+        Check(film.Width == 1440 && film.Height == 810 && film.Fps == 24 && film.FrameCount == 288 && film.Duration == 12,
             "the single EXE carries the entire twelve-second 24-FPS sequence");
         Check(film.FrameAt(0) == 0 && film.FrameAt(film.Duration) == 0 &&
             film.FrameAt(14.0/24) == 14 && film.FrameAt(25.25) == 30,
@@ -249,6 +295,28 @@ internal static class Program
             jpegDecodeMillisecondsMedian = decodeElapsed[decodeElapsed.Count/2],
             jpegDecodeMillisecondsP95 = decodeElapsed[(int)(decodeElapsed.Count*.95)]
         }));
+        if (mode == "--design-screens")
+        {
+            var pictures = Path.Combine(root, "screens");
+            Directory.CreateDirectory(pictures);
+            playbackScene.SetPreviewTime(0.0 / film.Fps);
+            WritePicture(window, Path.Combine(pictures, "ready.png"), 1248, 776);
+            WritePicture(window, Path.Combine(pictures, "ready-compact.png"), 956, 634);
+            WritePicture(window, Path.Combine(pictures, "ready-wide.png"), 1920, 790);
+            Click("SceneExpandButton");
+            WritePicture(window, Path.Combine(pictures, "expanded.png"), 1248, 776);
+            Click("FooterServerButton");
+            Click("AddServerButton");
+            Find<TextBox>("ServerNameInput").Text = "测试服";
+            Find<TextBox>("ServerAddressInput").Text = "192.0.2.16:27015";
+            Click("SaveServerButton");
+            WritePicture(window, Path.Combine(pictures, "servers.png"), 1248, 776);
+            Click("EditServerButton");
+            WritePicture(window, Path.Combine(pictures, "server-editor-compact.png"), 956, 634);
+            Click("CancelServerButton");
+            Find<RadioButton>("SettingsNav").RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+            WritePicture(window, Path.Combine(pictures, "settings-compact.png"), 956, 634);
+        }
         if (mode == "--raw-preview") RenderFrames(window);
         if (mode == "--real-time") await RealTime(root, profile, game, bundle, Check);
         window.Close();
@@ -353,6 +421,28 @@ internal static class Program
             check(!activeBefore.SequenceEqual(activeAfter),
                 "WPF renders distinct pixels while the real MetaHook check is still pending");
             check(!button.IsEnabled, "drawing multiple film frames does not admit a game launch");
+            var expansion = (Button)window.FindName("SceneExpandButton");
+            var title = (StackPanel)window.FindName("HeroCopy");
+            var viewport = (FrameworkElement)window.FindName("FilmViewport");
+            double oldWidth = viewport.ActualWidth;
+            expansion.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitFor(() => title.Visibility == Visibility.Collapsed);
+            int before = scene.PresentedFrame;
+            await WaitFor(() => scene.PresentedFrame >= 0 && scene.PresentedFrame != before);
+            check(scene.IsAnimating && viewport.ActualWidth == oldWidth && title.Visibility == Visibility.Collapsed && !button.IsEnabled,
+                "hiding the headline during initial verification preserves live motion and the disabled start");
+            var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, 0, Key.Escape)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            window.RaiseEvent(escape);
+            await WaitFor(() => title.Visibility == Visibility.Visible);
+            check(escape.Handled && title.Visibility == Visibility.Visible && !button.IsEnabled,
+                "Escape restores the overview while the initial verification still blocks starting");
+            var motion = (Button)window.FindName("SceneToggle");
+            motion.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            check(!scene.IsAnimating && scene.PresentedFrame == -1 && !button.IsEnabled,
+                "the overlay control pauses to the poster without changing launch permission");
+            motion.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitFor(() => scene.PresentedFrame >= 0);
             await window.LaunchSelectedAsync();
             releaseCheck.Set();
             await WaitFor(() => button.IsEnabled);
@@ -399,13 +489,32 @@ internal static class Program
         throw new TimeoutException("Timed out waiting for the real launcher window state.");
     }
 
-    private static byte[] WindowPixels(LauncherWindow window, int width, int height)
+    private static FrameworkElement Arrange(LauncherWindow window, Size size)
     {
         var surface = (FrameworkElement)window.Content;
-        var size = new Size(width, height);
         surface.Measure(size);
         surface.Arrange(new Rect(size));
         surface.UpdateLayout();
+        return surface;
+    }
+
+    private static Rect Bounds(FrameworkElement surface, FrameworkElement element) =>
+        element.TransformToAncestor(surface).TransformBounds(new Rect(element.RenderSize));
+
+    private static void WritePicture(LauncherWindow window, string file, int width, int height)
+    {
+        var surface = Arrange(window, new Size(width, height));
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(surface);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var target = File.Open(file, FileMode.CreateNew);
+        encoder.Save(target);
+    }
+
+    private static byte[] WindowPixels(LauncherWindow window, int width, int height)
+    {
+        var surface = Arrange(window, new Size(width, height));
         var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(surface);
         var pixels = new byte[width * height * 4];

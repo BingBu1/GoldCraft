@@ -9,6 +9,7 @@ namespace GoldCraft.Launcher;
 
 public sealed class OutbreakScene : FrameworkElement
 {
+    private static readonly Brush LeftEdgeFade = MakeLeftEdgeFade();
     private readonly Stopwatch clock = new();
     private readonly DispatcherTimer timer = new(DispatcherPriority.Background);
     private BitmapSource? poster;
@@ -52,27 +53,37 @@ public sealed class OutbreakScene : FrameworkElement
         poster ??= OutbreakMovie.ReadPoster();
         source ??= poster;
         if (RenderSize.Width <= 0 || RenderSize.Height <= 0) return;
-        double w = source.PixelWidth, h = source.PixelHeight;
-        double cover = Math.Max(RenderSize.Width / w, RenderSize.Height / h);
-        // Tight crops lose the subjects at the edge of the frame in very tall or wide windows.
-        double scale = Math.Min(cover, Math.Min(RenderSize.Width / (w * .895), RenderSize.Height / (h * .81)));
-        double x = (RenderSize.Width - w * scale) * .5;
-        double y = (RenderSize.Height - h * scale) * .43;
-        bool featherSides = x > .5;
-        if (featherSides)
+        Rect draw = GetFilmBounds(RenderSize, source.PixelWidth, source.PixelHeight);
+        if (draw.X > 0.5)
+            context.PushOpacityMask(LeftEdgeFade);
+        context.DrawImage(source, draw);
+        if (draw.X > 0.5)
+            context.Pop();
+    }
+
+    internal static Rect GetFilmBounds(Size viewport, double sourceWidth, double sourceHeight)
+    {
+        // Anchor the actors to the right. On unusually wide windows reserve some
+        // horizontal room on the title side before cutting off the monster or foreground.
+        double widthScale = viewport.Width / sourceWidth;
+        double heightScale = viewport.Height / sourceHeight;
+        double scale = Math.Clamp(widthScale, heightScale, heightScale * 1.19);
+        double w = sourceWidth * scale, h = sourceHeight * scale;
+        double x = viewport.Width - w;
+        if (x < 0)
+            x *= .73;
+        return new Rect(x, (viewport.Height - h) * .22, w, h);
+    }
+
+    private static Brush MakeLeftEdgeFade()
+    {
+        var fade = new LinearGradientBrush
         {
-            double border = Math.Min(.115, (x + 54) / (w * scale));
-            var mask = new LinearGradientBrush
-            {
-                StartPoint = new Point(0, .5), EndPoint = new Point(1, .5),
-                GradientStops = [new(Colors.Transparent, 0), new(Colors.White, border),
-                                 new(Colors.White, 1 - border), new(Colors.Transparent, 1)]
-            };
-            mask.Freeze();
-            context.PushOpacityMask(mask);
-        }
-        context.DrawImage(source, new Rect(x, y, w * scale, h * scale));
-        if (featherSides) context.Pop();
+            StartPoint = new Point(0, .5), EndPoint = new Point(.09, .5),
+            GradientStops = [new(Colors.Transparent, 0), new(Colors.White, 1)]
+        };
+        fade.Freeze();
+        return fade;
     }
 
     internal void SetPreviewTime(double seconds)

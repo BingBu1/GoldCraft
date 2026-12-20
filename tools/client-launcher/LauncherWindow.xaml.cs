@@ -30,8 +30,7 @@ public partial class LauncherWindow : Window
     private bool initialized, started, refreshing, closeRequested, closed, replacingSelection;
     private LauncherStep currentStep;
     private bool? motionPreference;
-    private static readonly Geometry PauseGlyph = FrozenGeometry("M1,0 H4 V12 H1 Z M8,0 H11 V12 H8 Z");
-    private static readonly Geometry PlayGlyph = FrozenGeometry("M2,0 L12,6 L2,12 Z");
+    private bool sceneExpanded;
 
     public LauncherWindow(Bundle bundle, string data, string? initialGame)
         : this(bundle, data, initialGame, SteamRunning, GameLaunch.Start) { }
@@ -52,7 +51,7 @@ public partial class LauncherWindow : Window
             {
                 var icons = new IconBitmapDecoder(image, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames;
                 TitleIcon.Source = ImageAt(icons, 16);
-                BrandIcon.Source = ImageAt(icons, 48);
+                BrandIcon.Source = ImageAt(icons, 64);
                 Icon = ImageAt(icons, 256);
             }
         }
@@ -60,8 +59,8 @@ public partial class LauncherWindow : Window
         var preferences = LoadPreferences();
         gameDirectory = initialGame ?? preferences.GameDirectory ?? "";
         var version = typeof(LauncherWindow).Assembly.GetName().Version;
-        LauncherBuild.Text = version == null ? "冰桑启动器" : $"启动器 {version.ToString(4)}";
-        ClientVersion.Text = $"组件基线 {UserMessages.Clean(bundle.Config.Version, updateBase)}";
+        LauncherBuild.Text = version?.ToString(4) ?? "冰桑启动器";
+        ClientVersion.Text = UserMessages.Clean(bundle.Config.Version, updateBase);
         motionPreference = preferences.AnimateBackground;
         official = new ServerRow(null, Brush("Muted"));
         servers.Add(official);
@@ -97,7 +96,8 @@ public partial class LauncherWindow : Window
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.Escape) return;
-            if (work != null) { CancelWork(); e.Handled = true; }
+            if (sceneExpanded) { SetSceneExpanded(false); e.Handled = true; }
+            else if (work != null) { CancelWork(); e.Handled = true; }
             else if (ServerEditor.IsVisible) { HideEditor(); e.Handled = true; }
         };
         Closing += (_, e) =>
@@ -146,6 +146,7 @@ public partial class LauncherWindow : Window
     {
         page = target;
         if (target != "servers" && ServerEditor.Visibility == Visibility.Visible) HideEditor();
+        if (target != "play") SetSceneExpanded(false);
         PlayNav.IsChecked = target == "play";
         ServersNav.IsChecked = target == "servers";
         SettingsNav.IsChecked = target == "settings";
@@ -153,6 +154,19 @@ public partial class LauncherWindow : Window
         ServersPage.Visibility = Visible(target == "servers");
         SettingsPage.Visibility = Visible(target == "settings");
         RenderState();
+    }
+
+    private void PlayPage_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        double width = e.NewSize.Width;
+        if (width <= 0) return;
+        double t = Math.Clamp((width - 825) / 298, 0, 1);
+        bool wide = width > 1360;
+        double lead = .074 + .104 * t + (wide ? .018 : 0);
+        HeroLead.Height = new GridLength(lead, GridUnitType.Star);
+        HeroTail.Height = new GridLength(1 - lead, GridUnitType.Star);
+        MainTitle.FontSize = 74 + 22 * t + Math.Clamp((width - 1360) * .031, 0, 13);
+        HeroCopy.Margin = new Thickness(33 + 8 * t + (wide ? 14 : 0), 13, 0, 0);
     }
 
     private static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
@@ -187,9 +201,17 @@ public partial class LauncherWindow : Window
         ServerList.IsEnabled = idle && ServerEditor.Visibility != Visibility.Visible;
         AddServerButton.IsEnabled = idle && servers.Count <= ServerBookmarks.Limit && ServerEditor.Visibility != Visibility.Visible;
         EditServerButton.IsEnabled = RemoveServerButton.IsEnabled = idle && Selection.Bookmark != null && ServerEditor.Visibility != Visibility.Visible;
-        HeroServer.Text = FooterServer.Text = Selection.Name;
-        FooterServerButton.Visibility = Visible(page != "play");
+        FooterServerButton.IsEnabled = ServerEditor.Visibility != Visibility.Visible;
+        UpdateSelectedServer();
         UpdateMotion();
+    }
+
+    private void UpdateSelectedServer()
+    {
+        string name = Selection.Name;
+        FooterServer.Text = name;
+        FooterServerButton.ToolTip = name;
+        AutomationProperties.SetName(FooterServerButton, $"当前服务器 {name}。切换服务器");
     }
 
     private void SetStatus(string text, bool error = false)
@@ -198,18 +220,11 @@ public partial class LauncherWindow : Window
         OperationText.Foreground = Brush(error ? "Danger" : "Muted");
     }
     private bool AllowsMotion => motionPreference ?? SystemParameters.ClientAreaAnimation;
-    private static Geometry FrozenGeometry(string data)
-    {
-        var geometry = Geometry.Parse(data);
-        geometry.Freeze();
-        return geometry;
-    }
-
     private void UpdateMotion()
     {
         bool animate = AllowsMotion;
         MotionToggle.IsChecked = animate;
-        SceneToggleGlyph.Data = animate ? PauseGlyph : PlayGlyph;
+        SceneToggleGlyph.Text = animate ? "\uE769" : "\uE768";
         string label = animate ? "暂停动态背景" : "播放动态背景";
         AutomationProperties.SetName(SceneToggle, label);
         SceneToggle.ToolTip = label;
@@ -231,6 +246,19 @@ public partial class LauncherWindow : Window
     }
 
     private void SceneToggle_Click(object sender, RoutedEventArgs e) => SetMotionPreference(!AllowsMotion);
+
+    private void SceneExpand_Click(object sender, RoutedEventArgs e) => SetSceneExpanded(!sceneExpanded);
+
+    private void SetSceneExpanded(bool expanded)
+    {
+        if (sceneExpanded == expanded) return;
+        sceneExpanded = expanded;
+        HeroCopy.Visibility = HeroTreatment.Visibility = Visible(!expanded);
+        SceneExpandGlyph.Text = expanded ? "\uE73F" : "\uE740";
+        string label = expanded ? "恢复主标题（Esc）" : "隐藏主标题";
+        SceneExpandButton.ToolTip = label;
+        AutomationProperties.SetName(SceneExpandButton, label);
+    }
 
     private void SetMotionPreference(bool animate)
     {
@@ -434,7 +462,7 @@ public partial class LauncherWindow : Window
             if (!closed)
             {
                 RefreshButton.IsEnabled = true;
-                if (Selection == official) HeroServer.Text = official.Name;
+                if (Selection == official) UpdateSelectedServer();
             }
         }
     }
@@ -541,7 +569,11 @@ public partial class LauncherWindow : Window
         // Render the app's own content without a window handle, Steam discovery, or network access.
         Navigate(previewPage is "servers" or "settings" ? previewPage : "play");
         RenderState();
-        if (page == "play") Scene.SetPreviewTime(seconds);
+        if (page == "play")
+        {
+            SetSceneExpanded(previewPage == "play-expanded");
+            Scene.SetPreviewTime(seconds);
+        }
         var surface = (FrameworkElement)Content;
         surface.Measure(new Size(width, height));
         surface.Arrange(new Rect(0, 0, width, height));
