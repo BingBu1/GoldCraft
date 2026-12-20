@@ -15,7 +15,9 @@ public sealed record ServerStatus(int Schema, bool Online, string Name, string M
     int Players, int MaxPlayers, string GameAddress);
 public sealed record InstallState(string BundleId, long Sequence, string Version, Asset[] CoreFiles,
     SignedEnvelope? Publication = null);
-public sealed record Preferences(string GameDirectory = "");
+public sealed record SavedServer(string Name, string Address);
+public sealed record Preferences(string GameDirectory = "", SavedServer[]? Servers = null,
+    string? SelectedServer = null, bool? AnimateBackground = null);
 public static class JsonData
 {
     public static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };

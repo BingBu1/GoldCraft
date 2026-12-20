@@ -1,0 +1,511 @@
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using GoldCraft.Launcher;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args.Length is < 1 or > 2 || (args.Length == 2 && args[1] is not ("--raw-preview" or "--real-time"))) return 2;
+        _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        Exception? failure = null;
+        dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async () =>
+        {
+            try { await Run(SafeFiles.Plain(args[0]), args.Skip(1).FirstOrDefault()); }
+            catch (Exception ex) { failure = ex; }
+            finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
+        }));
+        Dispatcher.Run();
+        if (failure == null) return 0;
+        if (args is [_, "--real-time"])
+            File.WriteAllText(SafeFiles.Plain(args[0]) + "-error.txt", failure.ToString());
+        Console.Error.WriteLine(failure);
+        return 1;
+    }
+
+    private static async Task Run(string root, string? mode)
+    {
+        if (Directory.Exists(root)) throw new IOException("Use a fresh isolated test directory.");
+        Directory.CreateDirectory(root);
+        var checks = new List<string>();
+        void Check(bool ok, string name)
+        {
+            if (!ok) throw new InvalidOperationException(name);
+            checks.Add(name);
+        }
+        var state = new LaunchGate();
+        Check(!state.CanLaunch && !state.TryLaunch(), "new launch gate is closed before any work");
+        const string core = "cstrike/metahook/plugins/GoldCraft.dll";
+        string game = Path.Combine(root, "not-a-game"), profile = Path.Combine(root, "profile");
+        byte[] initial = "fixture core"u8.ToArray(), final = "fixture update"u8.ToArray();
+        static Asset Entry(string path, byte[] data) =>
+            new(path, data.Length, Convert.ToHexStringLower(SHA256.HashData(data)));
+        static void FixtureFile(string root, string rel, string body)
+        {
+            string target = SafeFiles.Under(root, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, body);
+        }
+        Directory.CreateDirectory(Path.Combine(game, "cstrike", "cl_dlls"));
+        Directory.CreateDirectory(profile);
+        FixtureFile(game, "hl.exe", "DO NOT EXECUTE; this is a text fixture");
+        FixtureFile(game, "hw.dll", "fixture engine");
+        FixtureFile(game, "cstrike/cl_dlls/client.dll", "fixture client");
+        FixtureFile(game, "cstrike/config.cfg", "fixture bindings");
+        using var endpoint = new Endpoint();
+        using var key = RSA.Create(3072);
+        var files = new Dictionary<string, byte[]> { ["MetaHook.exe"] = "text only"u8.ToArray(), [core] = initial };
+        var config = new BundleConfig(1, "launcher-ui-fixture", "base", endpoint.Root, "127.0.0.1:27015",
+            key.ExportSubjectPublicKeyInfoPem(), SafeFiles.Hash(SafeFiles.Under(game, "hw.dll")),
+            SafeFiles.Hash(SafeFiles.Under(game, "cstrike/cl_dlls/client.dll")),
+            ["GoldCraft.dll"], ["FreeImage"], [core], files.Select(kv => Entry(kv.Key, kv.Value)).ToArray());
+        using var zip = new MemoryStream();
+        using (var archive = new ZipArchive(zip, ZipArchiveMode.Create, true))
+            foreach (var (name, bytes) in files)
+            {
+                using var stream = archive.CreateEntry(name).Open();
+                stream.Write(bytes);
+            }
+        byte[] compressed = zip.ToArray();
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var continueInstall = new ManualResetEventSlim();
+        var bundle = new Bundle(config, () =>
+        {
+            opened.TrySetResult();
+            if (!continueInstall.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test installer never resumed.");
+            return new MemoryStream(compressed);
+        });
+        var launchArgs = new List<(string Game, string Address)>();
+        var window = new LauncherWindow(bundle, profile, game, () => true, (g, a) => launchArgs.Add((g, a)));
+        T Find<T>(string name) where T : class => (T)window.FindName(name);
+        Button start = Find<Button>("LaunchButton"), maintain = Find<Button>("InstallButton");
+        bool Enabled() => start.IsEnabled;
+        void Click(string buttonName) => Find<Button>(buttonName).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!Enabled(), "actual start button is disabled at construction");
+        await window.LaunchSelectedAsync();
+        var probe = window.CheckComponentsAsync();
+        await window.LaunchSelectedAsync();
+        Check(!Enabled() && launchArgs.Count == 0 && endpoint.ManifestRequests == 0,
+            "clicks during real initial check never request a manifest or process");
+        await probe;
+        Check(!Enabled() && maintain.IsEnabled, "completed check with missing components offers install only");
+
+        var installation = window.MaintainSelectedAsync();
+        await opened.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await window.LaunchSelectedAsync();
+        await window.MaintainSelectedAsync();
+        Check(!Enabled() && !maintain.IsEnabled && launchArgs.Count == 0 && endpoint.ManifestRequests == 0,
+            "actual install holds off launch and duplicate maintenance");
+        continueInstall.Set();
+        await installation;
+        Check(Enabled() && bundle.Installed(game) != null, "fresh install opens start only after verified recheck");
+
+        var recheck = window.MaintainSelectedAsync();
+        await window.LaunchSelectedAsync();
+        Check(!Enabled() && endpoint.ManifestRequests == 0, "manual component recheck also closes every start attempt");
+        await recheck;
+        Check(Enabled(), "passing manual recheck restores readiness");
+
+        // Exercise the actual server controls without showing or focusing a window.
+        void ServerPage()
+        {
+            var nav = Find<RadioButton>("ServersNav");
+            nav.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        }
+        ServerPage();
+        Click("AddServerButton");
+        Check(!Enabled(), "editing a destination closes the UI launch button");
+        Find<TextBox>("ServerNameInput").Text = "测试服";
+        Find<TextBox>("ServerAddressInput").Text = "127.0.0.1:27016";
+        Click("SaveServerButton");
+        var prefsPath = SafeFiles.Under(profile, "preferences.json");
+        var prefs = JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath));
+        Check(prefs.Servers is [{ Name: "测试服" }] && prefs.SelectedServer == "127.0.0.1:27016",
+            "new bookmark and selection persist");
+        Click("EditServerButton");
+        Find<TextBox>("ServerNameInput").Text = "测试服改名";
+        Find<TextBox>("ServerAddressInput").Text = "127.0.0.1:27017";
+        Click("SaveServerButton");
+        Click("AddServerButton");
+        Find<TextBox>("ServerAddressInput").Text = "127.0.0.1:27017";
+        Click("SaveServerButton");
+        Check(Find<TextBlock>("ServerEditorError").Visibility == Visibility.Visible && !Enabled(),
+            "duplicate bookmark is refused without enabling launch");
+        Click("CancelServerButton");
+        var reopened = new LauncherWindow(bundle, profile, game, () => true, (_, _) => throw new Exception("Unexpected process."));
+        Check(((TextBlock)reopened.FindName("HeroServer")).Text == "测试服改名", "selected edited bookmark survives restart");
+        reopened.Close();
+        Check(ServerBookmarks.Parse(" 测试 ", " LOCALHOST:02108 ").Address == "localhost:2108",
+            "bookmark normalizes whitespace, case and port");
+        bool bad = false;
+        try { ServerBookmarks.Parse("", "http://127.0.0.1:27019/"); }
+        catch (InvalidDataException) { bad = true; }
+        Check(bad, "URL cannot be used as a game connection address");
+
+        var released = Entry(core, final);
+        var release = new Release(2, config.BundleId, 1, "fixture-v2", "127.0.0.1:27025",
+            [released], [], ["GoldCraft.dll"], config.EngineSha256, config.ClientSha256);
+        var signed = JsonData.Write(release);
+        var envelope = JsonData.Write(new SignedEnvelope(Convert.ToBase64String(signed),
+            Convert.ToBase64String(key.SignData(signed, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))));
+        endpoint.Manifest = envelope;
+        endpoint.Blob = final;
+        var allowManifest = endpoint.PauseNextManifest();
+        var attempt = window.LaunchSelectedAsync();
+        await allowManifest.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await window.LaunchSelectedAsync();
+        Check(!Enabled() && launchArgs.Count == 0 && endpoint.ManifestRequests == 1,
+            "real delayed update keeps launch disabled and ignores repeat requests");
+        window.CancelWork();
+        allowManifest.Resume.TrySetResult();
+        await attempt;
+        Check(bundle.Installed(game)?.Version == "base" && launchArgs.Count == 0 && Enabled(),
+            "canceled HTTP update cannot start or commit and rechecks the still-valid install");
+
+        endpoint.Manifest = "broken signature fixture"u8.ToArray();
+        await window.LaunchSelectedAsync();
+        Check(launchArgs.Count == 0 && bundle.Installed(game)?.Version == "base" && Enabled(),
+            "bad signed-manifest response cannot start the game");
+        endpoint.Manifest = envelope;
+        endpoint.Blob = "wrong bytes"u8.ToArray();
+        await window.LaunchSelectedAsync();
+        Check(launchArgs.Count == 0 && bundle.Installed(game)?.Version == "base",
+            "bad plugin response cannot start the game");
+        endpoint.Blob = final;
+
+        await window.LaunchSelectedAsync();
+        Check(launchArgs.Count == 1 && launchArgs[0].Address == "127.0.0.1:27017" &&
+            launchArgs[0].Game == game && bundle.Installed(game)?.Sequence == 1,
+            "verified update starts exactly once with the selected bookmark address");
+        Click("RemoveServerButton");
+        prefs = JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath));
+        Check(prefs.Servers is [] && prefs.SelectedServer == null, "removing selected bookmark falls back to official");
+        await window.LaunchSelectedAsync();
+        Check(launchArgs.Count == 2 && launchArgs[1].Address == "127.0.0.1:27025",
+            "official connection uses the verified signed address");
+        Check(File.ReadAllText(Path.Combine(game, "cstrike/config.cfg")) == "fixture bindings",
+            "verified install and update preserve real config path");
+
+        string installedCore = SafeFiles.Under(game, core);
+        File.WriteAllText(installedCore, "deliberate fixture corruption");
+        await window.MaintainSelectedAsync();
+        await window.LaunchSelectedAsync();
+        Check(!Enabled() && launchArgs.Count == 2, "completed failed local recheck remains locked");
+        await window.MaintainSelectedAsync();
+        Check(Enabled() && bundle.Installed(game)?.Sequence == 1,
+            "repair applies the signed release and restores readiness only after recheck");
+
+        var film = OutbreakMovie.Embedded.Value;
+        Check(film.Fps == 24 && film.FrameCount == 288 && film.Duration == 12,
+            "the single EXE carries the entire twelve-second 24-FPS sequence");
+        Check(film.FrameAt(0) == 0 && film.FrameAt(film.Duration) == 0 &&
+            film.FrameAt(14.0/24) == 14 && film.FrameAt(25.25) == 30,
+            "frame selection wraps and lands on exact times");
+        byte[] pixels = new byte[film.BufferLength];
+        var hashes = new HashSet<string>();
+        var decodeElapsed = new List<double>(film.FrameCount);
+        for (int f = 0; f < film.FrameCount; ++f)
+        {
+            long startTime = System.Diagnostics.Stopwatch.GetTimestamp();
+            film.Decode(f, pixels);
+            decodeElapsed.Add(System.Diagnostics.Stopwatch.GetElapsedTime(startTime).TotalMilliseconds);
+            hashes.Add(Convert.ToHexString(SHA256.HashData(pixels)));
+        }
+        Check(hashes.Count == film.FrameCount, "every embedded frame decodes and is unique");
+        Find<RadioButton>("PlayNav").RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        var playbackScene = Find<OutbreakScene>("Scene");
+        playbackScene.SetPreviewTime(14.0/24);
+        Check(playbackScene.PresentedFrame == 14, "the real WPF scene selects the requested composited frame");
+        byte[] firstPreview = WindowPixels(window, 1248, 776);
+        playbackScene.SetPreviewTime(15.0/24);
+        Check(!firstPreview.AsSpan().SequenceEqual(WindowPixels(window, 1248, 776)),
+            "offscreen WPF capture flushes the next frame to distinct pixels");
+        playbackScene.UseStillFrame();
+        Check(playbackScene.PresentedFrame == -1, "pausing replaces the current frame with the non-flashing poster");
+        Click("SceneToggle");
+        var newPrefs = JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath));
+        Check(newPrefs.AnimateBackground == !SystemParameters.ClientAreaAnimation,
+            "home motion control persists an explicit override of the Windows default");
+        Click("SceneToggle");
+        Check(JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)).AnimateBackground == SystemParameters.ClientAreaAnimation,
+            "the same motion button can restore playback");
+        decodeElapsed.Sort();
+        File.WriteAllBytes(Path.Combine(root, "film-receipt.json"), JsonData.Write(new
+        {
+            film.Width, film.Height, film.Fps, film.FrameCount, film.Duration,
+            jpegDecodeMillisecondsMedian = decodeElapsed[decodeElapsed.Count/2],
+            jpegDecodeMillisecondsP95 = decodeElapsed[(int)(decodeElapsed.Count*.95)]
+        }));
+        if (mode == "--raw-preview") RenderFrames(window);
+        if (mode == "--real-time") await RealTime(root, profile, game, bundle, Check);
+        window.Close();
+        File.WriteAllBytes(Path.Combine(root, "window-receipt.json"), JsonData.Write(new { passed = true, checks, gameExecuted = false }));
+        Console.Error.WriteLine($"{checks.Count} real WPF and launch gate checks passed, with two intercepted process attempts.");
+    }
+
+    [DllImport("user32.dll")] private static extern nint SetActiveWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern nint GetActiveWindow();
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern nint GetThreadDesktop(uint threadId);
+    [DllImport("user32.dll")] private static extern nint OpenInputDesktop(uint flags, bool inherit, uint desiredAccess);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(nint desktop);
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern bool GetUserObjectInformationW(nint objectHandle,
+        int index, [Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder buffer, int bytes, out int needed);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+
+    private static string DesktopName(nint handle)
+    {
+        var name = new StringBuilder(128);
+        if (handle == 0 || !GetUserObjectInformationW(handle, 2, name, name.Capacity * sizeof(char), out _))
+            throw new InvalidOperationException("Could not verify the isolated Windows desktop.");
+        return name.ToString();
+    }
+
+    private static void RequireIsolatedDesktop()
+    {
+        const uint readObjects = 1;
+        string host = DesktopName(GetThreadDesktop(GetCurrentThreadId()));
+        nint input = OpenInputDesktop(0, false, readObjects);
+        try
+        {
+            if (!host.StartsWith("BingSangUiTest-", StringComparison.Ordinal) ||
+                string.Equals(host, DesktopName(input), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Real-time playback tests require an isolated desktop.");
+        }
+        finally { if (input != 0) CloseDesktop(input); }
+    }
+
+    private static async Task RealTime(string root, string profile, string game, Bundle bundle, Action<bool, string> check)
+    {
+        RequireIsolatedDesktop();
+        string prefsPath = SafeFiles.Under(profile, "preferences.json");
+        var prefs = JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)) with { AnimateBackground = true };
+        File.WriteAllBytes(prefsPath, JsonData.Write(prefs));
+        using var releaseCheck = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var window = new LauncherWindow(bundle, profile, game, () => true,
+            (_, _) => throw new InvalidOperationException("A process escaped the test gate."),
+            path =>
+            {
+                entered.TrySetResult();
+                if (!releaseCheck.Wait(TimeSpan.FromSeconds(25)))
+                    throw new TimeoutException("Test never released component verification.");
+                return bundle.Installed(path);
+            });
+        Window? cover = null;
+        var scene = (OutbreakScene)window.FindName("Scene");
+        var button = (Button)window.FindName("LaunchButton");
+        var timestamps = new List<(int frame, double seconds)>(320);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        void Capture(int frame)
+        {
+            if (frame >= 0 && (timestamps.Count == 0 || timestamps[^1].frame != frame))
+                timestamps.Add((frame, clock.Elapsed.TotalSeconds));
+        }
+        try
+        {
+            window.Show();
+            nint hwnd = new WindowInteropHelper(window).Handle;
+            _ = SetActiveWindow(hwnd);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            scene.FramePresented += Capture;
+            try { await Task.Delay(TimeSpan.FromSeconds(12.7)); }
+            finally { scene.FramePresented -= Capture; }
+            File.WriteAllBytes(Path.Combine(root, "isolated-window-state.json"), JsonData.Write(new
+            {
+                window.IsActive, window.IsLoaded, window.IsVisible, state = window.WindowState.ToString(),
+                scene.IsAnimating, scene.PresentedFrame, scenePlaying = scene.Playing, animations = SystemParameters.ClientAreaAnimation,
+                activeHwnd = GetActiveWindow().ToInt64(), foregroundHwnd = GetForegroundWindow().ToInt64(), hwnd = hwnd.ToInt64(),
+                frames = timestamps.Select(row => new { frame = row.frame, time = row.seconds }).ToArray()
+            }));
+            check(window.IsActive && scene.IsAnimating && timestamps.Count >= 236,
+                "the active WPF window presents across a full loop during the blocked MetaHook check");
+            int wraps = 0;
+            double maximumGapSeconds = 0;
+            for (int i = 1; i < timestamps.Count; ++i)
+            {
+                var last = timestamps[i - 1];
+                var next = timestamps[i];
+                if (last.frame >= 280 && next.frame <= 7) wraps++;
+                maximumGapSeconds = Math.Max(maximumGapSeconds, next.seconds - last.seconds);
+            }
+            check(wraps == 1 && timestamps.Any(row => row.frame is >= 161 and <= 167),
+                "the real WPF scene passes the attack pose and loops back through frame zero");
+            check(maximumGapSeconds < .4, "the isolated WPF playback did not stall for 400 milliseconds");
+            check(!button.IsEnabled, "the real game button stays disabled while the film plays during MetaHook verification");
+            byte[] activeBefore = WindowPixels(window, 1248, 776);
+            await Task.Delay(240);
+            byte[] activeAfter = WindowPixels(window, 1248, 776);
+            check(!activeBefore.SequenceEqual(activeAfter),
+                "WPF renders distinct pixels while the real MetaHook check is still pending");
+            check(!button.IsEnabled, "drawing multiple film frames does not admit a game launch");
+            await window.LaunchSelectedAsync();
+            releaseCheck.Set();
+            await WaitFor(() => button.IsEnabled);
+            var servers = (RadioButton)window.FindName("ServersNav");
+            servers.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+            check(!scene.IsAnimating && scene.PresentedFrame == -1, "navigating away pauses the actual background");
+            var home = (RadioButton)window.FindName("PlayNav");
+            home.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+            await WaitFor(() => scene.PresentedFrame >= 0);
+            cover = new Window { Width = 260, Height = 180, ShowInTaskbar = false, Content = "isolated test" };
+            cover.Show();
+            _ = SetActiveWindow(new WindowInteropHelper(cover).Handle);
+            await WaitFor(() => !window.IsActive);
+            check(!scene.IsAnimating && scene.PresentedFrame == -1, "losing focus stops composited playback");
+            cover.Close();
+            cover = null;
+            _ = SetActiveWindow(hwnd);
+            await WaitFor(() => scene.PresentedFrame >= 0);
+            window.WindowState = WindowState.Minimized;
+            await WaitFor(() => scene.PresentedFrame < 0);
+            check(!scene.IsAnimating, "minimizing stops composited playback");
+            var observed = timestamps.Select(row => new { frame = row.frame, time = row.seconds }).ToArray();
+            File.WriteAllBytes(Path.Combine(root, "real-time-receipt.json"), JsonData.Write(new
+            {
+                passed = true, windowsAnimations = SystemParameters.ClientAreaAnimation,
+                isolated = true, wraps, maximumGapSeconds, frames = observed
+            }));
+        }
+        finally
+        {
+            releaseCheck.Set();
+            cover?.Close();
+            window.Close();
+        }
+    }
+
+    private static async Task WaitFor(Func<bool> predicate)
+    {
+        for (int i = 0; i < 80; ++i)
+        {
+            if (predicate()) return;
+            await Task.Delay(25);
+        }
+        throw new TimeoutException("Timed out waiting for the real launcher window state.");
+    }
+
+    private static byte[] WindowPixels(LauncherWindow window, int width, int height)
+    {
+        var surface = (FrameworkElement)window.Content;
+        var size = new Size(width, height);
+        surface.Measure(size);
+        surface.Arrange(new Rect(size));
+        surface.UpdateLayout();
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(surface);
+        var pixels = new byte[width * height * 4];
+        bitmap.CopyPixels(pixels, width * 4, 0);
+        return pixels;
+    }
+
+    private static void RenderFrames(LauncherWindow window)
+    {
+        const int width = 1248, height = 776;
+        var film = OutbreakMovie.Embedded.Value;
+        using var output = Console.OpenStandardOutput();
+        var home = (RadioButton)window.FindName("PlayNav");
+        home.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        var scene = (OutbreakScene)window.FindName("Scene");
+        var surface = (FrameworkElement)window.Content;
+        var size = new Size(width, height);
+        surface.Measure(size);
+        surface.Arrange(new Rect(size));
+        surface.UpdateLayout();
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        var pixels = new byte[width * height * 4];
+        var frameHashes = new HashSet<string>();
+        for (int number = 0; number < film.FrameCount; number++)
+        {
+            scene.SetPreviewTime(number / (double)film.Fps);
+            surface.UpdateLayout();
+            bitmap.Clear();
+            bitmap.Render(surface);
+            bitmap.CopyPixels(pixels, width * 4, 0);
+            if (!frameHashes.Add(Convert.ToHexString(SHA256.HashData(pixels))))
+                throw new InvalidOperationException($"Repeated pixels in offscreen WPF frame {number}.");
+            output.Write(pixels);
+        }
+        Console.Error.WriteLine($"{frameHashes.Count} distinct WPF composite frames at {film.Fps} FPS.");
+    }
+
+    private sealed class Endpoint : IDisposable
+    {
+        private readonly TcpListener listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource stopping = new();
+        private readonly Task server;
+        private Gate? gate;
+        public byte[] Manifest = [];
+        public byte[] Blob = [];
+        public int ManifestRequests;
+        public string Root { get; }
+
+        public sealed record Gate(TaskCompletionSource Entered, TaskCompletionSource Resume);
+        public Endpoint()
+        {
+            listener.Start();
+            Root = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/goldcraft/";
+            server = Task.Run(Serve);
+        }
+        public Gate PauseNextManifest() => gate = new(new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously));
+
+        private async Task Serve()
+        {
+            var stop = stopping.Token;
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    using var client = await listener.AcceptTcpClientAsync(stop);
+                    await using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+                    string first = await reader.ReadLineAsync(stop) ?? "";
+                    while (!string.IsNullOrEmpty(await reader.ReadLineAsync(stop))) { }
+                    byte[] bytes;
+                    if (first.Contains("/manifest.json ", StringComparison.Ordinal))
+                    {
+                        Interlocked.Increment(ref ManifestRequests);
+                        if (Interlocked.Exchange(ref gate, null) is Gate pending)
+                        {
+                            pending.Entered.TrySetResult();
+                            await pending.Resume.Task.WaitAsync(stop);
+                        }
+                        bytes = Manifest;
+                    }
+                    else if (first.Contains("/blobs/", StringComparison.Ordinal)) bytes = Blob;
+                    else bytes = [];
+                    string status = bytes.Length == 0 ? "404 Not Found" : "200 OK";
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 {status}\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n"), stop);
+                    await stream.WriteAsync(bytes, stop);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (IOException) when (!stop.IsCancellationRequested) { }
+            }
+        }
+
+        public void Dispose()
+        {
+            stopping.Cancel();
+            listener.Stop();
+            try { server.GetAwaiter().GetResult(); }
+            catch (SocketException) when (stopping.IsCancellationRequested) { }
+            stopping.Dispose();
+        }
+    }
+}

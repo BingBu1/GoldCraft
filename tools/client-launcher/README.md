@@ -1,22 +1,22 @@
 # 冰桑启动器
 
-Windows 10/11 x64 启动器，内置 MetaHook 安装资源和 .NET 运行时。玩家只需一个 `冰桑启动器.exe`；无需安装 Python、PowerShell 7 或 .NET。
+Windows 10/11 x64 启动器。WPF 界面、背景短片、MetaHook 安装资源和 .NET 运行时都在一个 `冰桑启动器.exe` 中。电脑无需另装视频解码器、Python 或 .NET。
 
 2026.11.08.2 起支持长期更新协议：同一个启动器自动获取核心 DLL、配套符号目录和 shader，以及新增插件的加载顺序。35 项协议/最终 EXE/旧记录迁移检查、15 项 WinPS 安装器、9 项发布预检及52项原回归通过；正式服入服仍单独验收。原游戏资产由服务器既有 FastDL 提供，Minecraft 整合包独立管理。
 
-单 EXE 内置冰蓝方块 ICO，包含 16～256 像素的 9 个尺寸，文件管理器、窗口与任务栏使用同一标识。图标由 `icon.py` 绘制，不需要额外随附 ICO。
+首页左侧是游戏总览、服务器和设置。主视觉旁可切换服务器，底栏持续显示组件状态和启动按钮。背景是 12 秒的二维写实无声循环，首页右上角可暂停和继续播放，默认沿用 Windows 的动画偏好。单 EXE 使用写实裂骨图标，由 `icon.py` 适配 16～256 像素共 9 个尺寸。
 
 ## 玩家使用
 
 1. 正常打开 Steam 并登录。
-2. 打开启动器。它从 Steam 注册表、库目录和 CS 安装清单查找游戏；未找到时点“更换”，选择包含 `hl.exe`、`hw.dll`、`cstrike` 的文件夹，也可选择其 `cstrike` 子目录。
-3. 首次点击“安装 MetaHook”。安装完成并验证全部资源后，“启动游戏”才会可用。
-4. 点击“启动游戏”，自动检查服务器签名清单，下载变动的核心 DLL，同时安装匹配的符号目录和 shader，再通过 MetaHook 连接服务器。
+2. 打开启动器等待 MetaHook 初检。未找到游戏时，进入设置并选择含有 `hl.exe`、`hw.dll`、`cstrike` 的目录，也可选择其 `cstrike` 子目录。
+3. 首次使用时在设置中安装 MetaHook。在初检、手动校验、安装、修复和启动前更新期间，启动入口全部锁定。
+4. 从服务器页选中目标，再点「启动游戏」。可新增、编辑或移除收藏。启动器先校验冰桑更新，修复或更新必要文件，再通过 MetaHook 连接所选服务器。
 
-旧启动器需要更换到 2026.11.08.2 一次。此后本协议下的 DLL、目录、shader 和新增插件更新无需再替换 EXE。
+要使用新的界面和动画，直接替换启动器 EXE。现有组件仍沿用 2026.11.08.2 引入的更新协议。此后本协议下的 DLL、目录、shader 和新增插件更新继续通过同一个 EXE 获取。
 已安装且完整的 2026.11.08.1 组件可直接点击启动；更旧或缺文件的安装先点击“安装 MetaHook”修复。
 
-每 20 秒刷新服务器名称、地图和人数，也可手动刷新。深色窗体只显示玩家需要的状态；不提供下载地址设置，也不在错误信息或用户偏好文件中显示、保存下载地址。服务器更换下载入口时，由服主重新生成启动器。网络请求的目的地址仍可通过抓包发现，界面隐藏不等于地址保密；更新真实性依靠签名和文件白名单。
+默认服每 20 秒刷新名称、地图和人数，也可手动刷新。自选地址只用于游戏连接。深色窗体只显示玩家需要的状态；不提供下载地址设置，也不在错误信息或用户偏好文件中显示、保存下载地址。服务器更换下载入口时，由服主重新生成启动器。网络请求的目的地址仍可通过抓包发现，界面隐藏不等于地址保密；更新真实性依靠签名和文件白名单。
 
 安装保留原有 `config.cfg`、账号、按键和无关插件，合并 MetaHook 插件顺序及库搜索路径。旧 CPU 别名可能优先于新 DLL 加载，因此会备份并移除本包管理的过时别名。安装与更新最多保留两份完整备份；写入使用独立临时文件和原子替换，不原地修改硬链接。
 
@@ -31,7 +31,7 @@ Windows 10/11 x64 启动器，内置 MetaHook 安装资源和 .NET 运行时。�
 
 网络失败、签名错误、文件损坏或版本倒退都会停止本次启动。不会悄悄绕过检查启动旧插件。无有效 Authenticode 证书的发行包可能显示 Windows 未知发布者提示；更新清单采用独立的 RSA 签名验证。
 
-启动时从已验证签名的清单读取游戏地址，每次重新解析 IPv4，再把数值 IP 和原游戏端口传给 `+connect`，与服务器列表的连接方式一致。不会把 HTTP 地址、状态接口地址或查询端口用作游戏目标，也不固定某次解析出的 IP。解析失败、没有 IPv4 或用户取消时停止启动。
+默认服地址来自已验证的签名清单。选择收藏时使用收藏地址。每次启动都重新解析 IPv4，再将数值 IP 和原游戏端口交给 MetaHook。不会把 HTTP 地址、状态接口地址或查询端口用作游戏目标，也不固定某次解析出的 IP。解析失败、没有 IPv4 或用户取消时停止启动。
 
 如果整文件响应长度正确而内容校验失败，启动器自动用 512 KiB 分段重试一次；每段必须返回正确的 206、范围和总长度，完成后再次校验完整文件 SHA-256。错误分段或仍然不匹配的文件不会安装，也不写入新的版本记录。这适用于核心白名单中的所有 DLL。
 
@@ -79,35 +79,39 @@ gc_launcher_game_address "游戏服务器的公网域名:端口"
 
 ## 从源码构建
 
-需要 .NET 10 SDK、Python 3.11+ 与 Pillow、PowerShell 7。所有构建缓存和产物都在工作区。先准备一份与待发布 DLL 匹配的、已经验证的隔离 CS 运行目录，以及同一签名密钥的公钥 PEM。`Build.ps1` 的 `-Python` 可指定安装 Pillow 的 Python 解释器；脚本自动生成并嵌入图标。
+使用 Windows Git Bash、.NET 10 SDK 和 Python 3.11+。制作动画还需要 Pillow、NumPy、OpenCV 和已核对的画稿。动画复现和鸣谢见 [短片制作说明](cinematic/README.md)。
 
-```powershell
-python ./tools/client-launcher/package.py `
-  --runtime ./sandbox/cs-client-b/Half-Life `
-  --inventory-zip './dist/金源MC-CS客户端插件-完整资源修正版.zip' `
-  --deployed-resource-zip ./server-packages/update-20261024/GoldCraft-CS-GUI-20261024-CSOL.zip `
-  --public-key ./.tools/launcher-signing/release-public.pem `
-  --output ./build/client-launcher-next/assets `
-  --server-url $env:BINGSANG_DOWNLOAD_URL `
-  --game-address $env:BINGSANG_GAME_ADDRESS --version '2026.11.01.2'
+优先使用已发版单 EXE 中原样提取的 `bundle.json` 和 `payload.zip`。如需重新制作安装基线，应使用与待发布 DLL 匹配的隔离 CS 目录、资源包和同一签名体系的公钥。以下命令使用本机已设置的路径和连接变量。
 
-./tools/client-launcher/Build.ps1 `
-  -Assets ./build/client-launcher-next/assets `
-  -Output ./build/client-launcher-next/publish
+```bash
+python tools/client-launcher/package.py \
+  --runtime "$ISOLATED_CS_ROOT" \
+  --inventory-zip "$CLIENT_INVENTORY_ZIP" \
+  --deployed-resource-zip "$DEPLOYED_RESOURCE_ZIP" \
+  --public-key "$LAUNCHER_PUBLIC_KEY" \
+  --output build/client-launcher-next/assets \
+  --server-url "$BINGSANG_DOWNLOAD_URL" --game-address "$BINGSANG_GAME_ADDRESS" --version 2026.11.19.1
+
+bash tools/client-launcher/Build.sh \
+  --bundle build/client-launcher-next/assets \
+  --artwork build/client-launcher-next/artwork \
+  --intermediate build/client-launcher-next/compile \
+  --output build/client-launcher-next/publish --version 2026.12.20.2
 ```
 
-旧资源 ZIP 仅提供完整安装资源清单；DLL 字节取自指定隔离运行目录。`--deployed-resource-zip` 必须提供与 GoldCraft DLL 精确匹配的后处理资源合同，不应直接使用未部署的新源码合同。交付 `publish/冰桑启动器.exe`；`sources.json` 是本机溯源文件，不对外分发。
+交付目录只放 `冰桑启动器.exe`。渲染帧、程序及组件构建输入、完整发布记录均保留在内部工作区。
 
 ## 实现与验证位置
 
-| 功能 | 源码 | 证据 |
+| 功能 | 源码 | 验证方式 |
 | --- | --- | --- |
-| 安装与启动门槛 | `Bundle.cs`、`SteamDiscovery.cs` | 完整 374 文件安装、旧 CPU 别名、DLL 搜索路径检查 |
-| 更新和失败恢复 | `Updates.cs`、`SafeFiles.cs` | 真 HTTP 签名/哈希、回滚、预置中断事务日志恢复、硬链接独立替换测试 |
-| 同端口服务 | `native/engine/launcher_http.cpp` 及 HTTP 接线 | 三组原生回归，包括真 socket 请求、路径限制和既有下载隔离 |
-| 窗体 | `LauncherForm.cs` | 应用自己的布局位图；尚非玩家点击和真实入服验收 |
+| 窗口、服务器和启动锁 | `LauncherWindow.xaml.cs`、`LauncherState.cs` | WPF 控件回归，启动调用由测试替身记录 |
+| 动画 | `OutbreakScene.cs`、`cinematic/painted_scene.py` | WPF 逐帧预览、逐帧解码和隔离桌面播放 |
+| 安装检查和游戏识别 | `Bundle.cs`、`SteamDiscovery.cs` | 安装资源 SHA-256、组件完整性、旧 CPU 别名和 DLL 搜索路径 |
+| 签名更新与回滚 | `Updates.cs`、`SafeFiles.cs` | 回环 HTTP、实际签名发行、路径与事务回归 |
+| 同端口服务 | `native/engine/launcher_http.cpp` | 原生 socket、路径限制及既有下载隔离回归 |
 
-完整证据及尚未验证事项见 [启动器报告](../../docs/2026-11-01_实现-单文件客户端启动器-report.md)。调用路径为“安装校验 → 下载并验证签名清单 → 仅下载有变化的核心 DLL → 事务替换及安装记录 → MetaHook 启动”。更新和完整校验放在后台任务，界面保持可响应。
+完整流程为验证本地安装、检查签名更新、只下载变化文件、事务替换和最后复核，再调用 MetaHook。静态画面或背景播放状态均与启动许可无关。
 
 ## 2026.11.08.1 静态资源配套修复（历史协议1）
 
@@ -117,7 +121,7 @@ python ./tools/client-launcher/package.py `
 
 `refresh_bundle.py` 从实际旧 EXE 提取的完整库存重新准备资源，验证旧 ZIP 全 SHA、
 当前核心发布清单、所有符号目录审计、基础游戏身份和插件顺序，并拒绝未审新增资源。
-保留原签名公钥和连接配置。`Build.ps1` 支持指定 `-Intermediate` 与 `-Version`，
+保留原签名公钥和连接配置。旧版构建脚本曾支持指定中间目录和版本，
 编译缓存直接复用工作区目录，不复制源码。
 
 服务器配套工具位于 `tools/launcher-contract-hotfix`，包含完整 19 DLL 与签名清单，

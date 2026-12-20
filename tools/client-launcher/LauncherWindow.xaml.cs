@@ -1,0 +1,579 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace GoldCraft.Launcher;
+
+public partial class LauncherWindow : Window
+{
+    private readonly Bundle bundle;
+    private readonly Func<bool> steamRunning;
+    private readonly Action<string, string> startGame;
+    private readonly Func<string, InstallState?> inspectComponents;
+    private readonly string data, updateBase;
+    private readonly LaunchGate gate = new();
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly DispatcherTimer refreshTimer = new() { Interval = TimeSpan.FromSeconds(20) };
+    private readonly ObservableCollection<ServerRow> servers = [];
+    private readonly ServerRow official;
+    private CancellationTokenSource? work;
+    private string gameDirectory, page = "play";
+    private ServerRow? editing;
+    private bool initialized, started, refreshing, closeRequested, closed, replacingSelection;
+    private LauncherStep currentStep;
+    private bool? motionPreference;
+    private static readonly Geometry PauseGlyph = FrozenGeometry("M1,0 H4 V12 H1 Z M8,0 H11 V12 H8 Z");
+    private static readonly Geometry PlayGlyph = FrozenGeometry("M2,0 L12,6 L2,12 Z");
+
+    public LauncherWindow(Bundle bundle, string data, string? initialGame)
+        : this(bundle, data, initialGame, SteamRunning, GameLaunch.Start) { }
+
+    internal LauncherWindow(Bundle bundle, string data, string? initialGame,
+        Func<bool> steamRunning, Action<string, string> startGame, Func<string, InstallState?>? inspectComponents = null)
+    {
+        this.bundle = bundle;
+        this.steamRunning = steamRunning;
+        this.startGame = startGame;
+        this.inspectComponents = inspectComponents ?? bundle.Installed;
+        this.data = data;
+        updateBase = bundle.Config.UpdateBase;
+        InitializeComponent();
+        using (var image = typeof(LauncherWindow).Assembly.GetManifestResourceStream("launcher.ico"))
+        {
+            if (image != null)
+            {
+                var icons = new IconBitmapDecoder(image, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames;
+                TitleIcon.Source = ImageAt(icons, 16);
+                BrandIcon.Source = ImageAt(icons, 48);
+                Icon = ImageAt(icons, 256);
+            }
+        }
+
+        var preferences = LoadPreferences();
+        gameDirectory = initialGame ?? preferences.GameDirectory ?? "";
+        var version = typeof(LauncherWindow).Assembly.GetName().Version;
+        LauncherBuild.Text = version == null ? "冰桑启动器" : $"启动器 {version.ToString(4)}";
+        ClientVersion.Text = $"组件基线 {UserMessages.Clean(bundle.Config.Version, updateBase)}";
+        motionPreference = preferences.AnimateBackground;
+        official = new ServerRow(null, Brush("Muted"));
+        servers.Add(official);
+        foreach (var entry in ServerBookmarks.FromPreferences(preferences.Servers))
+            servers.Add(new ServerRow(entry, Brush("Muted")));
+        ServerList.ItemsSource = servers;
+        ServerList.SelectedItem = servers.FirstOrDefault(row => row.Bookmark?.Address.Equals(
+            preferences.SelectedServer, StringComparison.OrdinalIgnoreCase) == true) ?? official;
+        initialized = true;
+        RenderState();
+        refreshTimer.Tick += async (_, _) => await RefreshServerAsync();
+        Loaded += async (_, _) =>
+        {
+            if (started) return;
+            started = true;
+            await CheckComponentsAsync(discover: true);
+            if (closed) return;
+            refreshTimer.Start();
+            await RefreshServerAsync();
+        };
+        StateChanged += (_, _) =>
+        {
+            bool maximized = WindowState == WindowState.Maximized;
+            string label = maximized ? "还原窗口" : "最大化";
+            AutomationProperties.SetName(MaximizeButton, label);
+            MaximizeButton.ToolTip = label;
+            MaximizeGlyph.Data = Geometry.Parse(maximized ? "M1,4 H9 V12 H1 Z M4,4 V1 H12 V9 H9" : "M1,1 H11 V11 H1 Z");
+            UpdateMotion();
+        };
+        Activated += (_, _) => UpdateMotion();
+        Deactivated += (_, _) => UpdateMotion();
+        SystemParameters.StaticPropertyChanged += AnimationPreferenceChanged;
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            if (work != null) { CancelWork(); e.Handled = true; }
+            else if (ServerEditor.IsVisible) { HideEditor(); e.Handled = true; }
+        };
+        Closing += (_, e) =>
+        {
+            if (work != null)
+            {
+                e.Cancel = true;
+                closeRequested = true;
+                work.Cancel();
+                SetStatus("正在安全结束操作…");
+            }
+        };
+        Closed += (_, _) =>
+        {
+            closed = true;
+            SystemParameters.StaticPropertyChanged -= AnimationPreferenceChanged;
+            Scene.Playing = false;
+            refreshTimer.Stop();
+            lifetime.Cancel();
+            lifetime.Dispose();
+        };
+    }
+
+    private static BitmapFrame ImageAt(IReadOnlyList<BitmapFrame> icons, int pixels) =>
+        icons.FirstOrDefault(icon => icon.PixelWidth == pixels) ?? icons.OrderBy(icon => Math.Abs(icon.PixelWidth - pixels)).First();
+
+    private void Minimize_Click(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
+    private void Maximize_Click(object sender, RoutedEventArgs e)
+    {
+        if (WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(this);
+        else SystemCommands.MaximizeWindow(this);
+    }
+    private void Close_Click(object sender, RoutedEventArgs e) => SystemCommands.CloseWindow(this);
+    private void Navigate_Click(object sender, RoutedEventArgs e) => Navigate((string)((RadioButton)sender).Tag);
+    private void ChooseServers_Click(object sender, RoutedEventArgs e)
+    {
+        Navigate("servers");
+        ServerList.Focus();
+    }
+    private void OpenSettings_Click(object sender, RoutedEventArgs e)
+    {
+        Navigate("settings");
+        (string.IsNullOrWhiteSpace(gameDirectory) ? BrowseButton : InstallButton).Focus();
+    }
+    private void Navigate(string target)
+    {
+        page = target;
+        if (target != "servers" && ServerEditor.Visibility == Visibility.Visible) HideEditor();
+        PlayNav.IsChecked = target == "play";
+        ServersNav.IsChecked = target == "servers";
+        SettingsNav.IsChecked = target == "settings";
+        PlayPage.Visibility = Visible(target == "play");
+        ServersPage.Visibility = Visible(target == "servers");
+        SettingsPage.Visibility = Visible(target == "settings");
+        RenderState();
+    }
+
+    private static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
+    private Brush Brush(string key) => (Brush)FindResource(key);
+    private ServerRow Selection => ServerList.SelectedItem as ServerRow ?? official;
+
+    private void RenderState()
+    {
+        bool idle = gate.Phase == LauncherPhase.Idle;
+        bool installed = gate.Installed != null;
+        bool hasGame = !string.IsNullOrWhiteSpace(gameDirectory);
+        GamePathText.Text = hasGame ? gameDirectory : idle ? "未选择 CS 1.6 游戏目录" : "正在查找 Steam 游戏目录…";
+        (string label, string color) = gate.Phase switch
+        {
+            LauncherPhase.Checking => ("正在校验 MetaHook", "Accent"),
+            LauncherPhase.Maintaining or LauncherPhase.Launching => ($"正在{UserMessages.StepName(currentStep)}", "Accent"),
+            _ when installed => ("MetaHook 已就绪", "Healthy"),
+            _ => ("需要安装或修复 MetaHook", "Muted")
+        };
+        GateBadge.Text = label;
+        ComponentDot.Fill = Brush(color);
+        ComponentText.Text = installed ? $"校验通过 · {UserMessages.Clean(gate.Installed!.Version, updateBase)}" : label;
+        ComponentText.Foreground = Brush(color);
+        BrowseButton.IsEnabled = idle;
+        InstallButton.IsEnabled = idle && hasGame;
+        // Check on a healthy installation; install/repair only when a completed check marks it missing.
+        InstallButton.Content = installed ? "校验组件" : "安装 MetaHook";
+        SetupButton.Visibility = Visible(idle && !installed && page != "settings");
+        CancelButton.Visibility = Visible(work != null && gate.Phase != LauncherPhase.Checking);
+        LaunchButton.IsEnabled = gate.CanLaunch && !closeRequested && ServerEditor.Visibility != Visibility.Visible;
+        LaunchButton.Content = gate.Phase == LauncherPhase.Checking ? "校验中…" : gate.Phase == LauncherPhase.Launching ? "准备启动…" : "启动游戏";
+        ServerList.IsEnabled = idle && ServerEditor.Visibility != Visibility.Visible;
+        AddServerButton.IsEnabled = idle && servers.Count <= ServerBookmarks.Limit && ServerEditor.Visibility != Visibility.Visible;
+        EditServerButton.IsEnabled = RemoveServerButton.IsEnabled = idle && Selection.Bookmark != null && ServerEditor.Visibility != Visibility.Visible;
+        HeroServer.Text = FooterServer.Text = Selection.Name;
+        FooterServerButton.Visibility = Visible(page != "play");
+        UpdateMotion();
+    }
+
+    private void SetStatus(string text, bool error = false)
+    {
+        OperationText.Text = UserMessages.Clean(text, updateBase);
+        OperationText.Foreground = Brush(error ? "Danger" : "Muted");
+    }
+    private bool AllowsMotion => motionPreference ?? SystemParameters.ClientAreaAnimation;
+    private static Geometry FrozenGeometry(string data)
+    {
+        var geometry = Geometry.Parse(data);
+        geometry.Freeze();
+        return geometry;
+    }
+
+    private void UpdateMotion()
+    {
+        bool animate = AllowsMotion;
+        MotionToggle.IsChecked = animate;
+        SceneToggleGlyph.Data = animate ? PauseGlyph : PlayGlyph;
+        string label = animate ? "暂停动态背景" : "播放动态背景";
+        AutomationProperties.SetName(SceneToggle, label);
+        SceneToggle.ToolTip = label;
+        if (!animate)
+            Scene.UseStillFrame();
+        else
+            Scene.Playing = page == "play" && IsActive && WindowState != WindowState.Minimized
+                && gate.Phase is LauncherPhase.Checking or LauncherPhase.Idle;
+    }
+
+    private void AnimationPreferenceChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(SystemParameters.ClientAreaAnimation))
+            _ = Dispatcher.InvokeAsync(UpdateMotion);
+    }
+    private void Motion_Click(object sender, RoutedEventArgs e)
+    {
+        SetMotionPreference(MotionToggle.IsChecked == true);
+    }
+
+    private void SceneToggle_Click(object sender, RoutedEventArgs e) => SetMotionPreference(!AllowsMotion);
+
+    private void SetMotionPreference(bool animate)
+    {
+        motionPreference = animate;
+        UpdateMotion();
+        SavePreferences();
+    }
+
+    private static string NormalizeGame(string raw)
+    {
+        string path = raw.Trim().Trim('"');
+        if (path.Length == 0) return path;
+        path = Path.TrimEndingDirectorySeparator(path);
+        if (Path.GetFileName(path).Equals("cstrike", StringComparison.OrdinalIgnoreCase))
+            path = Path.GetDirectoryName(path) ?? "";
+        return SafeFiles.Plain(path);
+    }
+
+    internal async Task CheckComponentsAsync(bool discover = false, bool announce = true)
+    {
+        RenderState();
+        if (announce) SetStatus("校验通过后才可启动游戏。");
+        string path = gameDirectory;
+        InstallState? result = null;
+        try
+        {
+            (path, result) = await Task.Run(() =>
+            {
+                string candidate = path;
+                if (discover && string.IsNullOrWhiteSpace(candidate))
+                    candidate = SteamDiscovery.Find().FirstOrDefault() ?? "";
+                candidate = NormalizeGame(candidate);
+                return (candidate, inspectComponents(candidate));
+            });
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (closed) return;
+            SetStatus(UserMessages.Error(ex, updateBase, LauncherStep.Check), true);
+            announce = false;
+            await Task.Run(() => UserMessages.SaveDiagnostic(data, bundle.Config.Version, LauncherStep.Check, ex));
+        }
+        if (closed) return;
+        gameDirectory = path;
+        gate.FinishCheck(result);
+        if (announce)
+            SetStatus(result != null ? "启动前会检查冰桑签名更新，再连接所选服务器。"
+                : string.IsNullOrWhiteSpace(path) ? "请在设置中选择 CS 1.6 游戏目录。" : "请先安装或修复 MetaHook，校验通过后即可启动。");
+        if (!closeRequested) SavePreferences();
+        RenderState();
+    }
+
+    private async void Browse_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog { Title = "选择 CS 1.6 游戏目录", Multiselect = false };
+        if (Directory.Exists(gameDirectory)) dialog.InitialDirectory = gameDirectory;
+        if (dialog.ShowDialog(this) != true || !gate.TryCheck()) return;
+        gameDirectory = dialog.FolderName;
+        await CheckComponentsAsync();
+    }
+
+    private async void Install_Click(object sender, RoutedEventArgs e) => await MaintainSelectedAsync();
+    internal async Task MaintainSelectedAsync()
+    {
+        if (gate.CanLaunch)
+        {
+            if (gate.TryCheck()) await CheckComponentsAsync();
+            return;
+        }
+        if (closeRequested || string.IsNullOrWhiteSpace(gameDirectory) || !gate.TryMaintain()) return;
+        string path = gameDirectory;
+        await RunOperationAsync(LauncherStep.Install, async (progress, token) =>
+        {
+            bool repair = await Task.Run(() =>
+            {
+                bundle.Install(path, data, progress, token);
+                return bundle.ReadState(path)?.Publication != null;
+            }, token);
+            if (repair)
+            {
+                BeginStep(LauncherStep.Update);
+                using var updates = new Updates(bundle.Config, updateBase);
+                await Task.Run(() => updates.Apply(path, data, bundle, progress, token), token);
+            }
+            SetStatus("组件安装完成，正在复核。");
+        });
+    }
+
+    private async void Launch_Click(object sender, RoutedEventArgs e) => await LaunchSelectedAsync();
+    internal async Task LaunchSelectedAsync()
+    {
+        if (closeRequested || ServerEditor.Visibility == Visibility.Visible || !gate.TryLaunch()) return;
+        string path = gameDirectory;
+        string? destination = Selection.Bookmark?.Address;
+        await RunOperationAsync(LauncherStep.Update, async (progress, token) =>
+        {
+            using var updates = new Updates(bundle.Config, updateBase);
+            var release = await Task.Run(() => updates.Apply(path, data, bundle, progress, token), token);
+            token.ThrowIfCancellationRequested();
+            gate.MarkUpdateVerified();
+            BeginStep(LauncherStep.Steam);
+            if (!steamRunning()) throw new IOException("请先打开 Steam 并登录，再启动游戏。");
+            BeginStep(LauncherStep.Resolve);
+            string address = await GameLaunch.ResolveAddress(destination ?? release.GameAddress, token);
+            BeginStep(LauncherStep.Start);
+            gate.StartAfterUpdate(token, () =>
+            {
+                // No asynchronous gap between checking the game process and creating a new one.
+                SafeFiles.GameStopped(path);
+                startGame(path, address);
+            });
+            SetStatus("游戏已启动，正在进入所选服务器。");
+        });
+    }
+
+    private void BeginStep(LauncherStep step)
+    {
+        currentStep = step;
+        SetStatus($"正在{UserMessages.StepName(step)}…");
+        RenderState();
+    }
+    private async Task RunOperationAsync(LauncherStep step, Func<IProgress<string>, CancellationToken, Task> run)
+    {
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        work = operation;
+        BeginStep(step);
+        // Reports queued for the previous stage/operation cannot overwrite a later stage or cancellation.
+        var progress = new Progress<string>(text =>
+        {
+            if (work == operation && !operation.IsCancellationRequested &&
+                currentStep is LauncherStep.Install or LauncherStep.Update) SetStatus(text);
+        });
+        bool succeeded = false;
+        try
+        {
+            await run(progress, operation.Token);
+            succeeded = true;
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        {
+            SetStatus("操作已取消。");
+        }
+        catch (Exception ex)
+        {
+            SetStatus(UserMessages.Error(ex, updateBase, currentStep), true);
+            await Task.Run(() => UserMessages.SaveDiagnostic(data, bundle.Config.Version, currentStep, ex));
+        }
+        finally
+        {
+            work = null;
+            if (closeRequested) Close();
+            else
+            {
+                gate.RecheckAfterOperation();
+                await CheckComponentsAsync(announce: succeeded && step == LauncherStep.Install);
+            }
+        }
+    }
+
+    private void CancelWork_Click(object sender, RoutedEventArgs e) => CancelWork();
+    private static bool SteamRunning()
+    {
+        var processes = Process.GetProcessesByName("steam");
+        foreach (var process in processes) process.Dispose();
+        return processes.Length != 0;
+    }
+
+    internal void CancelWork()
+    {
+        work?.Cancel();
+        SetStatus("正在取消，请稍候…");
+    }
+
+    private async void Refresh_Click(object sender, RoutedEventArgs e) => await RefreshServerAsync();
+    private async Task RefreshServerAsync()
+    {
+        if (refreshing || closed) return;
+        refreshing = true;
+        RefreshButton.IsEnabled = false;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            using var updates = new Updates(bundle.Config, updateBase);
+            var status = await updates.Status(timeout.Token);
+            if (!closed)
+            {
+                official.SetOfficialStatus(UserMessages.Clean(status.Name, updateBase),
+                    UserMessages.Clean(status.Map, updateBase), status.Online,
+                    status.Online ? $"{status.Players} / {status.MaxPlayers}" : "—",
+                    status.Online ? Brush("Healthy") : Brush("Muted"));
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!closed) official.SetOfficialStatus("", "", null, "—", Brush("Muted"));
+        }
+        finally
+        {
+            refreshing = false;
+            if (!closed)
+            {
+                RefreshButton.IsEnabled = true;
+                if (Selection == official) HeroServer.Text = official.Name;
+            }
+        }
+    }
+
+    private void ServerList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!initialized || replacingSelection || ServerList.SelectedItem == null) return;
+        RenderState();
+        SavePreferences();
+    }
+    private void AddServer_Click(object sender, RoutedEventArgs e) => ShowEditor(null);
+    private void EditServer_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selection.Bookmark != null) ShowEditor(Selection);
+    }
+    private void ShowEditor(ServerRow? row)
+    {
+        if (gate.Phase != LauncherPhase.Idle) return;
+        editing = row;
+        ServerNameInput.Text = row?.Bookmark?.Name ?? "";
+        ServerAddressInput.Text = row?.Bookmark?.Address ?? "";
+        ServerEditorError.Visibility = Visibility.Collapsed;
+        ServerEditor.Visibility = Visibility.Visible;
+        RenderState();
+        ServerAddressInput.Focus();
+    }
+    private void HideEditor()
+    {
+        editing = null;
+        ServerEditor.Visibility = Visibility.Collapsed;
+        if (initialized) RenderState();
+    }
+    private void CancelServer_Click(object sender, RoutedEventArgs e) { HideEditor(); ServerList.Focus(); }
+    private void SaveServer_Click(object sender, RoutedEventArgs e)
+    {
+        if (gate.Phase != LauncherPhase.Idle) return;
+        try
+        {
+            var bookmark = ServerBookmarks.Parse(ServerNameInput.Text, ServerAddressInput.Text);
+            if (servers.Any(row => row != editing && row.Bookmark?.Address == bookmark.Address))
+                throw new InvalidDataException("该服务器已在收藏中。");
+            if (editing == null && servers.Count > ServerBookmarks.Limit)
+                throw new InvalidDataException($"最多收藏 {ServerBookmarks.Limit} 台服务器。");
+            var row = new ServerRow(bookmark, Brush("Muted"));
+            replacingSelection = true;
+            try
+            {
+                if (editing == null) servers.Add(row);
+                else servers[servers.IndexOf(editing)] = row;
+                ServerList.SelectedItem = row;
+            }
+            finally { replacingSelection = false; }
+            HideEditor();
+            SavePreferences();
+            ServerList.ScrollIntoView(row);
+            ServerList.Focus();
+        }
+        catch (InvalidDataException ex)
+        {
+            ServerEditorError.Text = ex.Message;
+            ServerEditorError.Visibility = Visibility.Visible;
+        }
+    }
+    private void RemoveServer_Click(object sender, RoutedEventArgs e)
+    {
+        var row = Selection;
+        if (row.Bookmark == null || gate.Phase != LauncherPhase.Idle) return;
+        replacingSelection = true;
+        try { ServerList.SelectedItem = official; servers.Remove(row); }
+        finally { replacingSelection = false; }
+        RenderState();
+        SavePreferences();
+        ServerList.Focus();
+    }
+
+    private Preferences LoadPreferences()
+    {
+        try
+        {
+            string path = SafeFiles.Under(data, "preferences.json");
+            using var stream = File.OpenRead(path);
+            if (stream.Length > 64 * 1024) return new();
+            byte[] bytes = new byte[(int)stream.Length];
+            stream.ReadExactly(bytes);
+            return JsonData.Read<Preferences>(bytes);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { return new(); }
+    }
+    private void SavePreferences()
+    {
+        if (!initialized || closed) return;
+        try
+        {
+            SafeFiles.WriteAtomic(SafeFiles.Under(data, "preferences.json"), JsonData.Write(new Preferences(gameDirectory,
+                servers.Where(row => row.Bookmark != null).Select(row => row.Bookmark!).ToArray(),
+                Selection.Bookmark?.Address, motionPreference)));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    internal void RenderPreview(string file, string previewPage, double seconds, int width = 1248, int height = 776)
+    {
+        // Render the app's own content without a window handle, Steam discovery, or network access.
+        Navigate(previewPage is "servers" or "settings" ? previewPage : "play");
+        RenderState();
+        if (page == "play") Scene.SetPreviewTime(seconds);
+        var surface = (FrameworkElement)Content;
+        surface.Measure(new Size(width, height));
+        surface.Arrange(new Rect(0, 0, width, height));
+        surface.UpdateLayout();
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(surface);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var output = File.Open(file, FileMode.CreateNew);
+        encoder.Save(output);
+    }
+
+    private sealed class ServerRow(SavedServer? bookmark, Brush muted) : INotifyPropertyChanged
+    {
+        public SavedServer? Bookmark { get; } = bookmark;
+        public string Name { get; private set; } = bookmark?.Name ?? "冰桑大灾变";
+        public string Mark => Bookmark == null ? "BS" : "CS";
+        public string Detail => Bookmark?.Address ?? "默认服务器";
+        public string Status { get; private set; } = bookmark == null ? "正在获取状态…" : "收藏 · 直接连接";
+        public string Map { get; private set; } = "—";
+        public string Players { get; private set; } = "—";
+        public Brush StatusBrush { get; private set; } = muted;
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        public void SetOfficialStatus(string name, string map, bool? online, string players, Brush brush)
+        {
+            if (!string.IsNullOrWhiteSpace(name)) Name = name;
+            Map = online == true && !string.IsNullOrWhiteSpace(map) ? map : "—";
+            Players = players;
+            Status = online switch { true => "●  在线", false => "●  暂未开放", null => "●  状态暂不可用" };
+            StatusBrush = brush;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+        }
+    }
+}

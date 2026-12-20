@@ -1,39 +1,95 @@
-"""Draw the original BingSang ice-cube mark as a multi-resolution Windows icon."""
+"""Package a hand-finished cracked-skull launcher mark for Windows."""
 import argparse
 from pathlib import Path
-from PIL import Image, ImageDraw
+
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 
-def render(size):
-    scale = size * 4 / 256
-    image = Image.new('RGBA', (size * 4, size * 4))
-    draw = ImageDraw.Draw(image)
+SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+COAL = "#121921"
+RIM = "#354957"
+BONE = "#E0E1D5"
+LIGHT = "#F2F0DA"
+SHADE = "#A5B1AE"
+RED = "#C85C4C"
 
-    def polygon(points, color):
-        draw.polygon([(round(x * scale), round(y * scale)) for x, y in points], fill=color)
+# 96 x 96 design coordinates. Features with depth use three solid tones,
+# allowing the Windows small icon to read on both light and dark surfaces.
+def draw_mark():
+    factor = 8
+    img = Image.new("RGBA", (96*factor, 96*factor))
+    d = ImageDraw.Draw(img)
 
-    # Wide, uncluttered silhouette survives 16px Explorer and taskbar rendering.
-    polygon([(128, 12), (234, 69), (234, 183), (128, 244), (22, 183), (22, 69)], '#103B50')
-    polygon([(128, 22), (224, 74), (128, 128), (32, 74)], '#B4F0F4')
-    polygon([(32, 83), (124, 135), (124, 231), (32, 178)], '#50B6D0')
-    polygon([(133, 135), (224, 83), (224, 178), (133, 231)], '#267791')
-    polygon([(54, 98), (82, 114), (82, 149), (54, 133)], '#DCFFFF')
-    polygon([(155, 151), (200, 126), (200, 191), (155, 217)], '#0C3447')
-    if size >= 32:
-        polygon([(128, 31), (207, 74), (191, 82), (112, 39)], '#E2FFFF')
-        polygon([(38, 159), (118, 204), (118, 219), (38, 174)], '#3D9DB9')
-    return image.resize((size, size), Image.Resampling.LANCZOS)
+    def polygon(points, tone):
+        d.polygon([(round(x*factor),round(y*factor)) for x,y in points], fill=tone)
+
+    polygon([(48,3),(70,9),(86,24),(91,49),(85,69),(72,81),(48,94),
+             (24,81),(11,70),(5,49),(10,24),(26,9)], RIM)
+    polygon([(48,7),(69,13),(82,27),(87,49),(81,67),(69,78),(48,89),
+             (27,78),(15,67),(9,49),(14,27),(28,13)], COAL)
+    polygon([(30,18),(47,13),(66,18),(77,31),(79,49),(71,58),
+             (65,59),(64,71),(58,72),(58,81),(48,85),(38,80),
+             (38,72),(32,70),(31,60),(25,57),(17,47),(20,30)], BONE)
+    polygon([(20,30),(30,18),(47,13),(60,16),(44,22),(36,31),(25,39),(17,47)],LIGHT)
+    polygon([(66,18),(77,31),(79,49),(71,58),(65,59),(64,71),(58,72),(58,81),
+             (48,85),(51,74),(55,59),(72,47),(71,33)],SHADE)
+    polygon([(21,36),(31,34),(43,42),(41,51),(34,55),(25,52),(21,46)],COAL)
+    polygon([(53,42),(66,34),(75,38),(74,48),(68,54),(57,54),(53,49)],COAL)
+    polygon([(45,52),(49,47),(53,52),(55,61),(49,58),(44,62)],COAL)
+    polygon([(31,62),(39,65),(43,62),(49,65),(54,62),(63,63),
+             (61,71),(54,72),(52,77),(45,75),(41,72),(33,71)],COAL)
+    for x, y in ((36,64),(42,64),(48,66),(54,64),(60,64)):
+        polygon([(x-1.5,y),(x+1.5,y),(x+1.2,y+5),(x-.9,y+4.8)], LIGHT)
+    polygon([(48,13),(51,20),(45,29),(51,33),(46,44),(47,35),
+             (40,31),(47,21),(45,14)],COAL)
+    polygon([(73,56),(77,53),(76,60),(71,63),(69,69),(68,63)],RED)
+    polygon([(31,43),(39,45),(36,48),(32,47)],RED)
+    return img
 
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--output', type=Path, required=True)
-    args = parser.parse_args()
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
-    frames = [render(size) for size in sizes]
-    frames[-1].save(args.output, format='ICO', sizes=[(s, s) for s in sizes], append_images=frames[:-1])
-    frames[-1].save(args.output.with_suffix('.png'))
-    with Image.open(args.output) as icon:
-        assert icon.ico.sizes() == {(s, s) for s in sizes}
-    print('Created BingSang icon: 9 sizes, transparent RGBA.')
+def resize(master, size):
+    margin = 1 if size <= 64 else round(size / 64)
+    work = master.resize((size-2*margin,size-2*margin),Image.Resampling.LANCZOS)
+    if size <= 32:
+        alpha=work.getchannel("A")
+        rgb=ImageEnhance.Contrast(work.convert("RGB")).enhance(1.13)
+        rgb=rgb.filter(ImageFilter.UnsharpMask(radius=.54,percent=80,threshold=3))
+        rgb.putalpha(alpha)
+        work=rgb
+    square=Image.new("RGBA",(size,size))
+    square.paste(work,(margin,margin))
+    return square
+
+
+def painted_mark(source):
+    with Image.open(source) as artwork:
+        skull = artwork.convert("RGBA")
+    alpha = skull.getchannel("A")
+    box = alpha.point(lambda a: 255 if a >= 56 else 0).getbbox()
+    if box is None or alpha.getextrema()[0] == 255:
+        raise ValueError("The painted mark must have an actual transparent surround.")
+    cutout = skull.crop(box)
+    size = max(cutout.size)
+    master = Image.new("RGBA", (size, size))
+    master.alpha_composite(cutout, ((size-cutout.width)//2, (size-cutout.height)//2))
+    return master
+
+
+def write_icon(output, source=None):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    master = painted_mark(source) if source else draw_mark()
+    frames=[resize(master,size) for size in SIZES]
+    frames[-1].save(output,format="ICO",sizes=[im.size for im in frames],append_images=frames[:-1])
+    frames[-1].save(output.with_suffix(".png"))
+    with Image.open(output) as ico:
+        if ico.ico.sizes() != {(v,v) for v in SIZES}:
+            raise ValueError("Windows ICO did not retain all authored sizes.")
+    print("Prepared nine Windows ICO frames from 16 to 256 px.")
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output",type=Path,required=True)
+    parser.add_argument("--source",type=Path,help="Optional transparent painted skull artwork.")
+    options = parser.parse_args()
+    write_icon(options.output, options.source)

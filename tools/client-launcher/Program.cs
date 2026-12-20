@@ -1,31 +1,52 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows;
+
 namespace GoldCraft.Launcher;
 
 internal static class Program
 {
     [STAThread]
-    private static void Main(string[] args)
+    private static int Main(string[] args)
     {
-        ApplicationConfiguration.Initialize();
+        string? Option(string name)
+        {
+            int index = Array.IndexOf(args, name);
+            return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
+        }
+
+        string? preview = Option("--render-preview");
         try
         {
-            string? Option(string name){int i=Array.IndexOf(args,name);return i>=0&&i+1<args.Length?args[i+1]:null;}
-            string data=Option("--data-root")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"BingSangLauncher");
-            SafeFiles.Plain(data);Directory.CreateDirectory(data);
-            using var single=new Mutex(true,@"Local\BingSangLauncher-"+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(data.ToUpperInvariant())))[..16],out bool first);
-            if(!first){MessageBox.Show("启动器已经打开。","冰桑启动器",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
-            var form=new LauncherForm(Bundle.Embedded(),data,Option("--game-directory"));
-            // Developer layout check of this app only; does not capture the desktop or operate other windows.
-            if(Option("--render-preview") is string preview)
-                form.Shown+=async(_,_)=>
-                {
-                    await Task.Delay(7000);
-                    using var bitmap=new Bitmap(form.Width,form.Height);
-                    form.DrawToBitmap(bitmap,new Rectangle(0,0,form.Width,form.Height));
-                    bitmap.Save(SafeFiles.Plain(preview),System.Drawing.Imaging.ImageFormat.Png);
-                    form.Close();
-                };
-            Application.Run(form);
+            string data = SafeFiles.Plain(Option("--data-root") ??
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BingSangLauncher"));
+            Directory.CreateDirectory(data);
+            using var single = new Mutex(true, @"Local\BingSangLauncher-" +
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(data.ToUpperInvariant())))[..16], out bool first);
+            if (!first)
+            {
+                if (preview == null) MessageBox.Show("启动器已经打开。", "冰桑启动器", MessageBoxButton.OK, MessageBoxImage.Information);
+                return 1;
+            }
+            var app = new Application();
+            var window = new LauncherWindow(Bundle.Embedded(), data, Option("--game-directory"));
+            if (preview != null)
+            {
+                double seconds = double.TryParse(Option("--preview-time"), CultureInfo.InvariantCulture, out double parsed) && double.IsFinite(parsed)
+                    ? Math.Clamp(parsed, 0, 3600) : 0;
+                int width = int.TryParse(Option("--preview-width"), out int w) ? Math.Clamp(w, 956, 1920) : 1248;
+                int height = int.TryParse(Option("--preview-height"), out int h) ? Math.Clamp(h, 634, 1080) : 776;
+                window.RenderPreview(SafeFiles.Plain(preview), Option("--preview-page") ?? "play", seconds, width, height);
+                return 0;
+            }
+            return app.Run(window);
         }
-        catch(Exception){MessageBox.Show("启动器暂时无法打开，请确认文件完整且运行目录可写。","冰桑启动器",MessageBoxButtons.OK,MessageBoxIcon.Error);}
+        catch (Exception e)
+        {
+            if (preview == null) MessageBox.Show("启动器暂时无法打开，请确认文件完整且运行目录可写。", "冰桑启动器", MessageBoxButton.OK, MessageBoxImage.Error);
+            else Console.Error.WriteLine(e);
+            return 1;
+        }
     }
 }

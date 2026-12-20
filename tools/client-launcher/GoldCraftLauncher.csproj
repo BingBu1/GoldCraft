@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>冰桑启动器</AssemblyName>
@@ -10,21 +10,30 @@
     <Title>冰桑启动器</Title>
     <Description>冰桑游戏启动与组件更新</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <LauncherIcon Condition="'$(LauncherIcon)' == ''">$(LauncherArtwork)/launcher.ico</LauncherIcon>
     <ApplicationIcon>$(LauncherIcon)</ApplicationIcon>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <DebugType>none</DebugType>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
   <ItemGroup>
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
     <Compile Include="*.cs" />
+    <Page Include="LauncherWindow.xaml;LauncherStyles.xaml" />
     <EmbeddedResource Include="$(LauncherAssets)/bundle.json" LogicalName="bundle.json" />
     <EmbeddedResource Include="$(LauncherAssets)/payload.zip" LogicalName="payload.zip" />
     <EmbeddedResource Include="$(LauncherIcon)" LogicalName="launcher.ico" />
+    <EmbeddedResource Include="$(LauncherArtwork)/scene.frames;$(LauncherArtwork)/poster.jpg">
+      <LogicalName>outbreak/%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
   <Target Name="CheckBundle" BeforeTargets="PrepareForBuild">
     <Error Condition="!Exists('$(LauncherAssets)/bundle.json')" Text="Run package.py and supply LauncherAssets." />
-    <Error Condition="!Exists('$(LauncherIcon)')" Text="Run icon.py and supply LauncherIcon." />
+    <Error Condition="'$(LauncherArtwork)' == '' Or !Exists('$(LauncherArtwork)/scene.frames') Or !Exists('$(LauncherArtwork)/poster.jpg')" Text="Pack the film with cinematic/pack.py and supply LauncherArtwork." />
+    <Error Condition="!Exists('$(LauncherIcon)')" Text="Provide the prepared multi-size launcher.ico." />
   </Target>
 </Project>

@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace GoldCraft.Launcher;
 
-public enum LauncherStep { Install, Update, Steam, Resolve, Start }
+public enum LauncherStep { Install, Update, Steam, Resolve, Start, Check }
 
 public static partial class UserMessages
 {
@@ -27,6 +27,7 @@ public static partial class UserMessages
         LauncherStep.Steam => "检查 Steam",
         LauncherStep.Resolve => "解析游戏服务器",
         LauncherStep.Start => "启动 MetaHook",
+        LauncherStep.Check => "校验 MetaHook",
         _ => throw new ArgumentOutOfRangeException(nameof(step))
     };
 
