@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "m249ex.hpp"
+#include "penetrating_bullet_effects.hpp"
 #include "weapon_module.hpp"
 #include "../shared_random.hpp"
 #include "weapon_inventory.hpp"
@@ -94,13 +95,13 @@ char Surface(pmtrace_t& trace,float* start,float* end)
     const auto found=materials.find(TextureKey(texture));
     return found==materials.end()?'C':found->second;
 }
-void Impact(pmtrace_t& trace,const physent_t* entity)
+bool Impact(pmtrace_t& trace,const physent_t* entity)
 {
     // Flesh/blood and damage belong to the server. Emit brush effects only;
     // creating wall sparks on monsters was a previous scenario regression.
-    if(!entity || entity->player || entity->studiomodel || entity->solid!=SOLID_BSP)return;
+    if(!entity || entity->player || entity->studiomodel || entity->solid!=SOLID_BSP)return false;
     auto* fx=engine.pEfxAPI;
-    if(!fx)return;
+    if(!fx)return false;
     if(fx->R_BulletImpactParticles)fx->R_BulletImpactParticles(trace.endpos);
     if(Random(0,1)==0 && fx->R_RicochetSound)fx->R_RicochetSound(trace.endpos);
     if(fx->Draw_DecalIndexFromName && fx->Draw_DecalIndex && fx->R_DecalShoot &&
@@ -111,27 +112,28 @@ void Impact(pmtrace_t& trace,const physent_t* entity)
         const int index=fx->Draw_DecalIndexFromName(decal);
         if(index>=0)fx->R_DecalShoot(fx->Draw_DecalIndex(index),engine.pEventAPI->EV_IndexFromTrace(&trace),0,trace.endpos,0);
     }
-    ++impacts;
+    return true;
 }
-void Bullet(const event_args_t& args,bool local,const float* forward,const float* right,const float* up)
+unsigned Bullet(const event_args_t& args,bool local,const float* forward,const float* right,const float* up,
+    float distance,int penetration,int power,float penetrationDistance)
 {
     auto* ev=engine.pEventAPI;
     if(!ev->EV_SetUpPlayerPrediction || !ev->EV_PushPMStates || !ev->EV_PopPMStates ||
-        !ev->EV_SetSolidPlayers || !ev->EV_SetTraceHull || !ev->EV_PlayerTrace || !ev->EV_GetPhysent)return;
+        !ev->EV_SetSolidPlayers || !ev->EV_SetTraceHull || !ev->EV_PlayerTrace || !ev->EV_GetPhysent)return 0;
+    unsigned hits{};
     float height[3];ViewHeight(local,args.ducking!=0,height);
     float start[3],direction[3];
     for(int i=0;i<3;++i){start[i]=args.origin[i]+height[i];direction[i]=forward[i]+args.fparam1*right[i]+args.fparam2*up[i];}
     ev->EV_SetUpPlayerPrediction(0,1);ev->EV_PushPMStates();ev->EV_SetSolidPlayers(args.entindex-1);ev->EV_SetTraceHull(2);
-    float distance=m249ex::Distance;int power=csol::skull_ballistics::PenetrationPower;
-    for(int penetration=csol::m249ex::Penetration;penetration>0;--penetration)
+    for(;penetration>0;--penetration)
     {
         float end[3];for(int i=0;i<3;++i)end[i]=start[i]+direction[i]*distance;
         pmtrace_t trace{};ev->EV_PlayerTrace(start,end,PM_NORMAL,-1,&trace);
         if(trace.fraction>=1 || trace.allsolid || trace.startsolid)break;
         const auto* entity=ev->EV_GetPhysent(trace.ent);
-        Impact(trace,entity);
+        hits += Impact(trace,entity);
         const float travelled=distance*trace.fraction;
-        if(travelled>csol::skull_ballistics::PenetrationDistance || trace.hitgroup==8)break;
+        if(travelled>penetrationDistance || trace.hitgroup==8)break;
         if(entity && entity->solid==SOLID_BSP)
         {
             switch(Surface(trace,start,end))
@@ -149,6 +151,7 @@ void Bullet(const event_args_t& args,bool local,const float* forward,const float
         for(int i=0;i<3;++i)start[i]=trace.endpos[i]+direction[i]*power;
     }
     ev->EV_PopPMStates();
+    return hits;
 }
 void PlayFire(event_args_t* args,int animation=-1)
 {
@@ -178,9 +181,17 @@ void PlayFire(event_args_t* args,int animation=-1)
     // originate at the newly selected weapon's viewmodel attachment.
     EjectShell(*args,localView,forward,right,up);
     if(ev->EV_PlaySound)ev->EV_PlaySound(args->entindex,args->origin,CHAN_WEAPON,m249ex::FireSound,1,.52f,0,94+Random(0,15));
-    Bullet(*args,localView,forward,right,up);++effects;
+    impacts += Bullet(*args,localView,forward,right,up,m249ex::Distance,m249ex::Penetration,
+        skull_ballistics::PenetrationPower,skull_ballistics::PenetrationDistance);
+    ++effects;
 }
 void FireEvent(event_args_t* args){PlayFire(args);}
+}
+
+unsigned PlayPenetratingBrushEffects(const event_args_t& args,bool local,const float* forward,const float* right,
+    const float* up,float distance,int count,int power,float limit)
+{
+    return Bullet(args,local,forward,right,up,distance,count,power,limit);
 }
 
 void InitializeM249EX()

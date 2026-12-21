@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Run the production registration, prediction and event code at the HLSDK boundary.
+#include "../../native/csol/client/weapons/weapon_module.cpp"
+#include "../../native/csol/client/weapons/machineguns.cpp"
+#include "../../native/csol/client/weapons/m249ex.cpp"
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <iostream>
+
+namespace fixture
+{
+using namespace csol;
+using namespace csol::client;
+using FireEvent = void(*)(event_args_t*);
+using Message = int(*)(const char*,int,void*);
+FireEvent mg3Fire{}, m134Fire{}, stop{}, m249Fire{};
+physent_t obstacle{};
+unsigned pushes{},pops{},particles{},tracePass{};
+float hitFraction=1.f,secondStart{},secondLength{};
+int hitGroup{};
+Message spin{};
+unsigned checks{}, failures{}, nativeCalls{}, animations{}, soundCalls{}, impacts{}, tempCalls{};
+int selected{}, lastSequence{}, lastBody{}, lastShell{}, lastOwner{}, lastPitch{};
+float clockTime{}, lastVolume{}, lastAttenuation{}, lastShellX{}, lastShellY{}, lastSoundX{};
+float xSpread{}, ySpread{};
+bool localImpact{};
+const char* lastSound{};
+int id{};
+cl_entity_t owner{}, other{}, view{};
+model_t model{};
+event_api_t events{};
+efx_api_t effects{};
+TEMPENTITY temporary{};
+cvar_t prediction{}, hand{};
+WeaponDefinition definition{};
+void Check(bool ok,const char* label)
+{
+    ++checks;
+    if (!ok) { ++failures; std::cerr << "FAIL id=" << id << " " << label << '\n'; }
+}
+bool Near(float x,float y) { return std::abs(x-y) < 0.00001f; }
+void Sound(int index,float* origin,int channel,const char* name,float volume,float attenuation,int flags,int pitch)
+{
+    Check(channel==CHAN_WEAPON && flags==0,"weapon sound channel and flags");
+    ++soundCalls;
+    lastSound=name;lastOwner=index;lastPitch=pitch;lastVolume=volume;lastAttenuation=attenuation;lastSoundX=origin[0];
+}
+TEMPENTITY* Shell(float* origin,float*,float*,float life,int index,int bounce)
+{
+    Check(life==2.f && bounce==TE_BOUNCE_SHELL && index>=10 && index<=12,"shell lifetime, model and bounce");
+    ++tempCalls;lastShell=index;lastShellX=origin[0];lastShellY=origin[1];
+    return &temporary;
+}
+void Setup()
+{
+    owner.index=1;other.index=2;other.origin[0]=91;
+    view.index=8;view.model=&model;view.curstate.body=7;
+    for (int i=0;i<3;++i) view.attachment[i][0]=float(10+i);
+    prediction.value=hand.value=1;
+    engine.GetViewModel=[](){return &view;};
+    engine.GetLocalPlayer=[](){return &owner;};
+    engine.GetEntityByIndex=[](int n){return n==1 ? &owner : n==2 ? &other : nullptr;};
+    engine.GetClientTime=[](){return clockTime;};
+    engine.pfnGetCvarPointer=[](const char* n){return !std::strcmp(n,"cl_lw") ? &prediction : &hand;};
+    engine.pfnHookEvent=[](const char* path, FireEvent callback){
+        if (!std::strcmp(path,"events/mg3.sc")) mg3Fire=callback;
+        else if (!std::strcmp(path,"events/m134.sc")) m134Fire=callback;
+        else if (!std::strcmp(path,"events/m134fa.sc")) stop=callback;
+        else if (!std::strcmp(path,"events/m249ex.sc")) m249Fire=callback;
+        else Check(false,"unexpected event");
+    };
+    engine.pfnHookUserMsg=[](const char* name,Message fn){
+        Check(!std::strcmp(name,"CSOLMGSpin"),"spin message registration");spin=fn;return 1;
+    };
+    engine.pfnRandomFloat=[](float low,float){return low;};
+    engine.pfnRandomLong=[](int low,int){return low;};
+    engine.pfnAngleVectors=[](const float*,float* f,float* r,float* u){
+        f[0]=1;f[1]=f[2]=0;r[1]=-1;r[0]=r[2]=0;u[0]=u[1]=0;u[2]=1;
+    };
+    engine.pfnWeaponAnim=[](int sequence,int body){
+        ++animations;lastSequence=sequence;lastBody=body;view.curstate.sequence=sequence;
+    };
+    engine.pEfxAPI=&effects;engine.pEventAPI=&events;
+    events.EV_IsLocal=[](int index){return int(index==0);};
+    events.EV_PlaySound=Sound;
+    events.EV_FindModelIndex=[](const char* name){
+        if (!std::strcmp(name,"models/shell762.mdl")) return 10;
+        if (!std::strcmp(name,"models/shell762_m134.mdl")) return 11;
+        if (!std::strcmp(name,"models/shell762_m134_01.mdl")) return 12;
+        return -1;
+    };
+    effects.R_TempModel=Shell;
+    events.EV_SetUpPlayerPrediction=[](int a,int b){Check(a==0 && b==1,"player prediction flags");};
+    events.EV_PushPMStates=[](){++pushes;tracePass=0;};
+    events.EV_PopPMStates=[](){++pops;};
+    events.EV_SetSolidPlayers=[](int index){Check(index==0 || index==1,"exclude shooter");};
+    events.EV_SetTraceHull=[](int n){Check(n==2,"point hull");};
+    events.EV_LocalPlayerViewheight=[](float* height){height[2]=30;};
+    events.EV_GetPhysent=[](int){return &obstacle;};
+    events.EV_PlayerTrace=[](float* start,float* end,int flags,int ignore,pmtrace_t* trace){
+        Check(flags==PM_NORMAL && ignore==-1,"standard impact trace flags");
+        ++tracePass;
+        if (tracePass==1)
+        {
+            ++impacts;localImpact=start[2]==30;
+            Check(end[0]-start[0]==8192.f,"original trace distance");
+            xSpread=(start[1]-end[1])/8192.f;ySpread=(end[2]-start[2])/8192.f;
+        }
+        else {secondStart=start[0];secondLength=end[0]-start[0];}
+        trace->fraction=hitFraction;trace->hitgroup=hitGroup;
+        for (int i=0;i<3;++i) trace->endpos[i]=start[i]+(end[i]-start[i])*hitFraction;
+    };
+    effects.R_BulletImpactParticles=[](float*){++particles;};
+    downstream.HUD_PostRunCmd=[](local_state_t* from,local_state_t* to,usercmd_t*,int,double,unsigned){
+        ++nativeCalls;Check(!from->client.m_iId,"mask extended id while calling stock prediction");
+        *to=*from;
+        to->client.viewmodel=99;to->client.weaponanim=97;to->client.vuser4[1]=98;
+    };
+    InitializeWeaponModules();
+    Check(mg3Fire && m134Fire && stop && spin && m249Fire,"all hooks installed");
+    Check(WeaponModules().size()==3 && !FindWeaponModule(28),"three independent module registrations");
+}
+
+struct Gun
+{
+    int number;
+    const char* classname;
+    const char* path;
+    bool rotary, seasonal;
+};
+constexpr Gun types[]{
+    {45,"weapon_mg3","models/v_mg3.mdl",false,false},
+    {77,"weapon_mg3xmas","models/v_mg3_xmas.mdl",false,true},
+    {59,"weapon_m134","models/v_m134.mdl",true,false},
+    {76,"weapon_m134xmas","models/v_m134_xmas.mdl",true,true}
+};
+local_state_t State(const Gun& g,int clip=200,int reserve=500)
+{
+    local_state_t s{};
+    auto& c=s.client;
+    c.m_iId=g.number;c.health=100;c.iuser3=1;c.viewmodel=g.number+100;
+    c.flags=FL_ONGROUND;c.fov=90;c.vuser4[1]=float(reserve);
+    auto& w=s.weapondata[0];
+    w.m_iId=g.number;w.m_iClip=clip;w.fuser1=g.rotary ? 0.f : .2f;
+    w.m_flNextPrimaryAttack=w.m_flNextSecondaryAttack=-.001f;w.m_flTimeWeaponIdle=1.f;
+    return s;
+}
+bool Dispatch(local_state_t& from,local_state_t& to,int buttons,int ms,int run)
+{
+    usercmd_t cmd{};cmd.buttons=buttons;cmd.msec=static_cast<unsigned char>(ms);
+    for (const auto* module:WeaponModules())
+        if (module->predict && module->predict(&from,&to,&cmd,run,clockTime,123)) return true;
+    return false;
+}
+local_state_t Step(local_state_t from,int buttons,int ms=0,int run=1)
+{
+    local_state_t to{};
+    const auto calls=nativeCalls;
+    Check(Dispatch(from,to,buttons,ms,run),"selected registered predictor");
+    Check(nativeCalls==calls+1 && from.client.m_iId==id && to.client.m_iId==id,"restore id, stock runs once");
+    Check(to.client.viewmodel==from.client.viewmodel && to.client.fov==90 && to.client.iuser3==from.client.iuser3,
+        "preserve server viewmodel and flags");
+    Check(to.playerstate.oldbuttons==buttons && to.weapondata[0].m_iId==id,"active slot and old buttons");
+    return to;
+}
+void Select(const Gun& g)
+{
+    ResetWeaponModules();
+    prediction.value=1;clockTime=10;selected=id=g.number;
+    definition.id=id;definition.name=g.classname;
+    std::snprintf(model.name,sizeof(model.name),"%s",g.path);
+    view.curstate.modelindex=id+100;view.curstate.sequence=0;view.curstate.effects=0;
+}
+void Prediction(const Gun& g)
+{
+    Select(g);
+    const auto* module=FindWeaponModule(id);
+    Check(module && module->order==(g.rotary ? 52 : 51) && module->predictedClip && module->predictedReserve,
+        "distinct registered metadata and ammunition providers");
+    if (!module) return;
+    auto s=State(g);
+    local_state_t out{};
+    auto wrong=s;wrong.weapondata[0].m_iId=28;
+    const auto calls=nativeCalls;
+    Check(!Dispatch(wrong,out,IN_ATTACK,0,1),"reject mismatched slot");
+    definition.name="weapon_other";
+    Check(!Dispatch(s,out,IN_ATTACK,0,1) && calls==nativeCalls,"reject mismatched definition before stock");
+    definition.name=g.classname;
+    const auto before=soundCalls;
+    for (int flags:{0,2,3})
+    {
+        s.client.iuser3=flags;
+        const auto frozen=Step(s,IN_ATTACK);
+        Check(frozen.weapondata[0].m_iClip==200 && frozen.weapondata[0].iuser1==0,"freeze or no shooting permission");
+    }
+    s.client.iuser3=1;
+    s.client.m_flNextAttack=.25f;
+    s=Step(s,IN_ATTACK,250);
+    Check(s.weapondata[0].m_iClip==200 && s.client.m_flNextAttack==0 && !s.weapondata[0].iuser1,"draw lock boundary");
+    if (g.rotary)
+    {
+        auto rise=Step(s,IN_ATTACK);
+        Check(rise.weapondata[0].iuser1==3 && rise.weapondata[0].fuser3==1.f && lastSequence==3,"initial one second spin");
+        auto abort=Step(rise,0);
+        Check(abort.weapondata[0].iuser1==7 && abort.weapondata[0].m_iClip==200 && abort.weapondata[0].fuser3==1.f,
+            "early release does not fire");
+        s=Step(abort,IN_ATTACK);
+        Check(s.weapondata[0].iuser1==3 && s.weapondata[0].fuser3==1.f,"restart after early release");
+        for (int i=0;i<4;++i)
+        {
+            s=Step(s,IN_ATTACK,250);
+            Check(s.weapondata[0].iuser1==3 && s.weapondata[0].m_iClip==200,"no shot before windup completes");
+        }
+    }
+    Check(soundCalls==before && !module->crosshairShot(),"windup and draw do not emit fire or recoil");
+    const auto temp=tempCalls, impact=impacts, anim=animations;
+    const auto replay=Step(s,IN_ATTACK,0,0);
+    Check(replay.weapondata[0].m_iClip==199 && soundCalls==before && tempCalls==temp && impacts==impact &&
+        animations==anim && module->predictedClip()==200,"command replay changes only predicted state");
+    s=Step(s,IN_ATTACK);
+    const auto& w=s.weapondata[0];
+    Check(w.m_iClip==199 && w.m_fInZoom==1 && w.m_iWeaponState&1,"one round and delay marker");
+    Check(w.m_flNextPrimaryAttack==(g.rotary?.06f:.09f) && w.m_flNextSecondaryAttack==w.m_flNextPrimaryAttack,
+        "unmodified shot interval");
+    Check(Near(w.fuser1,g.rotary?.4f:.4f+1.f/170.f),"first shot accuracy");
+    Check(impacts==impact+1 && localImpact && Near(xSpread,g.rotary?.0125f:.004f) && Near(ySpread,-xSpread),
+        "old accuracy and seeded spread passed to effects");
+    Check(soundCalls==before+1 && lastOwner==1 && lastPitch==94 && lastVolume==1.f && lastAttenuation==.52f &&
+        !std::strcmp(lastSound,g.rotary ? "weapons/m134-1.wav" : "weapons/mg3-1.wav"),"fire sound contract");
+    Check(tempCalls==temp+(g.rotary?2:1) && lastShell==(g.rotary?12:10) && lastShellX==(g.rotary?12:11),
+        "viewmodel shell count, attachment and model");
+    Check(animations==anim+1 && lastBody==7 && lastSequence==(g.rotary?4:2) && (view.curstate.effects&EF_MUZZLEFLASH),
+        "first person animation and muzzle effect");
+    Check(module->predictedClip()==199 && module->predictedReserve()==500 &&
+        module->crosshairShot() && !module->crosshairShot(),"clip, scenario reserve and consume-once crosshair");
+    auto limit=Step(s,IN_ATTACK,5);
+    Check(limit.weapondata[0].m_iClip==199 && soundCalls==before+1,"cycle time prevents second shot");
+    auto released=Step(s,0,100);
+    Check(released.weapondata[0].m_iClip==199 && !(released.weapondata[0].m_iWeaponState&1) &&
+        Near(released.weapondata[0].fuser2,.3f),"release only starts accuracy recovery");
+    if (g.rotary)
+    {
+        Check(released.weapondata[0].iuser1==5 && Near(released.weapondata[0].fuser3,.9f),"stopping state");
+        auto denied=Step(released,IN_RELOAD);
+        Check(!denied.weapondata[0].m_fInReload && denied.weapondata[0].m_flNextPrimaryAttack==1.f,
+            "reload during spin-down rejected");
+        auto restart=Step(released,IN_ATTACK);
+        Check(restart.weapondata[0].iuser1==6 && restart.weapondata[0].fuser3==.75f,"short restart");
+        for (int i=0;i<3;++i) restart=Step(restart,IN_ATTACK,250);
+        Check(restart.weapondata[0].m_iClip==199,"short restart boundary");
+        restart=Step(restart,IN_ATTACK);
+        Check(restart.weapondata[0].m_iClip==198 && restart.weapondata[0].iuser1==4,"shot on completed restart");
+        released.weapondata[0].fuser3=0;
+    }
+    auto reload=Step(released,IN_RELOAD);
+    Check(reload.weapondata[0].m_fInReload && reload.client.m_flNextAttack==(g.rotary?5.f:4.7f) &&
+        lastSequence==(g.rotary?2:3),"reload duration and animation");
+    reload=Step(reload,IN_ATTACK,250);
+    Check(reload.weapondata[0].m_iClip==199 && reload.client.vuser4[1]==500 && reload.weapondata[0].m_fInReload,
+        "no ammo transfer while locked");
+    reload.client.m_flNextAttack=reload.weapondata[0].fuser3=0;
+    auto filled=Step(reload,0);
+    Check(filled.weapondata[0].m_iClip==200 && !filled.weapondata[0].m_fInReload && filled.client.vuser4[1]==499 &&
+        filled.weapondata[0].iuser1==0,"transfer once and exit reload");
+    Check(Step(filled,IN_RELOAD).client.vuser4[1]==499,"full magazine cannot consume reserve");
+    auto empty=Step(State(g,0,7),0);
+    Check(empty.weapondata[0].m_fInReload,"empty idle starts reload");
+    empty.weapondata[0].fuser3=empty.client.m_flNextAttack=0;
+    const auto partial=Step(empty,0);
+    Check(partial.weapondata[0].m_iClip==7 && partial.client.vuser4[1]==0,"partial supply cannot overfill");
+    const auto noAmmo=Step(State(g,0,0),IN_ATTACK);
+    Check(!noAmmo.weapondata[0].m_iClip && !noAmmo.weapondata[0].m_fInReload && !noAmmo.weapondata[0].iuser1,
+        "empty gun with no reserve");
+    prediction.value=0;
+    const auto silent=soundCalls;
+    const auto auth=Step(State(g),IN_ATTACK);
+    Check(module->predictedClip()==-1 && module->predictedReserve()==-1 && auth.weapondata[0].m_iClip==200 &&
+        soundCalls==silent,"cl_lw off defers to authority");
+    prediction.value=1;
+    auto dead=State(g);dead.client.health=0;
+    Check(Step(dead,IN_ATTACK).weapondata[0].m_iClip==200 && module->predictedClip()==-1 &&
+        !module->crosshairShot(),"death clears prediction");
+    Step(State(g),0);
+    for (const auto* m:WeaponModules()) if (m->receive) m->receive({id,1,199,500,0});
+    Check(module->predictedClip()==-1 && module->predictedReserve()==-1,"authority invalidates predicted ammo");
+    Step(State(g),0);
+    for (const auto* m:WeaponModules()) if (m->nativeWeaponChanged) m->nativeWeaponChanged(28);
+    Check(module->predictedClip()==-1 && !module->crosshairShot(),"native switch clears prediction");
+    Step(State(g),0);
+    WeaponModulesVideoInit();
+    Check(module->predictedClip()==-1 && module->predictedReserve()==-1,"video reset clears prediction");
+}
+void Events(const Gun& g)
+{
+    Select(g);
+    event_args_t e{};
+    auto fire=g.rotary ? m134Fire : mg3Fire;
+    e.entindex=2;e.bparam1=g.seasonal;
+    const auto temp=tempCalls, snd=soundCalls, anim=animations, hits=impacts;
+    fire(&e);
+    Check(tempCalls==temp+(g.rotary?0:1) && soundCalls==snd+1 && lastOwner==2 &&
+        animations==anim && impacts==hits+1 && !localImpact && !view.curstate.effects,"remote event isolation");
+    if (!g.rotary) Check(lastShellX==20 && lastShellY==-4 && lastShell==10,"remote MG3 shell offset");
+    fire(nullptr);
+    e.entindex=0;fire(&e);
+    e.entindex=33;fire(&e);
+    e.entindex=2;e.fparam1=std::numeric_limits<float>::quiet_NaN();fire(&e);
+    e.fparam1=0;e.origin[1]=std::numeric_limits<float>::infinity();fire(&e);
+    e.origin[1]=0;
+    if (g.rotary) { e.bparam2=1;fire(&e);e.bparam2=0; }
+    Check(soundCalls==snd+1 && impacts==hits+1,"ignore invalid and unrelated events");
+    e.entindex=1;
+    fire(&e);
+    Check(animations==anim+1 && lastSequence==(g.rotary ? 4 : 1) && localImpact,"local event mapped to correct variant");
+    if (g.rotary)
+    {
+        clockTime=11;
+        fire(&e);
+        Check(animations==anim+1,"one-second firing animation boundary");
+        clockTime=11.125f;fire(&e);
+        Check(animations==anim+2,"renew firing animation after one second");
+        e.entindex=2;stop(&e);e.entindex=1;fire(&e);
+        Check(animations==anim+2,"remote stop cannot clear local firing clock");
+        stop(&e);fire(&e);
+        Check(animations==anim+3,"local stop resets firing clock");
+    }
+    mstudioevent_t ev{};
+    ev.event=5007;
+    const auto prior=soundCalls;
+    for (const char* path:{"weapons/m134_spinup.wav","weapons/m134_spindown.wav","weapons/m134_clipoff.wav",
+        "weapons/m134_clipon.wav","weapons/m134_pinpull.wav"})
+    {
+        std::snprintf(ev.options,sizeof(ev.options),"%s",path);
+        Check(!MachinegunStudioEvent(&ev,&other),"wrong model owner");
+        Check(MachinegunStudioEvent(&ev,&view)==g.rotary,"5007 routed only for M134 view models");
+        if (g.rotary)
+            Check(lastOwner==8 && lastVolume==1.f && lastAttenuation==.8f && lastPitch==100 &&
+                lastSoundX==10 && !std::strcmp(lastSound,path),"model sound at attachment zero");
+    }
+    ev.event=5004;
+    Check(!MachinegunStudioEvent(&ev,&view),"unrelated event not consumed");
+    ev.event=5007;std::memset(ev.options,'x',sizeof(ev.options));
+    Check(!MachinegunStudioEvent(&ev,&view) && soundCalls==prior+(g.rotary?5:0),"bounded model sound selection");
+}
+void BulletEffects()
+{
+    Select(types[1]);
+    event_args_t e{};
+    e.entindex=2;e.bparam1=1;
+    auto observed=[](int gun,unsigned expected){
+        std::ostringstream stream;
+        FindWeaponModule(gun)->diagnostics(stream);
+        const auto text=stream.str();
+        const auto at=text.find("\"impacts\":");
+        return at!=std::string::npos && std::stoul(text.substr(at+10))==expected;
+    };
+    const auto prior=particles;
+    obstacle.solid=SOLID_BSP;
+    hitFraction=.25f;
+    mg3Fire(&e);
+    Check(tracePass==2 && particles==prior+2 && secondStart==2048+8 && secondLength==3072,
+        "two brush hits with power 35, concrete and half remaining distance");
+    Check(observed(96,0),"MG3 brush impacts do not appear in M249EX diagnostics");
+    Check(observed(45,2),"MG3 brush impacts belong to machine gun diagnostics");
+    hitFraction=4000.f/8192.f;
+    m134Fire(&e);
+    Check(tracePass==2 && particles==prior+4,"M134 inclusive 4000 threshold");
+    hitFraction=4001.f/8192.f;
+    m134Fire(&e);
+    Check(tracePass==1 && particles==prior+5,"M134 stops beyond 4000");
+    hitFraction=.25f;hitGroup=8;
+    mg3Fire(&e);
+    Check(tracePass==1 && particles==prior+6,"shield stops trace");
+    hitGroup=0;obstacle.solid=SOLID_BBOX;obstacle.player=1;
+    mg3Fire(&e);
+    Check(tracePass==2 && particles==prior+6 && secondStart==2048+42 && secondLength==4608,
+        "no wall sparks on players, non-brush continuation");
+    Check(observed(96,0) && observed(45,6),"separate brush diagnostics across both new families");
+    obstacle.player=0;obstacle.solid=SOLID_BSP;
+    e.bparam1=0;
+    m249Fire(&e);
+    Check(tracePass==7 && particles==prior+13,"existing M249EX seven-hit trace preserved");
+    Check(observed(96,7) && observed(45,6),"original weapon only counts its own hits");
+    Check(pushes==pops && pushes==impacts,"balanced event prediction stack");
+    hitFraction=1.f;
+}
+void SpinPackets()
+{
+    const auto n=soundCalls;
+    unsigned char data[]{128,0,2};
+    spin("",3,nullptr);spin("",2,data);spin("",4,data);
+    for (unsigned char index:{0,1,3,33}) { data[2]=index;spin("",3,data); }
+    data[2]=2;data[1]=2;spin("",3,data);
+    data[1]=0;data[0]=0;spin("",3,data);
+    Check(soundCalls==n,"reject invalid, own, zero and missing source packets");
+    data[0]=128;
+    for (int down=0;down<2;++down)
+    {
+        data[1]=static_cast<unsigned char>(down);
+        spin("",3,data);
+        Check(lastOwner==2 && lastSoundX==91 && lastPitch==100 && Near(lastVolume,128.f/255.f) &&
+            !lastAttenuation && !std::strcmp(lastSound,down ? "weapons/m134_spindown.wav" : "weapons/m134_spinup.wav"),
+            "remote spin volume, origin and sample");
+    }
+    Check(soundCalls==n+2,"one sound per valid packet");
+}
+}
+
+namespace csol::client
+{
+cl_enginefunc_t engine{};
+cl_exportfuncs_t downstream{};
+const WeaponDefinition* FindWeaponDefinition(int id)
+{
+    return id==fixture::definition.id ? &fixture::definition : nullptr;
+}
+bool WeaponPresentationAllowed(int id) { return fixture::selected==id; }
+void ReconcileWeaponAnimation(int id,int model,int sequence,int body,bool)
+{
+    fixture::Check(id==fixture::selected && model==id+100,"selected weapon and viewmodel");
+    engine.pfnWeaponAnim(sequence,body);
+}
+float SharedRandomFloat(unsigned seed,float low,float high)
+{
+    fixture::Check(seed>=123 && seed<=127 && low==-.5f && high==.5f,"seeded spread inputs");
+    return seed==125 || seed==126 ? -.25f : .25f;
+}
+
+}
+int main()
+{
+    fixture::Setup();
+    if (fixture::failures) return 1;
+    for (const auto& g:fixture::types)
+    {
+        const auto start=fixture::checks;
+        fixture::Prediction(g);
+        fixture::Events(g);
+        std::cout << g.classname << " checks=" << fixture::checks-start << '\n';
+    }
+    fixture::SpinPackets();
+    fixture::BulletEffects();
+    csol::client::ShutdownWeaponModules();
+    std::cout << "checks=" << fixture::checks << " failures=" << fixture::failures << '\n';
+    return fixture::failures ? 1 : 0;
+}

@@ -3,6 +3,7 @@
 #include <string>
 #include <string_view>
 #include "balrog_hud_resources.hpp"
+#include "machineguns.hpp"
 
 namespace csol {
 // GoldSrc keeps previously downloaded files. Revision the list as well as
@@ -10,6 +11,8 @@ namespace csol {
 inline std::string WeaponHudList(std::string_view classname)
 {
     if (const auto* card = BalrogHudForWeapon(classname)) return card->list;
+    for (const auto& variant : machineguns::Variants)
+        if (classname == variant.classname) return variant.hudFile;
     if (classname == "weapon_skull1") return "sprites/csol/weapon_skull1_v1.txt";
     if (classname == "weapon_skull2") return "sprites/csol/weapon_skull2_v1.txt";
     if (classname == "weapon_skull3" || classname == "weapon_skull3d")

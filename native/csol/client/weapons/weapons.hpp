@@ -19,6 +19,7 @@ int ActiveWeaponHudId();
 int WeaponFieldOfView();
 bool ShouldHideWeaponViewmodel(const cl_entity_t* entity);
 bool OwnsNativeSniperScope();
+bool MachinegunStudioEvent(const mstudioevent_t* event,const cl_entity_t* entity);
 void WeaponPostRunCmd(local_state_t* from, local_state_t* to, usercmd_t* cmd,
     int runFunctions, double time, unsigned int seed);
 }

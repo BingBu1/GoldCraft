@@ -1116,6 +1116,7 @@ void StudioEvent(const mstudioevent_t* event,const cl_entity_t* entity)
     if(GuestCofMuzzleStudioEvent(event,entity))return;
     if(GuestCofStudioEvent(event,entity))return;
     if(CannonStudioEvent(event,entity))return;
+    if(MachinegunStudioEvent(event,entity))return;
     if(EmotionVoiceStudioEvent(event,entity))return;
     const auto soundDiagnostic=ObserveStudioSound(event,entity);
     if(event && entity && event->options[0]!='#' && (event->event==5005 || event->event==5008))
