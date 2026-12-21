@@ -437,6 +437,7 @@
     "amxx/tests/csol/goldcraft_restart_timing.sma",
     "amxx/tests/csol/goldcraft_scenario_replay_test.sma",
     "amxx/tests/csol/goldcraft_scenario_respawn_test.sma",
+    "amxx/tests/csol/trap_bonus_lease.sma",
     "amxx/tests/csol_runtime_test.sma",
     "amxx/tests/goldcraft_buy_menu_fixture.sma",
     "amxx/tests/goldcraft_headless_test.sma",

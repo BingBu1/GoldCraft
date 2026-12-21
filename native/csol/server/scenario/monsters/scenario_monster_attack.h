@@ -15,6 +15,12 @@ struct CSOLMonsterInterval
 // check clock in the caller. This is not a health/damage implementation.
 struct CSOLMonsterMeleeClocks
 {
+    static constexpr float DisabledInterval = 99999.0f;
+    static constexpr bool DisabledFor(int skill, int baseDamage)
+    {
+        return skill == 6 || baseDamage == 0;
+    }
+
     CSOLMonsterInterval attack;
     CSOLMonsterInterval avoidance;
     CSOLMonsterInterval idleObstacleCheck;

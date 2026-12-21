@@ -60,8 +60,11 @@ public:
             result.records_=Word(bytes,footer+20);
             result.tracks_.resize(result.count_);
             for(std::size_t i=0;i<result.tracks_.size();++i)
+            {
                 for(std::size_t word=0;word<8;++word)
                     result.tracks_[i][word]=Word(bytes,result.records_+i*SequenceSafetyRecordBytes+word*4);
+                result.hasUnsupported_|=result.tracks_[i][6]==0;
+            }
         }
         return result;
     }
@@ -74,7 +77,7 @@ private:
     // Owned values only. Copy/move this object without borrowing input bytes.
     std::vector<std::array<std::uint32_t,8>> tracks_;
     std::uint32_t length_{},retained_{},bones_{},boneIndex_{},count_{},descriptors_{},records_{},textureIndex_{};
-    bool tagged_{};
+    bool tagged_{},hasUnsupported_{};
 
     bool HeaderMatches(std::span<const std::byte> loaded) const
     {
@@ -195,8 +198,10 @@ public:
         // Do not reset serial: an old ticket must not become valid after ABA.
         Next();owners_.clear();
     }
-    SequenceOwnerCheck ModelState(std::uintptr_t owner,std::uintptr_t liveBase,const void* actualHeader) const
+    SequenceOwnerCheck ModelState(std::uintptr_t owner,std::uintptr_t liveBase,const void* actualHeader,
+        bool* hasUnsupported=nullptr) const
     {
+        if(hasUnsupported)*hasUnsupported=false;
         const auto found=owners_.find(owner);
         if(found==owners_.end() || !found->second.loaded)return SequenceOwnerCheck::MissingOwner;
         const auto& model=found->second.model;
@@ -204,6 +209,7 @@ public:
             return SequenceOwnerCheck::WrongHeader;
         const std::span<const std::byte> prefix(reinterpret_cast<const std::byte*>(liveBase),model.retained_);
         if(!model.HeaderMatches(prefix))return SequenceOwnerCheck::WrongHeader;
+        if(hasUnsupported)*hasUnsupported=model.hasUnsupported_;
         return model.tagged_?SequenceOwnerCheck::Ready:SequenceOwnerCheck::Ordinary;
     }
     SequenceOwnerCheck Select(std::uintptr_t owner,std::uintptr_t liveBase,

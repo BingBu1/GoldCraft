@@ -22,6 +22,8 @@ std::function<void()> nestedWork;
 unsigned clientCalls{},engineCalls{},serverCalls{},cacheHits{},readCalls{},boundsCalls{},originalBoundsCalls{};
 float rawFrame{},receivedFrame{};
 int selectedIndex{},receivedSequence{},receivedBone{};
+cl_entity_t drawEntity{};
+cl_entity_t* CurrentEntity(){return &drawEntity;}
 const void* receivedEntity{};
 const float* receivedAngles{};const float* receivedOrigin{};
 const unsigned char* receivedController{};const unsigned char* receivedBlending{};
@@ -90,6 +92,12 @@ void __fastcall HostClientSetup(void* self,int)
     auto* d=Descriptor(ObjectHeader(self),selectedIndex);
     auto* a=Installed<decltype(&GetClientAnim)>("GameStudioRenderer_StudioGetAnim")(self,0,ObjectModel(self),d);
     Installed<decltype(&ClientCalc)>("GameStudioRenderer_StudioCalcRotations")(self,0,nullptr,nullptr,d,a,rawFrame);
+    if(drawEntity.latched.sequencetime!=0)
+    {
+        d=Descriptor(ObjectHeader(self),drawEntity.latched.prevsequence);
+        a=GetClientAnim(self,0,ObjectModel(self),d);
+        ClientCalc(self,0,nullptr,nullptr,d,a,rawFrame);
+    }
 }
 void __fastcall HostClientMerge(void* self,int,model_t* value)
 {
@@ -100,8 +108,14 @@ void __fastcall HostClientMerge(void* self,int,model_t* value)
 void HostEngineSetup()
 {
     if(cache.value!=0){++cacheHits;return;}
-    auto* d=Descriptor(header);auto* a=Installed<decltype(&csol::client::GetEngineAnim)>("R_GetAnim")(model,d);
+    auto* d=Descriptor(header,selectedIndex);auto* a=Installed<decltype(&csol::client::GetEngineAnim)>("R_GetAnim")(model,d);
     Installed<decltype(&csol::client::EngineCalc)>("R_StudioCalcRotations")(nullptr,nullptr,d,a,rawFrame);
+    if(drawEntity.latched.sequencetime!=0)
+    {
+        d=Descriptor(header,drawEntity.latched.prevsequence);
+        a=csol::client::GetEngineAnim(model,d);
+        csol::client::EngineCalc(nullptr,nullptr,d,a,rawFrame);
+    }
 }
 void HostEngineMerge(model_t* value)
 {
@@ -400,6 +414,36 @@ void Run()
     selectedIndex=0;ClientSetup(&partialObject,0);const auto partialBefore=clientCalls;
     selectedIndex=1;Rejected([&]{ClientSetup(&partialObject,0);},"unsupported track reached native sampler");
     Require(clientCalls==partialBefore,"unsupported native sampler was called");selectedIndex=0;
+    studio.GetCurrentEntity=CurrentEntity;
+    drawEntity.model=&partial;
+    drawEntity.latched.prevsequence=1;
+    drawEntity.latched.sequencetime=42;
+    header=ObjectHeader(&partialObject);model=&partial;
+    const auto oldEngineCalls=engineCalls;
+    ClientSetup(&partialObject,0);EngineSetup();
+    Require(clientCalls==partialBefore+1 && engineCalls==oldEngineCalls+1,
+        "an incompatible previous track must not replace or suppress the current pose");
+    Require(drawEntity.latched.sequencetime==42 && drawEntity.latched.prevsequence==1,
+        "bone setup changed event timing or network history");
+    throwSetup=true;
+    Rejected([&]{ClientSetup(&partialObject,0);},"expected host failure during transition");
+    throwSetup=false;
+    Require(drawEntity.latched.sequencetime==42 && cache.value==7 && !SamplingScope::current,
+        "failed transition leaked timing or cache state");
+    selectedIndex=drawEntity.curstate.sequence=1;drawEntity.latched.prevsequence=0;
+    Rejected([&]{ClientSetup(&partialObject,0);},"client accepted invalid current track during blend");
+    Rejected([&]{EngineSetup();},"engine accepted invalid current track during blend");
+    selectedIndex=drawEntity.curstate.sequence=0;drawEntity.latched.prevsequence=1;
+    drawEntity.player=1;
+    Rejected([&]{ClientSetup(&partialObject,0);},"nonplayer transition guard affected players");
+    drawEntity.player=0;drawEntity.model=&a;
+    Rejected([&]{EngineSetup();},"transition guard affected a different model");
+    header=ObjectHeader(&oa);model=&a;
+    const auto clientBeforeBlend=clientCalls,engineBeforeBlend=engineCalls;
+    ClientSetup(&oa,0);EngineSetup();
+    Require(clientCalls==clientBeforeBlend+2 && engineCalls==engineBeforeBlend+2,
+        "valid previous poses must still blend");
+    drawEntity={};studio.GetCurrentEntity=nullptr;
     resource=partialBytes;const auto boundsBefore=boundsCalls;
     Rejected([&]{StudioBounds("models/partial.mdl",mins,maxs);},"bounds accepted an unsupported track");
     Require(boundsCalls==boundsBefore,"unsupported bounds reached original compute");

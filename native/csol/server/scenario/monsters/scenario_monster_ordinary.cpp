@@ -371,6 +371,8 @@ bool CCSOLOrdinaryMonsterBehavior::ResetForSpawn(CSOLMonsterSpawnCall& input,
     state->spawn = spawn.weak_from_this().lock();
     if (!state->spawn || state->spawn.get() != &spawn)
     { error.message = "ordinary behavior needs factory-owned spawn state"; return false; }
+    if (state->lease != spawn.lease)
+        state->BeginMeleeLease(spawn.skill, monster->Type()->attackDamage);
     state->lease = spawn.lease;
     state->phaseRegeneration.Reset(gpGlobals->time);
     state->error = {};

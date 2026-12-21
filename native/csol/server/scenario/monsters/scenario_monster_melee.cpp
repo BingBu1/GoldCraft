@@ -70,9 +70,10 @@ CSOLMonsterMeleeResult CSOL_TryOrdinaryMonsterMelee(CSOLMonsterSpawnCall& call,
         monster->Pool()->Lease(*monster) != state.lease || !std::isfinite(gpGlobals->time) ||
         !std::isfinite(boostUntil)) return Result::Failed;
     const float now = gpGlobals->time;
-    if (state.skill == 6 || monster->Type()->attackDamage == 0)
+    if (CSOLMonsterMeleeClocks::DisabledFor(state.skill, monster->Type()->attackDamage))
     {
-        clocks.attack = {99999.0f, now + 99999.0f, now};
+        constexpr float interval = CSOLMonsterMeleeClocks::DisabledInterval;
+        clocks.attack = {interval, now + interval, now};
         return Result::Miss;
     }
     if (!(now > clocks.attack.deadline)) return Result::Miss;

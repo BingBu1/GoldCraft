@@ -8,6 +8,7 @@
 #include "native/csol/server/scenario/core/scenario_spawn_points.h"
 #include "native/csol/server/scenario/core/scenario_trigger.h"
 #include "native/csol/server/scenario/monsters/scenario_monster_factory.h"
+#include "native/csol/server/scenario/monsters/scenario_monster_ordinary.h"
 
 #include <numeric>
 #include <string_view>
@@ -56,6 +57,90 @@ struct SpawnOwner final : CCSOLMonsterSpawnOwner
     bool valid{true};
     bool OwnerCurrent() const override { return valid; }
 };
+
+struct MeleeTarget final : CBaseEntity
+{
+    int hits{};
+    BOOL IsPlayer() override { return TRUE; }
+    BOOL TakeDamage(entvars_t* inflictor, entvars_t* attacker, float damage, int flags) override
+    {
+        Require(inflictor == attacker && damage == 10 && flags == DMG_BULLET, "ordinary melee damage");
+        ++hits;
+        return TRUE;
+    }
+};
+
+void CheckBonusReuse(CCSOLScenarioMap& map, CCSOLMonsterDeathRequests& deaths, CCSOLMonsterPool& pool,
+    CCSOLScenarioMonster& monster, SpawnPoints& points, MonsterType& ordinary)
+{
+    using Result = CSOLMonsterMeleeResult;
+    edict_t targetEdict{};
+    MeleeTarget victim;
+    victim.pev = &targetEdict.v;
+    targetEdict.pvPrivateData = &victim;
+    targetEdict.v.pContainingEntity = &targetEdict;
+    targetEdict.v.health = 100;
+    targetEdict.v.origin = Vector(24,0,0);
+    targetEdict.v.mins = Vector(-16,-16,-36);
+    targetEdict.v.maxs = Vector(16,16,36);
+    EHANDLE target = &victim;
+    ordinary.attackDamage = 10;
+    CSOLOrdinaryMonsterState state{};
+    for (int skill : {0, 6})
+    {
+        auto bonus = ordinary;
+        bonus.skill = static_cast<std::int16_t>(skill);
+        bonus.attackDamage = skill ? 10 : 0;
+        Require(pool.Free(monster) && pool.Acquire(bonus, 7, points) == &monster, "borrow bonus slot");
+        monster.pev->deadflag = DEAD_NO;
+        CSOLMonsterSpawnCall oldCall(map, pool, deaths, monster);
+        CSOLMonsterSpawnState spawn;
+        spawn.lease = pool.Lease(monster);
+        spawn.skill = bonus.skill;
+        state.BeginMeleeLease(spawn.skill, bonus.attackDamage);
+        state.melee.avoidance.deadline = 31;
+        state.melee.idleObstacleCheck.deadline = 32;
+        const int before = victim.hits;
+        gpGlobals->time += 2;
+        Require(CSOL_TryOrdinaryMonsterMelee(oldCall, spawn, target, -1, false, 0, 0, state.melee)
+            == Result::Miss && victim.hits == before && state.melee.attack.deadline == gpGlobals->time + 99999,
+            "bonus and skill 6 disable melee for the current life");
+        const auto lease = spawn.lease;
+        Require(pool.Free(monster) && pool.Acquire(ordinary, 7, points) == &monster, "reuse the bonus edict");
+        monster.pev->deadflag = DEAD_NO;
+        spawn.lease = pool.Lease(monster);
+        Require(spawn.lease != lease && !oldCall.Current(), "old attack must lose its lease");
+        spawn.skill = ordinary.skill;
+        spawn.attributes.attackDamage = ordinary.attackDamage;
+        spawn.attributes.attackRange = 60;
+        spawn.attributes.attackInterval = 1;
+        spawn.sequences[MonsterSequence::AttackWalk] = 2;
+        monster.pev->origin = monster.pev->angles = Vector(0,0,0);
+        monster.pev->mins = Vector(-16,-16,0);
+        monster.pev->maxs = Vector(16,16,72);
+        monster.Animation().SynchronizeSequence(1);
+        monster.pev->sequence = 1;
+        CSOLMonsterSpawnCall next(map, pool, deaths, monster);
+        state.BeginMeleeLease(spawn.skill, ordinary.attackDamage);
+        Require(gpGlobals->time > state.melee.attack.deadline && state.melee.attack.stamp == -1 &&
+            state.melee.avoidance.deadline == 31 && state.melee.idleObstacleCheck.deadline == 32,
+            "only the retired prohibition expires");
+        Require(CSOL_TryOrdinaryMonsterMelee(next, spawn, target, -1, false, 0, 0, state.melee)
+            == Result::Hit && victim.hits == before + 1 && monster.pev->sequence == 2,
+            "the next attacker animates and lands one hit");
+        const float deadline = state.melee.attack.deadline;
+        state.BeginMeleeLease(0, ordinary.attackDamage);
+        Require(state.melee.attack.deadline == deadline && deadline > gpGlobals->time,
+            "normal attack cooldown survives reuse");
+    }
+    state.melee.attack = {99999, 100000, 1};
+    state.BeginMeleeLease(0, 10);
+    Require(state.melee.attack.deadline == 100000, "a long configured cooldown is not a prohibition");
+    state.BeginMeleeLease(6, 10);
+    state.melee.attack = {1, 21, 20};
+    state.BeginMeleeLease(0, 10);
+    Require(state.melee.attack.deadline == 21, "a later skill cooldown supersedes the prohibition");
+}
 
 void CheckOwners(Engine& engine, CCSOLMonsterPool& pool, MonsterType& ordinary, SpawnPoints& points)
 {
@@ -122,6 +207,7 @@ void CheckOwners(Engine& engine, CCSOLMonsterPool& pool, MonsterType& ordinary, 
     CSOLMonsterSpawnCall next(map, pool, deaths, *monster);
     Require(next.CurrentActive() == monster && map.BeginRound(0, 1, 0, observer) &&
         !next.CurrentActive(), "restarting the same round invalidates old movement");
+    CheckBonusReuse(map, deaths, pool, *monster, points, ordinary);
     Require(map.EndMap(), "release map markers");
 }
 

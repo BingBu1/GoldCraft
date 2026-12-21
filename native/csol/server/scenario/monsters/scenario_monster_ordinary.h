@@ -26,6 +26,17 @@ struct CSOLOrdinaryMonsterState
     int actionState{};
     bool knownGoodValid{}, previousKnownGoodValid{}, specialTarget{}, obstacleBlocked{};
     bool canSkill{}, canAttack{}, thinking{};
+    bool meleeDisabled{};
+
+    void BeginMeleeLease(int skillId, int baseDamage)
+    {
+        // MP 10A27601 blocks this borrower. A bonus monster can share its
+        // behavior with a later attacker. Retain ordinary and skill cooldowns.
+        const bool disabled = CSOLMonsterMeleeClocks::DisabledFor(skillId, baseDamage);
+        if (meleeDisabled && !disabled && melee.attack.interval == CSOLMonsterMeleeClocks::DisabledInterval)
+            melee.attack = {};
+        meleeDisabled = disabled;
+    }
 };
 
 // These are actual rule/skill/effect integration points, not default-success

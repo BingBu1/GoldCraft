@@ -52,21 +52,50 @@ struct SamplingScope
     model_t* model{};
     cvar_t* cache{};
     float saved{};
+    cl_entity_t* transition{};
+    float sequenceTime{};
     static thread_local SamplingScope* current;
-    SamplingScope(model_t* value,studiohdr_t* header):previous(current),model(value)
+    SamplingScope(model_t* value,studiohdr_t* header,bool setupBones=false):previous(current),model(value)
     {
         if(!model || model->type!=mod_studio)Fatal(model,"invalid model",SequenceOwnerCheck::MissingOwner);
-        const auto state=owners.ModelState(Owner(model),Base(model),header);
+        bool hasUnsupported{};
+        const auto state=owners.ModelState(Owner(model),Base(model),header,&hasUnsupported);
         if(state!=SequenceOwnerCheck::Ready && state!=SequenceOwnerCheck::Ordinary)Fatal(model,"setup",state);
         if(state==SequenceOwnerCheck::Ready)
         {
             if(!boneCache)boneCache=engine.pfnGetCvarPointer("r_studio_bone_caches");
             cache=boneCache;
+            if(setupBones && hasUnsupported)CheckTransition(header);
             if(cache){saved=cache->value;cache->value=0;}
         }
         current=this;
     }
-    ~SamplingScope(){current=previous;if(cache)cache->value=saved;}
+    void CheckTransition(studiohdr_t* header)
+    {
+        // Stock client 10068D1F and hw 101F98C9 sample the latched index
+        // against the current model, even after a pooled entity changed models.
+        auto* entity=studio.GetCurrentEntity?studio.GetCurrentEntity():nullptr;
+        if(!entity || entity->player || entity->model!=model || entity->latched.sequencetime==0)return;
+        const int prior=entity->latched.prevsequence;
+        if(prior<0 || prior>=header->numseq || prior==entity->curstate.sequence)return;
+        const auto* descriptors=reinterpret_cast<const mstudioseqdesc_t*>(
+            reinterpret_cast<const std::byte*>(header)+header->seqindex);
+        SequenceSample sample;
+        if(owners.Select(Owner(model),Base(model),header,descriptors+prior,sample)!=SequenceOwnerCheck::InvalidTrack)
+            return;
+        // Suppress only this blend. GetAnim still checks the current pose.
+        // Studio events need the original timestamp after bone setup.
+        transition=entity;
+        sequenceTime=entity->latched.sequencetime;
+        entity->latched.sequencetime=0;
+    }
+    ~SamplingScope()
+    {
+        if(transition && transition->latched.sequencetime==0)
+            transition->latched.sequencetime=sequenceTime;
+        current=previous;
+        if(cache)cache->value=saved;
+    }
 };
 thread_local SamplingScope* SamplingScope::current{};
 
@@ -100,7 +129,7 @@ void* CacheAlloc(cache_user_t* cache,int bytes,const char* name)
 void MemoryInit(void* bytes,int size){ResetSequenceOwners();memoryInit(bytes,size);}
 void __fastcall ClientSetup(void* self,int)
 {
-    SamplingScope scope(Member<model_t>(self,modelMember),Member<studiohdr_t>(self,headerMember));
+    SamplingScope scope(Member<model_t>(self,modelMember),Member<studiohdr_t>(self,headerMember),true);
     clientSetup(self,0);
 }
 void __fastcall ClientMerge(void* self,int,model_t* model)
@@ -124,7 +153,7 @@ void __fastcall ClientCalc(void* self,int,float (*positions)[3],float (*quaterni
         return;
     clientRotations(self,0,positions,quaternions,descriptor,animation,frame);
 }
-void EngineSetup(){SamplingScope scope(*engineModel,*engineHeader);engineSetup();}
+void EngineSetup(){SamplingScope scope(*engineModel,*engineHeader,true);engineSetup();}
 void EngineMerge(model_t* model){SamplingScope scope(model,*engineHeader);engineMerge(model);}
 mstudioanim_t* GetEngineAnim(model_t* model,mstudioseqdesc_t* descriptor)
 {
