@@ -2121,6 +2121,7 @@
     "tools/Prepare-CSOLBuyMenu.py",
     "tools/Prepare-CSOLCharacterMenu.py",
     "tools/Prepare-CSOLHud.py",
+    "tools/Prepare-CSOLMachinegunResources.py",
     "tools/Prepare-CSOLMapResourcePlan.py",
     "tools/Prepare-CSOLMapVote.py",
     "tools/Prepare-CSOLResources.py",
