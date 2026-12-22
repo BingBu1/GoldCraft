@@ -21,12 +21,8 @@ struct Packet
     int slot;
     std::vector<int> data;
 };
-struct Event
-{
-    int number, christmas, secondary;
-};
 std::vector<Packet> spin;
-std::vector<Event> playback;
+std::vector<int> playback;
 int spinId{}, activeMessage{}, deploys{}, reloads{}, attacks{}, rays{};
 CBasePlayer* owner{};
 const mg::Variant* current{};
@@ -112,10 +108,11 @@ void Hooks(Engine& e)
         activeMessage = 0;
     };
     g_engfuncs.pfnPlaybackEvent = [](int flags,const edict_t* from,unsigned short event,float delay,
-        float*,float*,float x,float y,int,int,int christmas,int secondary) {
+        float*,float*,float x,float y,int,int,int bparam1,int bparam2) {
         Check(flags == FEV_NOTHOST && from == owner->edict() && delay == 0,"owner and prediction exclusion");
         Check(std::isfinite(x) && std::isfinite(y), "finite event spread");
-        playback.push_back({event, christmas, secondary});
+        Check(!bparam1 && !bparam2, "original firing and stop events have both booleans clear");
+        playback.push_back(event);
         if (cancelShot) owner->m_pActiveItem = nullptr;
     };
     e.onTrace = [](edict_t* ignored,TraceResult& result) {
@@ -299,8 +296,7 @@ void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& ed
     w.PrimaryAttack();
     Require(playback.size() == 1 && rays == 1 && attacks == 1 && w.m_iClip == 199,
         "first live shot consumes exactly one round, trace and event");
-    Check(playback[0].number == (rotary ? 32 : 31) && playback[0].christmas == int(christmas) &&
-        playback[0].secondary == 0, "family event carries original Christmas flag");
+    Check(playback[0] == (rotary ? 32 : 31), "both variants share the family event");
     Check(Near(w.m_flNextPrimaryAttack,rotary ? .06f : .09f) &&
         Near(w.m_flNextSecondaryAttack,w.m_flNextPrimaryAttack), "cycle clocks");
     auto state = Pack(w);
@@ -316,7 +312,7 @@ void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& ed
     if (rotary)
     {
         w.WeaponIdle();
-        Require(Pack(w).iuser1 == 5 && playback.size() == 3 && playback.back().number == 33,
+        Require(Pack(w).iuser1 == 5 && playback.size() == 3 && playback.back() == 33,
             "release after firing emits one stop");
         w.WeaponIdle();
         Check(playback.size() == 3, "repeated idle does not duplicate stop");

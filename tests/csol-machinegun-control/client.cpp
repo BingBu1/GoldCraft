@@ -37,6 +37,7 @@ efx_api_t effects{};
 TEMPENTITY temporary{};
 cvar_t prediction{}, hand{};
 WeaponDefinition definition{};
+WeaponCurrent current{};
 void Check(bool ok,const char* label)
 {
     ++checks;
@@ -173,6 +174,7 @@ void Select(const Gun& g)
     prediction.value=1;clockTime=10;selected=id=g.number;
     predictionSeed=expectedShotSeed=123;kickActive=false;
     definition.id=id;definition.name=g.classname;
+    current={id,1};
     std::snprintf(model.name,sizeof(model.name),"%s",g.path);
     view.curstate.modelindex=id+100;view.curstate.sequence=0;view.curstate.effects=0;
 }
@@ -527,7 +529,7 @@ void Events(const Gun& g)
     Select(g);
     event_args_t e{};
     auto fire=g.rotary ? m134Fire : mg3Fire;
-    e.entindex=2;e.bparam1=g.seasonal;
+    e.entindex=2; // Both original event booleans are zero for all four variants.
     const auto temp=tempCalls, snd=soundCalls, anim=animations, hits=impacts;
     fire(&e);
     Check(tempCalls==temp+(g.rotary?0:1) && soundCalls==snd+1 && lastOwner==2 &&
@@ -556,6 +558,41 @@ void Events(const Gun& g)
         stop(&e);fire(&e);
         Check(animations==anim+3,"local stop resets firing clock");
     }
+    // With client prediction off, an arriving server event can be
+    // the only presentation of the shot. The kick owns the view first.
+    Select(g);
+    prediction.value=0;
+    Step(State(g),IN_ATTACK,12);
+    const auto* module=FindWeaponModule(id);
+    const auto beforeKick=animations, beforeSound=soundCalls, beforeTrace=impacts;
+    kickActive=true;
+    fire(&e);
+    Check(animations==beforeKick && !view.curstate.effects && !module->crosshairShot() && !localImpact &&
+        soundCalls==beforeSound+1 && impacts==beforeTrace+1,
+        "late server shot during kick leaves the foot alone and preserves world effects");
+    kickActive=false;
+    const auto resumed=animations;
+    fire(&e);
+    Check(animations==resumed+1 && localImpact && (view.curstate.effects&EF_MUZZLEFLASH) &&
+        soundCalls==beforeSound+2 && impacts==beforeTrace+2 && module->crosshairShot() &&
+        !module->crosshairShot() && module->predictedClip()==-1,
+        "server shot after the kick owns the view once with prediction disabled");
+    // A marked event from an old server belongs only to the Christmas gun.
+    Select(g);
+    prediction.value=0;
+    const auto beforeLegacy=animations;
+    e.bparam1=1;
+    fire(&e);
+    Check(animations==beforeLegacy+unsigned(g.seasonal) && localImpact==g.seasonal &&
+        bool(view.curstate.effects&EF_MUZZLEFLASH)==g.seasonal,
+        "old seasonal host flag cannot animate a switched standard gun");
+    e.bparam1=0;
+    Select(g);
+    const auto beforeSwitch=animations;
+    auto otherFamily=g.rotary ? mg3Fire : m134Fire;
+    otherFamily(&e);
+    Check(animations==beforeSwitch && !localImpact && !view.curstate.effects,
+        "unmarked event from a different family does not animate this viewmodel");
     mstudioevent_t ev{};
     ev.event=5007;
     const auto prior=soundCalls;
@@ -646,6 +683,7 @@ const WeaponDefinition* FindWeaponDefinition(int id)
 {
     return id==fixture::definition.id ? &fixture::definition : nullptr;
 }
+const WeaponCurrent& CurrentExtendedWeapon() { return fixture::current; }
 bool WeaponPresentationAllowed(int id) { return fixture::selected==id; }
 bool HumanKickWeaponPresentationAllowed(int,int) { return !fixture::kickActive; }
 void ReconcileWeaponAnimation(int id,int model,int sequence,int body,bool)

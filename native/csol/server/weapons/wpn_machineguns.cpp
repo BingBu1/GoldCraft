@@ -389,8 +389,9 @@ void CMachinegunWeapon::PrimaryAttack()
         mg::RangeModifier(m_variant), m_pPlayer->random_seed);
     if (!call.Current()) return;
     float zero[3]{};
+    // Original MG3 and M134 fire events carry no Christmas bit.
     PLAYBACK_EVENT_FULL(FEV_NOTHOST, m_pPlayer->edict(), For(m_variant).fireEvent, 0, zero, zero,
-        direction.x, direction.y, int(punch.x * 100), int(punch.y * 100), mg::Christmas(m_variant), FALSE);
+        direction.x, direction.y, int(punch.x * 100), int(punch.y * 100), FALSE, FALSE);
     if (!call.Current()) return;
     if (!m_iClip && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
         m_pPlayer->SetSuitUpdate("!HEV_AMO0", SUIT_SENTENCE, SUIT_REPEAT_OK);

@@ -98,17 +98,32 @@ void Shell(const event_args_t& args,const char* path,const float* forward,const 
     if (fx->R_TempModel(origin,velocity,angles,2.f,model,TE_BOUNCE_SHELL)) ++stats.shells;
 }
 
-void Fire(const event_args_t& args,const mg::Variant& variant,double time,int predictedAnimation = -1)
+// Both original family events send zero booleans. Older host builds
+// marked the Christmas variant in bparam1. Never infer a remote shooter's
+// gun from the receiver's inventory.
+int LocalEventId(bool rotary,bool legacyChristmas)
+{
+    const auto& current = CurrentExtendedWeapon();
+    const int seasonalId = mg::FromEvent(rotary,true).id;
+    if (legacyChristmas || (current.state && current.id == seasonalId)) return seasonalId;
+    return mg::FromEvent(rotary,false).id;
+}
+
+void Fire(const event_args_t& args,mg::Family family,double time,int predictedId = 0,int predictedAnimation = -1)
 {
     auto* ev = engine.pEventAPI;
     if (!ev || !engine.pfnAngleVectors || args.entindex < 1 || args.entindex > 32 ||
         !std::isfinite(args.fparam1) || !std::isfinite(args.fparam2)) return;
     for (int i = 0; i < 3; ++i)
         if (!std::isfinite(args.origin[i]) || !std::isfinite(args.velocity[i]) || !std::isfinite(args.angles[i])) return;
-    const bool rotary = mg::Rotary(variant);
+    const bool rotary = family == mg::Family::M134;
     const bool local = IsLocal(args.entindex);
-    const bool eligible = local && WeaponPresentationAllowed(variant.id);
+    const int viewId = local && !predictedId ? LocalEventId(rotary,args.bparam1 != 0) : predictedId;
+    const bool eligible = local && WeaponPresentationAllowed(viewId);
     auto* model = eligible && engine.GetViewModel ? engine.GetViewModel() : nullptr;
+    // Server events bypass the kick check in PredictWeapons.
+    if (model && !predictedId && !HumanKickWeaponPresentationAllowed(viewId,model->curstate.modelindex))
+        model = nullptr;
     float angles[3], forward[3], right[3], up[3], origin[3];
     std::copy_n(args.angles,3,angles);
     std::copy_n(args.origin,3,origin);
@@ -124,13 +139,13 @@ void Fire(const event_args_t& args,const mg::Variant& variant,double time,int pr
         {
             if (first.rotaryAnimationTime < 0 || time - first.rotaryAnimationTime > 1.0)
             {
-                Animate(variant.id,model->curstate.modelindex,static_cast<int>(Sequence::Firing),true);
+                Animate(viewId,model->curstate.modelindex,static_cast<int>(Sequence::Firing),true);
                 first.rotaryAnimationTime = time;
                 ++stats.rotaryAnimations;
             }
             else if (time < first.rotaryAnimationTime) first.rotaryAnimationTime = time;
         }
-        else Animate(variant.id,model->curstate.modelindex,predictedAnimation >= 0 ?
+        else Animate(viewId,model->curstate.modelindex,predictedAnimation >= 0 ?
             predictedAnimation : 1 + RandomLong(0,1),true);
     }
     const float hand = rightHand && rightHand->value == 0 ? -13.f : 13.f;
@@ -152,11 +167,11 @@ void Fire(const event_args_t& args,const mg::Variant& variant,double time,int pr
 
 void Mg3Fire(event_args_t* args)
 {
-    if (args) Fire(*args,mg::FromEvent(false,args->bparam1 != 0),0);
+    if (args) Fire(*args,mg::Family::Mg3,0);
 }
 void M134Fire(event_args_t* args)
 {
-    if (args && !args->bparam2) Fire(*args,mg::FromEvent(true,args->bparam1 != 0),
+    if (args && !args->bparam2) Fire(*args,mg::Family::M134,
         engine.GetClientTime ? engine.GetClientTime() : 0);
 }
 void M134Stop(event_args_t* args)
@@ -418,7 +433,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
             const float shotSpread = carry ? first.corrected.spread : spread;
             args.fparam1 = (SharedSpread(shotSeed) + SharedSpread(shotSeed + 1)) * shotSpread;
             args.fparam2 = (SharedSpread(shotSeed + 2) + SharedSpread(shotSeed + 3)) * shotSpread;
-            Fire(args,*variant,engine.GetClientTime ? engine.GetClientTime() : time,animation);
+            Fire(args,variant->family,engine.GetClientTime ? engine.GetClientTime() : time,variant->id,animation);
             ++stats.predictedShots;
         }
         first.corrected.clip = -1;
