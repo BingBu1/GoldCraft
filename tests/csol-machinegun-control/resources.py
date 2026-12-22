@@ -100,6 +100,22 @@ class MachinegunResources(unittest.TestCase):
                         self.assertEqual(models, stage.MODELS + other)
                         self.assertEqual(rejected[family]["incompatible"], [name])
 
+    def test_only_verified_nonstandard_inputs_reach_directory_checks(self):
+        self.assertEqual({k: v[0] for k, v in stage.VERIFIED_STUDIO.items()},
+                         {MG[0]: 20, MG[2]: 20, ROTARY[2]: 21})
+        files = fixtures()
+        originals = {}
+        for name, (version, _) in stage.VERIFIED_STUDIO.items():
+            data = files[name] = studio(name, version)
+            originals[name] = (version, stage.sha(data))
+        with patch.object(stage, "VERIFIED_STUDIO", originals):
+            self.assertEqual(select(files), (stage.MODELS + MG + ROTARY, {}))
+            corrupt = changed(files[MG[0]], 100, 123)
+            self.assertEqual(select(files | {MG[0]: corrupt})[0], stage.MODELS + ROTARY)
+            truncated = changed(files[ROTARY[2]], 168, -1)
+            originals[ROTARY[2]] = (21, stage.sha(truncated))
+            self.assertEqual(select(files | {ROTARY[2]: truncated})[0], stage.MODELS + MG)
+
     def test_directory_bounds(self):
         name = ROTARY[0]
         good = studio(name)

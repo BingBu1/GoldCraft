@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import stat
 import struct
@@ -27,6 +28,21 @@ SOUNDS = (
 ATLAS_NAMES = frozenset(("640hud7", "640hud28", "640hud34", "640hud35", "640hud43", "crosshairs"))
 
 
+def verified_studio_inputs():
+    # Same three known files as the dedicated server. Version alone is insufficient.
+    table = ROOT / "native/csol/weapons/machinegun_models.inc"
+    allowed = {}
+    for line in table.read_text(encoding="ascii").splitlines():
+        match = re.fullmatch(r'\{"(models/[vpw]_(?:mg3|m134)_xmas\.mdl)", (20|21), "([a-f0-9]{64})"\},', line)
+        if not match or match[1] in allowed:
+            raise ValueError("Invalid machine gun Studio file table")
+        allowed[match[1]] = (int(match[2]), match[3])
+    return allowed
+
+
+VERIFIED_STUDIO = verified_studio_inputs()
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -38,8 +54,9 @@ def studio_header(data):
 
 
 def validate_studio(data, model):
-    """Check the v10 directories used by these weapons before collecting dependencies."""
-    if studio_header(data) != 10:
+    """Check identity and the public Studio directories before both collector passes."""
+    version = studio_header(data)
+    if version != 10 and VERIFIED_STUDIO.get(model) != (version, sha(data)):
         raise ValueError("Unsupported Studio version: " + model)
 
     if data[8:72].split(b"\0", 1)[0].lower() != model.rsplit("/", 1)[1].encode("ascii"):

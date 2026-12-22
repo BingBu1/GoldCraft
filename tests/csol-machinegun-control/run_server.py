@@ -46,6 +46,7 @@ def main():
         path = Path(row['path'])
         if path.is_relative_to(ROOT / 'native') and path.name in {
                 'machineguns.hpp', 'machinegun_control.hpp', 'wpn_machineguns.h', 'wpn_machineguns.cpp',
+                'machinegun_models.inc', 'machinegun_prediction.hpp', 'recipient_clock.cpp', 'recipient_clock.h',
                 'weapon_call_guard.cpp', 'weapon_call_guard.h', 'skull_ballistics.cpp',
                 'weapon_registry.cpp', 'inventory_restore.hpp'}:
             tracked[path] = row['sha256']

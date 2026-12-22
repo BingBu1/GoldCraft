@@ -291,6 +291,75 @@ void Prediction(const Gun& g)
     WeaponModulesVideoInit();
     Check(module->predictedClip()==-1 && module->predictedReserve()==-1,"video reset clears prediction");
 }
+// Model the cstrike weapon_data_t wire factors and the previous-command
+// snapshot received between a first prediction and its replay.
+void Replay(const Gun& g)
+{
+    namespace mg = csol::machineguns;
+    Select(g);
+    const auto snapshot = [&](float primary,float spin)
+    {
+        auto s=State(g);
+        auto& w=s.weapondata[0];
+        w.iuser1=g.rotary ? 3 : 0;
+        mg::PackTimers(w,primary,spin,g.rotary);
+        const auto truncate=[](float& field) { field=int(field*1000.f)/1000.f; };
+        w.m_flNextPrimaryAttack=primary;
+        truncate(w.m_flNextPrimaryAttack);
+        truncate(w.m_flPumpTime);
+        truncate(w.m_fNextAimBonus);
+        truncate(w.m_flNextReload);
+        w.fuser3=.015625f;
+        return s;
+    };
+    const auto atBoundary=snapshot(0,.010f);
+    const auto before=soundCalls;
+    if (!g.rotary)
+    {
+        auto p=Step(snapshot(1.49011612e-8f,0),IN_ATTACK,10);
+        Check(p.weapondata[0].m_iClip==200 && soundCalls==before,"6349 positive cooldown below one wire tick");
+        Check(Step(p,IN_ATTACK,10,0).weapondata[0].m_iClip==199,"6350 replay uses advanced cooldown");
+        p=Step(snapshot(.09f,0),IN_ATTACK,10);
+        for(int i=1;i<9;++i)p=Step(p,IN_ATTACK,10);
+        Check(p.weapondata[0].m_flNextPrimaryAttack>0 && p.weapondata[0].m_iClip==200,
+            "nine 10ms commands match the authoritative residual");
+    }
+    else
+    {
+        auto p=Step(snapshot(0,.0105f),IN_ATTACK,10);
+        Check(p.weapondata[0].m_iClip==200 && p.weapondata[0].fuser3>0,"spin before the deadline");
+        p=Step(snapshot(0,0),0,10);
+        Check(p.weapondata[0].iuser1==7 && p.weapondata[0].fuser3==1,"release starts at command end");
+    }
+    const auto first=Step(atBoundary,IN_ATTACK,10);
+    const auto rerun=Step(atBoundary,IN_ATTACK,10,0);
+    const auto next=Step(rerun,IN_ATTACK,10);
+    Check(first.weapondata[0].m_iClip==199 && rerun.weapondata[0].m_iClip==199 &&
+        next.weapondata[0].m_iClip==199 && soundCalls==before+1,"9401 replay and 9402 have one discharge");
+    // A late correction which moves the discharge to another command must
+    // advance the simulation, but must not duplicate effects.
+    const auto shells=tempCalls;
+    const auto repeated=Step(atBoundary,IN_ATTACK,10);
+    Check(repeated.weapondata[0].m_iClip==199 && tempCalls==shells && soundCalls==before+1,
+        "a repeated round in a held burst is presented once");
+    const auto confirm=[](int clip,int reserve) {
+        for(const auto* m:WeaponModules())if(m->receive)m->receive({id,1,clip,reserve,0});
+    };
+    confirm(192,500);
+    Check(Step(State(g),0,10).weapondata[0].m_iClip==192,"released burst cannot resurrect spent rounds");
+    auto reload=State(g,192,500);
+    reload.weapondata[0].m_fInReload=1;
+    Check(Step(reload,0,10).weapondata[0].m_iClip==200,"reload transfer overrides previous confirmation");
+    Check(Step(State(g,200,492),0,10).weapondata[0].m_iClip==200,"new reserve is not a stale burst");
+    confirm(200,500);
+    Check(Step(State(g),0,10).weapondata[0].m_iClip==200,"legitimate refill");
+    confirm(190,500);
+    auto dead=State(g);dead.client.health=0;
+    Step(dead,0);
+    Check(Step(State(g),0).weapondata[0].m_iClip==200,"new life forgets the last magazine");
+    Step(atBoundary,IN_ATTACK,10);
+    Check(soundCalls==before+2,"first shot of next life has effects");
+}
 void Events(const Gun& g)
 {
     Select(g);
@@ -436,6 +505,7 @@ int main()
     {
         const auto start=fixture::checks;
         fixture::Prediction(g);
+        fixture::Replay(g);
         fixture::Events(g);
         std::cout << g.classname << " checks=" << fixture::checks-start << '\n';
     }

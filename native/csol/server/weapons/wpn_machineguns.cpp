@@ -2,7 +2,10 @@
 #include "precompiled.h"
 #include "ammo_registry.h"
 #include "goldcraft/inventory_restore.hpp"
+#include "goldcraft/resource_sync_hash.hpp"
 #include "primary_purchase.h"
+#include "recipient_clock.h"
+#include "../../weapons/machinegun_prediction.hpp"
 #include "skull_ballistics.h"
 #include "weapon_call_guard.h"
 #include "weapon_damage_mode.h"
@@ -48,6 +51,30 @@ bool File(const char* path, int minimum = 1)
 }
 bool SoundFile(const char* name) { return File((std::string("sound/") + name).c_str()); }
 
+// Only admit the original Studio 20/21 inputs checked by the resource
+// collector. The engine and client own the actual Studio load and validation.
+bool VerifiedStudioInput(const char* path, int version, const void* bytes, int size)
+{
+    struct Input { const char* name; int version; const char* digest; };
+    static constexpr Input inputs[]{
+#include "../../weapons/machinegun_models.inc"
+    };
+    for (const auto& input : inputs)
+    {
+        if (version != input.version || std::strcmp(path, input.name)) continue;
+        goldcraft::resource_sync::Hasher hash;
+        goldcraft::resource_sync::Digest actual{};
+        if (!hash.Update(bytes, size) || !hash.Finish(actual)) return false;
+        constexpr char hex[] = "0123456789abcdef";
+        if (std::strlen(input.digest) != 2 * actual.size()) return false;
+        for (std::size_t i = 0; i < actual.size(); ++i)
+            if (input.digest[i*2] != hex[actual[i] >> 4] ||
+                input.digest[i*2+1] != hex[actual[i] & 15]) return false;
+        return true;
+    }
+    return false;
+}
+
 // Screen out incompatible Studio models before handing them to the engine
 // at map load. Event scripts must also have bytes for a first v4 download.
 bool StudioModel(const char* path)
@@ -59,8 +86,10 @@ bool StudioModel(const char* path)
     if (!bytes) return false;
     studiohdr_t header{};
     if (size >= int(sizeof(header))) std::memcpy(&header, bytes, sizeof(header));
+    const bool valid = header.id == 0x54534449 && header.length == size &&
+        (header.version == 10 || VerifiedStudioInput(path, header.version, bytes, size));
     FREE_FILE(bytes);
-    if (header.id == 0x54534449 && header.version == 10 && header.length == size) return true;
+    if (valid) return true;
     ALERT(at_warning, "[CSOL] Machine gun Studio model incompatible: %s\n", path);
     return false;
 }
@@ -415,6 +444,10 @@ void CMachinegunWeapon::Pack(weapon_data_s& data) const
     data.iuser1 = static_cast<int>(m_sequence);
     data.m_fInZoom = m_iShotsFired;
     data.m_iWeaponState = (m_bDelayFire ? mg::WeaponStateDelay : 0) | (m_iDirection ? mg::WeaponStateDirection : 0);
+    double end{};
+    const bool anchored = mg::Rotary(m_variant) && m_pPlayer && m_pPlayer->m_pActiveItem == this &&
+        CSOL_ReadRecipientCommandEnd(m_pPlayer->edict(), end);
+    mg::PackTimers(data, m_flNextPrimaryAttack, m_deadline - static_cast<float>(end), anchored);
 }
 bool CMachinegunWeapon::SaveInventorySnapshot(goldcraft::inventory::Snapshot& out) const noexcept
 {

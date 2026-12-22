@@ -6,6 +6,7 @@
 #include "../scenario/core/human_kick.hpp"
 #include "../shared_random.hpp"
 #include "../../weapons/machinegun_control.hpp"
+#include "../../weapons/machinegun_prediction.hpp"
 #include <event_api.h>
 #include <event_args.h>
 #include <pm_defs.h>
@@ -26,6 +27,8 @@ struct FirstPerson
 {
     int id{}, model{}, authoritativeAnimation{-1};
     int clip{-1}, reserve{-1};
+    int confirmedClip{-1}, confirmedReserve{-1};
+    int presentedClip{-1};
     bool predict{}, shot{};
     double rotaryAnimationTime{-1.0};
 };
@@ -191,7 +194,16 @@ void Initialize()
 void Receive(const WeaponCurrent& state)
 {
     if (!state.state || state.id != first.id) Reset();
-    else first.clip = first.reserve = -1;
+    else
+    {
+        // CSOWpnCur is reliable. A late predicted snapshot may still refer
+        // to the start of the same burst, before the last confirmed shot.
+        if (state.clip > first.confirmedClip && first.confirmedClip >= 0)
+            first.presentedClip = -1;
+        first.confirmedClip = state.clip;
+        first.confirmedReserve = state.reserve;
+        first.clip = first.reserve = -1;
+    }
 }
 void SelectNative(int) { Reset(); }
 int Clip() { return first.clip; }
@@ -227,6 +239,12 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
     const bool predict = localWeapons ? localWeapons->value != 0 :
         !engine.pfnGetCvarFloat || engine.pfnGetCvarFloat("cl_lw") != 0;
     const bool rotary = mg::Rotary(*variant);
+    const float dt = mg::StepSeconds(cmd->msec);
+    if (predict && alive) mg::UnpackTimers(weapon);
+    const bool anchored = rotary && (weapon.m_iWeaponState & mg::CommandEndSpin);
+    // The absolute spin deadline is tested at the end of this command.
+    // Do not charge this step again to a new deadline set by rotate().
+    if (anchored && predict && alive) weapon.fuser3 = std::max(-.001f,weapon.fuser3 - dt);
     auto sequence = mg::DecodeSequence(weapon.iuser1);
     int animation = -1;
     float spread{};
@@ -343,6 +361,12 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         const bool newView = first.id != variant->id || first.model != source.viewmodel;
         if (newView || predict != first.predict) Reset();
         if (stopAnimation || (rotary && !predict && sequence != Sequence::Firing)) first.rotaryAnimationTime = -1;
+        if (!predict || !(cmd->buttons & IN_ATTACK) || weapon.m_fInReload || from->weapondata[ActiveWeaponSlot].m_fInReload)
+            first.presentedClip = -1;
+        if (predict && !(cmd->buttons & (IN_ATTACK | IN_RELOAD)) && !weapon.m_fInReload &&
+            !from->weapondata[ActiveWeaponSlot].m_fInReload && first.confirmedClip >= 0 &&
+            first.confirmedReserve == to->client.vuser4[1] && weapon.m_iClip > first.confirmedClip)
+            weapon.m_iClip = first.confirmedClip;
         const int limit = rotary ? static_cast<int>(Sequence::Aborting) : mg::DrawAnimation(*variant);
         const auto* viewmodel = engine.GetViewModel ? engine.GetViewModel() : nullptr;
         const int desired = to->client.weaponanim;
@@ -354,8 +378,12 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         first.model = source.viewmodel;
         first.predict = predict;
         first.authoritativeAnimation = source.weaponanim;
-        if (const auto* local = fired && engine.GetLocalPlayer ? engine.GetLocalPlayer() : nullptr)
+        // Replaying an older snapshot can move the same round to the next
+        // command. Simulate it normally, present it once per held burst.
+        const bool newRound = fired && (first.presentedClip < 0 || weapon.m_iClip < first.presentedClip);
+        if (const auto* local = newRound && engine.GetLocalPlayer ? engine.GetLocalPlayer() : nullptr)
         {
+            first.presentedClip = weapon.m_iClip;
             event_args_t args{};
             args.entindex = local->index;
             args.ducking = (source.flags & FL_DUCKING) != 0;
@@ -375,13 +403,12 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
     else if (runFunctions) Reset();
     if (predict && alive)
     {
-        const auto dt = cmd->msec * .001f;
         const auto step = [dt](float& remaining) { remaining = std::max(-.001f,remaining - dt); };
         step(weapon.m_flNextPrimaryAttack);
         step(weapon.m_flNextSecondaryAttack);
         step(weapon.m_flTimeWeaponIdle);
         step(weapon.fuser2);
-        step(weapon.fuser3);
+        if (!anchored) step(weapon.fuser3);
         step(to->client.m_flNextAttack);
         weapon.iuser1 = static_cast<int>(sequence);
     }
