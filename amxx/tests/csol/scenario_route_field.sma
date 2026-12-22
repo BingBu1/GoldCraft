@@ -4,7 +4,7 @@
 #include <csol_scenario_admin>
 
 new stage, total, updates;
-new candidates[18], choiceCount;
+new candidates[20], choiceCount;
 
 public plugin_init()
 {
@@ -14,6 +14,7 @@ public plugin_init()
     get_mapname(map, charsmax(map));
     if (!is_dedicated_server() || !equal(ip, "127.0.0.1") ||
         (!equal(map, "zs_chaos") && !equal(map, "zs_nightmare") &&
+         !equal(map, "zs_nightmare_event") && !equal(map, "zs_nightmare_lightzombie") &&
          !equal(map, "zs_lostcity") && !equal(map, "zs_2gate") && !equal(map, "zs_trap"))) return;
     register_srvcmd("gc_route_state", "StateReport");
     register_srvcmd("gc_route_vote", "VoteReport");

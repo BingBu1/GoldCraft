@@ -1110,6 +1110,7 @@ public:
             csol::scenario::ConfigError error;
             if (!csol::scenario::ReadMapCatalog(
                 std::string_view(reinterpret_cast<const char*>(bytes.get()), length), catalog, error)) return false;
+            csol::scenario::AppendHostEventMaps(catalog);
             const auto* row = catalog.Find(mapId);
             if (!row) return false;
             name = row->fileName;
@@ -2176,6 +2177,7 @@ private:
         if (!csol::scenario::ReadMapCatalog(
             std::string_view(reinterpret_cast<const char*>(bytes.get()), length), catalog, error))
             return false;
+        csol::scenario::AppendHostEventMaps(catalog); // user-approved event-map identity
         const auto mapId = selectedId ? selectedId : catalog.UniqueMapId(name);
         if (!mapId) return false;
         const auto* variant = csol::scenario::FindSurvivalMapVariant(*mapId);

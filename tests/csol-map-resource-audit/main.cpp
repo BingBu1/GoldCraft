@@ -10,6 +10,16 @@
 #include "../../native/csol/scenario/monsters/monster_appearances.hpp"
 #include "../../native/csol/scenario/bosses/boss_skills.hpp"
 #include "../../native/csol/dependencies.hpp"
+// Same engine-independent lists the server session requires (scenario_session.cpp).
+#include "../../native/csol/server/scenario/bosses/scenario_tentacle_resources.h"
+#include "../../native/csol/server/scenario/bosses/scenario_oberon_resources.h"
+#include "../../native/csol/server/scenario/bosses/scenario_teddy_resources.h"
+#include "../../native/csol/server/scenario/monsters/scenario_monster_resources.h"
+class Vector;
+#include "../../native/csol/server/scenario/monsters/scenario_monster_skills.h"
+#include "../../native/csol/scenario/bosses/oberon_hint.hpp"
+#include "../../native/csol/scenario/bosses/teddy_bear.hpp"
+#include "../../native/csol/server/scenario/bosses/scenario_light_zombie_resources.h"
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
@@ -88,7 +98,54 @@ int wmain(int argc,wchar_t** argv) {
         if(a->name=="zombiedog")paths.emplace("sound/zombi/zombiedog_howls.wav");
     };
     for(const auto& [id,index]:t.monsterTypes.byId)appearance(t.monsterTypes.rows[index]);
-    for(const auto& row:champions.rows)appearance(row.type);
+    // Use the same resource lists as CCSOLScenarioSession. Unknown behavior
+    // lists still fail instead of silently producing an incomplete plan.
+    const auto asset=[&](const std::string& path){
+        paths.emplace(path);
+        if(path.size()>4&&path.compare(path.size()-4,4,".mdl")==0)models.emplace(path);
+    };
+    for(const auto& [id,index]:t.monsterTypes.byId){
+        const auto& x=t.monsterTypes.rows[index];
+        if(x.skill==11||x.skill==13)
+            for(const auto* a:CSOLBoomerEffectAssets)asset(a);
+        if(x.id==csol::scenario::teddy::TypeId){
+            for(const auto* a:CSOLTentaclePrecacheModels)asset(a);
+            asset(CSOLTeddyTentacleModels[3]);
+            for(const auto* a:CSOLTentacleSounds)asset("sound/"+std::string(a));
+        }
+        if(x.id==csol::scenario::teddy::TypeId){
+            for(const auto* a:CSOLTeddyMeteorEntityModels)asset(a);
+            for(const auto* a:CSOLTeddyGroundModels)asset(a);
+            for(const auto* a:CSOLTeddySpawnSprites)asset(a);
+            asset(CSOLTeddySlidingSprite);
+            asset(CSOLTeddyBlackholeSmokeSprite);
+            for(const auto* a:CSOLTeddyMeteorSprites)asset(a);
+            asset("sound/"+std::string(CSOLTeddyGiftFireworkSound));
+            asset("sound/"+std::string(CSOLTeddyGroundSound));
+        }
+        if(x.id==CSOLOberonMonsterTypeId){
+            asset(CSOLOberonBlackHoleModel);
+            asset(CSOLOberonKnifeEffectModel);
+            asset(csol::oberon_hint::Sprite);
+            for(const auto* a:CSOLOberonBlackHoleDependencies)asset(a);
+            for(const auto* a:CSOLOberonAttackModels)asset(a);
+            for(const auto* a:CSOLOberonAttackSounds)asset("sound/"+std::string(a));
+        }
+        if(x.id==csol::scenario::light_zombie::TypeId){
+            for(const auto* a:CSOLLightZombieModels)asset(a);
+            for(const auto* a:CSOLLightZombieEmitterSprites)asset(a);
+            for(const auto* a:CSOLLightZombieSounds)asset("sound/"+std::string(a));
+            for(const auto* a:CSOLLightZombieBombModels)asset(a);
+            for(const auto* a:CSOLLightZombieNukeModels)asset(a);
+            for(const auto* a:CSOLLightZombieBombSounds)asset("sound/"+std::string(a));
+            for(const auto* a:CSOLLightZombieNukeSounds)asset("sound/"+std::string(a));
+        }
+    }
+    for(const auto& row:champions.rows){
+        appearance(row.type);
+        if(row.type.skill==11||row.type.skill==13)
+            for(const auto* a:CSOLBoomerEffectAssets)asset(a);
+    }
     bgm.emplace(*csol::music::ResourcePath("Scenario_Ready.mp3"));
     for(std::size_t i=0;i<t.rounds.rows.size();++i){
         RoundSettings setting;if(!ReadRoundSettings(t.rounds,i,setting,detail))throw std::runtime_error(detail.message);

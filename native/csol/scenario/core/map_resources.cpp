@@ -135,6 +135,7 @@ bool MapResources::BeginCatalogImpl(std::string_view mapName, ResourceFileApi fi
         ConfigError detail;
         const bool read = ReadMapCatalog(std::string_view(reinterpret_cast<const char*>(bytes.get()),
             static_cast<std::size_t>(length)), catalog, detail);
+        if (read) AppendHostEventMaps(catalog); // user-approved event-map identity
         // A numeric selection applies only to the file it names. A value left
         // over from an earlier map falls back to the unique-name lookup.
         const auto* variant = FindSurvivalMapVariant(selectedMapId.value_or(0));

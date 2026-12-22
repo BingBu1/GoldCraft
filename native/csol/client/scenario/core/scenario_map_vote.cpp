@@ -47,7 +47,7 @@ bool inputSuspended{},ignoreHeldMouse{},pendingOpen{},clientLifetimeRegistered{}
 int left{},top{},fontHeight{},scroll{},hover{-1},dragY{},dragStart{};
 float scale{1},angles[3]{};
 std::uint16_t selection{};
-bool expandedPresentation{};
+mv::VoteCatalog voteCatalog{};
 unsigned rejected{},draws{},submitted{},restores{};
 constexpr int Confirm=100,CloseButton=101,ScrollTrack=102;
 
@@ -117,22 +117,21 @@ bool Load()
             return mv::ParsePresentation({reinterpret_cast<const char*>(bytes.data()),bytes.size()});
         };
         presentation=readPresentation(mv::PresentationResource);
-        expandedPresentation=false;
-        // Extension assets are optional, with a complete legacy catalog as fallback.
-        if(Exists(mv::ExpandedPresentationResource)) {
+        voteCatalog=mv::VoteCatalog::Base;
+        const auto extend=[&](const char* path,mv::VoteCatalog tier) {
+            if(!Exists(path))return false;
             try {
-                auto expanded=readPresentation(mv::ExpandedPresentationResource);
-                const bool compatible=expanded.maps.size()>presentation.maps.size() &&
-                    std::all_of(presentation.maps.begin(),presentation.maps.end(),[&](const auto& old) {
-                        const auto* card=expanded.Find(old.id);
-                        return card&&card->mapName==old.mapName;
-                    });
-                const auto paths=mv::Resources(expanded,mv::ExpandedPresentationResource);
-                if(compatible && std::all_of(paths.begin(),paths.end(),[](const auto& path){return Exists(path.c_str());})) {
-                    presentation=std::move(expanded);expandedPresentation=true;
-                }
-            }catch(const std::exception&){ /* Continue with the unmodified base presentation. */ }
-        }
+                auto next=readPresentation(path);
+                if(!mv::ExtendsPresentation(presentation,next))return false;
+                const auto paths=mv::Resources(next,path);
+                for(const auto& asset:paths)if(!Exists(asset.c_str()))return false;
+                presentation=std::move(next);
+                voteCatalog=tier;
+                return true;
+            } catch(const std::exception&) { return false; }
+        };
+        if(extend(mv::ExpandedPresentationResource,mv::VoteCatalog::Expanded))
+            extend(mv::EventPresentationResource,mv::VoteCatalog::Events);
         const auto fontBytes=ReadResource(presentation.fontResource.c_str());DWORD count{};
         privateFont=AddFontMemResourceEx(const_cast<std::byte*>(fontBytes.data()),DWORD(fontBytes.size()),nullptr,&count);
         if(!privateFont||!count)throw std::runtime_error("original map-vote font unavailable");
@@ -181,9 +180,11 @@ int Receive(const char*,int size,void* data)
     if(newVote){selection=state.selection;scroll=0;}
     if(state.phase!=mv::Phase::Open||!state.seconds){pendingOpen=false;Close();return 1;}
     if(newVote){
-        if(expandedPresentation) {
+        if(voteCatalog!=mv::VoteCatalog::Base) {
             char command[48];
-            std::snprintf(command,sizeof(command),"%s %u\n",mv::ExpandedVoteCommand,state.generation);
+            const auto* capability=voteCatalog==mv::VoteCatalog::Events ?
+                mv::EventVoteCommand : mv::ExpandedVoteCommand;
+            std::snprintf(command,sizeof(command),"%s %u\n",capability,state.generation);
             engine.pfnServerCmd(command);
         }
         Suspend();Open();
@@ -383,7 +384,7 @@ void InitializeScenarioMapVote()
 }
 void ResetScenarioMapVote()
 {
-    Close(false);pendingOpen=false;state={};countdown.Reset();loaded=expandedPresentation=false;selection=0;restoreMouse=false;swallowMouse=false;presentation={};
+    Close(false);pendingOpen=false;state={};countdown.Reset();loaded=false;voteCatalog=mv::VoteCatalog::Base;selection=0;restoreMouse=false;swallowMouse=false;presentation={};
     if(surface)for(const auto& [path,texture]:textures)if(texture)surface->DeleteTextureByID(texture);textures.clear();
     if(privateFont)RemoveFontMemResourceEx(privateFont);privateFont=nullptr;fontHeight=0;
 }

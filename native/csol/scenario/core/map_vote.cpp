@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "map_vote.hpp"
 #include "classic_survival.hpp"
+#include "map_catalog.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -79,16 +80,23 @@ bool Decode(std::span<const std::byte> bytes,Snapshot& output)
     return true;
 }
 
-Snapshot LegacyView(const Snapshot& value)
+VoteCatalog RequiredCatalog(std::uint16_t id)
+{
+    for (const auto& event : HostEventMaps)
+        if (event.id == id) return VoteCatalog::Events;
+    return IsLegacyDifficultyVoteId(id) ? VoteCatalog::Expanded : VoteCatalog::Base;
+}
+
+Snapshot LegacyView(const Snapshot& value, VoteCatalog catalog)
 {
     auto legacy = value;
     legacy.count = 0;
     legacy.choices = {};
     for (unsigned i = 0; i < value.count; ++i)
-        if (!IsLegacyDifficultyVoteId(value.choices[i].id))
+        if (RequiredCatalog(value.choices[i].id) <= catalog)
             legacy.choices[legacy.count++] = value.choices[i];
-    if (IsLegacyDifficultyVoteId(legacy.selection)) legacy.selection = 0;
-    if (IsLegacyDifficultyVoteId(legacy.winner)) {
+    if (RequiredCatalog(legacy.selection) > catalog) legacy.selection = 0;
+    if (RequiredCatalog(legacy.winner) > catalog) {
         legacy.winner = 0;
         legacy.phase = Phase::Cancelled;
     }
@@ -181,7 +189,7 @@ std::optional<Choice> Vote::Finish(double now,std::uint32_t tieValue)
     const auto maximum = *std::max_element(votes_.begin(),votes_.begin()+count_);
     std::array<std::size_t,MaxChoices> ties{};std::size_t count{};
     for (std::size_t i = 0; i < count_; ++i)
-        if (votes_[i] == maximum && (maximum || !IsLegacyDifficultyVoteId(choices_[i].id))) ties[count++] = i;
+        if (votes_[i] == maximum && (maximum || RequiredCatalog(choices_[i].id) == VoteCatalog::Base)) ties[count++] = i;
     // Server startup requires at least one base card. Keep Vote safe for
     // callers building a variant-only slate as well.
     if (!count) for (std::size_t i = 0; i < count_; ++i) ties[count++] = i;

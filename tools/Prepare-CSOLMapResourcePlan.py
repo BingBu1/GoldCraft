@@ -72,9 +72,15 @@ def main():
     required.update(indirect)
     inputs.update((row['path'], row) for row in indirect_inputs)
     required.update(p for p in inventory['tableReads'] if (common / p).is_file())
-    required.update('maps/' + args.map + suffix for suffix in ('.nav', '_detail.txt'))
+    required.add('maps/' + args.map + '.nav')
+    detail_name = 'maps/' + args.map + '_detail.txt'
+    # Neither supplied Nightmare event BSP ships a detail texture list.
+    # Never substitute the base map's list for a different BSP.
+    if args.map not in ('zs_nightmare_event', 'zs_nightmare_lightzombie') or (common / detail_name).is_file():
+        required.add(detail_name)
     # These optional original table companions are opened by the host map/skills loaders.
-    for prefix in ('zbs_sp_', 'zbs_map_trg_', 'ZBS_Difficulty_'):
+    # zbs_evt_: MP1142D450 round events, read for every scenario map.
+    for prefix in ('zbs_sp_', 'zbs_map_trg_', 'ZBS_Difficulty_', 'zbs_evt_'):
         path = 'maps/' + prefix + args.map + '.cso'
         if (common / path).is_file(): required.add(path)
     for suffix in ('.txt', '.bmp'):
@@ -84,6 +90,27 @@ def main():
         model = e.get('model', '')
         if model.startswith(('models/', 'sprites/')):
             roots.add(model)
+        # CBreakable::Precache (func_break.cpp) precaches gibmodel; a missing
+        # file is a fatal Mod_LoadModel error at map load (zs_trace 2026-11-09).
+        gibs = e.get('gibmodel', '')
+        if gibs.startswith('models/') and e.get('classname') in ('func_breakable', 'func_pushable', 'zbsbreak'):
+            roots.add(gibs)
+        # CEnvShooter KeyValue stores shootmodel in pev->model and Precache
+        # (effects.cpp) loads it; a missing file aborted zs_decoy (2026-11-12).
+        shoot = e.get('shootmodel', '')
+        if shoot.startswith(('models/', 'sprites/')) and e.get('classname') == 'env_shooter':
+            roots.add(shoot)
+        # CSOL cycler_mdl (CCyclerModel KeyValue 1142B090) stores every _mdlN
+        # and its Precache loads each one; a missing file is a fatal
+        # Mod_LoadModel error at map load (zs_evacuate1 2026-11-19).
+        if e.get('classname') == 'cycler_mdl':
+            for key, value in e.items():
+                if re.fullmatch(r'_mdl[0-9]+', key) and value.startswith(('models/', 'sprites/')):
+                    roots.add(value)
+        # CSOL CFuncTrain::Precache (MP 114CA090) precaches model_ex.
+        model_ex = e.get('model_ex', '')
+        if model_ex.startswith(('models/', 'sprites/')) and e.get('classname') == 'func_train':
+            roots.add(model_ex)
         if e.get('classname') == 'ambient_generic':
             sound = e.get('message', '')
             if sound and not sound.startswith('!'): required.add('sound/' + sound)
@@ -92,8 +119,8 @@ def main():
     sky = entities[0].get('skyname', '')
     if sky:
         required.update('gfx/env/' + sky + face + '.tga' for face in ('bk', 'dn', 'ft', 'lf', 'rt', 'up'))
-    detail = common / ('maps/' + args.map + '_detail.txt')
-    for line in read(detail).decode('latin1').splitlines():
+    detail = read(common / detail_name) if detail_name in required else b''
+    for line in detail.decode('latin1').splitlines():
         tokens = line.split('//', 1)[0].split()
         if tokens:
             if len(tokens) != 4: raise ValueError('unexpected detail texture row')

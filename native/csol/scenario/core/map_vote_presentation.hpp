@@ -7,6 +7,7 @@
 namespace csol::scenario::map_vote {
 inline constexpr char PresentationResource[]="models/csol/mapvote_v1.json";
 inline constexpr char ExpandedPresentationResource[]="models/csol/mapvote_v2.json";
+inline constexpr char EventPresentationResource[]="models/csol/mapvote_v3.json";
 struct MapArtwork {
     std::uint16_t id{};
     std::string mapName,name,description;
@@ -25,6 +26,17 @@ struct Presentation {
     std::vector<MapArtwork> maps;
     const MapArtwork* Find(std::uint16_t id) const;
 };
+// An extension may change labels and artwork but cannot drop or rebind
+// a previously negotiated map. Both peers enforce this during cold load.
+inline bool ExtendsPresentation(const Presentation& previous,const Presentation& next)
+{
+    if(next.maps.size()<=previous.maps.size())return false;
+    for(const auto& old : previous.maps) {
+        const auto* card=next.Find(old.id);
+        if(!card || card->mapName!=old.mapName)return false;
+    }
+    return true;
+}
 Presentation ParsePresentation(std::string_view json);
 std::vector<std::string> Resources(const Presentation& presentation,
     const char* descriptor = PresentationResource);

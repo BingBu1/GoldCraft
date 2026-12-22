@@ -121,7 +121,7 @@ std::uint64_t epoch{1};
 int message{};
 bool busy{},sending{};
 std::bitset<MaxChoices> availableCards;
-struct Recipient {std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};bool expanded{};};
+struct Recipient {std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};VoteCatalog catalog{};};
 std::array<Recipient,MaxPlayers> recipients{};
 #include "actual_startup.inc"
 

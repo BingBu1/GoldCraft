@@ -13,6 +13,7 @@ constexpr bool HasMapGameplay(std::string_view name, int subtype)
         (name == "zs_trap" && subtype == 0) ||
         (name == "zs_2gate" && subtype == 0) ||
         (name == "zs_chaos" && subtype == 4) ||
-        (name == "zs_nightmare" && subtype == 1);
+        ((name == "zs_nightmare" || name == "zs_nightmare_event" ||
+          name == "zs_nightmare_lightzombie") && subtype == 1);
 }
 }

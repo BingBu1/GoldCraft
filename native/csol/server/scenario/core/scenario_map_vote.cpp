@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <iterator>
 #include <stdexcept>
 
 namespace {
@@ -24,10 +25,10 @@ std::uint64_t epoch{1};
 int message{};
 bool busy{},sending{};
 std::bitset<MaxChoices> availableCards;
-struct Recipient { std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};bool expanded{}; };
+struct Recipient { std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};VoteCatalog catalog{}; };
 std::array<Recipient,MaxPlayers> recipients{};
 // Candidates also require a matching presentation card, BSP and scenario tables.
-constexpr std::array<std::pair<std::uint16_t,const char*>,18> voteMaps{{
+constexpr std::array<std::pair<std::uint16_t,const char*>,20> voteMaps{{
     {74,"zs_lostcity"},{75,"zs_2gate"},{76,"zs_trap"},{77,"zs_lastclue"},
     {85,"zs_chaos"},{98,"zs_deadend"},{101,"zs_nightmare"},{106,"zs_trace"},{113,"zs_decoy"},
     // Season 5 chapter 1; chapters 2/3 follow through trigger_nextmap.
@@ -38,7 +39,9 @@ constexpr std::array<std::pair<std::uint16_t,const char*>,18> voteMaps{{
     {LegacyDifficultyMaps[0].voteId, LegacyDifficultyMaps[0].tableName},
     {LegacyDifficultyMaps[1].voteId, LegacyDifficultyMaps[1].tableName},
     {LegacyDifficultyMaps[2].voteId, LegacyDifficultyMaps[2].tableName},
-    {LegacyDifficultyMaps[3].voteId, LegacyDifficultyMaps[3].tableName}}};
+    {LegacyDifficultyMaps[3].voteId, LegacyDifficultyMaps[3].tableName},
+    {HostEventMaps[0].id, HostEventMaps[0].fileName},
+    {HostEventMaps[1].id, HostEventMaps[1].fileName}}};
 static_assert(voteMaps.size() <= MaxChoices);
 
 std::uint32_t Identity(edict_t* entity)
@@ -101,39 +104,40 @@ bool CSOL_PrecacheScenarioMapVote()
     std::bitset<MaxChoices> cards;
     std::vector<std::string> resources;
     try {
-        const auto base=read(PresentationResource);
+        auto base=read(PresentationResource);
         if(base.maps.size()>16)return false;
         for (std::size_t index=0;index<voteMaps.size();++index) {
             const auto& [id,name]=voteMaps[index];
             const auto* card=base.Find(id);
-            if (!IsLegacyDifficultyVoteId(id) && card && card->mapName==name) cards.set(index);
+            if (RequiredCatalog(id)==VoteCatalog::Base && card && card->mapName==name) cards.set(index);
         }
         if (cards.none()) return false;
         resources=Resources(base);
         if(!complete(resources))return false;
-        // Only admit an expanded slate with all of the existing cards and a
-        // complete asset closure. Legacy clients must get the original catalog.
-        try {
-            const auto expanded=read(ExpandedPresentationResource);
-            bool compatible = true;
-            for (const auto& old : base.maps) {
-                const auto* card=expanded.Find(old.id);
-                if (!card || card->mapName!=old.mapName) { compatible=false; break; }
-            }
-            if(compatible) {
-                auto expansion=Resources(expanded,ExpandedPresentationResource);
-                if(complete(expansion)) {
-                    for(std::size_t index=0;index<voteMaps.size();++index) {
-                        const auto& [id,name]=voteMaps[index];
-                        const auto* card=expanded.Find(id);
-                        if(IsLegacyDifficultyVoteId(id)&&card&&card->mapName==name)cards.set(index);
-                    }
-                    resources.insert(resources.end(),expansion.begin(),expansion.end());
-                    std::sort(resources.begin(),resources.end());
-                    resources.erase(std::unique(resources.begin(),resources.end()),resources.end());
+        // Each additional tier must preserve the previous identifiers and
+        // names. Read only new assets, once, during map setup.
+        const auto extend=[&](const char* path,VoteCatalog tier) {
+            try {
+                auto next=read(path);
+                if(!ExtendsPresentation(base,next))return false;
+                auto paths=Resources(next,path);
+                std::vector<std::string> added;
+                std::set_difference(paths.begin(),paths.end(),resources.begin(),resources.end(),
+                                    std::back_inserter(added));
+                if(!complete(added))return false;
+                for(std::size_t index=0;index<voteMaps.size();++index) {
+                    const auto& [id,name]=voteMaps[index];
+                    const auto* card=next.Find(id);
+                    if(RequiredCatalog(id)==tier && card && card->mapName==name)cards.set(index);
                 }
-            }
-        } catch(const std::exception&) { /* A server can still use the complete base catalog. */ }
+                resources.insert(resources.end(),added.begin(),added.end());
+                std::sort(resources.begin(),resources.end());
+                base=std::move(next);
+                return true;
+            } catch(const std::exception&) { return false; }
+        };
+        if(extend(ExpandedPresentationResource,VoteCatalog::Expanded))
+            extend(EventPresentationResource,VoteCatalog::Events);
     }
     catch(const std::exception&){return false;}
     if(epoch!=startEpoch)return false;
@@ -163,6 +167,7 @@ bool CSOL_StartScenarioMapVote(RulesProfile profile, unsigned seconds)
     if (epoch!=startEpoch || !bytes || length<=0 || length>8*1024*1024) return false;
     MapCatalog catalog;ConfigError error;
     if (!ReadMapCatalog({reinterpret_cast<const char*>(bytes.get()),std::size_t(length)},catalog,error)) return false;
+    AppendHostEventMaps(catalog);
     std::vector<Choice> candidates;
     for (std::size_t index = 0; index < voteMaps.size(); ++index)
     {
@@ -186,7 +191,7 @@ bool CSOL_StartScenarioMapVote(RulesProfile profile, unsigned seconds)
         if (loaded) candidates.push_back({id,name});
     }
     if (std::none_of(candidates.begin(),candidates.end(),
-        [](const Choice& choice){return !IsLegacyDifficultyVoteId(choice.id);})) return false;
+        [](const Choice& choice){return RequiredCatalog(choice.id)==VoteCatalog::Base;})) return false;
     if (!vote.Begin(generation+1,candidates,currentMap,gpGlobals->time,seconds)) return false;
     ++generation;recipients={};
     return true;
@@ -232,7 +237,7 @@ std::optional<Choice> CSOL_UpdateScenarioMapVote()
         auto* entity=INDEXENT(slot);const auto token=Identity(entity);
         if (epoch!=activeEpoch) return {};
         if (token!=recipient.token) continue;
-        if (Send(entity,recipient.expanded?snapshot:LegacyView(snapshot)))
+        if (Send(entity,recipient.catalog==VoteCatalog::Events?snapshot:LegacyView(snapshot,recipient.catalog)))
         {
             if (epoch!=activeEpoch) return {};
             recipient.revision=snapshot.revision;recipient.seconds=snapshot.seconds;recipient.sentAt=now;
@@ -244,7 +249,9 @@ std::optional<Choice> CSOL_UpdateScenarioMapVote()
 bool CSOL_ScenarioMapVoteCommand(edict_t* entity,const char* command)
 {
     if (!command) return false;
-    const bool negotiation = !std::strcmp(command,ExpandedVoteCommand);
+    const auto requested = !std::strcmp(command,EventVoteCommand) ? VoteCatalog::Events :
+        !std::strcmp(command,ExpandedVoteCommand) ? VoteCatalog::Expanded : VoteCatalog::Base;
+    const bool negotiation = requested!=VoteCatalog::Base;
     if (!negotiation && std::strcmp(command,CommandName)) return false;
     if (busy || !gpGlobals || CMD_ARGC()!=(negotiation?2:3)) return true;
     const auto activeEpoch=epoch;
@@ -256,14 +263,14 @@ bool CSOL_ScenarioMapVoteCommand(edict_t* entity,const char* command)
     if (slot<1 || slot>int(MaxPlayers) || epoch!=activeEpoch) return true;
     auto& recipient=recipients[slot-1];
     if (negotiation) {
-        if (recipient.token==token && !recipient.expanded && vote.State()==Phase::Open &&
+        if (recipient.token==token && requested>recipient.catalog && vote.State()==Phase::Open &&
             nonce==vote.Generation() && vote.View(0,0,gpGlobals->time).seconds) {
-            recipient.expanded=true;
+            recipient.catalog=requested;
             recipient.revision=0;recipient.sentAt=-1;
         }
         return true;
     }
-    if (IsLegacyDifficultyVoteId(id) && (recipient.token!=token || !recipient.expanded)) return true;
+    if (RequiredCatalog(id) > (recipient.token==token ? recipient.catalog : VoteCatalog::Base)) return true;
     vote.Connect(unsigned(slot),token);
     vote.Cast(unsigned(slot),token,nonce,id,gpGlobals->time);
     return true;

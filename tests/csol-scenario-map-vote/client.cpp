@@ -25,7 +25,7 @@ mv::Presentation presentation,original;
 mv::Snapshot state;
 mv::Countdown countdown;
 std::unordered_map<std::string,int> textures;
-bool expandedPresentation{};
+mv::VoteCatalog voteCatalog{};
 bool loaded{},visible{},mouseHeld{},restoreMouse{},swallowMouse{},registered{},listPainting{},dragging{},gameUiVisible{};
 bool inputSuspended{},ignoreHeldMouse{},pendingOpen{};
 #ifdef CSOL_MAP_VOTE_TEST_RESET
@@ -213,7 +213,7 @@ TestWeapon CurrentExtendedWeapon(){return {};}
 
 void Reset(unsigned count=7)
 {
-    expandedPresentation=false;
+    voteCatalog=mv::VoteCatalog::Base;
     separateVoteClock=false;voteClockTime=0;engineLevel=level="maps/zs_deadend.bsp";frameTime=-1;
     presentation=original;state={};state.generation=1;state.revision=1;state.phase=mv::Phase::Open;state.seconds=20;state.count=std::uint8_t(count);
     for(unsigned i=0;i<count;++i){
@@ -352,7 +352,7 @@ void Negotiation()
     ++next.generation;Deliver(next);
     Check(commands.empty(),"a base-only client never requests hidden choices");
     if(!original.Find(16086))return;
-    expandedPresentation=true;
+    voteCatalog=mv::VoteCatalog::Expanded;
     ++next.generation;Deliver(next);
     Check(commands.size()==1 && commands[0]=="csol_scenario_vote_v2 "+std::to_string(next.generation)+"\n",
           "client announces expanded art exactly once per new ballot");
@@ -364,7 +364,7 @@ void Negotiation()
     ++next.revision;next.phase=mv::Phase::Cancelled;next.seconds=0;Deliver(next);
     Check(!visible && commands.size()==1,"ending the ballot does not request another one");
     ResetScenarioMapVote();
-    Check(!expandedPresentation,"world reset forgets the previously loaded catalog");
+    Check(voteCatalog==mv::VoteCatalog::Base,"world reset forgets the previously loaded catalog");
 }
 void LegacyDifficultyCards()
 {
@@ -435,6 +435,43 @@ void LegacyDifficultyCards()
     std::cout<<"legacy difficulty card/preview/vote checks at four resolutions\n";
 }
 
+void EventCards()
+{
+    if(!original.Find(60101))return;
+    for(const auto [width,height]:std::array{std::pair{1920,1080},std::pair{1280,720},
+                                             std::pair{800,600},std::pair{640,480}})
+    {
+        Reset(14);
+        auto next=state;
+        for(unsigned i=0;i<next.count;++i)next.choices[i].id=original.maps[i].id;
+        voteCatalog=mv::VoteCatalog::Events;
+        ++next.generation;Deliver(next);
+        Check(commands.size()==1 && commands.back()=="csol_scenario_vote_v3 "+std::to_string(next.generation)+"\n",
+              "twenty-card client negotiates once");
+        while(next.count<original.maps.size()) {
+            const auto i=next.count++;
+            next.choices[i]={original.maps[i].id,0};
+        }
+        Deliver(next);Deliver(next);
+        surfaceValue.width=width;surfaceValue.height=height;Layout();
+        Check(visible && commands.size()==1 && state.count==20,"same-revision event response applied once");
+        const int steps=(MaxScroll()+47)/48;
+        for(int i=0;i<=steps;++i)Key(149);
+        for(int slot=18;slot<20;++slot) {
+            const auto id=60101+slot-18;
+            const auto card=Card(slot);
+            inputValue.x=X(card.x+card.w/2);inputValue.y=Y(card.y+card.h/2);
+            Check(Hit(inputValue.x,inputValue.y)==slot,"scroll reaches each final row event");
+            Key(241);Key(241,nullptr,0);ScenarioMapVoteFrame();
+            surfaceValue.events.clear();Paint();
+            Check(selection==id && readCalls==0,"event selection has no paint-time resource reads");
+            Key(13);
+            Check(!commands.empty() && commands.back()=="csol_scenario_vote "+std::to_string(next.generation)+
+                  " "+std::to_string(id)+"\n","unsigned event ID submitted with live generation");
+        }
+        ResetScenarioMapVote();
+    }
+}
 void PersistentTests()
 {
     Reset(16);selection=state.choices[3].id;scroll=MaxScroll();const auto chosen=selection;const auto offset=scroll;
@@ -618,7 +655,7 @@ int main(int argc,char** argv)
     std::ifstream file(argv[1],std::ios::binary);std::string json{std::istreambuf_iterator<char>(file),{}};
     original=mv::ParsePresentation(json);LayoutTests();PaintTests();OwnershipTests();AutoOpenTests();
 #ifdef CSOL_MAP_VOTE_TEST_RESET
-    Negotiation();LegacyDifficultyCards();PersistentTests();WindowFocusTests();
+    Negotiation();LegacyDifficultyCards();EventCards();PersistentTests();WindowFocusTests();
     ReplacementLifecycleTests();
     CrossMapClockTests();
 #endif

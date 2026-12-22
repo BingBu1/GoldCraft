@@ -110,6 +110,28 @@ bool MapCatalog::DifficultyLimit(int mapId, int& output, ConfigError& error) con
     return true;
 }
 
+void AppendHostEventMaps(MapCatalog& catalog)
+{
+    for (const auto& event : HostEventMaps)
+    {
+        const bool present = std::any_of(catalog.rows.begin(), catalog.rows.end(),
+            [&](const MapCatalogRow& row) { return row.fileName == event.fileName; });
+        if (present || catalog.byId.contains(event.id)) continue;
+        const auto templateId = catalog.UniqueMapId(event.templateFile);
+        const auto* source = templateId ? catalog.Find(*templateId) : nullptr;
+        if (!source) continue;
+        MapCatalogRow row;
+        row.recordIndex = source->recordIndex;
+        row.id = event.id;
+        row.nameToken = event.nameToken;
+        row.fileName = event.fileName;
+        row.scenarioType = source->scenarioType;
+        catalog.byId.emplace(row.id, catalog.rows.size());
+        catalog.rows.push_back(std::move(row));
+    }
+
+}
+
 bool ReadMapCatalog(std::string_view bytes, MapCatalog& output, ConfigError& error)
 {
     MapCatalog candidate;

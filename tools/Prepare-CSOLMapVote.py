@@ -22,7 +22,11 @@ spec = importlib.util.spec_from_file_location('character_menu_exporter',
 kv_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kv_module)
 
-MAX_CHOICES = 18  # map_vote.hpp
+MAX_CHOICES = 20  # map_vote.hpp
+EVENT_MAPS = (
+    (60101, 'zs_nightmare_event', 'cso_nightmare_kr', '泰迪熊'),
+    (60102, 'zs_nightmare_lightzombie', 'cso_nightmare_lightzombie', '僵尸少女'),
+)
 
 
 def classic_survival_cards(maps):
@@ -206,6 +210,26 @@ def main():
     save_menu('models/csol/mapvote_v1.json', legacy_cards)
     if args.legacy_difficulty_source:
         save_menu('models/csol/mapvote_v2.json', map_cards)
+        # The two event variants share their original Chinese title with map 101.
+        # Leave v1/v2 byte-identical, including their 14/18-card parser limits.
+        original = by_map['zs_nightmare']
+        title = original['name'].removesuffix('[歼灭]')
+        event_cards = [dict(card, name=title + '·原版5关') if card['id'] == 101 else card
+                       for card in map_cards]
+        for identity, name, token, boss in EVENT_MAPS:
+            description = translations.get('cso_mapinfo_' + name)
+            if (not description or translations.get(token) != original['name']
+                    or identity in catalog or any(row[2] == name for row in catalog.values())):
+                raise ValueError('Unexpected Nightmare event map identity: ' + name)
+            thumbnail = image('gfx/maps/' + name + '_cso', 'map-' + name)
+            event_cards.append(dict(id=identity, map=name, name=f'{title}·{boss}6关',
+                                    description=f'共 6 关，第 6 关挑战{boss}。\n\n' + description,
+                                    thumbnail=thumbnail, detail=thumbnail))
+        if (len(event_cards) > MAX_CHOICES or len({c['id'] for c in event_cards}) != len(event_cards)
+                or len({c['map'] for c in event_cards}) != len(event_cards)):
+            raise ValueError('Nightmare selection conflicts with the vote catalog')
+        save_menu('models/csol/mapvote_v3.json', event_cards)
+        menu['maps'] = event_cards
     output.mkdir(parents=True)
     files = []
     for name, data in generated.items():

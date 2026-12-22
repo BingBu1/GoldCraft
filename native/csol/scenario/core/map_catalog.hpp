@@ -40,4 +40,18 @@ struct MapCatalog
 // Fixed columns 0/1/2/58 match the original CSV consumers. Strict schema and
 // malformed-number rejection are local validation, not original CSV behavior.
 bool ReadMapCatalog(std::string_view bytes, MapCatalog& output, ConfigError& error);
+
+// USER DEVIATION (2026-11-08): the shipped maplist has no row for the
+// Nightmare event variants, whose BSP/tables exist in common/maps. The user
+// approved registering them with zs_nightmare's SubType. Each host row reuses
+// the template's original CSV record (so column reads such as the column102
+// difficulty limit are zs_nightmare's) under a host-only map ID above every
+// original ID. Rows are added only when the template resolves to exactly one
+// ID and the variant filename is absent; nothing in the original file changes.
+struct HostEventMap { int id; const char* fileName; const char* nameToken; const char* templateFile; };
+inline constexpr HostEventMap HostEventMaps[]{
+    {60101, "zs_nightmare_event", "#cso_nightmare_kr", "zs_nightmare"},
+    {60102, "zs_nightmare_lightzombie", "#CSO_nightmare_lightzombie", "zs_nightmare"},
+};
+void AppendHostEventMaps(MapCatalog& catalog);
 }

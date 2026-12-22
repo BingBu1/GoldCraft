@@ -121,15 +121,20 @@ void MixedWire()
     for(unsigned i=0;i<14;++i)slate[i]={std::uint16_t(200+i),"map_"+std::to_string(i)};
     slate[14]={16086,"zs_lostcity_easy"};slate[15]={16079,"zs_lostcity_hard"};
     slate[16]={16087,"zs_2gate_easy"};slate[17]={16080,"zs_2gate_hard"};
+    slate[18]={60101,"zs_nightmare_event"};slate[19]={60102,"zs_nightmare_lightzombie"};
     Vote vote;
-    Check(vote.Begin(1,slate,"zs_lostcity",0,10),"all eighteen cards fit in one ballot");
+    Check(vote.Begin(1,slate,"zs_lostcity",0,10),"all twenty cards fit in one ballot");
     vote.Connect(1,101);vote.Connect(2,102);vote.Connect(3,103);
     vote.Cast(1,101,1,16080,1);vote.Cast(2,102,1,16080,1);vote.Cast(3,103,1,200,1);
     const auto full=vote.View(1,101,2);
     const auto legacy=LegacyView(full);
     Snapshot decoded;
     const auto packet=Encode(full), base=Encode(legacy);
-    Check(packet.size()==72 && Decode(packet,decoded) && decoded==full,"full slate preserves the last ID");
+    Check(packet.size()==78 && Decode(packet,decoded) && decoded==full &&
+          decoded.choices[19].id==60102,"full slate preserves the last unsigned ID");
+    const auto expanded=LegacyView(full,VoteCatalog::Expanded);
+    Check(expanded.count==18 && expanded.selection==16080 && Encode(expanded).size()==72 &&
+          Decode(Encode(expanded),decoded) && decoded==expanded,"v2 preserves all four difficulty cards");
     Check(base.size()==60 && Decode(base,decoded) && decoded==legacy && legacy.count==14 &&
         legacy.choices[0].votes==1 && !legacy.selection && legacy.eligible==3,
         "hidden selection never leaks into a base message or changes the electorate");

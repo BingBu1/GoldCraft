@@ -56,7 +56,7 @@ std::uint64_t epoch{1};
 int message{100};
 bool busy{},sending{};
 std::bitset<MaxChoices> availableCards;
-struct Recipient {std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};bool expanded{};};
+struct Recipient {std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};VoteCatalog catalog{};};
 std::array<Recipient,MaxPlayers> recipients{};
 #include "actual_server.inc"
 
@@ -161,4 +161,31 @@ void MixedClients()
     negotiate(2,generation);CSOL_UpdateScenarioMapVote();
     Check(Last(2).count==3&&Last(2).choices[2].votes==0,"old identity cannot donate a vote to the new connection");
 }
-int main(){Network();Completion();InvalidCommands();MixedClients();Check(transportViolations==0,"all32 recipients and callback reset preserve message boundaries");std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}
+void EventClients()
+{
+    const std::array slate{choices[0],Choice{16079,"zs_lostcity_hard"},
+                           Choice{60101,"zs_nightmare_event"},Choice{60102,"zs_nightmare_lightzombie"}};
+    Reset(4,slate);CSOL_UpdateScenarioMapVote();
+    const auto negotiate=[&](unsigned slot,const char* command,std::uint32_t nonce) {
+        arguments={command,std::to_string(nonce)};
+        Check(CSOL_ScenarioMapVoteCommand(&entities[slot],command),"version negotiation consumed");
+    };
+    negotiate(2,ExpandedVoteCommand,generation);
+    negotiate(3,EventVoteCommand,generation-1);
+    negotiate(4,EventVoteCommand,generation);
+    Command(1,60101);Command(2,60102);Command(3,60101);Command(4,60102);
+    globals.time=.25f;CSOL_UpdateScenarioMapVote();
+    Check(Last(1).count==1 && Last(2).count==2 && !Last(2).selection && !Last(3).selection,
+          "base, expanded and stale handshakes cannot select hidden maps");
+    Check(Last(4).count==4 && Last(4).selection==60102 && Last(4).choices[2].votes==0 &&
+          Last(4).choices[3].votes==1,"event client can vote for unsigned high ID");
+    negotiate(3,EventVoteCommand,generation);
+    negotiate(4,ExpandedVoteCommand,generation);
+    Command(3,60101);Command(4,60101);Command(2,16079);
+    globals.time=10;const auto winner=CSOL_UpdateScenarioMapVote();
+    Check(winner && winner->id==60101 && winner->mapName=="zs_nightmare_event" &&
+          Last(1).phase==Phase::Cancelled && Last(2).phase==Phase::Cancelled &&
+          Last(3).winner==60101 && Last(4).winner==60101,
+          "event winner is authoritative with older catalogs closed");
+}
+int main(){Network();Completion();InvalidCommands();MixedClients();EventClients();Check(transportViolations==0,"all32 recipients and callback reset preserve message boundaries");std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}

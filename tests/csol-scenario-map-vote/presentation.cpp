@@ -16,9 +16,11 @@ void Check(bool pass,const char* label){++checks;if(!pass){++failures;std::cerr<
 std::string Read(const std::filesystem::path& path){std::ifstream in(path,std::ios::binary);return {std::istreambuf_iterator<char>(in),{}};}
 int main(int argc,char** argv)
 {
-    if(argc!=2 && !(argc==3 && std::string_view(argv[2])=="--expanded"))return 2;
+    const bool events=argc==3 && std::string_view(argv[2])=="--events";
+    if(argc!=2 && !events && !(argc==3 && std::string_view(argv[2])=="--expanded"))return 2;
     const bool expanded=argc==3;
-    const auto* descriptor=expanded?mv::ExpandedPresentationResource:mv::PresentationResource;
+    const auto* descriptor=events?mv::EventPresentationResource:
+        expanded?mv::ExpandedPresentationResource:mv::PresentationResource;
     const std::filesystem::path root=argv[1];const auto text=Read(root/descriptor);
     const auto p=mv::ParsePresentation(text);
     Check(p.width==932&&p.height==510,"original default container932x510");
@@ -34,8 +36,10 @@ int main(int argc,char** argv)
     static_assert(HasMapGameplay("zs_nightmare", 1) && !HasMapGameplay("zs_nightmare", 4));
     const bool classics=p.maps.size()!=7;
     const bool later=p.maps.size()>10;
-    Check(expanded?p.maps.size()==18:(p.maps.size()==7||p.maps.size()==10||p.maps.size()==14),
-        "base catalog stays within the old client limit, expansion has four extra cards");
+    static_assert(HasMapGameplay("zs_nightmare_event",1) && HasMapGameplay("zs_nightmare_lightzombie",1));
+    static_assert(!HasMapGameplay("zs_nightmare_event",4) && !HasMapGameplay("zs_nightmare_lightzombie",0));
+    Check(expanded?p.maps.size()==(events?20u:18u):(p.maps.size()==7||p.maps.size()==10||p.maps.size()==14),
+        "base catalog stays within the old client limit, expansions add four then two cards");
     constexpr std::pair<int,const char*> maps[]{
         {74,"zs_lostcity"},{75,"zs_2gate"},{76,"zs_trap"},{77,"zs_lastclue"},
         {85,"zs_chaos"},{98,"zs_deadend"},{101,"zs_nightmare"},{106,"zs_trace"},
@@ -55,7 +59,7 @@ int main(int argc,char** argv)
     }
     for(const auto& variant:LegacyDifficultyMaps){
         const auto* card=p.Find(variant.voteId);
-        Check(expanded?(card && card->mapName==variant.tableName):!card,"old difficulty ID belongs to v2 only");
+        Check(expanded?(card && card->mapName==variant.tableName):!card,"old difficulty ID belongs to expanded catalogs");
         if(card){
             Check(card->detail.path==card->thumbnail.path,"old difficulty preview matches the card");
             Check(artwork.insert(Read(root/card->thumbnail.path)).second,"old difficulty picture has distinct bytes");
@@ -74,16 +78,30 @@ int main(int argc,char** argv)
                     "legacy detail shows the matching original tier");
         }
         const auto base=mv::ParsePresentation(Read(root/mv::PresentationResource));
-        Check(base.maps.size()+std::size(LegacyDifficultyMaps)==p.maps.size(),"v2 extends a complete base");
+        Check(base.maps.size()+std::size(LegacyDifficultyMaps)+(events?2:0)==p.maps.size(),"extensions preserve a complete base");
+        if(events) {
+            const auto v2=mv::ParsePresentation(Read(root/mv::ExpandedPresentationResource));
+            Check(mv::ExtendsPresentation(v2,p),"event menu preserves every earlier identifier");
+            const auto* normal=p.Find(101);
+            Check(normal && normal->name=="噩梦之末·原版5关","ordinary Nightmare is still five stages");
+            for(const auto& [id,name] : std::array{std::pair{60101,"噩梦之末·泰迪熊6关"},
+                                                   std::pair{60102,"噩梦之末·僵尸少女6关"}}) {
+                const auto* card=p.Find(id);
+                const auto* bsp=id==60101?"zs_nightmare_event":"zs_nightmare_lightzombie";
+                Check(card && card->mapName==bsp && card->name==name &&
+                    card->thumbnail.path==std::string("gfx/csol/mapvote/v1/map-")+bsp+".tga" &&
+                    card->detail.path==card->thumbnail.path,"each event has its original image, title and sixth stage");
+            }
+        }
         for(const auto& original:base.maps){
             const auto* card=p.Find(original.id);
-            Check(card && card->mapName==original.mapName && card->name==original.name &&
+            Check(card && card->mapName==original.mapName && ((events && card->id==101) || card->name==original.name) &&
                 card->thumbnail.path==original.thumbnail.path && card->detail.path==original.detail.path,
                 "v2 preserves the base ID, label and images");
         }
     }
     const auto resources=mv::Resources(p,descriptor);
-    Check(resources.size()==(expanded?68u:later?64u:60u),"deduplicated download closure");
+    Check(resources.size()==(events?70u:expanded?68u:later?64u:60u),"deduplicated download closure");
     Check(std::count(resources.begin(),resources.end(),descriptor)==1 &&
         std::find(resources.begin(),resources.end(),expanded?mv::PresentationResource:mv::ExpandedPresentationResource)==resources.end(),
         "download list includes only the requested descriptor");
