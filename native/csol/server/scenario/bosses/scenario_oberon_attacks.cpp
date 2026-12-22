@@ -7,6 +7,7 @@
 #include "../core/scenario_player_impulse.h"
 #include "../core/scenario_equipment.h"
 #include "../core/game_rules_gate.h"
+#include "scenario_boss_hit_effect.h"
 #include <cstdlib>
 #include <functional>
 
@@ -66,10 +67,11 @@ bool Impact(PlayerCall& call, bool stun, bool shakeFirst, csol::scenario::Config
     { error.message = "Oberon stun sound message failed"; return false; }
     return true;
 }
-bool ShockDrop(PlayerCall& call, csol::scenario::ConfigError& error)
+bool ShockDrop(PlayerCall& call, int chance, csol::scenario::ConfigError& error)
 {
+    // 113E8C40: rand()%100 >= cylinder argument +18 skips (Oberon 25, ZombiBoss type0 50).
     auto* player = call.Current();
-    if (!player || std::rand() % 100 >= 25) return true;
+    if (!player || std::rand() % 100 >= chance) return true;
     const auto tables = call.session->Equipment();
     const auto* map = call.session->Map().Tables();
     const auto equipment = call.session->EquipmentState();
@@ -125,9 +127,9 @@ bool ShockDrop(PlayerCall& call, csol::scenario::ConfigError& error)
 }
 enum class Attack { Sector, Cylinder, Bomb };
 bool Apply(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, const CSOLOberonAttackGuard& source,
-    Attack kind, int team,
+    Attack kind, int team, int dropChance,
     const std::function<std::optional<csol::scenario::oberon::Hit>(const Vector&)>& calculate,
-    csol::scenario::ConfigError& error)
+    csol::scenario::ConfigError& error, bool hitEffect = false)
 {
     const auto session = runtime ? runtime->session : nullptr;
     const auto players = runtime ? runtime->players : nullptr;
@@ -166,10 +168,17 @@ bool Apply(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, const CSOLObero
         if (!call.Current()) continue;
         if (kind != Attack::Cylinder && !Impulse(call, *hit, error)) return false;
         if (!call.OwnerCurrent()) return false;
-        if (kind == Attack::Cylinder && !ShockDrop(call, error)) return false;
+        if (kind == Attack::Cylinder && !ShockDrop(call, dropChance, error)) return false;
         if (!call.OwnerCurrent()) return false;
         if (!Impact(call, kind == Attack::Cylinder, kind == Attack::Bomb, error)) return false;
         if (!call.OwnerCurrent()) return false;
+        // 113E69E3: 113E6670's first argument then calls 113E7AE0(player).
+        if (hitEffect)
+        {
+            player = call.Current();
+            if (player && !CSOL_BossHitEffect(call.session->Messages(), *player, error)) return false;
+            if (!call.OwnerCurrent()) return false;
+        }
     }
     return call.OwnerCurrent();
 }
@@ -184,19 +193,22 @@ CSOLOberonAttackGuard Guard(CSOLMonsterSpawnCall& call)
 }
 bool CSOL_OberonSector(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CSOLMonsterSpawnCall& call,
     const csol::scenario::BossSkillRow& row, csol::scenario::ConfigError& error)
+{ return CSOL_BossSector(runtime, call, row, false, error); }
+bool CSOL_BossSector(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CSOLMonsterSpawnCall& call,
+    const csol::scenario::BossSkillRow& row, bool hitEffect, csol::scenario::ConfigError& error)
 {
     const auto* monster = call.Current();
     if (!monster) return false;
     const auto* appearance = csol::scenario::FindMonsterAppearance(monster->Type()->appearance);
     if (!appearance) { error.message = "Oberon appearance is unknown"; return false; }
-    return Apply(runtime, Guard(call), Attack::Sector, monster->pev->team,
+    return Apply(runtime, Guard(call), Attack::Sector, monster->pev->team, 0,
         [&](const Vector& target)
         {
             const auto* current = call.Current();
             return csol::scenario::oberon::Sector(row, Coordinates(current->pev->origin),
                 current->pev->origin.z + current->pev->mins.z, current->pev->origin.z + appearance->feetZ,
                 current->pev->angles.y, Coordinates(target));
-        }, error);
+        }, error, hitEffect);
 }
 bool CSOL_OberonCylinder(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CSOLMonsterSpawnCall& call,
     const csol::scenario::BossSkillRow& row, float launchZ, bool landing, csol::scenario::ConfigError& error)
@@ -208,19 +220,47 @@ bool CSOL_OberonCylinder(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, C
     const float feet = monster->pev->origin.z + appearance->feetZ;
     const float minimum = landing ? launchZ - 196.84999084472656f : feet - 118.11000061035156f - 36.0f;
     const float maximum = landing ? launchZ + row.damageHeight : feet + row.damageHeight + 36.0f;
-    return Apply(runtime, Guard(call), Attack::Cylinder, monster->pev->team,
+    // Oberon 113D6E3F (type6) and 113D751A (landing): sprite -1, drop chance 25.
+    return CSOL_BossCylinder(runtime, call, row, minimum, maximum, -1, 25, landing, error);
+}
+bool CSOL_BossCylinder(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CSOLMonsterSpawnCall& call,
+    const csol::scenario::BossSkillRow& row, float minimum, float maximum, int sprite, int dropChance,
+    bool suppressBelowFeetKill, csol::scenario::ConfigError& error)
+{
+    const auto* monster = call.Current();
+    if (!monster) return false;
+    const auto* appearance = csol::scenario::FindMonsterAppearance(monster->Type()->appearance);
+    if (!appearance) { error.message = "Boss cylinder appearance is unknown"; return false; }
+    if (!Apply(runtime, Guard(call), Attack::Cylinder, monster->pev->team, dropChance,
         [&](const Vector& target)
         {
             const auto* current = call.Current();
             return csol::scenario::oberon::Cylinder(row, Coordinates(current->pev->origin), minimum,
-                maximum, current->pev->origin.z + appearance->feetZ, landing, Coordinates(target));
-        }, error);
+                maximum, current->pev->origin.z + appearance->feetZ, suppressBelowFeetKill, Coordinates(target));
+        }, error)) return false;
+    if (sprite == -1) return true;
+    // 113E8D45..8E3A, after every player: one PVS TE_BEAMCYLINDER at the host
+    // origin, top +400, frame0/rate0/life5/width100/noise0, RGB70,70,192,
+    // brightness255, speed0. The mode28 entity tail (map type 28) is not mode15.
+    monster = call.Current();
+    if (!monster || monster->pev->deadflag == DEAD_DEAD || !g_engfuncs.pfnMessageBegin)
+        return monster != nullptr;
+    const Vector origin = monster->pev->origin;
+    MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, origin);
+    WRITE_BYTE(TE_BEAMCYLINDER);
+    WRITE_COORD(origin.x); WRITE_COORD(origin.y); WRITE_COORD(origin.z);
+    WRITE_COORD(origin.x); WRITE_COORD(origin.y); WRITE_COORD(origin.z + 400.0f);
+    WRITE_SHORT(sprite);
+    WRITE_BYTE(0); WRITE_BYTE(0); WRITE_BYTE(5); WRITE_BYTE(100); WRITE_BYTE(0);
+    WRITE_BYTE(70); WRITE_BYTE(70); WRITE_BYTE(192); WRITE_BYTE(255); WRITE_BYTE(0);
+    MESSAGE_END();
+    return call.Current() != nullptr;
 }
 bool CSOL_OberonBombDamage(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
     const CSOLOberonAttackGuard& guard, float damage, float radius,
     float kickSide, float kickUp, csol::scenario::ConfigError& error)
 {
-    return Apply(runtime, guard, Attack::Bomb, 0, [&](const Vector& target)
+    return Apply(runtime, guard, Attack::Bomb, 0, 0, [&](const Vector& target)
     { return csol::scenario::oberon::Bomb(damage, radius, kickSide, kickUp,
         Coordinates(guard.Current()->pev->origin), Coordinates(target)); }, error);
 }

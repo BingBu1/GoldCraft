@@ -69,8 +69,8 @@ int main(int argc, char** argv)
     std::ifstream input(argv[1]);
     if (!input.is_open()) { std::printf("FAIL cannot open oracle: %s\n", argv[1]); return 2; }
     std::string line;
-    int cases[11]{};
-    const std::string kinds = "ARBKJEOICLW";
+    int cases[12]{};
+    const std::string kinds = "ARBKJEOICLWH";
     while (std::getline(input, line))
     {
         try
@@ -81,7 +81,7 @@ int main(int argc, char** argv)
         const auto t = Tokens(in);
         const auto index = kinds.find(kind);
         RequireInput(kind.size() == 1 && index != std::string::npos, "unknown or empty case kind");
-        constexpr std::size_t fields[] = {2, 6, 14, 11, 9, 4, 12, 8, 0, 16, 12};
+        constexpr std::size_t fields[] = {2, 6, 14, 11, 9, 4, 12, 8, 0, 16, 12, 2};
         RequireInput(kind == "C" ? (t.size() == 10 || t.size() == 16) : t.size() == fields[index],
             "incomplete case or unexpected trailing fields");
         ++cases[index];
@@ -223,6 +223,11 @@ int main(int argc, char** argv)
             Check(H(r[0]) == B(range.low) && H(r[1]) == B(range.high) &&
                 reward.points == Int(t[10]) && reward.money == Int(t[11]), "W " + line);
         }
+        else if (kind == "H")
+        {
+            const auto health = lz::BombSpawnHealth(static_cast<std::uint16_t>(Int(t[0])));
+            Check(health && *health == Int(t[1]), "H " + line);
+        }
         }
         catch (const std::exception& error) { Check(false, std::string("invalid oracle row: ") + error.what()); }
     }
@@ -234,6 +239,27 @@ int main(int argc, char** argv)
         "10985420 row filter");
     Check(lz::BombSequence(20.1f, 0.0f) == 2 && lz::BombSequence(6.1f, 0.0f) == 1 && lz::BombSequence(6.0f, 0.0f) == 0,
         "10984D00 sequence thresholds");
+    Check(!lz::BombSpawnHealth(0) && !lz::BombSpawnHealth(4), "11383410 rows outside 1..3 are rejected");
+    {
+        constexpr std::string_view event = "zs_nightmare_lightzombie";
+        constexpr std::int32_t expected[] = {900, 1500, 2700, 2700, 2700, 2700};
+        for (std::uint16_t row = 1; row <= 6; ++row)
+        {
+            Check(lz::BombSpawnHealthForMap(row, event) == expected[row - 1], "Light Zombie event bomb HP");
+            Check(lz::BombSpawnHealthForMap(row, "zs_nightmare_event") == lz::BombSpawnHealth(row),
+                "Teddy Bear event keeps original rows");
+            Check(lz::BombSpawnHealthForMap(row, "zs_nightmare") == lz::BombSpawnHealth(row),
+                "base map keeps original rows");
+        }
+        Check(!lz::BombSpawnHealthForMap(0, event) && !lz::BombSpawnHealthForMap(7, event) &&
+            !lz::BombSpawnHealthForMap(65535, event), "invalid difficulty is never clamped");
+        Check(!lz::BombSpawnHealthForMap(4, "") && !lz::BombSpawnHealthForMap(6, "zs_nightmare_lightzombie2"),
+            "requires exact event identity");
+    }
+    {
+        const auto shadow = lz::NukeShadow(1500.0f, 500.0f, 400.0f); // t = 2.5
+        Check(shadow.life == 25 && shadow.framerate == 12, "10986AD0 TE138 shadow bytes");
+    }
     std::printf("cases");
     for (std::size_t i = 0; i < kinds.size(); ++i) std::printf(" %c=%d", kinds[i], cases[i]);
     std::printf("; mutants relocation-min=%d\n", mutants[0]);

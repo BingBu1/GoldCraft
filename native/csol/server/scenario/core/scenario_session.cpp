@@ -14,6 +14,10 @@
 #include "../monsters/scenario_monster_resources.h"
 #include "../../../scenario/bosses/oberon_hint.hpp"
 #include "../bosses/scenario_oberon_resources.h"
+#include "../bosses/scenario_light_zombie.h"
+#include "../bosses/scenario_light_zombie_bomb.h"
+#include "../bosses/scenario_teddy_tentacle.h"
+#include "../bosses/scenario_teddy_resources.h"
 #include "../../../scenario/core/status_icons.hpp"
 #include "../../../scenario/core/scenario_kill.hpp"
 #include "../../../scenario/core/scenario_healing.hpp"
@@ -207,6 +211,10 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     for (const auto* image : csol::abilities::DownloadResources) hudPaths.emplace(image);
     for (const auto* image : csol::boss_health::Resources) hudPaths.emplace(image);
     for (const auto* image : csol::boss_health::AbilityResources) hudPaths.emplace(image);
+    // Client 029C7970 left image for each Boss appearance of this map's types.
+    for (const auto& row : mapTables->monsterTypes.rows)
+        if (const auto* appearance = csol::scenario::FindMonsterAppearance(row.appearance); appearance && appearance->healthSummary)
+            if (const auto* image = csol::boss_health::LeftImage(appearance->index)) hudPaths.emplace(image);
     for (std::size_t type = 0; type < csol::status::ImageCount; ++type)
         hudPaths.emplace(std::string(csol::status::ImagePrefix) + std::to_string(type) + ".tga");
     for (const auto* image : csol::buy_hint::Images) hudPaths.emplace(image);
@@ -333,6 +341,33 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
             boomerEffects = true;
             for (const auto* asset : CSOLBoomerEffectAssets) modelPaths.emplace(asset);
         }
+        if (types.rows[row].id == csol::scenario::teddy::TypeId)
+        {
+            for (const auto* model : CSOLTentaclePrecacheModels) modelPaths.emplace(model);
+            modelPaths.emplace(CSOLTeddyTentacleModels[3]);
+            for (const auto* sound : CSOLTentacleSounds) modelPaths.emplace(std::string("sound/") + sound);
+        }
+        if (types.rows[row].id == csol::scenario::teddy::TypeId)
+        {
+            for (const auto* model : CSOLTeddyMeteorEntityModels) modelPaths.emplace(model);
+            for (const auto* model : CSOLTeddyGroundModels) modelPaths.emplace(model);
+            for (const auto* sprite : CSOLTeddySpawnSprites) modelPaths.emplace(sprite);
+            modelPaths.emplace(CSOLTeddySlidingSprite);
+            modelPaths.emplace(CSOLTeddyBlackholeSmokeSprite);
+            for (const auto* sprite : CSOLTeddyMeteorSprites) modelPaths.emplace(sprite);
+            modelPaths.emplace(std::string("sound/") + CSOLTeddyGiftFireworkSound);
+            modelPaths.emplace(std::string("sound/") + CSOLTeddyGroundSound);
+        }
+        if (types.rows[row].id == csol::scenario::light_zombie::TypeId)
+        {
+            for (const auto* model : CSOLLightZombieModels) modelPaths.emplace(model);
+            for (const auto* sprite : CSOLLightZombieEmitterSprites) modelPaths.emplace(sprite);
+            for (const auto* sound : CSOLLightZombieSounds) modelPaths.emplace(std::string("sound/") + sound);
+            for (const auto* model : CSOLLightZombieBombModels) modelPaths.emplace(model);
+            for (const auto* model : CSOLLightZombieNukeModels) modelPaths.emplace(model);
+            for (const auto* sound : CSOLLightZombieBombSounds) modelPaths.emplace(std::string("sound/") + sound);
+            for (const auto* sound : CSOLLightZombieNukeSounds) modelPaths.emplace(std::string("sound/") + sound);
+        }
         if (types.rows[row].id == CSOLOberonMonsterTypeId)
         {
             modelPaths.emplace(CSOLOberonBlackHoleModel);
@@ -408,9 +443,17 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     // Register after WeaponsPrecache so the extra event cannot shift any
     // stock client's cached prediction indices after a mode/map change.
     // ServerActivate still runs while ReHLDS is loading the resource table.
-    if (!m_models.Precache(m_map.Tables()->monsterTypes, error, eliteType.get(), &m_champions))
-        return Fail({"", std::move(error)});
-    if (!m_map.EntityAccessAllowed()) return false;
+    const auto modelsCurrent = [&]
+    {
+        return m_map.EntityAccessAllowed() && m_map.EntityAccess() == access;
+    };
+    const bool modelsLoaded = m_models.Precache(m_map.Tables()->monsterTypes, error, eliteType.get(), &m_champions,
+        [](const void* context) { return (*static_cast<const decltype(modelsCurrent)*>(context))(); },
+        &modelsCurrent);
+    if (!modelsCurrent()) return false;
+    if (!modelsLoaded) return Fail({"", std::move(error)});
+    // Human-authorized 2026-11-12 deferral: GiftTouch does not create weapon
+    // rewards, so their separate models/registration are not map prerequisites.
     CCSOLScenarioDrops::Precache();
     if (!m_map.EntityAccessAllowed()) return false;
     std::optional<std::uint32_t> bspSize;

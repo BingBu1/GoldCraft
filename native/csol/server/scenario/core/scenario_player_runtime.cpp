@@ -1413,7 +1413,14 @@ bool CCSOLScenarioPlayerRuntime::PublishLabels(
 
 void CCSOLScenarioPlayerRuntime::PlayerSpawnStarted(const EHANDLE& handle)
 {
-    if (const auto state = Resolve(handle)) ++state->nativeSpawnSerial;
+    const auto state = Resolve(handle);
+    if (!state) return;
+    ++state->nativeSpawnSerial;
+    // CBasePlayer::Spawn 114EF5E7..114EF611 and 114EF712: with Ver2 v184
+    // (10825F20) false and no engine state 4, remove the +2014 status entries
+    // and clear +200F/+2010, +3034/+3035 and +3036. Death does not clear them.
+    RemovePoisonLabels(*state);
+    state->poison = {};
 }
 
 bool CCSOLScenarioPlayerRuntime::UpdatePlayerBuffs(CBasePlayer& player, float now)

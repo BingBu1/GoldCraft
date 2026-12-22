@@ -37,6 +37,7 @@ public:
     bool RecreateForSpawn() const override { return true; }
     bool ResetForSpawn(CSOLMonsterSpawnCall&, CSOLMonsterSpawnState&, csol::scenario::ConfigError&) override;
     void Think(CCSOLScenarioMonster&) override;
+    void Touch(CCSOLScenarioMonster&, CBaseEntity*) override;
     std::string_view Failure() const noexcept override
     { return m_state ? std::string_view(m_state->error.message) : std::string_view{}; }
     BOOL TakeDamage(CCSOLScenarioMonster&, entvars_t*, entvars_t*, float, int) override;

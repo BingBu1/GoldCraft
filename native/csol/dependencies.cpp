@@ -222,8 +222,19 @@ WeaponDependencyPlan WeaponPresentationDependencies(const std::string& model,con
                     if(id==5005 && options.size()<=3)throw std::runtime_error("invalid event5005 sound");
                     const auto local=guest::cof::resources::StudioLocalSoundDependency(name,id,options);
                     if(local.kind==guest::cof::StudioSoundKind::OriginalMissing)continue;
-                    add(local.kind==guest::cof::StudioSoundKind::LocalResource?std::string(local.resource):
-                        "sound/"+(id==5005?options.substr(3):options));
+                    if(local.kind==guest::cof::StudioSoundKind::LocalResource)
+                        add(std::string(local.resource));
+                    else
+                    {
+                        // 5005's first three bytes are parameters. The original
+                        // 31500 model uses Windows separators in the sample.
+                        auto sample=options.substr(id==5005?3:0);
+                        std::replace(sample.begin(),sample.end(),'\\','/');
+                        if(sample.starts_with('/') || sample.starts_with("./") ||
+                           sample.find("//")!=sample.npos || sample.find("/./")!=sample.npos)
+                            throw std::runtime_error("invalid studio sound path: "+sample);
+                        add("sound/"+sample); // full path safety, length and existence checks
+                    }
                 }
             }
         }

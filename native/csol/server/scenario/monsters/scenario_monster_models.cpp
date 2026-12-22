@@ -5,6 +5,10 @@
 #include "scenario_monster_resources.h"
 #include "../../../scenario/bosses/oberon_hint.hpp"
 #include "../bosses/scenario_oberon_resources.h"
+#include "../bosses/scenario_light_zombie.h"
+#include "../bosses/scenario_light_zombie_bomb.h"
+#include "../bosses/scenario_teddy_tentacle.h"
+#include "../bosses/scenario_teddy_resources.h"
 
 #include <set>
 
@@ -38,20 +42,36 @@ bool CCSOLMonsterModels::Reset()
     m_deathSounds = {};
     m_oberonBlackHoleModel = 0;
     m_zombieGibs = {};
+    m_lightZombieBomb = {};
+    m_teddyGround = {};
+    m_teddyMeteor = {};
     m_ready = false;
     return true;
 }
 
 bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
     csol::scenario::ConfigError& error, const csol::scenario::MonsterType* elite,
-    const csol::scenario::ChampionTable* champions)
+    const csol::scenario::ChampionTable* champions,
+    bool (*sessionCheck)(const void*), const void* sessionContext)
 {
     error = {};
     if (m_busy) return Fail(error, "scenario monster model operation is already active");
     Reset();
     Operation operation(m_busy);
+    const auto current = [&] { return !sessionCheck || sessionCheck(sessionContext); };
+    if (!current()) return false;
+    // A model/sound hook may retire the map. Stop at that callback before any
+    // later engine operation, and leave this map's cache uncommitted.
+    const auto precacheModel = [&](const char* path)
+    {
+        if (!current() || !g_engfuncs.pfnPrecacheModel) return 0;
+        const int index = PRECACHE_MODEL(path);
+        return current() ? index : 0;
+    };
     std::array<bool, csol::scenario::MonsterAppearanceCount> needed{};
     bool needsOberon{};
+    bool needsLightZombie{};
+    bool needsTeddy{};
     // Validate every effective type before the first irreversible engine call.
     for (const auto& [key, row] : types.byId)
     {
@@ -61,6 +81,8 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
         if (!appearance) return Fail(error, "scenario monster appearance is not in the original catalog");
         needed[appearance->index] = true;
         needsOberon = needsOberon || types.rows[row].id == CSOLOberonMonsterTypeId;
+        needsLightZombie = needsLightZombie || types.rows[row].id == csol::scenario::light_zombie::TypeId;
+        needsTeddy = needsTeddy || types.rows[row].id == csol::scenario::teddy::TypeId;
     }
     if (elite)
     {
@@ -88,8 +110,9 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
     std::set<std::string_view> sounds;
     const auto precacheSound = [&](std::string_view sound)
     {
+        if (!current()) return false;
         if (sound.empty() || sounds.contains(sound)) return true;
-        if (!g_engfuncs.pfnPrecacheSound || PRECACHE_SOUND(const_cast<char*>(sound.data())) <= 0)
+        if (!g_engfuncs.pfnPrecacheSound || PRECACHE_SOUND(const_cast<char*>(sound.data())) <= 0 || !current())
             return false;
         sounds.insert(sound);
         return true;
@@ -106,7 +129,7 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
                 break;
             }
         if (!candidate[i])
-            candidate[i] = PRECACHE_MODEL(const_cast<char*>(catalog[i].model.data()));
+            candidate[i] = precacheModel(const_cast<char*>(catalog[i].model.data()));
         if (candidate[i] <= 0) return Fail(error, "scenario monster model precache failed");
         if (!precacheSound(catalog[i].deathSound))
             return Fail(error, "scenario monster death sound precache failed");
@@ -118,30 +141,94 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
     }
     if (needsOberon)
     {
-        m_oberonBlackHoleModel = PRECACHE_MODEL(CSOLOberonBlackHoleModel);
+        m_oberonBlackHoleModel = precacheModel(CSOLOberonBlackHoleModel);
         if (m_oberonBlackHoleModel <= 0)
             return Fail(error, "Oberon blackhole model precache failed");
-        if (PRECACHE_MODEL(CSOLOberonKnifeEffectModel) <= 0)
+        if (precacheModel(CSOLOberonKnifeEffectModel) <= 0)
             return Fail(error, "Oberon knife effect model precache failed");
-        if (PRECACHE_MODEL(const_cast<char*>(csol::oberon_hint::Sprite)) <= 0)
+        if (precacheModel(const_cast<char*>(csol::oberon_hint::Sprite)) <= 0)
             return Fail(error, "Oberon start hint sprite precache failed");
         for (const auto* model : CSOLOberonAttackModels)
-            if (PRECACHE_MODEL(model) <= 0)
+            if (precacheModel(model) <= 0)
                 return Fail(error, "Oberon attack model precache failed");
         for (const auto* sound : CSOLOberonAttackSounds)
             if (!precacheSound(sound))
                 return Fail(error, "Oberon attack sound precache failed");
     }
+    if (needsTeddy) // Teddy 109984F0 also PrecacheOther("tentacle")
+    {
+        // CTentacle::Precache 113E7C10 (all variants), then its debris model.
+        for (const auto* model : CSOLTentaclePrecacheModels)
+        {
+            if (precacheModel(const_cast<char*>(model)) <= 0)
+                return Fail(error, "Dione tentacle model precache failed");
+            if (std::string_view(model) == "models/bear_candy.mdl" && !precacheSound(CSOLTeddyTentacleSound))
+                return Fail(error, "Dione tentacle sound precache failed");
+        }
+        if (!precacheSound(CSOLTentaclePierceSound) || precacheModel(const_cast<char*>(CSOLTeddyTentacleModels[3])) <= 0)
+            return Fail(error, "Dione tentacle resource precache failed");
+    }
+    std::array<int, 3> teddyGround{};
+    std::array<int, 3> teddyMeteor{};
+    if (needsTeddy)
+    {
+        for (std::size_t i = 0; i < CSOLTeddyMeteorEntityModels.size(); ++i)
+        {
+            teddyMeteor[i] = precacheModel(CSOLTeddyMeteorEntityModels[i]);
+            if (teddyMeteor[i] <= 0 || teddyMeteor[i] > 32767)
+                return Fail(error, "TeddyBear Meteor or gift-box model precache failed");
+        }
+        for (std::size_t i = 0; i < CSOLTeddyGroundModels.size(); ++i)
+        {
+            teddyGround[i] = precacheModel(const_cast<char*>(CSOLTeddyGroundModels[i]));
+            if (teddyGround[i] <= 0 || teddyGround[i] > 32767)
+                return Fail(error, "TeddyBear ground effect model precache failed");
+        }
+        if (!precacheSound(CSOLTeddyGroundSound))
+            return Fail(error, "TeddyBear ground explosion sound precache failed");
+        // CSO loads these TempEmit names from its installed resources. Host
+        // adaptation: register them once for stock GoldSrc client downloads.
+        for (const auto* sprite : {CSOLTeddySpawnSprites[0], CSOLTeddySpawnSprites[1], CSOLTeddySlidingSprite,
+            CSOLTeddyBlackholeSmokeSprite})
+            if (precacheModel(const_cast<char*>(sprite)) <= 0)
+                return Fail(error, "TeddyBear emitter sprite precache failed");
+        for (const auto* sprite : CSOLTeddyMeteorSprites)
+            if (precacheModel(const_cast<char*>(sprite)) <= 0)
+                return Fail(error, "TeddyBear Meteor sprite precache failed");
+        if (!precacheSound(CSOLTeddyGiftFireworkSound))
+            return Fail(error, "TeddyBear gift firework sound precache failed");
+    }
+    std::array<int, 3> lightZombieBomb{};
+    if (needsLightZombie)
+    {
+        // 109871C0: PrecacheOther lightzb_bomb (10987180), lightzb_nukebomb
+        // (109871F0), lightzb_blackhole (no MP factory: nothing), explode.wav;
+        // then the global 122BBDB0 landing-dust model.
+        lightZombieBomb[0] = precacheModel(const_cast<char*>(CSOLLightZombieBombModels[0]));
+        if (lightZombieBomb[0] <= 0) return Fail(error, "lightzb_bomb model precache failed");
+        for (const auto* sound : CSOLLightZombieBombSounds)
+            if (!precacheSound(sound)) return Fail(error, "lightzb_bomb sound precache failed");
+        lightZombieBomb[1] = precacheModel(const_cast<char*>(CSOLLightZombieNukeModels[0]));
+        lightZombieBomb[2] = precacheModel(const_cast<char*>(CSOLLightZombieNukeModels[1]));
+        if (lightZombieBomb[1] <= 0 || lightZombieBomb[2] <= 0) return Fail(error, "lightzb_nukebomb model precache failed");
+        for (const auto* sound : CSOLLightZombieNukeSounds)
+            if (!precacheSound(sound)) return Fail(error, "lightzb_nukebomb sound precache failed");
+        for (const auto* sound : CSOLLightZombieSounds)
+            if (!precacheSound(sound)) return Fail(error, "LightZombie sound precache failed");
+        for (const auto* model : CSOLLightZombieModels)
+            if (precacheModel(const_cast<char*>(model)) <= 0)
+                return Fail(error, "LightZombie model precache failed");
+    }
     // Optional custom resources are prepared once during map loading, including
     // when the feature is disabled so the administrator can enable it in place.
     CSOLZombieGibModels zombieGibs{};
-    if (g_engfuncs.pfnGetFileSize && g_engfuncs.pfnPrecacheModel && g_engfuncs.pfnPrecacheSound &&
+    if (current() && g_engfuncs.pfnGetFileSize && g_engfuncs.pfnPrecacheSound &&
         g_engfuncs.pfnEmitSound && g_engfuncs.pfnGetFileSize(ZombieGibSoundFile) > 0)
     {
         const auto precacheGib = [&](const char* path)
         {
-            if (g_engfuncs.pfnGetFileSize(path) <= 0) return 0;
-            const int index = PRECACHE_MODEL(path);
+            if (!current() || g_engfuncs.pfnGetFileSize(path) <= 0) return 0;
+            const int index = precacheModel(path);
             return index > 0 && index <= 32767 ? index : 0;
         };
         int flesh = precacheGib(ZombieGibFlesh);
@@ -149,9 +236,13 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
         if (flesh && precacheSound(ZombieGibSound))
             zombieGibs = {flesh, precacheGib(ZombieGibSkull), precacheGib(ZombieGibLegBone)};
     }
+    if (!current()) return false;
     m_zombieGibs = zombieGibs;
     m_indices = candidate;
     m_deathSounds = deathSounds;
+    m_lightZombieBomb = lightZombieBomb;
+    m_teddyGround = teddyGround;
+    m_teddyMeteor = teddyMeteor;
     m_ready = true;
     return true;
 }

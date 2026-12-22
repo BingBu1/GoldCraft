@@ -13,6 +13,8 @@
 #include <cmath>
 #include <algorithm>
 #include <cwchar>
+#include <map>
+#include <string>
 #include <VGUI/ISurface.h>
 #include <IVGUI2Extension.h>
 
@@ -29,6 +31,11 @@ vgui::ISurface* surface{};
 IVGUI2Extension* extension{};
 std::array<int, boss_health::Resources.size()> textures{};
 std::array<int, boss_health::AbilityResources.size()> abilityTextures{};
+// 029C7970 left images by path, loaded on first use. leftPath keeps the last
+// non-null table entry, as the original keeps its image for null entries.
+std::map<std::string, int> leftTextures;
+const char* leftPath{};
+int leftAppearance{-1};
 vgui::HFont abilityFont{};
 HANDLE abilityFontMemory{};
 pfnUserMsgHook previousMessage{}, previousInit{}, previousHide{}, previousReset{}, previousSiren{};
@@ -43,6 +50,10 @@ void Release()
 {
     if (surface) for (const int texture : textures) if (texture) surface->DeleteTextureByID(texture);
     if (surface) for (const int texture : abilityTextures) if (texture) surface->DeleteTextureByID(texture);
+    if (surface) for (const auto& [path, texture] : leftTextures) if (texture) surface->DeleteTextureByID(texture);
+    leftTextures.clear();
+    leftPath = nullptr;
+    leftAppearance = -1;
     textures = {};
     abilityTextures = {};
     prepared = false;
@@ -131,6 +142,25 @@ void PaintAbilities(int width, int height, int panelX)
         x += labelWidth + 9;
     }
 }
+int LeftTexture()
+{
+    // Before any table entry: the generic left image (Resources[3]).
+    if (!leftPath) return textures[3];
+    const auto found = leftTextures.find(leftPath);
+    if (found != leftTextures.end()) return found->second;
+    int texture{};
+    try
+    {
+        const auto image = DecodeTGA(ReadResource(leftPath));
+        if (image.Width <= 0 || image.Height <= 0) throw std::runtime_error("empty boss health image");
+        texture = surface->CreateNewTextureID(true);
+        if (texture) surface->DrawSetTextureRGBA(texture, image.RGBA.data(), image.Width, image.Height, 1, true);
+    }
+    catch (const std::exception& error)
+    { engine.Con_DPrintf("CSOLSupport: %s: %s\n", leftPath, error.what()); }
+    leftTextures.emplace(leftPath, texture); // a failed load is not retried every frame
+    return texture;
+}
 void PaintSiren(int width, int height, bool mainBoss)
 {
     if (!siren.maximum) return;
@@ -176,15 +206,20 @@ void Paint()
         surface->PopMakeCurrent(root);
     }
     if (!current) return;
-    const int left = state.Appearance() == 18 ? 0 : state.Appearance() == 125 ? 4 : 3;
-    if (!textures[left] || !textures[1] || !textures[2]) return;
+    if (state.Appearance() != leftAppearance)
+    {
+        leftAppearance = state.Appearance();
+        if (const auto* path = boss_health::LeftImage(leftAppearance)) leftPath = path;
+    }
+    const int left = LeftTexture();
+    if (!left || !textures[1] || !textures[2]) return;
     const auto layout = boss_health::MakeLayout(width, height, current->ratio);
     surface->PushMakeCurrent(root, false);
     surface->DrawSetColor(255, 255, 255, 255);
     for (unsigned i = 0; i != layout.background.size(); ++i)
     {
         const auto& rectangle = layout.background[i];
-        surface->DrawSetTexture(textures[i == 0 ? left : i]);
+        surface->DrawSetTexture(i == 0 ? left : textures[i]);
         surface->DrawTexturedRect(rectangle.x, rectangle.y,
             rectangle.x + rectangle.width, rectangle.y + rectangle.height);
     }
@@ -203,7 +238,7 @@ public:
     int GetAltitude() const override { return 23; }
     void Initialize(CreateInterfaceFn*, int) override {}
     void Start(cl_enginefuncs_s*, int) override {}
-    void Shutdown() override { ResetBossHealth(); surface = nullptr; textures = {}; abilityTextures = {}; abilityFont = {}; prepared = false; }
+    void Shutdown() override { ResetBossHealth(); surface = nullptr; textures = {}; abilityTextures = {}; leftTextures.clear(); leftPath = nullptr; leftAppearance = -1; abilityFont = {}; prepared = false; }
     void Key_Event(int&, int&, const char*&, VGUI2Extension_CallbackContext*) override {}
     void CallEngineSurfaceAppProc(void*&, void*&, VGUI2Extension_CallbackContext*) override {}
     void CallEngineSurfaceWndProc(void*&, unsigned int&, unsigned int&, long&, VGUI2Extension_CallbackContext*) override {}

@@ -78,6 +78,14 @@ void Parsing()
     row=Row();row[13]="1e20";
     Check(!ReadBossSkills(std::string(Header)+Csv(row),table,error)&&table.rows[0].type==-1,
         "finite input that overflows squared distance fails transactionally");
+    Cells blank{};
+    auto trailing=Parse(std::string(Header)+Csv(Row())+Csv(blank));
+    Check(trailing.rows.size()==2&&trailing.rows[1].id==0&&trailing.rows[1].cooltime==0&&
+        trailing.rows[1].rushPower==0&&trailing.groups.at(0).size()==1&&trailing.groups.at(1002).size()==1,
+        "zs_lastclue-style all-empty trailing row stays an unreachable key0 record");
+    row=blank;row[1]="0";row[4]="garbage";
+    Check(!ReadBossSkills(std::string(Header)+Csv(row),table,error)&&table.rows[0].type==-1,
+        "key0 tolerates only empty floats, not invalid text");
     const auto encrypted=Encrypt(std::string(Header)+Csv(Row()));
     Check(ReadBossSkillResource(Bytes(encrypted),table,error)&&table.rows.size()==1,
         "actual encrypted reader accepts complete authored SK and strips only trailing padding");

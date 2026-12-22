@@ -75,6 +75,9 @@ private:
     std::shared_ptr<CCSOLMonsterDamageServices> m_damage;
     std::shared_ptr<CCSOLOberonServices> m_oberon;
     std::shared_ptr<CCSOLZombiBossServices> m_zombiBoss;
+    // CTentacle writers/indices for Dione SK14/15/16 (precached at worldspawn).
+    std::shared_ptr<class CCSOLSessionTentacleEffects> m_dioneTentacleEffects;
+    std::shared_ptr<const struct CSOLTeddyTentacleResources> m_dioneTentacles;
     // Original manager owns four smoke deadline slots, independent of actual
     // particle lifetime. Reset on a new round, not when a monster dies.
     std::array<float, 4> m_smokeUntil{};

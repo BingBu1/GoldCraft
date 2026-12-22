@@ -24,13 +24,20 @@ public:
     // Include its appearance without inserting it into or mutating that table.
     bool Precache(const csol::scenario::MonsterTypeTable& types, csol::scenario::ConfigError& error,
         const csol::scenario::MonsterType* elite = nullptr,
-        const csol::scenario::ChampionTable* champions = nullptr);
+        const csol::scenario::ChampionTable* champions = nullptr,
+        bool (*sessionCheck)(const void*) = nullptr, const void* sessionContext = nullptr);
     bool Reset();
     bool Ready() const { return m_ready; }
     int ModelIndex(const csol::scenario::MonsterAppearance& appearance) const;
     CSOLZombieGibModels ZombieGibModels() const { return m_ready ? m_zombieGibs : CSOLZombieGibModels{}; }
     void EmitZombieGibSound(CCSOLScenarioMonster& monster) const;
     int OberonBlackHoleModelIndex() const { return m_ready ? m_oberonBlackHoleModel : 0; }
+    // lightzb_bomb, lightzb_nukebomb and its shadow (109871C0 PrecacheOther order).
+    std::array<int, 3> LightZombieBombModelIndices() const { return m_ready ? m_lightZombieBomb : std::array<int, 3>{}; }
+    // concrete_gibs, ef_bear_attack and fire3 from MP10996D40.
+    std::array<int, 3> TeddyGroundModelIndices() const { return m_ready ? m_teddyGround : std::array<int, 3>{}; }
+    // GiftBox normal/Christmas models, then the Meteor carrier (109984F0).
+    std::array<int, 3> TeddyMeteorModelIndices() const { return m_ready ? m_teddyMeteor : std::array<int, 3>{}; }
     // Sound is precached with the map's effective appearances. Empty sound
     // entries deliberately emit nothing; never precache from a death callback.
     bool EmitDeathSound(CCSOLScenarioMonster& monster,
@@ -55,6 +62,9 @@ private:
     std::array<bool, csol::scenario::MonsterAppearanceCount> m_deathSounds{};
     int m_oberonBlackHoleModel{};
     CSOLZombieGibModels m_zombieGibs{};
+    std::array<int, 3> m_lightZombieBomb{};
+    std::array<int, 3> m_teddyGround{};
+    std::array<int, 3> m_teddyMeteor{};
     bool m_ready{};
     bool m_busy{};
 };

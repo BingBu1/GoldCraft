@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_oberon.h"
+#include "scenario_boss_touch.h"
 #include "scenario_oberon_attacks.h"
 #include "scenario_oberon_projectile.h"
 #include "scenario_oberon_resources.h"
@@ -89,6 +90,18 @@ bool CCSOLOberonBehavior::Step(CSOLMonsterSpawnCall& call, const StatePtr& state
     if (!Current(call, state)) return false;
     if (!result && state->error.message.empty()) state->error.message = failure;
     return result && state->error.message.empty();
+}
+void CCSOLOberonBehavior::Touch(CCSOLScenarioMonster& entity, CBaseEntity* other)
+{
+    const auto provider = m_services.lock();
+    const auto services = provider ? provider->Ordinary() : nullptr;
+    const auto runtime = provider ? provider->Runtime() : nullptr;
+    const auto state = m_state;
+    const auto skills = m_skills;
+    if (!services || !runtime || !state || !state->control || !skills) return;
+    CSOLMonsterSpawnCall call(services->Map(), services->Pool(), services->Deaths(), entity, this, services);
+    CSOL_BossTouch(other, call, *services, runtime, *state->control, skills->Table(), state->error,
+        [&]() { return Current(call, state); });
 }
 bool CCSOLOberonBehavior::ResetForSpawn(CSOLMonsterSpawnCall& input,
     CSOLMonsterSpawnState& spawn, csol::scenario::ConfigError& error)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "../core/scenario_entity_access.h"
+#include "../special/kind.h"
 
 #include "cbase.h"
 #include "ehandle.h"
@@ -172,6 +173,10 @@ class CCSOLMonsterPool
 {
 public:
     static constexpr std::size_t Capacity = csol::scenario::WaveMonsterCapacity;
+    // Only wave slots participate in quotas, eviction and the idle FIFO.
+    static constexpr std::size_t SpecialSlot(CSOLSpecialKind kind) { return Capacity + static_cast<std::size_t>(kind); }
+    static constexpr std::size_t CombatCapacity = Capacity + CSOLSpecialClassnames.size();
+    bool AttachSpecial(CSOLSpecialKind kind, CCSOLScenarioMonster& monster, const csol::scenario::MonsterType& type);
     static constexpr std::array<int, 3> CategoryLimits{static_cast<int>(Capacity), 4, 2};
     CCSOLMonsterPool() = default;
     ~CCSOLMonsterPool();
@@ -247,7 +252,7 @@ private:
     bool InstallBehavior(CCSOLScenarioMonster& monster, std::unique_ptr<CCSOLMonsterBehavior> behavior);
     void Park(CCSOLScenarioMonster& monster, bool clearCallbacks = true);
     void RemoveOwned();
-    std::array<Slot, Capacity> m_slots{};
+    std::array<Slot, CombatCapacity> m_slots{};
     std::array<std::size_t, 3> m_category{};
     std::deque<std::size_t> m_idle;
     std::size_t m_active{};

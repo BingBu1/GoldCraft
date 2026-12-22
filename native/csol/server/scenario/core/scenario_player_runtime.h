@@ -4,6 +4,7 @@
 #include "scenario_session.h"
 #include "../../../scenario/core/feature3.hpp"
 #include "../../../scenario/core/player_motion.hpp"
+#include "../../../scenario/core/player_poison.hpp"
 #include "../../scenario_active_skill_effects.h"
 #include "../../scenario_character_skills/shield.hpp"
 #include <cstddef>
@@ -342,6 +343,13 @@ struct CSOLScenarioPlayerRuntimeState
     bool actionKnockbackBlocked{};
     CSOLScenarioSkillHealing skillHealing;
     float nextSkillStatus{};
+    // MP player+2EC0: incremented on every 0.5 s status update (114FCE26).
+    // ClientPutInServer 11412110 zeroes it; a new player generation does here.
+    std::uint32_t statusTickCount{};
+    // MP player+200F/+2010/+3034..3036. Labels are the type-9 entries that
+    // 114EEA40 adds with this player's +2014 extra key; 107D19B0 removes them.
+    csol::scenario::poison::State poison;
+    std::vector<std::int32_t> poisonLabels;
     std::map<std::int32_t, float> nextBuffRecovery;
     std::map<std::int32_t, float> nextBuffDamage;
     std::map<int, int> savedSkillAmmo;
@@ -467,6 +475,14 @@ public:
         int damageType, float& damage) const;
     bool UpdatePlayerBuffs(CBasePlayer& player, float now);
     void PlayerSpawnStarted(const EHANDLE& player);
+    // MP 107D0820: Ver2 rules v408 (10611E60) returns true, then 107D2FF0
+    // accepts any unexpired StatBuff with +21 protection. Masks are ignored.
+    bool AnyProtectionActive(const EHANDLE& player, float now) const;
+    // MP 114EEA40(damage, seconds). The caller performs the 114DB530 gate.
+    bool ApplyPoison(const EHANDLE& player, std::uint8_t damage, std::uint8_t seconds,
+        csol::scenario::ConfigError& error);
+    // Original producer writes of player+3034/+3035/+3036 (MPToCL 4B/52/57).
+    bool MarkPoisonScreen(const EHANDLE& player, std::uint8_t subtype);
     bool MonsterTrapActive(const EHANDLE& player, float now) const;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> MonsterSkillLife(const EHANDLE& player) const;
     bool MonsterWeaponDropBlocked(const EHANDLE& player, float now) const;
@@ -689,6 +705,10 @@ private:
         csol::scenario::ConfigError& error);
     bool UpdatePeriodicBuffs(CSOLPlayerRecoveryCall& call, csol::scenario::ConfigError& error);
     bool PublishLabels(const std::shared_ptr<CSOLScenarioPlayerRuntimeState>& state, float now);
+    // 114FF1A9..114FF452 inside the 0.5 s status update.
+    bool UpdatePoison(CSOLPlayerRecoveryCall& call,
+        const std::shared_ptr<CSOLScenarioPlayerRuntimeState>& state, csol::scenario::ConfigError& error);
+    void RemovePoisonLabels(CSOLScenarioPlayerRuntimeState& state);
     bool ReadKillEntitySource(CSOLMonsterDeathCall& call, CBaseEntity& entity, int& value,
         csol::scenario::ConfigError& error);
     bool ReadEntitySource(CBaseEntity& entity, int& value, csol::scenario::ConfigError& error);

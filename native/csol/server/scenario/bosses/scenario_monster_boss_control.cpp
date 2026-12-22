@@ -4,6 +4,7 @@
 #include "scenario_oberon_blackhole.h"
 #include "../core/scenario_session.h"
 #include "../../../scenario/monsters/monster_appearances.hpp"
+#include "../../../scenario/bosses/zombi_boss.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -90,9 +91,25 @@ bool CCSOLMonsterBossControl::Reset(CSOLMonsterSpawnCall& call, CSOLMonsterSpawn
     if (!services || !services->OwnerCurrent() ||
         (m_state && (m_state->busy || m_state->position.startingJump))) return false;
     auto* monster = call.Current();
+    const bool oberon = monster && monster->Type() &&
+        monster->TypeId() == 30200 && monster->Type()->skill == 1002;
+    // Explicit factory records whose classes derive from CZombiBossImprov use
+    // the same control: 30300 CDioneImprov (ctor 113BB410 calls base ctor
+    // 113E4940, vtable 119B797C), 30600 CRevenantImprov (RTTI 119BB544) and
+    // 31500 CLightZombieBoss <- CBaseZombieBossImprov (11806968 / 1181BD68).
+    // 30500 also builds CDioneImprov, but its culvert tail is not implemented.
+    const bool derived = monster && (monster->TypeId() == 30300 || monster->TypeId() == 30600 ||
+        monster->TypeId() == 31500);
+    const bool zombiBoss = monster && monster->Type() && monster->Type()->skill >= 1000 &&
+        (derived || csol::scenario::zombi_boss::FactoryDefaultRecord(monster->TypeId()));
     if (!monster || !monster->Behavior() || !gpGlobals || !m_skills || !monster->Type() ||
-        monster->TypeId() != 30200 || monster->Type()->skill != 1002 || !std::isfinite(gpGlobals->time))
-    { error.message = "Oberon skill control requires its live type30200/skill1002 spawn"; return false; }
+        !(m_kind == CSOLBossControlKind::Oberon ? oberon : zombiBoss) || !std::isfinite(gpGlobals->time))
+    {
+        error.message = m_kind == CSOLBossControlKind::Oberon ?
+            "Oberon skill control requires its live type30200/skill1002 spawn" :
+            "CZombiBossImprov control requires a live factory-default Boss record";
+        return false;
+    }
     // The original explicit reset does not clear the active SK row/end clock.
     // Normal factory creation uses a new Oberon; retain these fields when a
     // caller explicitly resets an existing control instead of fabricating a
@@ -119,6 +136,7 @@ bool CCSOLMonsterBossControl::Reset(CSOLMonsterSpawnCall& call, CSOLMonsterSpawn
     { if (Current(call, state)) error.message = "Oberon reset motion failed"; return false; }
     Expire(state->movement); Expire(state->avoidance); Expire(state->path);
     Expire(state->clocks.target); Expire(state->clocks.selection);
+    Expire(state->contact); // 113E87B0 also writes +1E14 = -1
     Start(state->effect, 99999.0f);
     Start(state->clocks.startCheck, 99999.0f);
     Start(state->clocks.force, 99999.0f);
@@ -132,7 +150,8 @@ bool CCSOLMonsterBossControl::Reset(CSOLMonsterSpawnCall& call, CSOLMonsterSpawn
     return Current(call, state) != nullptr;
 }
 
-bool CCSOLMonsterBossControl::Select(CSOLMonsterSpawnCall& call, csol::scenario::ConfigError& error)
+bool CCSOLMonsterBossControl::Select(CSOLMonsterSpawnCall& call, csol::scenario::ConfigError& error,
+    RowFilter allowed, const void* context)
 {
     const auto keepAlive = shared_from_this();
     const auto services = m_services.lock();
@@ -150,6 +169,7 @@ bool CCSOLMonsterBossControl::Select(CSOLMonsterSpawnCall& call, csol::scenario:
     for (const auto rowIndex : group->second)
     {
         const auto& row = m_skills->Table().rows[rowIndex];
+        if (allowed && !allowed(context, row)) continue;
         if (!(gpGlobals->time > m_skills->State(rowIndex)->cooldownDeadline) ||
             !(health >= row.startHealthMin && health <= row.startHealthMax)) continue;
         // maxClients is deliberately re-read as in MP's loop. An engine
@@ -243,8 +263,16 @@ CSOLBossBeginResult CCSOLMonsterBossControl::TryBegin(CSOLMonsterSpawnCall& call
     auto* target = state->target.Get<CBaseEntity>();
     if (!target) return Result::Waiting;
     const auto& row = m_skills->Table().rows[*state->row];
-    if (row.type < 3 || row.type > 9)
-    { error.message = "Oberon begin does not implement this SK type"; return Result::Failed; }
+    if (m_kind == CSOLBossControlKind::Oberon ? (row.type < 3 || row.type > 9) :
+        (row.type == 0xA6 || row.type == 0xFA || row.type == 0xFB))
+    {
+        // 113E4A40 types 0xA6/0xFA/0xFB use manager/region state that is not
+        // reconstructed; never start them without their original branch.
+        error.message = m_kind == CSOLBossControlKind::Oberon ?
+            "Oberon begin does not implement this SK type" :
+            "CZombiBossImprov begin branch 0xA6/0xFA/0xFB is not implemented";
+        return Result::Failed;
+    }
     const float distance = Square3(target->pev->origin - monster->pev->origin);
     if (!(row.approachDistanceSquared >= distance) && !state->clocks.force.Elapsed(gpGlobals->time))
         return Result::Waiting;
@@ -297,6 +325,19 @@ CSOLBossBeginResult CCSOLMonsterBossControl::TryBegin(CSOLMonsterSpawnCall& call
     if (!target) return Result::Cancelled;
     state->position.faceGoal = target->pev->origin;
     state->position.faceRequested = true; // original v24 queues facing for F4
+    if (m_kind == CSOLBossControlKind::ZombiBoss && row.type == 2)
+    {
+        // 113E4CD8: re-read target and host after v24, then store the rush.
+        target = state->target.Get<CBaseEntity>();
+        monster = current();
+        if (!target || !monster) return Result::Cancelled;
+        const Vector delta(target->pev->origin.x - monster->pev->origin.x,
+            target->pev->origin.y - monster->pev->origin.y, target->pev->origin.z - monster->pev->origin.z);
+        const auto rush = csol::scenario::zombi_boss::RushVelocity({delta.x, delta.y, delta.z}, row.rushPower);
+        state->launchVelocity = Vector(rush[0], rush[1], rush[2]);
+        if (!Finite(state->launchVelocity))
+        { error.message = "CZombiBossImprov rush velocity is not finite"; return Result::Failed; }
+    }
     csol::scenario::ConfigError diagnostic;
     const bool notified = services->RulesSkillStarted(call, diagnostic);
     if (!current()) return Result::Cancelled;
@@ -419,6 +460,7 @@ bool CCSOLMonsterBossControl::Interrupt(CSOLMonsterSpawnCall& call, std::int16_t
     if (!gpGlobals || !ResetMotion(call, state))
     { if (Current(call, state)) error.message = "Boss interruption motion reset failed"; return false; }
     Expire(state->movement); Expire(state->avoidance); Expire(state->path); Expire(state->clocks.target);
+    Expire(state->contact); // 113E81C7 writes +1E14 = -1
     Start(state->effect, 99999.0f); Start(state->clocks.startCheck, 99999.0f); Start(state->clocks.force, 99999.0f);
     state->repeatCount = 0;
     if (interruptState == -1)

@@ -5,6 +5,8 @@
 #include "scenario_monster_skills.h"
 #include "../bosses/scenario_oberon.h"
 #include "../bosses/scenario_zombi_boss.h"
+#include "../bosses/scenario_light_zombie.h"
+#include "../bosses/scenario_teddy_bear.h"
 #include "../../../scenario/bosses/zombi_boss.hpp"
 #include "../core/scenario_runtime.h"
 #include "../core/scenario_session.h"
@@ -117,6 +119,53 @@ std::unique_ptr<CCSOLMonsterSpawnBehavior> CCSOLScenarioMonsterServices::CreateB
         auto damage = std::make_shared<CCSOLOrdinaryMonsterDamage>(m_session->Map(), Deaths(),
             players, equipment, weapons, m_damage);
         return std::make_unique<CCSOLZombiBossBehavior>(m_zombiBoss, std::move(damage), skills);
+    }
+    if (recordId == csol::scenario::light_zombie::TypeId && monster->Type() &&
+        monster->Type()->skill == csol::scenario::light_zombie::SkillKey)
+    {
+        // MP 113E5400 branch 113E5955: CLightZombieBoss (alloc 0x1E8C, ctor 10983E90).
+        const auto rewards = m_session->HitRewards();
+        const auto players = m_session->Players();
+        const auto equipment = m_session->EquipmentState();
+        const auto weapons = m_session->Weapons();
+        const auto skills = m_session->BossSkills();
+        if (!m_damage || !rewards || !players || !equipment || !weapons || !skills)
+        { error.message = "CLightZombieBoss requires active damage/reward/player/equipment/weapon/SK services"; return {}; }
+        if (!m_zombiBoss)
+        {
+            m_zombiBoss = std::make_shared<CCSOLZombiBossServices>(runtime, shared_from_this());
+            if (Pin() != runtime || !Current(call)) return {};
+        }
+        auto damage = std::make_shared<CCSOLOrdinaryMonsterDamage>(m_session->Map(), Deaths(),
+            players, equipment, weapons, m_damage);
+        return std::make_unique<CCSOLLightZombieBehavior>(m_zombiBoss, std::move(damage), skills);
+    }
+    if (recordId == csol::scenario::teddy::TypeId && monster->Type() &&
+        monster->Type()->skill == csol::scenario::teddy::SkillKey)
+    {
+        // MP 113E5400 branch 113E5D09: TeddyBear (alloc 0x1EB0, ctor 10995960).
+        const auto rewards = m_session->HitRewards();
+        const auto players = m_session->Players();
+        const auto equipment = m_session->EquipmentState();
+        const auto weapons = m_session->Weapons();
+        const auto skills = m_session->BossSkills();
+        if (!m_damage || !rewards || !players || !equipment || !weapons || !skills)
+        { error.message = "TeddyBear requires active damage/reward/player/equipment/weapon/SK services"; return {}; }
+        auto services = std::make_shared<CCSOLTeddyBearServices>(runtime, shared_from_this());
+        if (!m_dioneTentacles)
+        {
+            // CTentacle indices (109984F0 PrecacheOther("tentacle") at worldspawn);
+            // shared with Dione, both use the 113E7C10 variant table.
+            auto tentacles = std::make_shared<CSOLTeddyTentacleResources>();
+            if (!CSOL_PrecacheTeddyTentacleResources(m_session->Map().EntityAccess(), *tentacles, error) ||
+                Pin() != runtime || !Current(call)) return {};
+            m_dioneTentacles = std::move(tentacles);
+            m_dioneTentacleEffects = std::make_shared<CCSOLSessionTentacleEffects>(m_session);
+        }
+        auto damage = std::make_shared<CCSOLOrdinaryMonsterDamage>(m_session->Map(), Deaths(),
+            players, equipment, weapons, m_damage);
+        return std::make_unique<CCSOLTeddyBearBehavior>(std::move(services), std::move(damage), skills,
+            m_dioneTentacleEffects, *m_dioneTentacles);
     }
     if (recordId != 30200 || !monster->Type() || monster->Type()->skill != 1002)
     {

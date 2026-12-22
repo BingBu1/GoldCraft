@@ -7,6 +7,7 @@
 #include "../../../scenario/monsters/scenario_monster_effects.hpp"
 #include "../../../scenario/custom/monster_stains.hpp"
 #include "../../../cso_tent.hpp"
+#include "../../../character_skill_protocol.hpp"
 #include "../../../scenario/core/playerclip.hpp"
 #include "../../../scenario/bosses/oberon_hint.hpp"
 #include "../../../scenario/monsters/frozen_death.hpp"
@@ -29,17 +30,128 @@ namespace
 // a map-owned object: a message hook can reset/replace that object before End.
 bool g_scenarioMessageOpen{};
 std::array<int, 2> g_gibSplashDecals{-1, -1};
+struct ScenarioMessageScope
+{
+    ScenarioMessageScope() { g_scenarioMessageOpen = true; }
+    ~ScenarioMessageScope() { g_scenarioMessageOpen = false; }
+};
+}
+
+bool CCSOLScenarioMessages::Register()
+{
+    m_messageId = 0;
+    m_upgradeMessageId = 0;
+    m_statusMessageId = 0;
+    m_skillSnapshotId = 0;
+    m_monsterEffectId = 0;
+    m_playerClipMessageId = 0;
+    m_frozenIceMessageId = 0;
+    m_frozenSmokeMessageId = 0;
+    m_consumableIconMessageId = 0;
+    m_respawnTextMessageId = 0;
+    m_respawnHintMessageId = 0;
+    m_valueSyncMessageId = 0;
+    m_tempEmitMessageId = 0;
+    m_worldEffectMessageId = 0;
+    if (!g_engfuncs.pfnRegUserMsg) return false;
+    const int id = REG_USER_MSG("MPToCL", -1);
+    // GoldSrc transmits a user-message number as a byte. A failed registration
+    // must not make MESSAGE_BEGIN send an engine service opcode instead.
+    if (id < 64 || id > 255) return false;
+    const int upgrades = REG_USER_MSG("ZBSVer2", -1);
+    if (upgrades < 64 || upgrades > 255) return false;
+    const int status = REG_USER_MSG("MPToCL2", -1);
+    if (status < 64 || status > 255) return false;
+    const int skillSnapshot = REG_USER_MSG("CsoSkState", 15);
+    if (skillSnapshot < 64 || skillSnapshot > 255) return false;
+    const int monsterEffect = REG_USER_MSG(csol::monster_effects::Message, -1);
+    if (monsterEffect < 64 || monsterEffect > 255) return false;
+    const int playerClip = REG_USER_MSG(csol::playerclip::Message, -1);
+    if (playerClip < 64 || playerClip > 255) return false;
+    const int frozenIce = REG_USER_MSG(csol::frozen_death::IceMessage,
+        static_cast<int>(csol::frozen_death::IcePayloadSize));
+    if (frozenIce < 64 || frozenIce > 255) return false;
+    const int frozenSmoke = REG_USER_MSG(csol::frozen_smoke::SmokeMessage,
+        static_cast<int>(csol::frozen_smoke::PayloadSize));
+    if (frozenSmoke < 64 || frozenSmoke > 255) return false;
+    const int consumableIcon = REG_USER_MSG("HudIcon", 2);
+    if (consumableIcon < 64 || consumableIcon > 255) return false;
+    const int respawnText = REG_USER_MSG("TextMsg", -1);
+    if (respawnText < 64 || respawnText > 255) return false;
+    const int respawnHint = REG_USER_MSG("HudTextArgs", -1);
+    if (respawnHint < 64 || respawnHint > 255) return false;
+    const int valueSync = REG_USER_MSG("ValueSync", -1);
+    if (valueSync < 64 || valueSync > 255) return false;
+    // Same name as the elite visual registration; the engine returns one id.
+    const int tempEmit = REG_USER_MSG("TempEmit", -1);
+    if (tempEmit < 64 || tempEmit > 255) return false;
+    const int worldEffect = REG_USER_MSG(csol::skillfx::MessageName, -1);
+    if (worldEffect < 64 || worldEffect > 255) return false;
+    m_messageId = id;
+    m_upgradeMessageId = upgrades;
+    m_statusMessageId = status;
+    m_skillSnapshotId = skillSnapshot;
+    m_monsterEffectId = monsterEffect;
+    m_playerClipMessageId = playerClip;
+    m_frozenIceMessageId = frozenIce;
+    m_frozenSmokeMessageId = frozenSmoke;
+    m_consumableIconMessageId = consumableIcon;
+    m_respawnTextMessageId = respawnText;
+    m_respawnHintMessageId = respawnHint;
+    m_valueSyncMessageId = valueSync;
+    m_tempEmitMessageId = tempEmit;
+    m_worldEffectMessageId = worldEffect;
+    // The engine has already loaded its base decal catalog at startup.
+    g_gibSplashDecals = g_engfuncs.pfnDecalIndex
+        ? std::array{DECAL_INDEX("{bigblood1"), DECAL_INDEX("{bigblood2")}
+        : std::array{-1, -1};
+    return true;
+}
+
+void CCSOLScenarioMessages::WarnVisualFailure(CSOLScenarioVisual visual, const char* detail) const
+{
+    static constexpr const char* names[]{
+        "Boss skill hint", "Boss skill start", "Tentacle model", "Tentacle debris", "Tentacle shake",
+        "Boss impact", "Boss blood", "Boss blood screen", "Teddy ground", "Teddy attack model",
+        "Teddy sparks", "Teddy Meteor", "Teddy blackhole", "Teddy slide", "Oberon debris"
+    };
+    static_assert(std::size(names) == static_cast<unsigned>(CSOLScenarioVisual::Count) && std::size(names) <= 32);
+    const auto index = static_cast<unsigned>(visual);
+    if (index >= std::size(names) || !g_engfuncs.pfnAlertMessage) return;
+    const auto mask = std::uint32_t{1} << index;
+    if (m_visualWarnings & mask) return;
+    // Publish before ALERT: a plugin callback can recurse or retire this map.
+    m_visualWarnings |= mask;
+    ALERT(at_console, "CSOL: optional visual unavailable [%s]: %s; gameplay continues (reported once per map)\n",
+        names[index], detail ? detail : "effect message could not be sent");
+}
+
+namespace
+{
 void WriteRawFloat(float value) { WRITE_LONG(std::bit_cast<std::int32_t>(value)); }
 bool FiniteAll(std::initializer_list<float> values)
 {
     for (const float value : values) if (!std::isfinite(value)) return false;
     return true;
 }
-struct ScenarioMessageScope
+}
+
+bool CCSOLScenarioMessages::SendTeddyMeteorExplosion(const Vector& visualOrigin, const Vector& pasOrigin,
+    int modelIndex, std::uint8_t scale) const
 {
-    ScenarioMessageScope() { g_scenarioMessageOpen = true; }
-    ~ScenarioMessageScope() { g_scenarioMessageOpen = false; }
-};
+    if (g_scenarioMessageOpen || modelIndex <= 0 || modelIndex > 32767 ||
+        !FiniteAll({visualOrigin.x, visualOrigin.y, visualOrigin.z, pasOrigin.x, pasOrigin.y, pasOrigin.z}) ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte ||
+        !g_engfuncs.pfnWriteShort || !g_engfuncs.pfnWriteCoord) return false;
+    const Vector visual = visualOrigin, route = pasOrigin;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, route);
+    WRITE_BYTE(TE_EXPLOSION);
+    WRITE_COORD(visual.x); WRITE_COORD(visual.y); WRITE_COORD(visual.z);
+    WRITE_SHORT(modelIndex);
+    WRITE_BYTE(scale); WRITE_BYTE(30); WRITE_BYTE(0);
+    MESSAGE_END();
+    return true;
 }
 
 bool CCSOLScenarioMessages::SendTempEmit(const TempEmit& e) const
@@ -83,93 +195,25 @@ bool CCSOLScenarioMessages::SendTempEmit(const TempEmit& e) const
     return true;
 }
 
-bool CCSOLScenarioMessages::SendBalrog1PoisonAttachment(edict_t* recipient, int monsterIndex,
-    const std::array<float,3>& localOffset, float duration, std::uint32_t tag) const
+bool CCSOLScenarioMessages::SendTempEmitStop(int group, int owner) const
 {
-    if (g_scenarioMessageOpen || !m_messageId || !recipient || recipient->free ||
-        monsterIndex <= 0 || monsterIndex > 0x7fff || !std::isfinite(duration) ||
-        duration < 0.f || duration >= 3276.8f ||
-        !std::all_of(localOffset.begin(), localOffset.end(), [](float v) { return std::isfinite(v); }) ||
-        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd ||
-        !g_engfuncs.pfnWriteByte || !g_engfuncs.pfnWriteShort || !g_engfuncs.pfnWriteCoord) return false;
-    const int id = m_messageId;
-    // Original MULSS then CVTTSS2SI before WRITE_SHORT. The tag is a
-    // sequence shared by all recipients, independently of model allocation.
-    const int tenths = static_cast<int>(duration * 10.f);
-    const auto serial = std::bit_cast<std::int16_t>(static_cast<std::uint16_t>(tag));
+    if (g_scenarioMessageOpen || !m_tempEmitMessageId || owner < 0 || owner > 0x7fff ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte ||
+        !g_engfuncs.pfnWriteShort || !g_engfuncs.pfnWriteLong || !g_engfuncs.pfnWriteCoord ||
+        !g_engfuncs.pfnWriteString) return false;
+    const int id = m_tempEmitMessageId;
     const ScenarioMessageScope scope;
-    MESSAGE_BEGIN(MSG_ONE, id, nullptr, recipient);
-    WRITE_BYTE(42); WRITE_SHORT(monsterIndex); WRITE_SHORT(34);
-    WRITE_COORD(localOffset[0]); WRITE_COORD(localOffset[1]); WRITE_COORD(localOffset[2]);
-    WRITE_SHORT(tenths); WRITE_SHORT(serial);
+    MESSAGE_BEGIN(MSG_BROADCAST, id);
+    WRITE_STRING("sprites/dot.spr");
+    WRITE_SHORT(owner);
+    for (int i = 0; i < 6; ++i) WRITE_COORD(0.0f);
+    WRITE_SHORT(0);
+    WriteRawFloat(0.0f);
+    WriteRawFloat(0.0f);
+    WRITE_LONG(0x400); // 114937CF: raw 0x400, no 0x800 bit and no attachment byte
+    WRITE_SHORT(group);
+    WRITE_BYTE(0);
     MESSAGE_END();
-    return true;
-}
-
-bool CCSOLScenarioMessages::Register()
-{
-    m_messageId = 0;
-    m_upgradeMessageId = 0;
-    m_statusMessageId = 0;
-    m_skillSnapshotId = 0;
-    m_monsterEffectId = 0;
-    m_playerClipMessageId = 0;
-    m_frozenIceMessageId = 0;
-    m_frozenSmokeMessageId = 0;
-    m_consumableIconMessageId = 0;
-    m_respawnTextMessageId = 0;
-    m_respawnHintMessageId = 0;
-    m_valueSyncMessageId = 0;
-    m_tempEmitMessageId = 0;
-    if (!g_engfuncs.pfnRegUserMsg) return false;
-    const int id = REG_USER_MSG("MPToCL", -1);
-    // GoldSrc transmits a user-message number as a byte. A failed registration
-    // must not make MESSAGE_BEGIN send an engine service opcode instead.
-    if (id < 64 || id > 255) return false;
-    const int upgrades = REG_USER_MSG("ZBSVer2", -1);
-    if (upgrades < 64 || upgrades > 255) return false;
-    const int status = REG_USER_MSG("MPToCL2", -1);
-    if (status < 64 || status > 255) return false;
-    const int skillSnapshot = REG_USER_MSG("CsoSkState", 15);
-    if (skillSnapshot < 64 || skillSnapshot > 255) return false;
-    const int monsterEffect = REG_USER_MSG(csol::monster_effects::Message, -1);
-    if (monsterEffect < 64 || monsterEffect > 255) return false;
-    const int playerClip = REG_USER_MSG(csol::playerclip::Message, -1);
-    if (playerClip < 64 || playerClip > 255) return false;
-    const int frozenIce = REG_USER_MSG(csol::frozen_death::IceMessage,
-        static_cast<int>(csol::frozen_death::IcePayloadSize));
-    if (frozenIce < 64 || frozenIce > 255) return false;
-    const int frozenSmoke = REG_USER_MSG(csol::frozen_smoke::SmokeMessage,
-        static_cast<int>(csol::frozen_smoke::PayloadSize));
-    if (frozenSmoke < 64 || frozenSmoke > 255) return false;
-    const int consumableIcon = REG_USER_MSG("HudIcon", 2);
-    if (consumableIcon < 64 || consumableIcon > 255) return false;
-    const int respawnText = REG_USER_MSG("TextMsg", -1);
-    if (respawnText < 64 || respawnText > 255) return false;
-    const int respawnHint = REG_USER_MSG("HudTextArgs", -1);
-    if (respawnHint < 64 || respawnHint > 255) return false;
-    const int valueSync = REG_USER_MSG("ValueSync", -1);
-    if (valueSync < 64 || valueSync > 255) return false;
-    // Same name as the elite visual registration; the engine returns one id.
-    const int tempEmit = REG_USER_MSG("TempEmit", -1);
-    if (tempEmit < 64 || tempEmit > 255) return false;
-    m_messageId = id;
-    m_upgradeMessageId = upgrades;
-    m_statusMessageId = status;
-    m_skillSnapshotId = skillSnapshot;
-    m_monsterEffectId = monsterEffect;
-    m_playerClipMessageId = playerClip;
-    m_frozenIceMessageId = frozenIce;
-    m_frozenSmokeMessageId = frozenSmoke;
-    m_consumableIconMessageId = consumableIcon;
-    m_respawnTextMessageId = respawnText;
-    m_respawnHintMessageId = respawnHint;
-    m_valueSyncMessageId = valueSync;
-    m_tempEmitMessageId = tempEmit;
-    // The engine has already loaded its base decal catalog at startup.
-    g_gibSplashDecals = g_engfuncs.pfnDecalIndex
-        ? std::array{DECAL_INDEX("{bigblood1"), DECAL_INDEX("{bigblood2")}
-        : std::array{-1, -1};
     return true;
 }
 
@@ -220,13 +264,24 @@ bool CCSOLScenarioMessages::SendMonsterZombieBomb(const float* origin) const
     return WriteMonsterExplosion(origin, csol::monster_effects::ZombieBomb, 0.0f);
 }
 
-bool CCSOLScenarioMessages::SendCsoTent(const csol::cso_tent::Model& tent, const Vector& pvsOrigin) const
+bool CCSOLScenarioMessages::SendCsoTent(const csol::cso_tent::Model& tent, const Vector& pvsOrigin,
+    const char** failure) const
 {
+    if (failure) *failure = nullptr;
+    const auto reject = [&](const char* reason)
+    {
+        if (failure) *failure = reason;
+        return false;
+    };
+    if (g_scenarioMessageOpen) return reject("another scenario packet is open");
+    if (!m_monsterEffectId) return reject("CsoMonFX is not registered");
+    if (!std::isfinite(pvsOrigin.x) || !std::isfinite(pvsOrigin.y) || !std::isfinite(pvsOrigin.z))
+        return reject("visibility origin is not finite");
+    if (!g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte)
+        return reject("engine message callbacks are unavailable");
     std::size_t size{};
     const auto payload = csol::cso_tent::Write(tent, size);
-    if (g_scenarioMessageOpen || !m_monsterEffectId || !payload ||
-        !std::isfinite(pvsOrigin.x) || !std::isfinite(pvsOrigin.y) || !std::isfinite(pvsOrigin.z) ||
-        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte) return false;
+    if (!payload) return reject("model coordinates or angles cannot be encoded");
     const int id = m_monsterEffectId;
     const Vector position(pvsOrigin);
     const ScenarioMessageScope scope;
@@ -248,6 +303,35 @@ bool CCSOLScenarioMessages::SendCsoTent(const csol::cso_tent::Sprite& tent) cons
     // MP1155CBD0/1155CDE0: MessageBegin(MSG_BROADCAST=0, ..., null, null).
     MESSAGE_BEGIN(MSG_BROADCAST, id);
     for (const auto byte : *payload) WRITE_BYTE(byte);
+    MESSAGE_END();
+    return true;
+}
+
+bool CCSOLScenarioMessages::SendCsoTent(const csol::cso_tent::Explosion& tent, const Vector& pasOrigin) const
+{
+    const auto payload = csol::cso_tent::Write(tent);
+    if (g_scenarioMessageOpen || !m_monsterEffectId || !payload ||
+        !std::isfinite(pasOrigin.x) || !std::isfinite(pasOrigin.y) || !std::isfinite(pasOrigin.z) ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte) return false;
+    const int id = m_monsterEffectId;
+    const Vector position(pasOrigin);
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_PAS, id, position);
+    for (const auto byte : *payload) WRITE_BYTE(byte);
+    MESSAGE_END();
+    return true;
+}
+
+bool CCSOLScenarioMessages::SendWorldEffect(const csol::skillfx::WorldEffect& effect) const
+{
+    if (g_scenarioMessageOpen || !m_worldEffectMessageId ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte) return false;
+    const auto payload = csol::skillfx::Encode(effect);
+    if (payload.empty()) return false;
+    const int id = m_worldEffectMessageId;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_BROADCAST, id);
+    for (const auto byte : payload) WRITE_BYTE(byte);
     MESSAGE_END();
     return true;
 }
@@ -778,6 +862,29 @@ bool CCSOLScenarioMessages::SendZombieBombProtection(edict_t* recipient, float d
     return true;
 }
 
+bool CCSOLScenarioMessages::SendBalrog1PoisonAttachment(edict_t* recipient, int monsterIndex,
+    const std::array<float,3>& localOffset, float duration, std::uint32_t tag) const
+{
+    if (g_scenarioMessageOpen || !m_messageId || !recipient || recipient->free ||
+        monsterIndex <= 0 || monsterIndex > 0x7fff || !std::isfinite(duration) ||
+        duration < 0.f || duration >= 3276.8f ||
+        !std::all_of(localOffset.begin(), localOffset.end(), [](float v) { return std::isfinite(v); }) ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd ||
+        !g_engfuncs.pfnWriteByte || !g_engfuncs.pfnWriteShort || !g_engfuncs.pfnWriteCoord) return false;
+    const int id = m_messageId;
+    // Original MULSS then CVTTSS2SI before WRITE_SHORT. The tag is a
+    // sequence shared by all recipients, independently of model allocation.
+    const int tenths = static_cast<int>(duration * 10.f);
+    const auto serial = std::bit_cast<std::int16_t>(static_cast<std::uint16_t>(tag));
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ONE, id, nullptr, recipient);
+    WRITE_BYTE(42); WRITE_SHORT(monsterIndex); WRITE_SHORT(34);
+    WRITE_COORD(localOffset[0]); WRITE_COORD(localOffset[1]); WRITE_COORD(localOffset[2]);
+    WRITE_SHORT(tenths); WRITE_SHORT(serial);
+    MESSAGE_END();
+    return true;
+}
+
 bool CCSOLScenarioMessages::SendMonsterDamageEffect(edict_t* recipient, int monsterIndex,
     int subtype, float height, float magnitude) const
 {
@@ -1285,6 +1392,32 @@ bool CCSOLScenarioMessages::SendBloodScreen(edict_s* recipient) const
     return true;
 }
 
+bool CCSOLScenarioMessages::SendPoisonScreen(edict_s* recipient, std::uint8_t subtype) const
+{
+    if (g_scenarioMessageOpen || !m_messageId || !recipient || recipient->free ||
+        (subtype != 0x4B && subtype != 0x52 && subtype != 0x57) ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte)
+        return false;
+    const int id = m_messageId;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ONE, id, nullptr, recipient);
+    WRITE_BYTE(subtype);
+    MESSAGE_END();
+    return true;
+}
+
+bool CCSOLScenarioMessages::SendTeddyGiftShake(edict_s* recipient) const
+{
+    if (g_scenarioMessageOpen || !recipient || recipient->free || gmsgShake < 64 || gmsgShake > 255 ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteShort) return false;
+    const int id = gmsgShake;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ONE, id, nullptr, recipient);
+    WRITE_SHORT(0xA000); WRITE_SHORT(0x2000); WRITE_SHORT(0x6400);
+    MESSAGE_END();
+    return true;
+}
+
 bool CCSOLScenarioMessages::SendTeddyTentacleShake(edict_s* recipient) const
 {
     if (g_scenarioMessageOpen || !recipient || recipient->free || gmsgShake < 64 || gmsgShake > 255 ||
@@ -1592,6 +1725,36 @@ bool CCSOLScenarioMessages::SendTeddyTentacleDebris(const float* origin, int mod
     return true;
 }
 
+bool CCSOLScenarioMessages::SendTeddyGroundDebris(const float* origin, int modelIndex) const
+{
+    if (g_scenarioMessageOpen || !origin || modelIndex <= 0 || modelIndex > 32767 ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte ||
+        !g_engfuncs.pfnWriteShort || !g_engfuncs.pfnWriteCoord) return false;
+    Vector encoded;
+    for (int axis = 0; axis != 3; ++axis)
+    {
+        std::int16_t coordinate{};
+        if (!csol::cso_tent::detail::Coord(origin[axis], coordinate)) return false;
+        encoded[axis] = static_cast<float>(coordinate) * .125f;
+    }
+    // MP10996E03..10996E80 -> 113E7810. Copy before callbacks can revoke
+    // the source entity; the caller revalidates its lease after this packet.
+    const Vector position(origin);
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, position);
+    WRITE_BYTE(TE_BREAKMODEL);
+    WRITE_COORD(encoded.x); WRITE_COORD(encoded.y); WRITE_COORD(encoded.z);
+    WRITE_COORD(6); WRITE_COORD(6); WRITE_COORD(2);
+    WRITE_COORD(0); WRITE_COORD(0); WRITE_COORD(100);
+    WRITE_BYTE(5);
+    WRITE_SHORT(modelIndex);
+    WRITE_BYTE(5);
+    WRITE_BYTE(5); // .5 seconds * 10.
+    WRITE_BYTE(64);
+    MESSAGE_END();
+    return true;
+}
+
 bool CCSOLScenarioMessages::SendTeddyBlackholeDebris(const float* origin, int modelIndex) const
 {
     if (g_scenarioMessageOpen || !origin || modelIndex <= 0 || modelIndex > 32767 ||
@@ -1656,22 +1819,4 @@ bool CCSOLScenarioMessages::SendTeddyBlackholeSmoke(const float* origin) const
     WRITE_COORD(encoded.x); WRITE_COORD(encoded.y); WRITE_COORD(encoded.z);
     MESSAGE_END();
     return true;
-}
-
-void CCSOLScenarioMessages::WarnVisualFailure(CSOLScenarioVisual visual, const char* detail) const
-{
-    static constexpr const char* names[]{
-        "Boss skill hint", "Boss skill start", "Tentacle model", "Tentacle debris", "Tentacle shake",
-        "Boss impact", "Boss blood", "Boss blood screen", "Teddy ground", "Teddy attack model",
-        "Teddy sparks", "Teddy Meteor", "Teddy blackhole", "Teddy slide", "Oberon debris"
-    };
-    static_assert(std::size(names) == static_cast<unsigned>(CSOLScenarioVisual::Count) && std::size(names) <= 32);
-    const auto index = static_cast<unsigned>(visual);
-    if (index >= std::size(names) || !g_engfuncs.pfnAlertMessage) return;
-    const auto mask = std::uint32_t{1} << index;
-    if (m_visualWarnings & mask) return;
-    // Publish before ALERT: a plugin callback can recurse or retire this map.
-    m_visualWarnings |= mask;
-    ALERT(at_console, "CSOL: optional visual unavailable [%s]: %s; gameplay continues (reported once per map)\n",
-        names[index], detail ? detail : "effect message could not be sent");
 }

@@ -22,3 +22,9 @@ inline constexpr const char* CSOLTeddyBlackholeSmokeSprite = "sprites/smoke_ia.s
 inline constexpr std::array CSOLTeddyMeteorSprites{
     "sprites/burn5.spr", "sprites/burn6.spr", "sprites/burn7.spr"};
 inline constexpr const char* CSOLTeddyMeteorSprite = CSOLTeddyMeteorSprites[0];
+// MP109984F0 precaches GiftBox before Meteor; the two per-class helpers
+// 109984D0/109984C0 consume these models in this exact order.
+inline constexpr std::array CSOLTeddyMeteorEntityModels{
+    "models/supplybox3.mdl", "models/supplybox_xmas.mdl", "models/ef_fireball.mdl"};
+// MP109969B0 ->11516C40: the gift firework's actual emitted sound.
+inline constexpr const char* CSOLTeddyGiftFireworkSound = "weapons/firecracker_explode.wav";

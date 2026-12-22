@@ -91,6 +91,20 @@ int main(int argc,char** argv)
         Pass("models/cache.mdl",false);CHECK(advertised==std::vector<std::string>{"sound/weapons/cache_a.wav"});
         Base();Set("models/cache.mdl",EventModel(5005,"100weapons/cache_a.wav"));
         Pass("models/cache.mdl",false);CHECK(advertised==std::vector<std::string>{"sound/weapons/cache_a.wav"});
+        Base();Set("models/cache.mdl",EventModel(5005,R"(300weapons\cache_a.wav)"));
+        Pass("models/cache.mdl",false);Pass("models/cache.mdl",true);
+        CHECK(advertised==std::vector<std::string>{"sound/weapons/cache_a.wav"});
+        for(const auto* value:{R"(300\root.wav)",R"(300\\host\sample.wav)",R"(300/abs.wav)",
+                               R"(300weapons\\sample.wav)",R"(300.\sample.wav)",R"(300weapons/.\sample.wav)"}) {
+            Base();Set("models/cache.mdl",EventModel(5005,value));
+            Reject([]{Oracle("models/cache.mdl");},"invalid studio sound path");
+        }
+        for(const auto* value:{R"(300..\outside.wav)",R"(300weapons\..\outside.wav)",R"(300X:\sample.wav)"}) {
+            Base();Set("models/cache.mdl",EventModel(5005,value));
+            Reject([]{Oracle("models/cache.mdl");},"invalid weapon dependency");
+        }
+        Base();Set("models/cache.mdl",EventModel(5005,R"(300weapons\absent.wav)"));
+        Reject([]{Oracle("models/cache.mdl");},"missing weapon dependency: sound/weapons/absent.wav");
         // Two records and two models share exactly one advertised entry per WAV.
         Base();Sounds();Set("models/cache.mdl",EventModel(5008,"",2));
         Set("models/second.mdl",EventModel(5008,"3",2));

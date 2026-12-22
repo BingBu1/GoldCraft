@@ -564,7 +564,8 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         const auto flags = static_cast<std::uint32_t>(call.bits);
         if (independentAction || !flags || (flags & 0x01000060u) || ((flags & 0x08000000u) && !call.context.bytes[6]))
             monster->HostState().lastHitgroup = 0;
-        if (!independentAction)
+        const bool specializedSource = damageBehavior->ReplacesSourceDamage();
+        if (!independentAction || specializedSource)
         {
             int weaponId{};
             if (auto* player = call.Player(); player && call.Inflictor() == player)
@@ -580,7 +581,7 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
                 "monster pre-armor damage is invalid")) return FALSE;
         monster = current();
         csol::scenario::MonsterArmorDamage armor;
-        if (flareBurn)
+        if (flareBurn && !specializedSource)
         {
             // A vulnerable target loses a fixed amount of health. Its own immunity
             // may still reject the pulse in ResolvePreArmorDamage or its behavior.
@@ -594,6 +595,7 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
             monster->pev->armorvalue = armor.remainingArmor;
             call.damage = armor.healthDamage;
         }
+        if (damageBehavior->BlocksHealthDamage(flags)) call.damage = 0;
         if (call.damage == 0.0f)
         { CSOL_FinishMonsterActionDamage(call, false); return TRUE; }
         if (!flareBurn && monster->HostState().damageScaleCount > 0)
@@ -651,6 +653,13 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         if (!step(services->AfterHealthDamage(call, stageError), "mode15 post-damage rules failed")) return FALSE;
         monster = current();
         if (!std::isfinite(monster->pev->health)) return fail("post-damage health is not finite");
+        if (!(0 < monster->pev->health))
+        {
+            const bool allowed = damageBehavior->AllowDeath(spawn, source.Get<CBaseEntity>(), actor.Get<CBaseEntity>());
+            monster = current();
+            if (!monster) return FALSE;
+            if (!allowed) monster->pev->health = 1.0f;
+        }
         if (monster->pev->health <= 0)
         {
             CSOLMonsterDeathArguments arguments;

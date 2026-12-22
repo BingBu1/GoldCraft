@@ -496,7 +496,8 @@ CCSOLScenarioMonster* CCSOLMonsterPool::At(std::size_t slot) const
     // failures reached indirectly through a captured death's Lease check.
     if (!EntityAccessAllowed() || !gpGlobals || !gpGlobals->pStringBase || slot >= m_slots.size()) return nullptr;
     auto* base = m_slots[slot].entity.Get<CBaseEntity>();
-    if (!Live(base) || !FClassnameIs(base->pev, "monster_entity")) return nullptr;
+    const char* classname = slot < Capacity ? "monster_entity" : CSOLSpecialClassnames[slot - Capacity];
+    if (!Live(base) || !FClassnameIs(base->pev, classname)) return nullptr;
     auto* entity = dynamic_cast<CCSOLScenarioMonster*>(base);
     return entity && entity->m_pool == this && entity->m_slot == slot ? entity : nullptr;
 }
@@ -591,7 +592,7 @@ bool CCSOLMonsterPool::Initialize()
     Operation operation(m_busy);
     ++m_generation;
     m_error.clear();
-    for (std::size_t i = 0; i < m_slots.size(); ++i)
+    for (std::size_t i = 0; i < Capacity; ++i)
     {
         const auto name = ALLOC_STRING("monster_entity");
         if (!EntityAccessAllowed()) return false;
@@ -675,9 +676,32 @@ bool CCSOLMonsterPool::ForgetMap()
     return true;
 }
 
+bool CCSOLMonsterPool::AttachSpecial(CSOLSpecialKind kind, CCSOLScenarioMonster& monster,
+    const csol::scenario::MonsterType& type)
+{
+    const auto index = static_cast<std::size_t>(kind);
+    if (index >= CSOLSpecialClassnames.size() || !EntityAccessAllowed() ||
+        m_state != CSOLMonsterPoolState::Ready || m_busy || m_slots[SpecialSlot(kind)].identity ||
+        monster.m_pool || !Live(&monster) || !FClassnameIs(monster.pev, CSOLSpecialClassnames[index]) ||
+        m_lastLease == std::numeric_limits<std::uint64_t>::max()) return false;
+    Operation operation(m_busy);
+    auto& slot = m_slots[SpecialSlot(kind)];
+    slot.entity = &monster;
+    slot.identity = &monster;
+    slot.lease = ++m_lastLease;
+    slot.borrowed = true;
+    monster.m_slot = SpecialSlot(kind);
+    monster.m_pool = this;
+    monster.m_type = &type;
+    monster.m_typeId = type.id;
+    monster.m_damageEffects = std::make_shared<CCSOLMonsterEffects>();
+    ++m_registered;
+    return true;
+}
+
 bool CCSOLMonsterPool::Validate()
 {
-    for (std::size_t i = 0; i < m_slots.size(); ++i)
+    for (std::size_t i = 0; i < Capacity; ++i)
         if (!At(i)) return Fail("scenario monster pool lost an owned entity");
     return true;
 }
@@ -687,6 +711,20 @@ bool CCSOLMonsterPool::Return(std::size_t slot, bool clearCallbacks)
     auto* monster = At(slot);
     if (!monster) return Fail("scenario monster return has no valid entity");
     auto& record = m_slots[slot];
+    if (slot >= Capacity)
+    {
+        // A special has its own edict. Detach before removal can reenter.
+        record = {};
+        --m_registered;
+        monster->m_pool = nullptr;
+        monster->m_type = nullptr;
+        monster->m_behaviorReady = false;
+        monster->pev->takedamage = DAMAGE_NO;
+        monster->SetThink(nullptr);
+        monster->SetTouch(nullptr);
+        UTIL_Remove(monster);
+        return true;
+    }
     // NODRAW is the original guard against duplicate return. Do not infer
     // that a non-solid/dead entity has already returned: death precedes Free.
     if (record.borrowed && (!(monster->pev->effects & EF_NODRAW) || monster->HostState().gibbed))
@@ -731,8 +769,10 @@ bool CCSOLMonsterPool::RestartRound()
     Operation operation(m_busy);
     ++m_generation;
     if (!Validate()) return false;
+    for (std::size_t slot = Capacity; slot < CombatCapacity; ++slot)
+        if (At(slot) && !Return(slot)) return false;
     // Preserve idle FIFO. Append only borrowed slots, in ascending slot order.
-    for (std::size_t i = 0; i < m_slots.size(); ++i)
+    for (std::size_t i = 0; i < Capacity; ++i)
     {
         // Destination round reset must not carry an old player's DOT into
         // the new round. Ordinary Free and early death parking still retain it.
@@ -767,7 +807,7 @@ CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterTyp
     }
     if (m_idle.empty() && priority != 0)
     {
-        for (std::size_t i = 0; i < m_slots.size(); ++i)
+        for (std::size_t i = 0; i < Capacity; ++i)
         {
             const auto* oldType = At(i)->m_type;
             if (!oldType || oldType->priority != 0 ||
@@ -840,7 +880,7 @@ CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterTyp
 bool CCSOLMonsterPool::BeginDeath(CCSOLScenarioMonster& monster, float freeAt,
     csol::scenario::SpawnPoints& points)
 {
-    if (m_busy || !Borrowed(monster) || monster.pev->deadflag == DEAD_DEAD ||
+    if (m_busy || monster.Slot() >= Capacity || !Borrowed(monster) || monster.pev->deadflag == DEAD_DEAD ||
         !std::isfinite(freeAt) || freeAt <= 0) return false;
     Operation operation(m_busy);
     if (m_slots[monster.m_slot].priority != 2)
@@ -857,7 +897,7 @@ bool CCSOLMonsterPool::BeginDeath(CCSOLScenarioMonster& monster, float freeAt,
 bool CCSOLMonsterPool::HasSolidMonster(int type) const
 {
     if (m_state != CSOLMonsterPoolState::Ready) return false;
-    for (std::size_t i = 0; i < m_slots.size(); ++i)
+    for (std::size_t i = 0; i < Capacity; ++i)
         if (const auto* monster = At(i); monster && monster->pev->solid != SOLID_NOT &&
             monster->TypeId() == type) return true;
     return false;
@@ -876,5 +916,5 @@ void CCSOLMonsterPool::EntityDestroyed(CCSOLScenarioMonster& monster)
     if (m_slots[monster.m_slot].identity != &monster) return;
     m_slots[monster.m_slot] = {};
     if (m_registered) --m_registered;
-    if (EntityAccessAllowed()) Fail("scenario monster private data was destroyed before pool shutdown");
+    if (monster.m_slot < Capacity && EntityAccessAllowed()) Fail("scenario monster private data was destroyed before pool shutdown");
 }

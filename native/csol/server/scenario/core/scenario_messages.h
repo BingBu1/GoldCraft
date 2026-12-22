@@ -12,11 +12,12 @@ bool CSOLWriteGuardedDamageNumber(int messageId, edict_s* recipient, CSOLDamageN
 struct CSOLMonsterEffectGuard;
 struct CSOLZombieGibModels;
 namespace csol::scenario { struct ConfigError; }
-namespace csol::cso_tent { struct Model; struct Sprite; }
 namespace csol::abilities { struct Snapshot; }
 namespace csol::oberon_hint { struct Event; }
 namespace csol::frozen_death { struct IceEvent; }
 namespace csol::frozen_smoke { struct Event; }
+namespace csol::cso_tent { struct Model; struct Sprite; struct Explosion; }
+namespace csol::skillfx { struct WorldEffect; }
 
 // Explicitly optional presentation only. Gameplay/state/resource failures must
 // never enter this recovery path. One message owner belongs to one map session.
@@ -33,7 +34,9 @@ class CCSOLScenarioMessages
 {
 public:
     bool Register();
-    // Optional cosmetic failures warn once per live map and never claim delivery.
+    // Human-requested host adaptation: keep gameplay alive after a cosmetic
+    // send failure and report the omission once per category, without claiming
+    // that the missing packet was sent. Server-thread only, no allocation.
     void WarnVisualFailure(CSOLScenarioVisual visual, const char* detail = nullptr) const;
     bool SendAttackNumber(edict_s* recipient, CSOLDamageNumber message) const;
     bool SendWaveEvent(std::span<const std::uint8_t, 4> payload) const;
@@ -154,6 +157,9 @@ public:
     bool SendMonsterZombieBomb(const float* origin) const;
     // Original CTentacle effect writers; the owner selects recipients and RNG.
     bool SendBloodScreen(edict_s* recipient) const;
+    // MP 114FF3B3..114FF44F: MSG_ONE MPToCL {BYTE 0x4B, 0x52 or 0x57} while
+    // the player poison status ticks with the matching +3034..+3036 flag.
+    bool SendPoisonScreen(edict_s* recipient, std::uint8_t subtype) const;
     // MP 11493000: MSG_BROADCAST TempEmit attached-emitter block, written in
     // the original field order (string, owner, 6 coords, count, 2 floats,
     // flags|0x800, attachment byte, [group short + byte 1 when flags&0x400],
@@ -175,17 +181,34 @@ public:
         std::array<float, 2> tail{};
     };
     bool SendTempEmit(const TempEmit& emitter) const;
+    // MP 11493730(group, owner): "sprites/dot.spr" stop record for a group.
+    bool SendTempEmitStop(int group, int owner) const;
     bool SendTeddyTentacleShake(edict_s* recipient) const;
+    bool SendTeddyGiftShake(edict_s* recipient) const;
     bool SendZombieGibs(const Vector& origin, CSOLZombieGibModels models, int count,
         const CSOLMonsterEffectGuard& guard) const;
     bool SendTeddyTentacleDebris(const float* origin, int modelIndex, int count) const;
-    // MP10997A90 event1: cached-origin debris then reliable MPToCL/88 smoke.
+    // MP10996D40 ground dust differs from the tentacle entity's debris.
+    bool SendTeddyGroundDebris(const float* origin, int modelIndex) const;
+    // MP10997A90 event1 ->113E7810 and114931C0. These use the same
+    // post-damage origin snapshot; smoke is reliable MPToCL/88, not TempEmit.
     bool SendTeddyBlackholeDebris(const float* origin, int modelIndex) const;
     bool SendTeddyBlackholeSmoke(const float* origin) const;
     // CSO private TE133/138 (MSG_PVS at the origin) and TE137 (MSG_BROADCAST),
     // as used by the boomer Free explosion 1155CFC0, carried in CsoMonFX.
-    bool SendCsoTent(const csol::cso_tent::Model& tent, const Vector& pvsOrigin) const;
+    bool SendCsoTent(const csol::cso_tent::Model& tent, const Vector& pvsOrigin,
+        const char** failure = nullptr) const;
     bool SendCsoTent(const csol::cso_tent::Sprite& tent) const;
+    // MP10996F81 routes by the unrandomized offset, independently of the
+    // explosion's visible coordinates. Preserve MSG_PAS, not PVS or MSG_ALL.
+    bool SendCsoTent(const csol::cso_tent::Explosion& tent, const Vector& pasOrigin) const;
+    // MP109975F0 uses ordinary TE3/sound selector0. Native GoldSrc's default
+    // explosion already provides that selector's behavior, without a CSO tail.
+    bool SendTeddyMeteorExplosion(const Vector& visualOrigin, const Vector& pasOrigin,
+        int modelIndex, std::uint8_t scale) const;
+    // MP115303C0 TE145's unreliable all-client delivery. The caller supplies
+    // decoded original values, including coordinate/angle quantization.
+    bool SendWorldEffect(const csol::skillfx::WorldEffect& effect) const;
     // Original MP114EEAE0: MPToCL54/type0, raw duration, grey RGBA.
     bool SendZombieBombProtection(edict_s* recipient, float duration) const;
     bool SendMonsterSkillShake(edict_t* recipient) const;
@@ -231,5 +254,6 @@ private:
     int m_respawnHintMessageId{};
     int m_valueSyncMessageId{};
     int m_tempEmitMessageId{};
+    int m_worldEffectMessageId{};
     mutable std::uint32_t m_visualWarnings{};
 };

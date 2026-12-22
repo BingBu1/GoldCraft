@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 #pragma clang fp contract(off)
 
@@ -340,5 +341,39 @@ inline BombReward BombHitReward(float p22, float p23, float p24, float damage,
     std::int32_t money = Truncate(randomMoney);
     if (item353 && option1C4 != 800) money = Truncate(static_cast<float>(money) * 1.5f);
     return {points, money};
+}
+
+// 11383410, whose only caller is lightzb_bomb Spawn (10987EB0, mode 15). Its
+// local 3x3 float table {0.5, 0.5, 0.6 | 1, 1, 1 | 2, 1.5, 1.8} is indexed
+// (difficulty - 1) * 3 + k; the zero-initialised descriptor words the bomb
+// passes (+1E < 1000, +2E <= 149) select k = 2. A row outside 1..3 reads past
+// the local array in the original and is rejected here.
+inline std::optional<std::int32_t> BombSpawnHealth(std::uint16_t difficulty)
+{
+    if (difficulty < 1 || difficulty > 3) return std::nullopt;
+    constexpr std::array<float, 3> scale{0.6000000238418579f, 1.0f, 1.7999999523162842f};
+    const std::int32_t base = Truncate(BombHealth); // (int)*(float*)11EF6978
+    return Truncate(static_cast<float>(base) * scale[difficulty - 1u]);
+}
+
+// Host rule for the six-tier event. Only the bomb's initial HP reuses
+// row 3. The skill, rewards and session retain the selected difficulty.
+inline std::optional<std::int32_t> BombSpawnHealthForMap(std::uint16_t difficulty, std::string_view mapName)
+{
+    if (difficulty >= 4 && difficulty <= 6 && mapName == "zs_nightmare_lightzombie")
+        return BombSpawnHealth(3);
+    return BombSpawnHealth(difficulty);
+}
+
+// 10986AD0 event 0: nuke fall time t = (nuke.z - ground.z) / speed (speed =
+// row+44 rushPower, 0 selects 1.0); the TE138 shadow life byte is
+// cvttss2si(t * 10) and its framerate byte cvttss2si(30 / t), WRITE_BYTE
+// keeping the low 8 bits.
+struct NukeShadowTiming { std::uint8_t life, framerate; };
+inline NukeShadowTiming NukeShadow(float nukeZ, float groundZ, float speed)
+{
+    const float t = (nukeZ - groundZ) / speed;
+    return {static_cast<std::uint8_t>(static_cast<std::uint32_t>(Truncate(t * 10.0f)) & 0xFFu),
+        static_cast<std::uint8_t>(static_cast<std::uint32_t>(Truncate(30.0f / t)) & 0xFFu)};
 }
 }

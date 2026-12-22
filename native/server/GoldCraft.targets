@@ -90,6 +90,34 @@
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
+    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_teddy_meteor.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_teddy_meteor_effects.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_teddy_fireworks.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_teddy_reward.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ObjectFileName>$(IntDir)csol_meteor_%(Filename).obj</ObjectFileName>
+      <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="$(GoldCraftRoot)\native\csol\scenario\bosses\dione.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_boss_hit_effect.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_light_zombie.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_light_zombie_bomb.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_teddy_tentacle.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_tentacle_effects.cpp;$(GoldCraftRoot)\native\csol\server\scenario\core\scenario_player_poison.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ObjectFileName>$(IntDir)csol_map_impl_%(Filename).obj</ObjectFileName>
+      <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_zombi_boss.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_teddy_bear.cpp;$(GoldCraftRoot)\native\csol\scenario\bosses\teddy_bear.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="$(GoldCraftRoot)\native\csol\scenario\core\chaos_routes.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ObjectFileName>$(IntDir)csol_map_impl_%(Filename).obj</ObjectFileName>
+      <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\special\siren_model.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="$(GoldCraftRoot)\native\csol\scenario\bosses\boss_skills.cpp;$(GoldCraftRoot)\native\csol\scenario\core\final_result.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_monster_boss_control.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <LanguageStandard>stdcpp20</LanguageStandard>

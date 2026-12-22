@@ -369,12 +369,16 @@ bool CCSOLScenarioPlayerRuntime::UpdateCharacterSkill(CSOLPlayerRecoveryCall& ca
     if (!UpdatePeriodicBuffs(call, error)) return current() ? false : call.Cancel();
     if (!current()) return call.Cancel();
     if (!(gpGlobals->time > state->nextSkillStatus)) return true;
+    ++state->statusTickCount; // 114FCE26, before the 114FD648 healing pulse.
     HealingHost healing(*this, state, m_session);
     bool healed{};
     if (!CSOL_UpdateScenarioSkillHealing(state->skillHealing, healing, healed, error))
         return current() ? false : call.Cancel();
     if (!current()) return call.Cancel();
     if (!RefreshSkillAmmo(state->player, false, false, error)) return current() ? false : call.Cancel();
+    if (!current()) return call.Cancel();
+    if (!UpdatePoison(call, state, error)) return current() ? false : call.Cancel();
+    if (!current()) return call.Cancel();
     state->nextSkillStatus = gpGlobals->time + 0.5f;
     return true;
 }

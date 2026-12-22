@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+class CBaseEntity;
 class CSOLMonsterDamageCall;
 class CSOLMonsterSpawnCall;
 namespace csol::scenario { struct ConfigError; }
@@ -15,8 +16,15 @@ public:
         csol::scenario::ConfigError& error) = 0;
     virtual bool ResolvePreArmorDamage(CSOLMonsterDamageCall& call,
         csol::scenario::ConfigError& error);
+    virtual bool ReplacesSourceDamage() const { return false; }
+    virtual bool BlocksHealthDamage(unsigned /*bits*/) const { return false; }
     virtual bool DamageFlinch(CSOLMonsterSpawnCall& call,
         csol::scenario::ConfigError& error) = 0;
+    // MP 11387622..11387646: when health reaches <= 0 the improv's vt+120
+    // (inflictor, attacker) decides whether to die; false keeps 1 health.
+    // The CImprov base 106FFA00 always allows it (Grasshopper overrides).
+    virtual bool AllowDeath(CSOLMonsterSpawnCall&, CBaseEntity* /*inflictor*/, CBaseEntity* /*attacker*/)
+    { return true; }
 };
 
 // The real block_missile implementation supplies weapon267's current
