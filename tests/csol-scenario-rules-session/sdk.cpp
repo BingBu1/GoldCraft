@@ -10,7 +10,10 @@
 #include "../csol-scenario-navigation-loader/support.hpp"
 #include <bit>
 #include <cstddef>
+#include <filesystem>
 
+// ReGameDLL client.cpp defines this internal command entry.
+void EXT_FUNC InternalCommand(edict_t*, const char*, const char*);
 extern "C" void worldspawn(entvars_t*);
 extern "C" void playerspawn(entvars_t*);
 extern "C" void zombiespawn(entvars_t*);
@@ -21,8 +24,8 @@ void ScenarioEntityAccessCases(sdk_test::Engine& engine);
 void ScenarioProtectionCases(sdk_test::Engine& engine);
 void ScenarioDeathRuntimeCases(sdk_test::Engine& engine);
 void ScenarioDeathServicesCases(sdk_test::Engine& engine);
-void ScenarioMonsterServicesCases(sdk_test::Engine& engine);
-void ScenarioWaveServicesCases(sdk_test::Engine& engine);
+void ScenarioMonsterServicesCases(sdk_test::Engine& engine, const char* resources);
+void ScenarioWaveServicesCases(sdk_test::Engine& engine, const char* resources);
 void ScenarioDamageStatisticsCases(sdk_test::Engine& engine);
 void ScenarioDamageBuffCases(sdk_test::Engine& engine);
 void ScenarioDamageEffectCases(sdk_test::Engine& engine);
@@ -709,7 +712,7 @@ void CheckRetained(RetirementCase& state)
     CSOL_CollectRetiredScenarioRules();
     Require(CSOL_ScenarioOwnerRules(state.access.get())==state.rules,
         "collector cannot delete rules inside a complete SDK or ReAPI scope");
-    Check(state.rules->m_bFreezePeriod==TRUE&&!state.rules->m_bGameStarted,
+    Check(state.rules->m_bFreezePeriod==TRUE&&!state.rules->IsGameStarted(),
         "real retired multiplayer fields remain readable until enclosing callback returns");
 }
 
@@ -965,7 +968,18 @@ int main(int argc,char** argv)
     std::unique_ptr<Engine> e;
     try
     {
-        Require(argc==2,"choose exactly one bounded SDK group");e=std::make_unique<Engine>();Hooks(true);
+        // Run from an isolated working directory. The rules store their
+        // settings in ./cstrike. The separate asset source stays read-only.
+        const bool services = argc > 1 && (!std::strcmp(argv[1], "--monster-services") ||
+            !std::strcmp(argv[1], "--wave-services"));
+        Require(argc == (services ? 3 : 2), "select one SDK group and supply a frozen cstrike path for service tests");
+        if (services)
+        {
+            namespace fs = std::filesystem;
+            Require(fs::is_directory(argv[2]) && fs::is_directory("cstrike") && !fs::equivalent("cstrike", argv[2]),
+                "run from an isolated test directory with its own cstrike, separate from the resource root");
+        }
+        e=std::make_unique<Engine>();Hooks(true);
         if(std::strcmp(argv[1],"--rules")==0)Rules(*e);
         else if(std::strcmp(argv[1],"--callbacks")==0)Callbacks(*e);
         else if(std::strcmp(argv[1],"--world")==0)World(*e);
@@ -974,8 +988,8 @@ int main(int argc,char** argv)
         else if(std::strcmp(argv[1],"--protection")==0)ScenarioProtectionCases(*e);
         else if(std::strcmp(argv[1],"--death-runtime")==0)ScenarioDeathRuntimeCases(*e);
         else if(std::strcmp(argv[1],"--death-services")==0)ScenarioDeathServicesCases(*e);
-        else if(std::strcmp(argv[1],"--monster-services")==0)ScenarioMonsterServicesCases(*e);
-        else if(std::strcmp(argv[1],"--wave-services")==0)ScenarioWaveServicesCases(*e);
+        else if(std::strcmp(argv[1],"--monster-services")==0)ScenarioMonsterServicesCases(*e, argv[2]);
+        else if(std::strcmp(argv[1],"--wave-services")==0)ScenarioWaveServicesCases(*e, argv[2]);
         else if(std::strcmp(argv[1],"--damage-statistics")==0)ScenarioDamageStatisticsCases(*e);
         else if(std::strcmp(argv[1],"--damage-buffs")==0)ScenarioDamageBuffCases(*e);
         else if(std::strcmp(argv[1],"--damage-effects")==0)ScenarioDamageEffectCases(*e);

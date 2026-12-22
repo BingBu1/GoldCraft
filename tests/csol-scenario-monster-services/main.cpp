@@ -14,6 +14,107 @@
 #include "../../native/csol/server/scenario/core/scenario_trigger.h"
 #include "../csol-scenario-navigation-loader/support.hpp"
 
+#include <cstddef>
+#include <filesystem>
+#include <limits>
+
+// The controlled engine has no filesystem or Studio loader. Supply a
+// read-only resource root for sizes and the three tables actually parsed
+// here. Preserve the authored map, difficulty, NAV and negative cases.
+namespace
+{
+namespace fs = std::filesystem;
+class ServiceResources
+{
+    inline static ServiceResources* current{};
+    const fs::path root;
+    std::map<std::string, std::string> tables;
+    std::map<std::string, int, std::less<>> lengths;
+    decltype(g_engfuncs.pfnGetFileSize) oldSize = g_engfuncs.pfnGetFileSize;
+    decltype(g_engfuncs.pfnGetModelPtr) oldModel = g_engfuncs.pfnGetModelPtr;
+
+    struct Geometry
+    {
+        studiohdr_t header{};
+        mstudiobbox_t body{};
+    } initial;
+
+    fs::path Resolve(const fs::path& relative) const
+    {
+        if (relative.empty() || relative.has_root_path()) return {};
+        auto path = root;
+        for (const auto& component : relative)
+        {
+            if (component == "." || component == ".." || component.native().find(L':') != fs::path::string_type::npos)
+                return {};
+            path /= component;
+            const auto flags = GetFileAttributesW(path.c_str());
+            if (flags == INVALID_FILE_ATTRIBUTES || (flags & FILE_ATTRIBUTE_REPARSE_POINT)) return {};
+        }
+        return fs::is_regular_file(path) ? path : fs::path{};
+    }
+
+    static int Size(const char* name)
+    {
+        const auto& files = sdk_test::Engine::self->files;
+        if (const auto found = files.find(name); found != files.end())
+            return static_cast<int>(found->second.size());
+        auto& sizes = current->lengths;
+        if (const auto found = sizes.find(name); found != sizes.end()) return found->second;
+        const auto path = current->Resolve(name);
+        if (path.empty()) return -1;
+        const auto size = fs::file_size(path);
+        if (size > (std::numeric_limits<int>::max)()) return -1;
+        return sizes.emplace(name, static_cast<int>(size)).first->second;
+    }
+
+    static void* InitialModel(edict_t* entity)
+    {
+        constexpr auto name = "models/player/zombi_origin/zombi_origin.mdl";
+        const auto& models = sdk_test::Engine::self->models;
+        const auto found = models.find(name);
+        if (!entity || !entity->v.model || std::strcmp(STRING(entity->v.model), name) ||
+            found == models.end() || entity->v.modelindex != found->second)
+            throw std::runtime_error("unexpected initial monster model query");
+        return &current->initial.header;
+    }
+
+public:
+    explicit ServiceResources(const char* directory) : root(fs::canonical(directory))
+    {
+        sdk_test::Require(!current && fs::is_directory(root), "one frozen SDK resource directory");
+        for (const auto* name : {"maps/ZBS.json", "maps/ZBS_Champ_ZT_Default.cso", "maps/ZBS_message.cso"})
+        {
+            const auto file = Resolve(name);
+            if (file.empty() || !fs::file_size(file))
+                throw std::runtime_error(std::string("missing service resource: ") + name);
+            tables.emplace(name, difficulty_test::Read(file));
+        }
+        // As in the pool fixture, expose one non-shield box only for the
+        // initial monster. This suite does not decode or animate an MDL.
+        initial.header.length = static_cast<int>(sizeof initial);
+        initial.header.numhitboxes = 1;
+        initial.header.hitboxindex = static_cast<int>(offsetof(Geometry, body));
+        initial.body.group = HITGROUP_CHEST;
+        current = this;
+        g_engfuncs.pfnGetFileSize = Size;
+        g_engfuncs.pfnGetModelPtr = InitialModel;
+    }
+    ServiceResources(const ServiceResources&) = delete;
+    ServiceResources& operator=(const ServiceResources&) = delete;
+    ~ServiceResources()
+    {
+        g_engfuncs.pfnGetModelPtr = oldModel;
+        g_engfuncs.pfnGetFileSize = oldSize;
+        current = nullptr;
+    }
+    static void Insert(std::map<std::string, std::string>& files)
+    {
+        files.insert(current->tables.begin(), current->tables.end());
+    }
+};
+}
+
 namespace
 {
 using namespace sdk_test;
@@ -60,7 +161,7 @@ std::map<std::string, std::string> Resources(const std::string& mapName, int map
     files["resource/buff/BuffWeapon.cso"] = Encrypt("header\r\n");
     files["resource/FloatingDamage/FloatingDamageInfo.jsoo"] = Encrypt(
         R"({"FLOATING_DMG_STYLE":{"MODE":[15]}})");
-    files["maps/ZBS.json"] = "{}";
+    ServiceResources::Insert(files);
     files["resource/item.csv"] = ";metadata\r\n;ID,Name,resource,ClassName,Category,InGameID\r\n"
         "161,defaultKnife,defaultKnife,Equipment,11,4000\r\n31,HEGrenade,HEGrenade,Equipment,6,2003\r\n";
     files["resource/defaultitems.csv"] = "Class,Primary Weapon,Secondary Weapon,Knife,ThrowWeapon,???\r\n49,36,6,161,31,0\r\n";
@@ -178,12 +279,29 @@ struct Fixture
         const std::string& mapName = "zs_deadend", int mapId = 98) : engine(e)
     {
         e.Clear(); e.files = Resources(mapName, mapId); e.globals.time = 10;
-        e.globals.mapname = Engine::String(mapName.c_str()); e.Prepare("0");
+        e.globals.mapname = Engine::String(mapName.c_str()); e.Prepare("2");
         g_pGameRules = InstallGameRules();
-        Require(g_pGameRules && !CSOL_RulesRejected(), "native rules host an independent real Runtime");
+        Require(g_pGameRules && !CSOL_RulesRejected(), "fixture installs actual multiplayer rules");
         e.onTrace = [](edict_t*, TraceResult& trace) { trace.flFraction = 0.5f; trace.vecEndPos = Vector(0, 0, 0); };
-        runtime = std::make_shared<CCSOLScenarioRuntime>(); session = runtime->session;
-        Require(session->Precache(csol::scenario::RulesProfile::StandardVer2, mapName, 1, scope), "actual Session prepares authored map resources");
+        {
+            CSOLScenarioSdkScope sdkScope;
+            runtime = CSOL_ScenarioRuntimeForAccess(sdkScope.EntityAccess().get());
+            Require(sdkScope.Current() && runtime && runtime->RuleProfile() == csol::scenario::RulesProfile::StandardVer2,
+                "fixture retains the actual scenario GameRules runtime");
+        }
+        session = runtime->session;
+        const bool loaded = session->Precache(*runtime->RuleProfile(), mapName, 1, scope);
+        if (!mapId)
+            Require(!loaded && session->State() == CSOLScenarioSessionState::Failed &&
+                session->Error().path == "resource/maplist.csv" &&
+                session->Error().detail.message.find("scenario map identity") != std::string::npos &&
+                !runtime->gameplay, "missing positive map ID fails before combat services assemble");
+        else
+        {
+            if (!loaded) std::cerr << "SESSION " << session->Error().path << " " << session->Error().detail.message << '\n';
+            Require(loaded && session->State() == CSOLScenarioSessionState::Precached,
+                "positive map ID prepares authored session resources");
+        }
         deaths = runtime->deathServices = std::make_shared<CCSOLScenarioDeathServices>(runtime);
         services = runtime->monsterServices = std::make_shared<CCSOLScenarioMonsterServices>(runtime, session, deaths);
         runtime->monsterDamageServices = damage;
@@ -331,12 +449,22 @@ void GoldenAndAssemblyCases(Engine& engine)
             !f.services->OwnerCurrent() && ProtectedThrows(*f.services),
             "wrong session/death/monster owner and closing Runtime cancel without writing replacement diagnostics");
     }
-    for (bool wrongMap : {false, true})
     {
-        Fixture f(engine, CSOLScenarioResourceScope::Combat, wrongMap ? "map_session_test" : "zs_deadend", wrongMap ? 98 : 0);
+        Fixture f(engine, CSOLScenarioResourceScope::Combat, "zs_deadend", 0);
+        ConfigError error{0, "not assembled"};
+        ResourceError resourceError;
+        const auto edges = engine.events.size();
+        Check(!f.deaths->Precache({Engine::Load, Engine::Free}, resourceError) &&
+            f.deaths->Golden().State() == GoldenConfiguration::Unloaded && edges == engine.events.size(),
+            "invalid map identity stops death services before a Golden file request");
+        Check(!f.services->Assemble(f.damage, error) && error.message == "not assembled" && !f.runtime->gameplay,
+            "failed session cannot assemble monster services or replace an earlier diagnostic");
+    }
+    {
+        Fixture f(engine, CSOLScenarioResourceScope::Combat, "map_session_test", 98);
         f.LoadEmptyGolden(); ConfigError error;
         Check(!f.services->Assemble(f.damage, error) && !error.message.empty() && !f.runtime->gameplay,
-            "unsupported map and absent positive map ID cannot create a ready composition");
+            "unsupported map with a positive ID cannot create a ready composition");
     }
     {
         Fixture f(engine); f.LoadEmptyGolden(); Markers(engine);
@@ -421,23 +549,42 @@ void PlayerRetirementCases(Engine& engine)
 {
     Fixture f(engine); f.Ready(); auto call = f.Call(); auto* player = f.Player(1);
     const EHANDLE handle(player); bool excluded = true; ConfigError error;
+    std::shared_ptr<CSOLScenarioDisplayAbilities> previous;
+    const auto retainDirectory = [&]
+    {
+        const auto state = f.players->Find(handle);
+        Require(state && state->displayAbilities, "retiring profile still owns its directory");
+        previous = state->displayAbilities;
+    };
+    const auto checkDirectory = [&](const EHANDLE& target)
+    {
+        const auto state = f.players->Find(target);
+        Require(state && state->displayAbilities && !state->displayAbilities->feature3 &&
+            state->displayAbilities != previous, "registration provides a distinct empty ability directory");
+        Check(f.services->PlayerTargetExcluded(call, target, excluded, error) && !excluded && error.message.empty(),
+            "registered target without feature3 remains eligible");
+        Require(f.players->SetDisplayAbilities(target, {}), "explicitly withdraw the target's directory");
+    };
+    checkDirectory(handle);
     Check(!f.services->PlayerTargetExcluded(call, handle, excluded, error) &&
         error.message == "scenario display ability directory is unavailable",
-        "empty profile alone does not claim a known-absent feature3 directory");
+        "missing directory after explicit removal is diagnosed");
     error = {};
     Require(f.players->SetDisplayAbilities(handle, std::make_shared<CSOLScenarioDisplayAbilities>()),
         "trusted fixture explicitly confirms an empty target ability directory");
     Check(f.services->PlayerTargetExcluded(call, handle, excluded, error) && !excluded && error.message.empty(),
         "ordinary target with a trusted empty display ability directory is permitted");
+    retainDirectory();
     f.players->Remove(handle);
     Require(!player->has_disconnected && !f.players->Find(handle) && f.players->WasRemoved(handle),
         "real profile removal precedes the SDK has_disconnected write");
     Check(f.services->PlayerTargetExcluded(call, handle, excluded, error) && excluded && error.message.empty(),
         "removed-but-not-yet-disconnected target is excluded without poisoning monster AI");
     Require(f.players->SetProfile(*player, {}), "same live handle registers a fresh real profile");
+    checkDirectory(handle);
     Check(!f.services->PlayerTargetExcluded(call, handle, excluded, error) &&
         error.message == "scenario display ability directory is unavailable",
-        "same-entity profile regeneration starts with unknown ability ownership");
+        "regenerated profile reports an explicitly removed directory");
     error = {};
     Require(f.players->SetDisplayAbilities(handle, std::make_shared<CSOLScenarioDisplayAbilities>()),
         "new player generation receives its own explicitly empty ability owner");
@@ -446,6 +593,7 @@ void PlayerRetirementCases(Engine& engine)
     auto* unknown = f.Player(2, false); error = {};
     Check(!f.services->PlayerTargetExcluded(call, EHANDLE(unknown), excluded, error) && !error.message.empty(),
         "never-registered live player still reports a missing profile instead of a fabricated safe exclusion");
+    retainDirectory();
     f.players->Remove(handle); Engine::Remove(player->edict());
     auto* reused = f.Player(1, false); const EHANDLE newHandle(reused); error = {};
     Check(!handle.Get() && !f.players->WasRemoved(newHandle) &&
@@ -455,9 +603,10 @@ void PlayerRetirementCases(Engine& engine)
     Check(f.services->PlayerTargetExcluded(call, handle, excluded, error) && excluded && error.message.empty(),
         "stale entity handle is safely excluded without touching the replacement player");
     Require(f.players->SetProfile(*reused, {}), "slot replacement registers its own profile");
+    checkDirectory(newHandle);
     Check(!f.services->PlayerTargetExcluded(call, newHandle, excluded, error) &&
         error.message == "scenario display ability directory is unavailable",
-        "new entity serial does not inherit the old known-empty ability directory");
+        "new entity serial cannot fall back to the old directory after withdrawal");
     error = {};
     Require(f.players->SetDisplayAbilities(newHandle, std::make_shared<CSOLScenarioDisplayAbilities>()),
         "replacement serial receives a separately trusted empty ability owner");
@@ -706,8 +855,9 @@ void WaveBoundaryCases(Engine& engine)
 }
 }
 
-void ScenarioMonsterServicesCases(sdk_test::Engine& engine)
+void ScenarioMonsterServicesCases(sdk_test::Engine& engine, const char* resources)
 {
+    ServiceResources scope(resources);
     GoldenAndAssemblyCases(engine);
     LateRegistriesAndBossCases(engine);
     ClearEffectCases(engine);
@@ -715,8 +865,9 @@ void ScenarioMonsterServicesCases(sdk_test::Engine& engine)
     PlayerFeature3CancellationCases(engine);
 }
 
-void ScenarioWaveServicesCases(sdk_test::Engine& engine)
+void ScenarioWaveServicesCases(sdk_test::Engine& engine, const char* resources)
 {
+    ServiceResources scope(resources);
     WaveEmptyAndOrderCases(engine);
     WaveFailureCases(engine);
     WaveSubscriptionMutationCases(engine);
