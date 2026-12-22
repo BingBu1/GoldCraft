@@ -178,6 +178,66 @@ def build_provenance(args):
     return current, sources, environment
 
 
+def shop_resources(resources, groups, track, environment):
+    """Track the files opened by sdk.cpp, including optional equipment media."""
+    def record(path):
+        path = checked(path)
+        if not path.is_relative_to(ROOT) or not path.is_file():
+            raise ValueError('Fixture file outside workspace or missing: ' + str(path))
+        track(path)
+        return path
+
+    def directory(base):
+        base = checked(base)
+        if not base.is_relative_to(ROOT) or not base.is_dir():
+            raise ValueError('Dedicated workspace resource directory required: ' + str(base))
+        for folder, directories, names in os.walk(base):
+            for child in directories:
+                checked(Path(folder) / child)
+            for name in names:
+                record(Path(folder) / name)
+        return str(base)
+
+    def configured(key):
+        if not environment.get(key):
+            raise ValueError('Missing fixture input ' + key)
+        return Path(environment[key])
+
+    if set(groups) == {'native-fallback'}:
+        return
+    menu = resources / 'menu.json'
+    if not menu.exists():
+        menu = resources / 'models/csol/buymenu_v22.json'
+        if not menu.exists():
+            menu = resources / menu.name
+    record(menu)
+    for name in ('dragonsword', 'skullaxe', 'cannon', 'skull3', 'k3'):
+        path = resources / 'csol/weapons' / (name + '_damage.json')
+        record(path if path.exists() else resources / path.name)
+    if 'machineguns' in groups:
+        key = 'GOLDCRAFT_TEST_MACHINEGUN_ROOT'
+        environment[key] = directory(configured(key))
+    for group, key in (('night-shop', 'GOLDCRAFT_TEST_NIGHT_LIST'), ('guest-purchase', 'GOLDCRAFT_TEST_GUEST_LIST')):
+        if group not in groups:
+            continue
+        if group == 'night-shop':
+            provider = 'GOLDCRAFT_TEST_LIGHT_PROVIDER'
+            environment[provider] = str(record(configured(provider)))
+        if environment.get(key):
+            manifest = record(configured(key))
+            environment[key] = str(manifest)
+            for line in manifest.read_text('utf-8').splitlines():
+                relative = Path(line)
+                if not line or relative.anchor or '..' in relative.parts:
+                    raise ValueError('Expected a relative fixture file in ' + str(manifest))
+                record(resources / relative)
+        elif group == 'guest-purchase':
+            directory(resources / 'guest-box')
+        else:
+            media = 'GOLDCRAFT_TEST_NIGHT_EQUIPMENT_ROOT'
+            environment[media] = directory(configured(media))
+
+
 def run(args):
     current, sources, environment = build_provenance(args)
     seal_path = checked(args.link_inputs, exists=False)
@@ -226,7 +286,14 @@ def run(args):
         track(path)
     track(current['sourceInventory']['path'])
     track(current['artifact']['path']); track(current['compiler']['path']); track(current['linker']['path'])
-    for directory in (ROOT / 'tests', resources):
+    original_fixture = fixture == ROOT / 'tests/csol-rebuy/sdk.cpp'
+    if original_fixture:
+        environment = dict(environment)
+        for key, value in os.environ.items():
+            if key.startswith('GOLDCRAFT_TEST_'):
+                environment[key] = value
+        shop_resources(resources, groups, track, environment)
+    for directory in ([ROOT / 'tests'] if original_fixture else [ROOT / 'tests', resources]):
         for path in directory.rglob('*'):
             if path.is_file():
                 track(path)
@@ -286,7 +353,9 @@ def run(args):
                 rsp.write_text(subprocess.list2cmdline(command[1:]), encoding='utf8')
                 launched = [command[0], '@' + str(rsp)]
             timeout = 900 if name == 'link' else 240
-            done = subprocess.run(launched, cwd=SDK_CWD, env=env, capture_output=True, timeout=timeout)
+            cwd = out if original_fixture and name not in ('compile', 'link') else SDK_CWD
+            done = subprocess.run(launched, cwd=cwd, env=env, capture_output=True, timeout=timeout,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
             log = out / (name + '.log'); log.write_bytes(done.stdout + done.stderr)
             text = log.read_text('utf-8-sig', errors='replace')
             step = dict(name=name, command=command, exit=done.returncode,

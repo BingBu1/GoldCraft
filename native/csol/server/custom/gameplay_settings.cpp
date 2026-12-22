@@ -4,7 +4,6 @@
 #include "settings_store.hpp"
 #include "body_stains.h"
 #include "../../scenario/monsters/monster_types.hpp"
-#include "../buy_menu.h"
 #include "../../../guest/cof/light_equipment.hpp"
 #include "../game_mode.h"
 #include "../scenario/core/human_kick.h"
@@ -37,7 +36,7 @@ bool Available(custom::Feature feature)
     if (feature == custom::Feature::Blood) return CSOL_BodyStainDeltaReady();
     // Consumers register their capability as they are integrated. Publishing
     // a configuration flag alone cannot claim an unimplemented gameplay path.
-    return feature == custom::Feature::Kick || feature == custom::Feature::TimeCycle || feature == custom::Feature::BlindBox || feature == custom::Feature::DamageRefundCap ||
+    return feature == custom::Feature::Kick || feature == custom::Feature::TimeCycle || feature == custom::Feature::DamageRefundCap ||
         feature == custom::Feature::NightPlayerLights || feature == custom::Feature::CofSprint ||
         feature == custom::Feature::DuskBuff || feature == custom::Feature::NightBuff ||
         feature == custom::Feature::ZombiePopulation || feature == custom::Feature::RandomHorde ||
@@ -46,7 +45,9 @@ bool Available(custom::Feature feature)
         feature == custom::Feature::AmmoRefill;
 }
 
-std::optional<double> LiveNumber(custom::Setting id)
+enum class InvalidOverride { UseSaved, HideOffer };
+
+std::optional<double> LiveNumber(custom::Setting id, InvalidOverride invalid = InvalidOverride::UseSaved)
 {
     const auto index = static_cast<std::size_t>(id);
     const auto& descriptor = custom::Settings()[index];
@@ -54,6 +55,7 @@ std::optional<double> LiveNumber(custom::Setting id)
     if (!publishing && value >= descriptor.minimum && value <= descriptor.maximum &&
         (descriptor.type != custom::ValueType::Integer || std::trunc(value) == value))
         return value;
+    if (!publishing && invalid == InvalidOverride::HideOffer) return {};
     return current->Number(id);
 }
 
@@ -85,7 +87,6 @@ void Publish(const custom::SnapshotPtr& snapshot)
         const auto text = value ? Number(*value) : std::string("-1");
         CVAR_SET_STRING(names[index].c_str(), text.c_str());
     }
-    CSOL_PrepareBlindBoxPools(*snapshot);
     current = snapshot;
     CSOL_SetHumanKickPolicy(snapshot->Enabled(custom::Feature::Kick));
     publishing = false;
@@ -145,7 +146,8 @@ public:
             output.type = descriptor.type == custom::ValueType::Integer ?
                 csol::GameplayValueType::Integer : csol::GameplayValueType::Real;
             const auto value = current->Number(descriptor.id);
-            output.value = value.value_or(0); output.available = value.has_value();
+            output.value = value.value_or(0);
+            output.available = value.has_value() && descriptor.feature != custom::Feature::BlindBox;
             output.minimum = descriptor.minimum; output.maximum = descriptor.maximum;
             output.nextMap = descriptor.scope == custom::Scope::NextMapSession;
             Copy(output.key, descriptor.key); Copy(output.cvar, descriptor.cvar);
@@ -171,6 +173,11 @@ public:
         if (revision != store->Revision()) return csol::GameplayEditResult::Stale;
         if (id < 0 || id >= static_cast<int>(Count) || !std::isfinite(value))
             return csol::GameplayEditResult::Failed;
+        // Preserve legacy keys and field indices in existing server files.
+        // Neither the retired switch nor its prices are live shop controls.
+        const auto feature = id < static_cast<int>(custom::FeatureCount) ?
+            custom::Features()[id].id : custom::Settings()[id - custom::FeatureCount].feature;
+        if (feature == custom::Feature::BlindBox) return csol::GameplayEditResult::Unavailable;
         custom::Draft draft(*current);
         custom::Error validation;
         bool changed{};
@@ -219,7 +226,6 @@ void CSOL_InitGameplaySettings()
         return;
     }
     current = store->Snapshot();
-    CSOL_PrepareBlindBoxPools(*current);
     for (const auto& descriptor : custom::Features())
     {
         const auto index = static_cast<std::size_t>(descriptor.id);
@@ -278,7 +284,8 @@ int CSOL_ReadZombieGibChance(CSOLZombieGibKill kill)
 std::optional<int> CSOL_ReadAmmoRefillPrice()
 {
     if (!CSOL_CustomFeatureEnabled(custom::Feature::AmmoRefill)) return {};
-    const auto price = LiveNumber(custom::Setting::AmmoRefillPrice);
+    // The menu hides invalid quotes. Do not settle an old price behind it.
+    const auto price = LiveNumber(custom::Setting::AmmoRefillPrice, InvalidOverride::HideOffer);
     return price ? std::optional<int>(static_cast<int>(*price)) : std::nullopt;
 }
 
@@ -300,24 +307,6 @@ int CSOL_LimitZombieKillMoney(const csol::scenario::MonsterType& victim, int amo
     return std::min(amount, entryLimit + 50 * (difficulty - 1));
 }
 
-std::optional<std::array<int, custom::BlindBoxCount>> CSOL_ReadBlindBoxPrices()
-{
-    if (!CSOL_CustomFeatureEnabled(custom::Feature::BlindBox)) return {};
-    std::array<int, custom::BlindBoxCount> prices{};
-    int previous = -1;
-    for (const auto& box : custom::BlindBoxes())
-    {
-        const auto index = static_cast<std::size_t>(box.price);
-        const auto& setting = custom::Settings()[index];
-        const double value = publishing ? current->Number(box.price).value_or(-1) :
-            variables[custom::FeatureCount + index].value;
-        if (!(value >= setting.minimum && value <= setting.maximum) || std::trunc(value) != value || value <= previous)
-            return {};
-        previous = static_cast<int>(value);
-        prices[static_cast<std::size_t>(box.id)] = previous;
-    }
-    return prices;
-}
 bool CSOL_ReadTimeCycleControls(custom::TimeCycleControls& output)
 {
     if (!registered || !current) return false;

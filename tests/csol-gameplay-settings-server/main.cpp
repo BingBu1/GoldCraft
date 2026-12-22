@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Actual server adapter, Store/worker/JSON and CreateInterface registry. Only
-// named engine/mode edges, the kick policy and the reward pool output are controlled here.
+// named engine/mode edges, the kick policy are controlled here.
 #include "precompiled.h"
-#include "../../native/csol/server/buy_menu.h"
 #include "../../native/csol/server/custom/gameplay_settings.h"
 #include "../../native/csol/server/custom/body_stains.h"
 #include "../../native/csol/scenario/monsters/monster_types.hpp"
@@ -41,8 +40,6 @@ std::array<int, 33> userids;
 struct Cvar { cvar_t* native{}; std::string text; };
 std::map<std::string, Cvar> cvars;
 std::vector<bool> policies;
-std::array<std::size_t, custom::BlindBoxCount> preparedPoolSizes{};
-unsigned poolPreparations{};
 std::vector<std::string> alerts;
 std::function<void()> onCvarSet, onUserid;
 csol::IGameplaySettingsService* service{};
@@ -141,21 +138,19 @@ void Init()
     Check(registrations == int(custom::FeatureCount + custom::SettingCount), "all feature and numeric CVARs register once");
     const int before = registrations; CSOL_InitGameplaySettings();
     Check(registrations == before, "duplicate initialization does not recreate file owner or CVARs");
-    Check(poolPreparations == 1, "startup prepares the reward pools once");
-    for (const auto& box : custom::BlindBoxes())
-        Check(preparedPoolSizes[static_cast<std::size_t>(box.id)] == Disk()->Pool(box.id).size(),
-            "reward pool boundary receives the persisted category contents");
     CheckMirrors();
     for (int id = 0; id < state.count; ++id)
     {
         csol::GameplaySetting field; Require(service->Read(id, field), "real service exposes each typed descriptor");
         Check(field.id == id && field.key[0] && field.cvar[0] && field.comment[0], "every service field retains identity and explanation");
         if (id < int(custom::FeatureCount))
-            Check(field.available == (id == int(custom::Feature::Kick) || id == int(custom::Feature::TimeCycle) || id == int(custom::Feature::BlindBox) || id == int(custom::Feature::DamageRefundCap) ||
+            Check(field.available == (id == int(custom::Feature::Kick) || id == int(custom::Feature::TimeCycle) || id == int(custom::Feature::DamageRefundCap) ||
                 id == int(custom::Feature::NightPlayerLights) || id == int(custom::Feature::CofSprint) ||
                 id == int(custom::Feature::DuskBuff) || id == int(custom::Feature::NightBuff) ||
                 id == int(custom::Feature::ZombiePopulation) || id == int(custom::Feature::RandomHorde) ||
-                id == int(custom::Feature::NightEquipment) || id == int(custom::Feature::AmmoRefill)),
+                id == int(custom::Feature::ZombieGibs) || id == int(custom::Feature::ZombieKillMoneyCap) ||
+                id == int(custom::Feature::NightEquipment) || id == int(custom::Feature::AmmoRefill) ||
+                (id == int(custom::Feature::Blood) && stainDeltaReady)),
                 "only integrated feature capability is reported available");
     }
     csol::GameplaySetting field;
@@ -219,17 +214,13 @@ void Negative()
 void Writer()
 {
     Init(); Negative();
-    Check(!CSOL_ReadBlindBoxPrices(), "disabled blind boxes expose no live quote");
     Check(CSOL_ReadAmmoRefillPrice() == 2000, "ammo offer is enabled at its default price");
-    Set("csol_custom_ammo_refill_price", "2500.5");
-    Check(!CSOL_ReadAmmoRefillPrice(), "invalid live ammo price hides the offer");
     Set("csol_custom_ammo_refill_price", "2500");
     Check(CSOL_ReadAmmoRefillPrice() == 2500, "valid live ammo price is applied immediately");
     Set("csol_custom_ammo_refill", "0");
     Check(!CSOL_ReadAmmoRefillPrice(), "disabling the service turns off the ammo offer");
     Set("csol_custom_ammo_refill", "1");
     Set("csol_custom_ammo_refill_price", "2000");
-    Set("csol_custom_blind_box", "1");
     using csol::scenario::MonsterType;
     const MonsterType ordinary{.skill = 3, .eventClass = 149, .propensity = 3};
     const std::array exempt{
@@ -268,17 +259,45 @@ void Writer()
     Set("csol_custom_zombie_kill_money_limit", "50");
     Set("csol_custom_zombie_kill_money_cap", "1");
 
-    auto prices = CSOL_ReadBlindBoxPrices();
-    Check(prices && *prices == std::array{3000, 6000, 16000}, "live quotes use the three registered CS prices");
-    Set("csol_custom_blind_box_price_2", "3000");
-    Check(!CSOL_ReadBlindBoxPrices(), "equal effective prices disable all quotes");
-    Set("csol_custom_blind_box_price_2", "6000.5");
-    Check(!CSOL_ReadBlindBoxPrices(), "fractional effective prices disable all quotes");
+    for (const auto* invalid : {"-1", "2500.5", "32001"})
+    {
+        Set("csol_custom_ammo_refill_price", invalid);
+        Check(!CSOL_ReadAmmoRefillPrice(), "invalid temporary ammo quotes cannot use the saved price");
+    }
+    Set("csol_custom_ammo_refill_price", "0");
+    Check(CSOL_ReadAmmoRefillPrice() == 0, "configured free refill remains a valid offer");
+    Set("csol_custom_ammo_refill_price", "32000");
+    Check(CSOL_ReadAmmoRefillPrice() == 32000, "the maximum in-range ammo price remains valid");
+    Set("csol_custom_ammo_refill_price", "2000");
+    const auto legacy = CSOL_CustomSettings();
+    const auto revision = Status().revision;
+    const auto beforeLegacy = Bytes(Target());
+    csol::GameplaySetting retired;
+    const int switchId = static_cast<int>(custom::Feature::BlindBox);
+    Check(service->Read(switchId, retired) && !retired.available,
+        "an enabled old switch is readable for migration and unavailable to gameplay");
+    for (int enabled : {0, 1})
+    {
+        Set("csol_custom_blind_box", enabled ? "1" : "0");
+        Check(!CSOL_CustomFeatureEnabled(custom::Feature::BlindBox),
+            "a legacy CVAR cannot resurrect a cash draw");
+        Check(service->Edit(1, 71, revision, switchId, enabled) == csol::GameplayEditResult::Unavailable,
+            "a retired switch edit cannot publish a new snapshot");
+    }
+    for (const auto& box : custom::BlindBoxes())
+    {
+        const auto id = static_cast<int>(custom::FeatureCount) + static_cast<int>(box.price);
+        Check(service->Read(id, retired) && !retired.available && retired.value == legacy->Integer(box.price),
+            "stored prices remain readable and unavailable to the admin menu");
+        Check(service->Edit(1, 71, revision, id, retired.value + 1) == csol::GameplayEditResult::Unavailable,
+            "retired prices cannot be changed through the admin API");
+    }
     Set("csol_custom_blind_box_price_2", "6001");
-    prices = CSOL_ReadBlindBoxPrices();
-    Check(prices && (*prices)[1] == 6001, "in-range live quote reflects a temporary CVAR edit");
+    Check(!CSOL_CustomFeatureEnabled(custom::Feature::BlindBox) && !Status().busy &&
+        Status().revision == revision && CSOL_CustomSettings() == legacy && Bytes(Target()) == beforeLegacy,
+        "legacy settings keep the store idle and the saved file intact");
     Set("csol_custom_blind_box_price_2", "6000");
-    Set("csol_custom_blind_box", "0");
+    Set("csol_custom_blind_box", legacy->Enabled(custom::Feature::BlindBox) ? "1" : "0");
     const auto savedTime = CSOL_CustomSettings();
     const auto savedFile = Bytes(Target());
     custom::TimeCycleControls controls;
@@ -457,13 +476,6 @@ void CSOL_SetBodyStainPolicy(bool enabled, float radius) noexcept
 {
     test::stainRadius = radius;
     test::stainsActive = enabled;
-}
-void CSOL_PrepareBlindBoxPools(const csol::scenario::custom::Snapshot& settings)
-{
-    test::EngineThread();
-    ++test::poolPreparations;
-    for (const auto& box : csol::scenario::custom::BlindBoxes())
-        test::preparedPoolSizes[static_cast<std::size_t>(box.id)] = settings.Pool(box.id).size();
 }
 void CSOL_SetHumanKickPolicy(bool value)
 {

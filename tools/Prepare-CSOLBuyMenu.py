@@ -14,7 +14,12 @@ module=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--source',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--source',type=Path,required=True)
+    p.add_argument('--output',type=Path,required=True)
+    p.add_argument('--legacy-cof-root',type=Path,
+        help='Carry forward the previously issued CoF-only cards from buymenu_v17/v18.json')
+    a=p.parse_args()
     source,output=a.source.resolve(),a.output.resolve()
     if output.exists() or not output.is_relative_to(ROOT/'build'):raise ValueError('Use a fresh workspace build output')
     generated={};inputs={}
@@ -31,11 +36,28 @@ def main():
     theme=scheme['basesettings'];edges=['topleft','topcenter','topright','middleleft','middlecenter','middleright','bottomleft','bottomcenter','bottomright']
     images=[]
     catalog=(ROOT/'native/csol/buy_menu.cpp').read_text(encoding='utf-8')
-    for ident,icon in re.findall(r'\{(\d+),\d+,"[^"]*","[^"]*","([^"]*)",\d+(?:,WeaponSlot::\w+)?\}',catalog):
-        if not icon:continue
-        name='gfx/vgui/basket/'+icon
-        if not (source/(name+'.tga')).is_file():name='gfx/vgui/'+icon
-        if (source/(name+'.tga')).is_file():images.append(dict(id=int(ident),**texture(name,'w'+ident)))
+    items = catalog.split('constexpr Item items[]{', 1)[1].split('\n};', 1)[0]
+    catalog_rows = re.findall(
+        r'\{\s*(\d+|\w+::Id)\s*,\s*(?:\d+|\w+::Category)\s*,"([^"]+)","[^"]*","([^"]*)",', items)
+    for identity, alias, icon in catalog_rows:
+        if not icon:
+            continue
+        if not identity.isdigit():
+            # The class definitions are the verified MP/HW weapon identities.
+            # Several default IDs have no standalone provider JSON in this dump.
+            namespace, constant = identity.split('::', 1)
+            if alias != namespace or constant != 'Id':
+                raise ValueError(f'Unexpected catalog identity {identity} for {alias}')
+            header = (ROOT/'native/csol/weapons'/f'{namespace}.hpp').read_text(encoding='utf8')
+            match = re.search(r'\bconstexpr int Id\s*=\s*(\d+)', header)
+            if not match:
+                raise ValueError(f'Missing weapon identity for {alias}')
+            identity = match[1]
+        name = 'gfx/vgui/basket/' + icon
+        if not (source / (name+'.tga')).is_file():
+            name = 'gfx/vgui/' + icon
+        if (source / (name+'.tga')).is_file():
+            images.append(dict(id=int(identity), **texture(name,'w'+identity)))
     # K3's price is backed by original HW IGBuyMenuMgr record weapon197,+0x18.
     # Localization is only an export-time cross-check of that purchase record.
     # The original mode-15 override table has neither M249EX nor Balrog-XI;
@@ -52,7 +74,7 @@ def main():
             raise ValueError(f'Unexpected original price text {token}: {localized_price}, expected {expected_text}')
         if localized_price!=price:
             price_text_differences.append(dict(weapon=name,token=token,localizedPrice=localized_price,runtimePrice=price))
-    for ident in (29,96,112,130,142,144,197,203,220,312,725,726,1022,1023):
+    for ident in (29,45,59,76,77,96,112,130,142,144,172,177,181,191,193,195,197,203,220,228,242,243,244,245,312,725,726,1022,1023):
         if not any(image['id']==ident for image in images):
             raise ValueError(f'Missing original purchase image for weapon {ident}')
     for n in ['beamgun','beamgunle']:assert json.loads(read('weapons/weapon_'+n+'.json'))['price']==6100
@@ -93,8 +115,23 @@ def main():
         28: (21, "AK47", 28, 4),
         112: (367, "skull5", 112, 4),
         20: (24, "m249", 20, 5),
+        45: (148, "MG3", 45, 5),
+        59: (213, "M134", 59, 5),
+        76: (267, "M134_Xmas", 76, 5),
+        77: (268, "MG3_Xmas", 77, 5),
         197: (525, "k3", 197, 5),
         96: (327, "m249ex", 96, 5),
+        191: (517, "balrog1", 191, 1),
+        244: (685, "balrog1b", 244, 1),
+        195: (532, "balrog3", 195, 3),
+        245: (686, "balrog3b", 245, 3),
+        177: (482, "balrog5", 177, 4),
+        243: (687, "balrog5b", 243, 4),
+        172: (466, "balrog7", 172, 5),
+        242: (688, "balrog7b", 242, 5),
+        181: (495, "sfsniper", 181, 4),
+        228: (598, "janus1", 228, 1),
+        193: (518, "chainsaw", 193, 6),
         144: (428, "cannon", 144, 6),
         725: (9637, "beamgun", 725, 6),
         726: (9638, "beamgunle", 726, 6),
@@ -109,6 +146,9 @@ def main():
     }
     # Native weapon-provider record maxClip; Item.csv ammo is not consumed here.
     max_clip={1: 13, 3: 10, 5: 7, 7: 30, 8: 30, 10: 30, 11: 20, 12: 25, 13: 30, 14: 35, 15: 25, 16: 12, 17: 20, 18: 10, 19: 30, 20: 100, 21: 8, 22: 30, 23: 30, 24: 20, 26: 7, 27: 30, 28: 30, 30: 50, 96: 120, 112: 24, 130: 7, 142: 35, 144: 20, 197: 150, 203: 7, 220: 30, 312: 7}
+    max_clip.update({191:10, 244:10, 195:30, 245:30, 177:40, 243:40,
+                     172:120, 242:120, 181:20, 228:5, 193:200,
+                     45:200, 59:200, 76:200, 77:200})
     for ident,name in [(725,'beamgun'),(726,'beamgunle')]:
         weapon=json.loads(read('weapons/weapon_'+name+'.json'))
         if (weapon['ingameID'],weapon['maxClip'],weapon['slot'])!=(ident,80,1) or 'WPN_EQUIPMENT' not in weapon['properties']:
@@ -188,12 +228,23 @@ def main():
     # relationship so each level retains the original integer rounding.
     generated['sound/events/tab_1.wav']=read('sound/events/tab_1.wav')
     generated['resource/font/df_gb_y9.ttf']=read('resource/Font/DF_GB_Y9.TTF')
-    menu=dict(version=3,width=606,height=444,root=[17,22,606,444],
+    # Current x64 client (0c71f6dc...), docs/2026-11-12_分析-CSOL购买菜单当前版原版结构-report.md:
+    # RebuyButton is ThreePicsButton 1816C6690 'resource/Control/Button_Glow/btn_glow'
+    # (_left/_center/_right @n/@o/@c, 1816C6A50/1816C7D00) labelled #Cstrike_BuyMenuRebuy.
+    # The TER/CT TabButton group visibility is hw buy-manager [+0x11] (181314C50 byte4).
+    # Its writer was not closed (the +0x11 initial value comes from uninitialised memory);
+    # the user confirmed the original shows the tabs, so they stay visible.
+    menu=dict(version=4,width=606,height=444,root=[17,22,606,444],
+              rebuyLabel=text['cstrike_buymenurebuy'],teamTabs=True,
+              rebuyButtons=[[texture('resource/Control/Button_Glow/btn_glow_'+edge+'@'+state,'g'+str(i)+str(j)) for j,edge in enumerate(['left','center','right'])] for i,state in enumerate(['n','o','c'])],
               listPanel=[0,0,217,352],favoritePanel=[372,30,215,162],
               title=text['cso_weaponselectmenu'],listTitle=text['cso_buysubmenutitle'],
               favoriteDescription=text['cso_buyeditdesc'],
               teamNames=[text['cso_buyshowter'],text['cso_buyshowct']],font=scheme['fonts']['default']['1']['name'],
-              info=[216,56,152,220],weaponInfo=weapon_info,slots=[[12,50+i*25,194,25] for i in range(10)],
+              info=[216,56,152,220],weaponInfo=weapon_info,
+              # Ctor 1812FD940 places slot%d at (12,50+25i,194,25); every normal
+              # (non-search) show re-lays them via 1812FE440 to (16,56+25i,200,25).
+              slots=[[16,56+i*25,200,25] for i in range(10)],
               previous=[28,309,66,17],next=[126,309,66,17],quit=[12,275,194,25],account=rect('account_num'),
               rebuy=rect('rebuybutton'),
               favorites=[[(i%2)*109,26+(i//2)*35,106,31] for i in range(8)],
@@ -208,9 +259,33 @@ def main():
     # Share the exact revision with both native consumers. Reusing the old
     # filename leaves already connected clients with an incompatible cached file.
     contract=(ROOT/'native/csol/buy_menu.hpp').read_text(encoding='utf8')
-    resource=re.search(r'PresentationResource\[\]="(models/csol/buymenu_v\d+\.json)";',contract)
-    if not resource:raise ValueError('Missing versioned purchase presentation contract')
-    generated[resource.group(1)]=json.dumps(menu,ensure_ascii=False,separators=(',',':')).encode('utf8')
+    def resource(symbol):
+        found=re.search(r'\b'+symbol+r'\[\]="(models/csol/buymenu_v\d+\.json)";',contract)
+        if not found:
+            raise ValueError(f'Missing versioned purchase contract for {symbol}')
+        return found[1]
+    def emit(symbol, value):
+        generated[resource(symbol)]=json.dumps(value,ensure_ascii=False,separators=(',',':')).encode('utf8')
+    if len({r['id'] for r in images})!=len(images):
+        raise ValueError('Duplicate image IDs in the native catalogue')
+    emit('PresentationResource',menu)
+    if a.legacy_cof_root:
+        for symbol,legacy in (('EquipmentPresentationResource','LegacyEquipmentPresentationResource'),
+                              ('ArsenalPresentationResource','LegacyArsenalPresentationResource')):
+            path=resource(legacy)
+            old_data=(a.legacy_cof_root/path).read_bytes()
+            inputs['previous:'+path]=hashlib.sha256(old_data).hexdigest()
+            old=json.loads(old_data)
+            def carry(base, old_rows):
+                cof=[row for row in old_rows if row['id'] in cof_ids]
+                if len({row['id'] for row in cof})!=len(cof) or not {976,977} <= {row['id'] for row in cof}:
+                    raise ValueError(f'Invalid guest cards in {path}')
+                return [*base,*cof]
+            # Only guest entries are carried forward, so the original catalogue,
+            # prices, descriptions and images are all rebuilt from current inputs.
+            cof_ids={976,977,*range(880,913)}
+            emit(symbol,dict(menu,images=carry(images,old['images']),
+                weaponInfo=dict(weapon_info,items=carry(info_items,old['weaponInfo']['items']))))
     output.mkdir(parents=True);files=[]
     for name,data in generated.items():
         path=output/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data);files.append(dict(path=name,bytes=len(data),sha256=hashlib.sha256(data).hexdigest()))

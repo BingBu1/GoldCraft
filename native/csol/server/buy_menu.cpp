@@ -14,6 +14,7 @@
 #include "weapons/melee_purchase.h"
 #include "scenario/core/scenario_player_runtime.h"
 #include "scenario/core/scenario_runtime.h"
+#include "cdll_dll.h"
 #include "../scenario/custom/challenge_cycle.hpp"
 #include "../weapons/melee_identity.hpp"
 #include "../weapons/skull3.hpp"
@@ -30,29 +31,6 @@ void EXT_FUNC InternalCommand(edict_t*,const char*,const char*);
 namespace {
 using namespace csol::buy;
 namespace custom = csol::scenario::custom;
-struct WeaponSupply {
-    std::optional<custom::BlindBox> tier;
-    int slot{}, fixedPrice{};
-};
-std::optional<WeaponSupply> FindSupply(std::string_view key)
-{
-    if (const auto tier = custom::FindBlindBox(key)) return WeaponSupply{tier};
-    if (key == "pistol") return WeaponSupply{{}, 1, 2500};
-    if (key == "melee") return WeaponSupply{{}, 3, 9550};
-    return {};
-}
-struct BlindBoxReward {
-    const Item* item;
-    std::uint32_t weight;
-};
-struct BlindBoxPool {
-    std::array<BlindBoxReward, custom::MaximumBlindBoxEntries> rewards{};
-    std::size_t count{};
-};
-using BlindBoxPools = std::array<BlindBoxPool, custom::BlindBoxCount>;
-std::shared_ptr<const BlindBoxPools> blindBoxPools;
-static_assert(custom::MaximumBlindBoxEntries * custom::MaximumBlindBoxWeight <= std::numeric_limits<int>::max());
-
 struct Client {
     int userid{};
     EHANDLE player;
@@ -117,6 +95,18 @@ bool Available(CBasePlayer* player,const Item& item)
     if(item.id==WEAPON_KNIFE || CSOL_ExtendedWeapon(item.id))return CSOL_CanDeliverScenarioWeapon(player,item.id);
     auto* info=GetWeaponInfo(item.id);
     return info&&info->entityName&&CanBuyWeaponByMaptype(player->m_iTeam,static_cast<WeaponIdType>(item.id),CSGameRules()->m_bMapHasVIPSafetyZone==TRUE);
+}
+bool DirectOfferAvailable(CBasePlayer& player, const Item& item)
+{
+    if (!IsDirectPurchaseItem(item)) return false;
+    if (item.source == WeaponSource::Csol)
+    {
+        const CSOLScenarioSdkScope scope;
+        const auto runtime = CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
+        if (!scope.Current() || !runtime || !runtime->session ||
+            !DirectPurchaseAllowed(item, runtime->session->Difficulty().SelectedRow())) return false;
+    }
+    return Available(&player, item);
 }
 bool Number(const char* text,std::uint16_t& n,bool allowZero=false)
 {
@@ -202,49 +192,6 @@ struct FinishDelivery {
     ~FinishDelivery() { if (epoch == stamp && state.generation == generation) state.delivering = false; }
 };
 
-bool BlindBoxStockGun(const Item& item)
-{
-    return item.id != WEAPON_KNIFE && !CSOL_ExtendedWeapon(item.id);
-}
-
-bool BlindBoxRewardAvailable(CBasePlayer& player, const Item& item)
-{
-    if (RebuySlot(item) == 3)
-    {
-        const auto* held = Held(player, KNIFE_SLOT);
-        if (held && held->m_iId == item.id) return false;
-        if (item.id == WEAPON_KNIFE && player.HasRestrictItem(ITEM_KNIFE, ITEM_TYPE_BUYING)) return false;
-    }
-    else if (OwnsGun(player, item.id)) return false;
-    return BlindBoxStockGun(item) ? CSOL_CanDeliverScenarioStockGun(player, item.id) :
-        CSOL_CanDeliverScenarioWeapon(&player, item.id);
-}
-
-// Relative weights fit into the engine's signed RNG arguments. Accumulate
-// locally so neither weapon offers nor spawn equipment allocate during a roll.
-template<class AvailableReward>
-const Item* RollWeapon(const BlindBoxPool& pool, int slot, const AvailableReward& available)
-{
-    if (!g_engfuncs.pfnRandomLong) return nullptr;
-    std::array<BlindBoxReward, custom::MaximumBlindBoxEntries> eligible;
-    std::size_t count{};
-    std::uint32_t total{};
-    for (std::size_t index = 0; index < pool.count; ++index)
-    {
-        const auto reward = pool.rewards[index];
-        if ((!slot || RebuySlot(*reward.item) == slot) && available(*reward.item))
-        {
-            total += reward.weight;
-            eligible[count++] = {reward.item, total};
-        }
-    }
-    if (!total) return nullptr;
-    const int roll = RANDOM_LONG(1, static_cast<int>(total));
-    if (roll < 1 || roll > static_cast<int>(total)) return nullptr;
-    return std::lower_bound(eligible.data(), eligible.data() + count, std::uint32_t(roll),
-        [](const BlindBoxReward& reward, std::uint32_t value) { return reward.weight < value; })->item;
-}
-
 template<class Current, class Action>
 bool Debit(CBasePlayer& player, Client& state, int price, const Current& sameBuyer, const Action& action)
 {
@@ -268,22 +215,17 @@ bool Debit(CBasePlayer& player, Client& state, int price, const Current& sameBuy
     return false;
 }
 
-// Zero selects all weapons in the slot. Blind boxes supply the IDs
-// of their rewards, leaving other loaded magazines alone.
-bool RefillAmmo(CBasePlayer& player, bool apply, std::array<int, 2> rewards = {})
+bool RefillAmmo(CBasePlayer& player, bool apply)
 {
     bool changed = false;
     bool reserveChanged = false;
     for (int slot : {PRIMARY_WEAPON_SLOT, PISTOL_SLOT})
     {
-        const int reward = rewards[slot == PRIMARY_WEAPON_SLOT ? 0 : 1];
-        if (reward < 0) continue;
         for (auto* item = player.m_rgpPlayerItems[slot]; item; item = item->m_pNext)
         {
             auto* weapon = dynamic_cast<CBasePlayerWeapon*>(item);
             if (!weapon || (weapon->pev->flags & FL_KILLME) ||
-                weapon->m_pPlayer != &player || weapon->pev->owner != player.edict() ||
-                (reward && PurchaseIdentity(*weapon) != reward)) continue;
+                weapon->m_pPlayer != &player || weapon->pev->owner != player.edict()) continue;
             const int ammo = weapon->m_iPrimaryAmmoType;
             if (!weapon->pszAmmo1() || ammo <= 0 || ammo >= CSOL_AmmoSlotCount()) continue;
             const int clip = weapon->iMaxClip();
@@ -338,120 +280,16 @@ void BuyAmmoRefill(CBasePlayer& player, Client& state, int quotedPrice,
     if (current()) ClientPrint(player.pev, HUD_PRINTTALK, "主副武器弹药已补满。\n");
 }
 
-bool DeliverReward(CBasePlayer& player, const Item& item)
+void OpenWeaponMenu(CBasePlayer& player)
 {
-    return BlindBoxStockGun(item) ? CSOL_DeliverScenarioStockGun(player, item.id) :
-        CSOL_DeliverScenarioWeapon(&player, item.id);
-}
-
-template<class AvailableReward>
-const Item* RollClassWeapon(int slot, const AvailableReward& available)
-{
-    if (!g_engfuncs.pfnRandomLong) return nullptr;
-    const Item* selected{};
-    int count{};
-    // Reservoir sampling gives every eligible catalogue item the same chance.
-    for (const auto& item : Catalog())
-    {
-        if (RebuySlot(item) != slot || !available(item)) continue;
-        if (++count == 1 || RANDOM_LONG(1, count) == 1) selected = &item;
-    }
-    return selected;
-}
-
-template<class Current, class SameBuyer>
-void BuyWeaponSupply(CBasePlayer& player, Client& state, WeaponSupply offer, int quotedPrice,
-    const Current& current, const SameBuyer& sameBuyer)
-{
-    const auto allowed = [&] { return CanUsePortableShop(player, current); };
-    if (!allowed()) return;
-    const auto prices = CSOL_ReadBlindBoxPrices();
-    const auto pools = blindBoxPools;
-    if (!CSOL_CustomFeatureEnabled(custom::Feature::BlindBox) || !pools || (offer.tier && !prices))
-    {
-        ClientPrint(player.pev, HUD_PRINTTALK, "武器补给当前不可购买。\n");
-        return;
-    }
-    const auto offerCurrent = [&] {
-        return blindBoxPools == pools && CSOL_CustomFeatureEnabled(custom::Feature::BlindBox) &&
-            (!offer.tier || CSOL_ReadBlindBoxPrices() == prices);
-    };
-    const auto index = static_cast<std::size_t>(offer.tier.value_or(custom::BlindBox::Cof));
-    const int price = offer.tier ? (*prices)[index] : offer.fixedPrice;
-    if (price != quotedPrice)
-    {
-        ClientPrint(player.pev, HUD_PRINTTALK, "武器补给价格已变化，请重新打开购买系统。\n");
-        return;
-    }
-    if (player.m_iAccount < price)
-    {
-        ClientPrint(player.pev, HUD_PRINTCENTER, "#Not_Enough_Money");
-        return;
-    }
-
-    const bool pair = offer.tier == custom::BlindBox::Csol;
-    const auto available = [&](const Item& item)
-    {
-        return current() && BlindBoxRewardAvailable(player, item);
-    };
-    const auto& pool = (*pools)[index];
-    const auto* primary = offer.tier ? RollWeapon(pool, pair ? 2 : 0, available) : RollClassWeapon(offer.slot, available);
-    const auto* secondary = pair && primary ? RollWeapon(pool, 1, available) : nullptr;
-    if (!current()) return;
-    if (!primary || (pair && !secondary))
-    {
-        ClientPrint(player.pev, HUD_PRINTTALK, "当前补给没有可领取的武器。\n");
-        return;
-    }
-    if (!allowed() || !offerCurrent() || player.m_iAccount < price) return;
-    const Item* melee{};
-    const bool granted = Debit(player, state, price, sameBuyer, [&]
-    {
-        if (!allowed() || !offerCurrent() || !available(*primary) || !current()) return false;
-        if (secondary)
-        {
-            if (!available(*secondary) || !current()) return false;
-            auto pairCurrent = [&] { return allowed() && offerCurrent(); };
-            if (!CSOL_DeliverBlindBoxPair(player, primary->id, secondary->id,
-                [](void* context) { return (*static_cast<decltype(pairCurrent)*>(context))(); }, &pairCurrent))
-                return false;
-            RefillAmmo(player, true, {primary->id, secondary->id});
-            // The paid pair has committed. Draw a configured knife as a bonus.
-            if (allowed() && offerCurrent())
-            {
-                const auto* bonus = RollWeapon(pool, 3, available);
-                if (bonus && allowed() && offerCurrent() && DeliverReward(player, *bonus))
-                    melee = bonus;
-            }
-        }
-        else
-        {
-            if (!DeliverReward(player, *primary)) return false;
-            if (current())
-            {
-                const int slot = RebuySlot(*primary);
-                if (slot == 2) RefillAmmo(player, true, {primary->id, -1});
-                if (slot == 1) RefillAmmo(player, true, {-1, primary->id});
-            }
-        }
-        return true;
-    });
-    if (!current()) return;
-    if (!granted)
-    {
-        ClientPrint(player.pev, HUD_PRINTTALK, "武器补给购买失败。\n");
-        return;
-    }
-    player.BuildRebuyStruct();
-    if (!current()) return;
-    char notice[200];
-    if (melee)
-        Q_snprintf(notice, sizeof(notice), "武器补给获得 %s、%s 和 %s\n", primary->name, secondary->name, melee->name);
-    else if (secondary)
-        Q_snprintf(notice, sizeof(notice), "武器补给获得 %s 和 %s\n", primary->name, secondary->name);
-    else
-        Q_snprintf(notice, sizeof(notice), "武器补给获得 %s\n", primary->name);
-    ClientPrint(player.pev, HUD_PRINTTALK, notice);
+    // The negotiated client handles this packet before opening the native buy panel.
+    MESSAGE_BEGIN(MSG_ONE, gmsgVGUIMenu, nullptr, player.pev);
+    WRITE_BYTE(VGUI_Menu_Buy);
+    WRITE_SHORT(0);
+    WRITE_CHAR(-1);
+    WRITE_BYTE(0);
+    WRITE_STRING(" ");
+    MESSAGE_END();
 }
 
 template<class Current, class SameBuyer, class Allowed>
@@ -491,7 +329,7 @@ Result Purchase(CBasePlayer& player, Client& state, const Item& item,
         if(g_bClientPrintEnable)ClientPrint(player.pev,HUD_PRINTCENTER,"#Cstrike_Already_Own_Weapon");
         return Result::Failed;
     }
-    if(!Available(&player,item)||!current())return Result::Unavailable;
+    if(!DirectOfferAvailable(player,item)||!current())return Result::Unavailable;
     const int price=Price(&player,item);
     if(!IsAmmunition(item.id)&&player.m_iAccount<price)return Result::Insufficient;
     // MP+192C is independent from the replay guard. Internal delivery must
@@ -527,6 +365,12 @@ Result Purchase(CBasePlayer& player, Client& state, const Item& item,
         if(current())success=player.m_iAccount<before;
     }else if(item.id!=WEAPON_KNIFE&&!CSOL_ExtendedWeapon(item.id)){
         success=BuyWeaponByWeaponID(&player,static_cast<WeaponIdType>(item.id))!=nullptr;
+    }else if (item.source == WeaponSource::Csol) {
+        success = Debit(player, state, price, sameBuyer, [&] {
+            return current() && Eligible(&player) && current() && player.CanPlayerBuy(false) &&
+                current() && DirectOfferAvailable(player, item) && current() && Price(&player, item) == price &&
+                CSOL_DeliverScenarioWeapon(&player, item.id);
+        });
     }else{
         const int before=player.m_iAccount;
         player.AddAccount(-price,RT_PLAYER_BOUGHT_SOMETHING,true);
@@ -694,7 +538,8 @@ void CSOL_RebuyMeleeSelected(CBasePlayer& player,int weaponId)
 bool CSOL_BlocksDirectWeaponPurchase(int weaponId)
 {
     const auto* item = csol::buy::Find(weaponId);
-    return item && !csol::buy::IsDirectPurchaseItem(*item) && CSOL_UsesScenarioRules();
+    // Extended weapons must use the catalog transaction, never the native CS price path.
+    return item && item->source == csol::buy::WeaponSource::Csol && CSOL_UsesScenarioRules();
 }
 
 bool CSOL_Rebuy(CBasePlayer* player)
@@ -753,6 +598,10 @@ bool CSOL_PrecacheBuyMenu()
         FREE_FILE(file);return true;
     };
     if(!loadMenu(PresentationResource,false))return false;
+    // R12 and earlier clients fall back to the last stock catalogue when
+    // they receive an unknown revision. Do not overwrite their cached path.
+    if(g_engfuncs.pfnGetFileSize && GET_FILE_SIZE(LegacyPresentationResource)>0)
+        resources.emplace_back(LegacyPresentationResource);
     equipmentCatalog=g_engfuncs.pfnGetFileSize && GET_FILE_SIZE(EquipmentPresentationResource)>0;
     if(equipmentCatalog && !loadMenu(EquipmentPresentationResource,true))return false;
     arsenalCatalog=equipmentCatalog && GET_FILE_SIZE(ArsenalPresentationResource)>0 &&
@@ -766,50 +615,31 @@ bool CSOL_PrecacheBuyMenu()
     if(!message)message=REG_USER_MSG(csol::buy::Message,static_cast<int>(csol::buy::MessageBytes));
     hintMessage=REG_USER_MSG("ZBSVer2",-1);
     ready=message>=64&&message<=255&&hintMessage>=64&&hintMessage<=255;
-    if(ready)Send({Kind::Capability,0,std::uint16_t(arsenalCatalog?ArsenalPresentationRevision:equipmentCatalog?EquipmentPresentationRevision:0)});return ready;
+    if(ready)Send({Kind::Capability,0,std::uint16_t(arsenalCatalog?ArsenalPresentationRevision:equipmentCatalog?EquipmentPresentationRevision:PresentationRevision)});return ready;
 }
-void CSOL_PrepareBlindBoxPools(const custom::Snapshot& settings)
-{
-    constexpr std::array<WeaponSource, custom::BlindBoxCount> sources{
-        WeaponSource::Cof, WeaponSource::CounterStrike, WeaponSource::Csol
-    };
-    auto prepared = std::make_shared<BlindBoxPools>();
-    for (const auto& box : custom::BlindBoxes())
-    {
-        const auto index = static_cast<std::size_t>(box.id);
-        auto& pool = (*prepared)[index];
-        for (const auto& entry : settings.Pool(box.id))
-        {
-            if (!entry.weight) continue;
-            const auto* item = Find(entry.weapon);
-            if (!item || !IsWeapon(*item) || item->source != sources[index]) continue;
-            pool.rewards[pool.count++] = {item, entry.weight};
-        }
-    }
-    blindBoxPools = std::move(prepared);
-}
-
 bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
 {
     if(!command)return false;
     const bool replay=!Q_strcmp(command,"cl_rebuy")||!Q_strcmp(command,"rebuy_in");
-    const bool blind=!Q_strcmp(command,"csol_blindbox");
+    const bool retiredSupply = !Q_strcmp(command, "csol_blindbox");
+    const bool mystery = !Q_strcmp(command, "csol_mystery_box");
+    const bool openWeapons = !Q_strcmp(command, "csol_weapon_shop");
     const bool refill = !Q_strcmp(command, "csol_ammo_refill");
     const bool light = !Q_strcmp(command, "csol_light");
-    if(!replay&&!blind&&!light&&!refill&&Q_strcmp(command,"csol_buy_menu")&&Q_strcmp(command,"csol_buy"))return false;
+    if(!replay&&!retiredSupply&&!mystery&&!openWeapons&&!refill&&!light&&
+        Q_strcmp(command,"csol_buy_menu")&&Q_strcmp(command,"csol_buy"))return false;
     CSOLScenarioSdkScope scope;
     if(!scope.Scenario())return !replay;
-    if(!scope.Current()||!entity||entity->free)return true;
+    if(retiredSupply||!scope.Current()||!entity||entity->free)return true;
     auto* player=dynamic_cast<CBasePlayer*>(CBaseEntity::Instance(entity));if(!player)return true;
     const int index=player->entindex();if(index<1||index>=int(clients.size()))return true;
     const bool catalog=!Q_strcmp(command,"csol_buy_menu");std::uint16_t request{},id{};
-    std::optional<WeaponSupply> supply;
     const Item* lightOffer = nullptr;
     if (light) {
         if (CMD_ARGC() != 3 || !(lightOffer = Find(CMD_ARGV(1))) ||
             !guest::cof::light::Find(lightOffer->id) || !Number(CMD_ARGV(2), id, true)) return true;
-    } else if(blind){
-        if(CMD_ARGC()!=3 || !(supply=FindSupply(CMD_ARGV(1))) || !Number(CMD_ARGV(2),id,true))return true;
+    } else if(mystery || openWeapons) {
+        if(CMD_ARGC()!=1) return true;
     }else if (refill) {
         if (CMD_ARGC() != 2 || !Number(CMD_ARGV(1), id, true)) return true;
     }else if(!replay&&(CMD_ARGC()!=(catalog?2:3)||!Number(CMD_ARGV(1),request)||(!catalog&&!Number(CMD_ARGV(2),id))))return true;
@@ -840,9 +670,23 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
             runtime->session->Map().RoundGeneration() == round;
     };
     if (!Eligible(player) || !current() ||
-        (!blind && !light && !refill && !player->CanPlayerBuy(false)) || !current()) {
-        if (!replay && !blind && !light && !refill && current())
+        (!mystery && !light && !refill && !player->CanPlayerBuy(false)) || !current()) {
+        if (!replay && !mystery && !openWeapons && !light && !refill && current())
             Send({Kind::Result,request,id,0,std::max(0,player->m_iAccount),Result::Unavailable,2},player);
+        return true;
+    }
+    if (mystery)
+    {
+        // No reward pool has been approved. The CS account and both coin
+        // ledgers must remain untouched until a real draw can be fulfilled.
+        char notice[128];
+        Q_snprintf(notice, sizeof(notice), "神秘盲盒：每次 %d 战利品金币。奖池暂未开放，本次不扣金币。\n", MysteryBoxCoinCost);
+        ClientPrint(player->pev, HUD_PRINTTALK, notice);
+        return true;
+    }
+    if (openWeapons)
+    {
+        if (gmsgVGUIMenu) OpenWeaponMenu(*player);
         return true;
     }
     if (refill)
@@ -850,7 +694,6 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
         BuyAmmoRefill(*player, state, id, current, sameBuyer);
         return true;
     }
-    if(supply){BuyWeaponSupply(*player,state,*supply,id,current,sameBuyer);return true;}
     if (lightOffer)
     {
         const auto allowed = [&] { return CanUsePortableShop(*player, current); };
@@ -869,7 +712,7 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
             ClientPrint(player->pev, HUD_PRINTCENTER, "#Not_Enough_Money");
             break;
         case Result::Unavailable:
-            ClientPrint(player->pev, HUD_PRINTTALK, "照明装备暂不可购买。请在永夜重新打开菜单，确认报价和库存。\n");
+            ClientPrint(player->pev, HUD_PRINTTALK, "照明装备暂不可购买。请在夜晚重新打开菜单，确认报价和库存。\n");
             break;
         default:
             ClientPrint(player->pev, HUD_PRINTTALK, "照明装备购买失败。\n");
@@ -887,7 +730,7 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
             if(!equipmentCatalog && guest::cof::light::Find(item.id))continue;
             if(!arsenalCatalog && guest::cof::arsenal::Find(item.id))continue;
             if(!current())return true;
-            const bool available = Available(player, item);
+            const bool available = DirectOfferAvailable(*player, item);
             if(!current())return true;
             Send({Kind::Item,request,item.id,Price(player,item),player->m_iAccount,
                 available?Result::Available:Result::Unavailable,2},player);

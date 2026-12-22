@@ -56,8 +56,9 @@ int screenW{},screenH{},fontScreenW{},fontScreenH{};
 bool fontRefreshPending{};
 HANDLE privateFont{};
 Presentation presentation;
+const char* negotiatedMenuResource = LegacyPresentationResource;
 bool arsenalCatalog{};
-const char* MenuResource(bool equipment) { return arsenalCatalog ? ArsenalPresentationResource : equipment ? EquipmentPresentationResource : PresentationResource; }
+const char* MenuResource(bool) { return negotiatedMenuResource; }
 bool capability{},equipmentCatalog{},loaded{},visible{},catalogReady{},swallowMouse{},restoreMouse{};
 bool inputSuspended{};
 MenuButtonInput leftInput,rightInput;
@@ -163,7 +164,7 @@ void Refresh()
 {
     if(++request==0)++request;
     submittedPurchases[request]=0;
-    offers.clear();catalogReady=false;
+    offers.clear();priceText.clear();catalogReady=false;rowsCategory=-2;
     requestedAt=engine.GetClientTime();std::string command="csol_buy_menu "+std::to_string(request)+"\n";engine.pfnServerCmd(command.data());
 }
 bool ExpireRequest()
@@ -210,7 +211,7 @@ const std::vector<const Item*>& Rows()
 {
     if(rowsCategory!=category){visibleRows.clear();visibleRows.reserve(Catalog().size());rowsCategory=category;
         auto needle=query;std::transform(needle.begin(),needle.end(),needle.begin(),std::towlower);
-        for(const auto& item:Catalog())if(IsDirectPurchaseItem(item) && (arsenalCatalog || !guest::cof::arsenal::Find(item.id)) && (equipmentCatalog || !guest::cof::light::Find(item.id)) && InTeamList(item,team)&&!IsAmmunition(item.id)&&(query.empty()?item.category==category:true)){
+        for(const auto& item:Catalog())if(IsDirectPurchaseItem(item) && (item.source != WeaponSource::Csol || offers.contains(item.id)) && (arsenalCatalog || !guest::cof::arsenal::Find(item.id)) && (equipmentCatalog || !guest::cof::light::Find(item.id)) && InTeamList(item,team)&&!IsAmmunition(item.id)&&(query.empty()?item.category==category:true)){
             if(needle.empty()||searchNames.at(item.id).find(needle)!=std::wstring::npos)visibleRows.push_back(&item);
         }}
     return visibleRows;
@@ -253,11 +254,25 @@ int Receive(const char*,int size,void* data)
     SynchronizeSession();Packet p;
     if(!data||size<0||!Decode({static_cast<const std::uint8_t*>(data),std::size_t(size)},p)){++rejected;return 0;}
     if(p.kind==Kind::Capability){
-        const bool withArsenal=p.id==ArsenalPresentationRevision;
-        const bool withEquipment=withArsenal || p.id==EquipmentPresentationRevision;
-        if((equipmentCatalog!=withEquipment || arsenalCatalog!=withArsenal) && loaded)InvalidateBuyResources();
-        arsenalCatalog=withArsenal;
-        equipmentCatalog=withEquipment;capability=true;return 1;
+        const bool withArsenal = p.id == ArsenalPresentationRevision || p.id == 21 || p.id == LegacyArsenalPresentationRevision;
+        const bool withEquipment = withArsenal || p.id == EquipmentPresentationRevision || p.id == 20 ||
+            p.id == LegacyEquipmentPresentationRevision;
+        const char* resource;
+        switch (p.id)
+        {
+        case PresentationRevision: resource = PresentationResource; break;
+        case EquipmentPresentationRevision: resource = EquipmentPresentationResource; break;
+        case ArsenalPresentationRevision: resource = ArsenalPresentationResource; break;
+        case 19: resource = PreviousPresentationResource; break;
+        case 20: resource = PreviousEquipmentPresentationResource; break;
+        case 21: resource = PreviousArsenalPresentationResource; break;
+        case LegacyEquipmentPresentationRevision: resource = LegacyEquipmentPresentationResource; break;
+        case LegacyArsenalPresentationRevision: resource = LegacyArsenalPresentationResource; break;
+        default: resource = LegacyPresentationResource; break;
+        }
+        if (negotiatedMenuResource != resource && loaded) InvalidateBuyResources();
+        negotiatedMenuResource = resource;
+        arsenalCatalog = withArsenal; equipmentCatalog = withEquipment; capability = true; return 1;
     }
     if(p.kind==Kind::Result && p.result!=Result::Available && p.id && submittedPurchases[p.request]==p.id)
     {
@@ -274,15 +289,23 @@ int Receive(const char*,int size,void* data)
     }
     if(balance!=p.balance){balance=p.balance;balanceText=std::to_wstring(balance);}
     switch(p.kind){
-    case Kind::Begin:offers.clear();catalogReady=false;break;
+    case Kind::Begin:offers.clear();priceText.clear();catalogReady=false;rowsCategory=-2;break;
     case Kind::Item:
         if (const auto* item = Find(p.id); item && IsDirectPurchaseItem(*item))
         {
+            // The base game may offer free items. A CSOL firearm always
+            // requires a positive quote, including updates to an existing row.
+            if (item->source == WeaponSource::Csol && !p.price) {
+                offers.erase(p.id);
+                priceText.erase(p.id);
+                rowsCategory = -2;
+                break;
+            }
             offers[p.id] = p;
             priceText[p.id] = L"$" + std::to_wstring(p.price);
         }
         break;
-    case Kind::End:catalogReady=true;status=L"";break;
+    case Kind::End:catalogReady=true;rowsCategory=-2;status=L"";break;
     default:break;
     }
     return 1;
@@ -879,7 +902,7 @@ void InitializeBuyMenu()
 }
 void ResetBuyMenu()
 {
-    Close(false);capability=false;equipmentCatalog=false;arsenalCatalog=false;loaded=false;offers.clear();visibleRows.clear();rowsCategory=-2;restoreMouse=false;swallowMouse=false;request=0;submittedPurchases={};presentation={};query.clear();
+    Close(false);capability=false;equipmentCatalog=false;arsenalCatalog=false;negotiatedMenuResource=LegacyPresentationResource;loaded=false;offers.clear();visibleRows.clear();rowsCategory=-2;restoreMouse=false;swallowMouse=false;request=0;submittedPurchases={};presentation={};query.clear();priceText.clear();
     if(surface)for(const auto& [path,texture]:textures)if(texture)surface->DeleteTextureByID(texture);textures.clear();imageRefs.clear();fontScreenW=fontScreenH=0;
 }
 void InvalidateBuyResources()

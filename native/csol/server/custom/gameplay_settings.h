@@ -19,7 +19,6 @@ std::optional<int> CSOL_ReadAmmoRefillPrice();
 int CSOL_ReadNightEquipmentPrice(bool lantern);
 csol::scenario::custom::SnapshotPtr CSOL_CustomSettings();
 int CSOL_LimitZombieKillMoney(const csol::scenario::MonsterType& victim, int amount, std::uint16_t difficulty);
-std::optional<std::array<int, csol::scenario::custom::BlindBoxCount>> CSOL_ReadBlindBoxPrices();
 bool CSOL_ReadTimeCycleControls(csol::scenario::custom::TimeCycleControls& output);
 bool CSOL_ReadNightLightingControls(csol::scenario::custom::NightLightingConfig& output);
 csol::scenario::custom::MonsterPhaseBuff CSOL_ReadMonsterPhaseBuff(csol::scenario::custom::Phase phase);

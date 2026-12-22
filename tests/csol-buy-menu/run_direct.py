@@ -9,10 +9,16 @@ def main():
  p=argparse.ArgumentParser(description=__doc__)
  p.add_argument('--output',type=Path,required=True)
  p.add_argument('--resources',type=Path,required=True)
+ layouts=p.add_mutually_exclusive_group()
+ layouts.add_argument('--overlay',type=Path,help='Optional current menu resources, searched before the legacy root')
+ layouts.add_argument('--legacy-only',action='store_true',help='Expose only the legacy sign-on layout to the fixture')
  p.add_argument('--environment',type=Path,default=ROOT/'build/csol-season2-trace-20261109/compiler-env.json')
  p.add_argument('--compile-database',type=Path,default=ROOT/'build/csol-client-crc/client/compile_commands.json')
  a=p.parse_args();out=a.output.resolve();resources=a.resources.resolve()
  if out.exists() or not out.is_relative_to(ROOT/'build'):raise ValueError('fresh build directory required')
+ roots=[resources]+([a.overlay.resolve()] if a.overlay else [])
+ if any(not base.is_dir() or not base.is_relative_to(ROOT) or out.is_relative_to(base) for base in roots):
+  raise ValueError('use separate workspace resource roots outside the output directory')
  out.mkdir(parents=True)
  entry=next(x for x in json.loads(a.compile_database.read_text()) if x['file'].replace(chr(92),'/').endswith('/client/buy_menu.cpp'))
  original=shlex.split(entry['command'],posix=False)
@@ -38,9 +44,22 @@ def main():
    options=([source.parent/name] if bracket=='"' else [])+[base/name for base in includes]
    found=next((x.resolve() for x in options if x.is_file() and x.resolve().is_relative_to(ROOT)),None)
    if found and found not in tracked:tracked.add(found);pending.append(found)
- tracked.update(x.resolve() for x in resources.rglob('*') if x.is_file())
- manifest=resources.with_name(resources.name+'.manifest.json')
- if manifest.exists():tracked.add(manifest)
+ for base in roots:
+  # A server root can also contain maps, unrelated downloads and private data.
+  # Bound the input manifest to the real menu resources read by this fixture.
+  for subdir,pattern in [('models/csol','buymenu_v*.json'),('gfx/csol/buy','*.tga')]:
+   for file in (base/subdir).glob(pattern):
+    if file.is_file():
+     if not file.resolve().is_relative_to(base):raise ValueError('menu file outside resource root')
+     tracked.add(file.resolve())
+  for path in ('resource/font/df_gb_y9.ttf','sound/events/tab_1.wav'):
+   file=base/path
+   if file.is_file():
+    if not file.resolve().is_relative_to(base):raise ValueError('menu file outside resource root')
+    tracked.add(file.resolve())
+  manifest=base.with_name(base.name+'.manifest.json')
+  if manifest.exists():tracked.add(manifest)
+ revision_before=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
  before=[identity(x) for x in sorted(tracked)]
  env=os.environ|json.loads(a.environment.read_text('utf-8-sig'));steps=[]
  def run(name,command):
@@ -50,10 +69,10 @@ def main():
   obj=out/(source.stem+str(i)+'.obj');objects.append(obj)
   if not run('compile-'+str(i),[compiler]+flags+['/c',str(source),'/Fo'+str(obj)]):ok=False;break
  if ok:ok=run('link',[compiler,'/nologo','--target=i686-pc-windows-msvc','-fuse-ld=lld','/MT']+[str(x) for x in objects]+[str(library),'/Fe'+str(out/'buy.exe'),'/link','/machine:x86','/OPT:REF','/OPT:ICF','user32.lib','gdi32.lib','imm32.lib','winmm.lib','advapi32.lib'])
- if ok:ok=run('test',[str(out/'buy.exe'),str(resources)])
+ if ok:ok=run('test',[str(out/'buy.exe'),*map(str,roots),*(['--legacy-only'] if a.legacy_only else [])])
  after=[identity(x) for x in sorted(tracked)]
  revision=subprocess.run(['git','rev-parse','HEAD'],cwd=ROOT,capture_output=True,text=True).stdout.strip()
  compilerIdentity=dict(path=compiler,sha256=hashlib.sha256(Path(compiler).read_bytes()).hexdigest(),version=subprocess.run([compiler,'--version'],capture_output=True,text=True).stdout)
- receipt=dict(success=ok and before==after,inputsUnchanged=before==after,revision=revision,compiler=compilerIdentity,resourceRefresh=1,sourceMode='complete production translation unit; no function extraction',boundaries='controlled engine/input/surface; actual upstream controls linked; no live VGUI pixels or gameplay',steps=steps,inputsBefore=before,inputsAfter=after)
+ receipt=dict(legacyOnly=a.legacy_only,success=ok and before==after and revision==revision_before,revisionBefore=revision_before,inputsUnchanged=before==after,revision=revision,compiler=compilerIdentity,resourceRefresh=1,sourceMode='complete production translation unit; no function extraction',boundaries='controlled engine/input/surface; actual upstream controls linked; no live VGUI pixels or gameplay',steps=steps,inputsBefore=before,inputsAfter=after)
  (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf-8');raise SystemExit(0 if receipt['success'] else 1)
 if __name__=='__main__':main()

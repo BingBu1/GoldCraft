@@ -21,6 +21,7 @@
 #include "../../native/csol/scenario/monsters/frozen_death.hpp"
 #include "../../native/csol/scenario/monsters/frozen_smoke.hpp"
 #include "../../native/csol/server/buy_menu.h"
+#include "../../native/csol/server/game_mode.h"
 #include "../../native/csol/server/custom/gameplay_settings.h"
 #include "../../native/csol/server/weapons/weapons.h"
 #include "../../native/csol/server/weapons/weapon_service.h"
@@ -28,6 +29,8 @@
 #include "../../native/csol/server/weapons/wpn_melee.h"
 #include "../../native/csol/server/weapons/wpn_cannon.h"
 #include "../../native/csol/server/weapons/wpn_k3.h"
+#include "../../native/csol/server/weapons/wpn_machineguns.h"
+#include "../../native/csol/weapons/machineguns.hpp"
 #include "../../native/csol/server/weapons/wpn_skull3.h"
 #include "../../native/csol/server/weapons/melee_purchase.h"
 #include "../../native/csol/server/weapons/knife_selection.h"
@@ -79,7 +82,7 @@ struct Fixture {
  std::function<void(CBasePlayer&)> intermediate;
  int message{},userId=71,adds{},deploys{},removes{},gunAmmoCalls{},rejectItem{},rejectDeployId{};
  bool hooks{},observe{},rejectWeapon{},rejectAmmo{},insideMessage{};
- const bool guestBox;
+ const bool guestPurchase;
  static void Animation(IReGameHook_CBasePlayer_SetAnimation*,CBasePlayer*,PLAYER_ANIM){}
  static CBaseEntity* Weapon(IReGameHook_BuyWeaponByWeaponID* chain,CBasePlayer* p,WeaponIdType id){
   auto& f=*active;f.events.push_back("weapon:"+std::to_string(id));
@@ -123,8 +126,9 @@ struct Fixture {
   g_ReGameHookchains.m_CBasePlayer_RemovePlayerItem.registerHook(Remove,192);
   g_ReGameHookchains.m_CBasePlayerWeapon_DefaultDeploy.registerHook(Deploy,192);hooks=true;
  }
- explicit Fixture(const std::filesystem::path& root, bool prepareGuest = false, bool nightShop = false)
-  : guestBox(prepareGuest) {
+ explicit Fixture(const std::filesystem::path& root, bool prepareGuest = false, bool nightShop = false,
+  int appliedDifficulty = 1, bool machineguns = false)
+  : guestPurchase(prepareGuest) {
   Require(!active,"one actual rebuy SDK fixture per process");active=this;
   engine.files=oberon_chain::BaseResources();
   // Required loader fallback, authored with zero champion schedules. The
@@ -145,18 +149,49 @@ struct Fixture {
    const std::string path="csol/weapons/"+std::string(name)+"_damage.json";
    engine.files[path]=Resource(root,path.c_str());
   }
-  if(guestBox){
-   const auto guestRoot=root/"guest-box";
-   for(const auto& entry:std::filesystem::recursive_directory_iterator(guestRoot))
-    if(entry.is_regular_file())engine.files[entry.path().lexically_relative(guestRoot).generic_string()]=Read(entry.path());
+  // On an existing test server, an explicit relative list limits reads to
+  // the recorded equipment files without traversing the full game directory.
+  const auto loadMedia = [&](const char* manifest, const std::filesystem::path& fallback) {
+   const auto* list = std::getenv(manifest);
+   if (list && *list)
+   {
+    std::ifstream input(list);
+    Require(bool(input), "fixture media list exists");
+    const auto base = std::filesystem::canonical(root);
+    std::string line;
+    while (std::getline(input, line))
+    {
+     const std::filesystem::path relative(line);
+     Require(!line.empty() && !relative.has_root_path() && relative.lexically_normal() == relative &&
+      *relative.begin() != ".." && std::filesystem::canonical(base / relative) == base / relative,
+      "fixture media path is inside the resource directory");
+     engine.files[relative.generic_string()] = Read(base / relative);
+    }
+    Require(input.eof(), "media list read completed");
+    return;
+   }
+   Require(!fallback.empty() && std::filesystem::is_directory(fallback), "dedicated fixture media directory exists");
+   for (const auto& entry : std::filesystem::recursive_directory_iterator(fallback))
+    if (entry.is_regular_file()) engine.files[entry.path().lexically_relative(fallback).generic_string()] = Read(entry.path());
+  };
+  if (machineguns)
+  {
+   const auto* path = std::getenv("GOLDCRAFT_TEST_MACHINEGUN_ROOT");
+   Require(path && *path, "explicit machine gun fixture root");
+   const std::filesystem::path directory(path);
+   for (const auto& entry : std::filesystem::recursive_directory_iterator(directory))
+    if (entry.is_regular_file()) engine.files[entry.path().lexically_relative(directory).generic_string()] = Read(entry.path());
+   engine.files["resource/item.csv"] +=
+    "148,MG3,MG3,Equipment,5,45\r\n268,MG3_Xmas,MG3_Xmas,Equipment,5,77\r\n"
+    "213,M134,M134,Equipment,5,59\r\n267,M134_Xmas,M134_Xmas,Equipment,5,76\r\n";
+  }
+  if(guestPurchase){
+   loadMedia("GOLDCRAFT_TEST_GUEST_LIST", root / "guest-box");
   }
   if (nightShop)
   {
    const auto* path = std::getenv("GOLDCRAFT_TEST_NIGHT_EQUIPMENT_ROOT");
-   Require(path && *path, "recorded light equipment resources are available");
-   const std::filesystem::path root(path);
-   for (const auto& entry : std::filesystem::recursive_directory_iterator(root))
-    if (entry.is_regular_file()) engine.files[entry.path().lexically_relative(root).generic_string()] = Read(entry.path());
+   loadMedia("GOLDCRAFT_TEST_NIGHT_LIST", path ? path : "");
    const auto presentation = ParsePresentation(engine.files.at(EquipmentPresentationResource));
    for (const auto& file : Resources(presentation))
     engine.files.try_emplace(file, "controlled menu texture");
@@ -192,7 +227,6 @@ struct Fixture {
    if(!appearance->deathSound.empty())engine.files["sound/"+std::string(appearance->deathSound)]="controlled-monster-death-sound";
    if(!appearance->ambientSound.empty())engine.files["sound/"+std::string(appearance->ambientSound)]="controlled-monster-ambient-sound";
    if(appearance->name=="zombiedog")engine.files["sound/zombi/zombiedog_howls.wav"]="controlled-monster-sound";
-   if(appearance->healthSummary)if(const char* image=csol::boss_health::LeftImage(appearance->index))engine.files[image]="controlled-boss-left-HUD";
   };
   csol::scenario::MonsterTypeTable authoredTypes;csol::scenario::ConfigError resourceError;
   Require(csol::scenario::ReadMonsterTypeResource(difficulty_test::Bytes(engine.files.at("maps/ZBS_ZT_zs_deadend.cso")),authoredTypes,resourceError),
@@ -205,7 +239,7 @@ struct Fixture {
   for(const auto& champion:champions.rows)appearanceResources(champion.type);
   engine.globals.maxClients=4;engine.nextEntity=5;engine.globals.time=1000;
   engine.globals.mapname=Engine::String("zs_deadend");
-  engine.Set("csol_scenario_difficulty","1");engine.Set("sv_maxvelocity","10000");engine.Prepare("2");
+  engine.Set("csol_scenario_difficulty",appliedDifficulty == 2 ? "2" : "1");engine.Set("sv_maxvelocity","10000");engine.Prepare("2");
   g_psv_maxvelocity=g_engfuncs.pfnCVarGetPointer("sv_maxvelocity");
   g_engfuncs.pfnFreeFile=[](void* value){if(value)Engine::Free(value);};
   g_engfuncs.pfnCanSkipPlayer=[](const edict_t*){return 0;};
@@ -224,16 +258,16 @@ struct Fixture {
    g_engfuncs.pfnSetOrigin(ed,origin);ed->v.flags|=FL_ONGROUND;ed->v.groundentity=&Engine::self->edicts[0];return 1;
   };
   g_engfuncs.pfnGetModelPtr=[](edict_t* ed)->void*{
-   if(!active->guestBox || !FStrEq(STRING(ed->v.model),GuestPlayerModel))return nullptr;
+   if(!active->guestPurchase || !FStrEq(STRING(ed->v.model),GuestPlayerModel))return nullptr;
    return active->engine.files.at(GuestPlayerModel).data();};
   g_engfuncs.pfnGetPlayerUserId=[](edict_t*){return active->userId;};
   g_engfuncs.pfnInfoKeyValue=[](char*,const char* name)->char*{
    return const_cast<char*>(FStrEq(name,"csol_protocol") ||
-    (active->guestBox && (FStrEq(name,"cof_protocol") || FStrEq(name,"cof_weapons"))) ? "1" : "");};
-  if (guestBox || nightShop)
+    (active->guestPurchase && (FStrEq(name,"cof_protocol") || FStrEq(name,"cof_weapons"))) ? "1" : "");};
+  if (guestPurchase || nightShop)
    g_engfuncs.pfnPlaybackEvent = [](int flags, const edict_t* owner, unsigned short event,
        float, float*, float*, float, float, int, int, int, int) {
-    if (!active->guestBox)
+    if (!active->guestPurchase)
      Require(flags == (FEV_GLOBAL | FEV_RELIABLE) && !owner, "night-shop fixture receives the native global reset event");
     active->engine.Record("playback-event:" + std::to_string(event));
    };
@@ -256,7 +290,7 @@ struct Fixture {
   Require(CSOL_WeaponsReady()&&CSOL_MeleeReady(1022)&&CSOL_MeleeReady(1023)&&CSOL_CannonReady()&&CSOL_Skull3Ready()&&CSOL_K3Ready(),
    "actual extension configs and weapon factories ready");
   g_pGameRules=InstallGameRules();
-  if(guestBox)CSOL_PrecacheGuestCof();
+  if(guestPurchase)CSOL_PrecacheGuestCof();
   if (nightShop) CSOL_PrecacheLightEquipment();
   CSOL_PrecacheGameRules();
   if(CSOL_RulesRejected())for(const auto& line:engine.events)std::cerr<<line<<'\n';
@@ -276,7 +310,7 @@ struct Fixture {
   ed->v.flags=FL_CLIENT;ed->v.health=100;ed->v.deadflag=DEAD_NO;ed->v.takedamage=DAMAGE_YES;
   player->m_iTeam=CT;player->m_iNumSpawns=1;player->m_bJustConnected=false;player->m_iJoiningState=JOINED;player->has_disconnected=false;
   Profile();player->m_iAccount=16000;player->m_iAutoWepSwitch=0;
-  if(guestBox){
+  if(guestPurchase){
    SET_MODEL(ed,GuestPlayerModel);
    CSOL_GuestCofSpawned(*player);
    const auto id=::guest::cof::FindFirearm(::guest::cof::Firearm::Glock)->hostId;
@@ -285,7 +319,8 @@ struct Fixture {
    Require(CSOL_GuestCofCanUse(*player,id),"actual guest model and userinfo admit the prepared Glock");
   }
   player->m_signals.Signal(SIGNAL_BUY);player->m_signals.Update();
-  Require(CSOL_PrecacheBuyMenu()&&CSOL_ScenarioCanBuy()&&player->CanPlayerBuy(false),"unmodified production buy eligibility accepts real combat player");
+  Require(CSOL_PrecacheBuyMenu() && CSOL_ScenarioCanBuy() && player->CanPlayerBuy(false),
+   "actual scenario and buy-zone gates accept a real combat player");
   // Admit the fresh connection before test-owned snapshot seeding. The host
   // adapter deliberately clears an old native record on its first command.
   Require(Command({"cl_rebuy"}),"empty fresh-connection replay initializes actual identity slot");
@@ -322,9 +357,9 @@ struct Fixture {
    g_ReGameHookchains.m_CBasePlayer_RemovePlayerItem.unregisterHook(Remove);
    g_ReGameHookchains.m_CBasePlayerWeapon_DefaultDeploy.unregisterHook(Deploy);
   }
-  if(guestBox)CSOL_EndGuestCofMap();
+  if(guestPurchase)CSOL_EndGuestCofMap();
   try{engine.Clear();}catch(const std::exception& error){sdk_test::Check(false,error.what());}
-  if(guestBox)CSOL_ShutdownGuestCof();
+  if(guestPurchase)CSOL_ShutdownGuestCof();
   runtime.reset();active=nullptr;
  }
 };
@@ -476,11 +511,21 @@ std::size_t Charges(const Fixture& f){
  return std::count_if(f.debits.begin(),f.debits.end(),[](int amount){return amount<0;});
 }
 
+// A captured loadout includes the selected knife. Use the live free
+// stock knife so the replay tail can run without creating a new entity.
+void OwnedKnife(Fixture& f){
+ f.Buy(65000,WEAPON_KNIFE);
+ Require(f.Last().result==Result::Success&&f.player->m_rgpPlayerItems[KNIFE_SLOT]&&
+  f.player->m_rgpPlayerItems[KNIFE_SLOT]->m_iId==WEAPON_KNIFE,"real initial knife purchase supplies the replay tail");
+}
+
 void OwnedGun(Fixture& f,const std::string& kind){
- auto& p=*f.player;
+ // Original MP1140D853..D959 rejects the actual ID in every non-knife chain
+ // before its balance/debit path. Original rebuy still issues that purchase.
+ auto& p=*f.player;OwnedKnife(f);
  const int id=kind=="cannon"?CSOL_WEAPON_CANNON:kind=="k3"?CSOL_WEAPON_K3:CSOL_WEAPON_TKNIFEEX2;
  const int slot=kind=="tknife"?PISTOL_SLOT:PRIMARY_WEAPON_SLOT;
- f.Grant(id);
+ f.Buy(1,id);Require(f.Last().result==Result::Success,"initial real extended gun purchase succeeds");
  auto guns=Inventory(p,slot);Require(guns.size()==1&&guns.front()->m_iId==id,"real purchase owns exact extended gun");
  auto* gun=guns.front();if(p.m_pActiveItem!=gun)Require(p.SwitchWeapon(gun),"real owned gun becomes active");
  ItemInfo info{};Require(gun->GetItemInfo(&info)&&info.iMaxAmmo1>0,"real gun capacity available");
@@ -503,18 +548,19 @@ void OwnedGun(Fixture& f,const std::string& kind){
   "owned firearm replay preserves clip, reserve, shots and actual cooldowns");
  Check(Equal(p.m_rebuyStruct,saved),"owned firearm failures retain the native replay snapshot");
  if(kind=="tknife")Check(f.gunAmmoCalls==ammoCalls+3,"owned tknife retains each real forced ammo attempt at full reserve");
- f.Buy(2,id);Check(f.Last().result==Result::Unavailable&&f.Last().request==2&&p.m_iAccount==account,
-  "an already owned CSOL gun is unavailable to a new ordinary purchase");
+ f.Buy(2,id);Check(f.Last().result==Result::Failed&&f.Last().request==2&&p.m_iAccount==account,
+  "new normal-menu token rejects an already owned extended gun without replaying an old success receipt");
  p.m_iAccount=0;f.Buy(3,id);
- Check(f.Last().result==Result::Unavailable&&f.Last().balance==0&&p.m_iAccount==0,
-  "the CSOL exclusion also applies with zero funds");
+ Check(f.Last().result==Result::Failed&&f.Last().balance==0&&p.m_iAccount==0,
+  "actual ownership failure precedes insufficient funds at zero balance");
  Check(identity.Get<CBaseEntity>()==gun&&Inventory(p,slot)==guns&&gun->m_iClip==clip&&
   f.engine.allocations==allocations&&f.adds==adds&&f.removes==removes&&f.deploys==deploys&&Charges(f)==debits,
   "ordinary same-gun refusals also preserve actual weapon identity and avoid delivery callbacks");
 }
 
 void OwnedSkull3(Fixture& f){
- auto& p=*f.player;f.Grant(csol::skull3::Id);
+ auto& p=*f.player;OwnedKnife(f);f.Buy(1,csol::skull3::Id);
+ Require(f.Last().result==Result::Success,"real shop purchase creates SKULL3 pair");
  const auto guns=Inventory(p,PRIMARY_WEAPON_SLOT);CBasePlayerWeapon *single{},*dual{};
  for(auto* gun:guns){if(gun->m_iId==csol::skull3::Id)single=gun;if(gun->m_iId==csol::skull3::DualId)dual=gun;}
  Require(guns.size()==2&&single&&dual&&CSOL_IsSkull3(*single)&&CSOL_IsSkull3(*dual),"actual shop grants both concrete SKULL3 entity types");
@@ -541,17 +587,17 @@ void OwnedSkull3(Fixture& f){
  Check(p.m_iAccount==account&&Charges(f)==debits&&f.engine.allocations==allocations&&
   f.adds==adds&&f.removes==removes&&f.deploys==deploys,"owned SKULL3 pair is neither charged nor rebuilt");
  Check(Equal(p.m_rebuyStruct,saved),"paired owned-gun refusals do not replace native snapshot");
- f.Buy(2,csol::skull3::Id);Check(f.Last().result==Result::Unavailable&&p.m_iAccount==account,
-  "a direct SKULL3 request is unavailable while the paired D is active");
- p.m_iAccount=0;f.Buy(3,csol::skull3::Id);Check(f.Last().result==Result::Unavailable&&p.m_iAccount==0,
-  "the direct SKULL3 request remains unavailable with zero balance");
+ f.Buy(2,csol::skull3::Id);Check(f.Last().result==Result::Failed&&p.m_iAccount==account,
+  "normal new-token SKULL3 purchase finds retained A while D is active");
+ p.m_iAccount=0;f.Buy(3,csol::skull3::Id);Check(f.Last().result==Result::Failed&&p.m_iAccount==0,
+  "SKULL3 ownership refusal also precedes zero-balance failure");
  Check(singleIdentity.Get<CBaseEntity>()==single&&dualIdentity.Get<CBaseEntity>()==dual&&
   Inventory(p,PRIMARY_WEAPON_SLOT)==guns&&f.engine.allocations==allocations&&Charges(f)==debits,
   "normal duplicate SKULL3 commands retain both actual purchased entities");
 }
 
 void OwnedChain(Fixture& f){
- auto& p=*f.player;f.Grant(CSOL_WEAPON_CANNON);
+ auto& p=*f.player;f.Buy(1,CSOL_WEAPON_CANNON);Require(f.Last().result==Result::Success,"real initial cannon purchase for chain test");
  auto* cannon=dynamic_cast<CBasePlayerWeapon*>(p.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]);Require(cannon,"real cannon exists");
  auto* head=dynamic_cast<CBasePlayerWeapon*>(p.GiveNamedItem("weapon_m4a1"));
  Require(head&&p.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]==head&&head->m_pNext==cannon&&
@@ -560,16 +606,16 @@ void OwnedChain(Fixture& f){
  const int allocations=f.engine.allocations,adds=f.adds,removes=f.removes,deploys=f.deploys;const auto debits=f.debits.size();
  cannon->m_iClip=3;cannon->m_flNextPrimaryAttack=1050;
  f.Buy(2,CSOL_WEAPON_CANNON);
- Check(f.Last().result==Result::Unavailable&&p.m_iAccount==account,"a CSOL item remains unavailable behind a stock inventory head");
+ Check(f.Last().result==Result::Failed&&p.m_iAccount==account,"ordinary purchase scans beyond a different inventory head for matching actual ID");
  p.m_iAccount=0;f.Buy(3,CSOL_WEAPON_CANNON);
- Check(f.Last().result==Result::Unavailable&&p.m_iAccount==0,"the same direct request is unavailable at zero balance");
+ Check(f.Last().result==Result::Failed&&p.m_iAccount==0,"non-head ownership takes precedence over insufficient funds");
  Check(identity.Get<CBaseEntity>()==cannon&&Inventory(p,PRIMARY_WEAPON_SLOT)==guns&&cannon->m_iClip==3&&cannon->m_flNextPrimaryAttack==1050&&
   f.engine.allocations==allocations&&f.adds==adds&&f.removes==removes&&f.deploys==deploys&&f.debits.size()==debits,
   "non-head refusal cannot debit, replace inventory or reset held cannon state");
 }
 
 void OwnedContinue(Fixture& f){
- auto& p=*f.player;f.Grant(CSOL_WEAPON_K3);
+ auto& p=*f.player;OwnedKnife(f);f.Buy(1,CSOL_WEAPON_K3);Require(f.Last().result==Result::Success,"real K3 purchase for ammo/equipment continuation");
  auto* gun=dynamic_cast<CBasePlayerWeapon*>(p.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]);Require(gun,"actual owned K3 exists");
  f.Ammo(*gun)=40;p.m_iKevlar=ARMOR_VESTHELM;p.pev->armorvalue=100;f.Grenade("Flashbang")=1;p.BuildRebuyStruct();
  const auto saved=p.m_rebuyStruct;f.Ammo(*gun)=0;p.m_iKevlar=ARMOR_NONE;p.pev->armorvalue=0;f.Grenade("Flashbang")=0;
@@ -585,7 +631,7 @@ void OwnedContinue(Fixture& f){
   std::find(f.removedIds.begin()+removed,f.removedIds.end(),CSOL_WEAPON_K3)==f.removedIds.end(),
   "owned-gun failure continues purchases without rebuilding the existing K3");
  Check(f.Ammo(*gun)==capacity&&p.m_iKevlar==ARMOR_VESTHELM&&f.Grenade("Flashbang")==1&&
-  CollapsedAmmo(f.events)==std::vector<std::string>{"ammo:1","item:2","item:3"},
+  CollapsedAmmo(f.events)==std::vector<std::string>{"ammo:1","item:2","item:3","knife"},
   "same-gun refusal still reaches real native ammo refill, armor and grenade in original order");
  Check(p.m_iAccount==account-expectedCost&&std::count(f.debits.begin(),f.debits.end(),-Find(CSOL_WEAPON_K3)->extendedPrice)==0,
   "continuation charges exactly actual ammo boxes and equipment with no gun purchase debit");
@@ -680,11 +726,13 @@ void Paint(Fixture& f){
  Check(Equal(p.m_rebuyStruct,RebuyStruct{}),"paint tail and failed purchase do not overwrite empty native snapshot");
  // Reset again gives a genuine FF snapshot. With no owned knife the tail
  // must neither materialize a default knife nor mutate the detached sword.
+ const auto detachedPaint = service->PaintType(*sword);
+ Require(detachedPaint == 92, "paint reflects the last selection before detaching");
  p.m_rgpPlayerItems[KNIFE_SLOT]=nullptr;p.m_pActiveItem=nullptr;Require(CSOL_PrecacheBuyMenu(),"real second menu reset for empty-slot paint edge");
  const int noKnifeAllocated=f.engine.allocations,noKnifeAdded=f.adds;
  f.events.clear();f.Replay();Check(!p.m_rgpPlayerItems[KNIFE_SLOT]&&f.engine.allocations==noKnifeAllocated&&f.adds==noKnifeAdded,
   "empty knife slot and FF record never create or give a default knife");
- Check(service->PaintType(*sword)==91,"empty-slot paint tail does not update a detached weapon");
+ Check(service->PaintType(*sword)==detachedPaint,"empty-slot paint tail does not update a detached weapon");
  p.m_rgpPlayerItems[KNIFE_SLOT]=sword;p.m_pActiveItem=sword;
 }
 
@@ -715,7 +763,7 @@ void Stale(Fixture& f,const std::string& kind){
  }
 }
 
-void PreparePurchaseSettings(const std::filesystem::path& directory, bool blindBox, bool nightShop,
+void PreparePurchaseSettings(const std::filesystem::path& directory, bool legacyConfig, bool nightShop,
  std::string_view group)
 {
  Require(std::filesystem::create_directory(directory), "purchase SDK uses a fresh game directory");
@@ -723,15 +771,11 @@ void PreparePurchaseSettings(const std::filesystem::path& directory, bool blindB
  std::filesystem::create_directories(config);
  std::ofstream file(config / "gameplay.json", std::ios::binary);
  file << R"({"version":2,"features":{"kick":{"enabled":false,"comment":"","values":{}})";
- if (blindBox)
+ if (legacyConfig)
   file << R"(,"blind_box":{"enabled":true,"comment":"","values":{},"pools":{
  "cof":{"comment":"","weapons":[{"weapon":"cof_glock","weight":1}]},
- "cs16":{"comment":"","weapons":[{"weapon":"m4a1","weight":2},{"weapon":"usp","weight":5},
- {"weapon":"knife","weight":0},{"weapon":"cannon","weight":99},{"weapon":"unknown_alias","weight":99}]},
- "csol":{"comment":"","weapons":[{"weapon":")" << (group == "blind-skull3" ? "skull3" : "k3") <<
-     R"(","weight":1},{"weapon":"tknifeex2","weight":1},{"weapon":"skullaxe","weight":0})"
-     << (group.starts_with("blind-csol-melee") ? R"(,{"weapon":"dragonsword","weight":2})" : "")
-     << "]}}}";
+ "cs16":{"comment":"","weapons":[{"weapon":"m4a1","weight":2},{"weapon":"usp","weight":5}]},
+ "csol":{"comment":"","weapons":[{"weapon":"k3","weight":1},{"weapon":"tknifeex2","weight":1}]}}})";
  if (nightShop)
  {
   environment_test::LoadProvider();
@@ -744,235 +788,179 @@ void PreparePurchaseSettings(const std::filesystem::path& directory, bool blindB
  std::filesystem::current_path(directory);
 }
 
-void BlindBox(Fixture& fixture, std::string_view group)
+void GuestPurchase(Fixture& fixture)
 {
  auto& player = *fixture.player;
- namespace custom = csol::scenario::custom;
- Require(CSOL_ReadBlindBoxPrices() == std::array<int, custom::BlindBoxCount>{3000, 6000, 16000},
-  "actual JSON enables native blind box prices");
- static int minimum{}, maximum{}, draws{}, nextRoll{};
- static const auto nativeRandomLong = g_engfuncs.pfnRandomLong;
- g_engfuncs.pfnRandomLong = [](int32 low, int32 high) -> int32 {
-  // The box draws tickets from 1..total. Keep the guest weapon's own
-  // deployment randomization (pitch and sleeve) outside the draw count.
-  if (low != 1) return nativeRandomLong(low, high);
-  minimum = low; maximum = high; ++draws;
-  return nextRoll;
+ const auto id = ::guest::cof::FindFirearm(::guest::cof::Firearm::Glock)->hostId;
+ const auto* item = Find(id);
+ Require(item && item->source == WeaponSource::Cof && item->extendedPrice > 0, "priced guest sidearm");
+ Require(fixture.runtime->session->Difficulty().SelectedRow() == 1, "guest purchase uses the starting difficulty");
+ fixture.Buy(51, id);
+ auto* gun = dynamic_cast<CBasePlayerWeapon*>(player.m_rgpPlayerItems[PISTOL_SLOT]);
+ Check(fixture.Last().result == Result::Success && gun && CSOL_IsGuestCof(*gun) && gun->m_iId == id &&
+  player.m_iAccount == 16000 - item->extendedPrice, "real CoF Glock remains purchasable below normal");
+ fixture.Buy(52, id);
+ Check(fixture.Last().result == Result::Failed && player.m_rgpPlayerItems[PISTOL_SLOT] == gun &&
+  Charges(fixture) == 1, "a repeated Glock purchase preserves the real pistol and balance");
+}
+
+void PurchasePolicy(Fixture& fixture)
+{
+ auto& player = *fixture.player;
+ const auto open = [&](int request) {
+  fixture.packets.clear();
+  Require(fixture.Command({"csol_buy_menu", std::to_string(request)}), "B catalog reaches the scenario shop");
  };
- const auto open = [&](const char* category, const char* quote) {
-  Require(fixture.Command({"csol_blindbox", category, quote}), "native scenario command consumes blind box selection");
+ const auto offered = [&](int id) {
+  return std::any_of(fixture.packets.begin(), fixture.packets.end(), [&](const auto& raw) {
+   Packet packet;
+   return Decode(raw, packet) && packet.kind == Kind::Item && packet.id == id &&
+    packet.result == Result::Available;
+  });
  };
- const auto owns = [&](int slot, int id) {
-  const auto* weapon = player.m_rgpPlayerItems[slot];
-  return weapon && weapon->m_iId == id && weapon->m_pPlayer == &player && weapon->pev->owner == player.edict();
- };
- const auto full = [&](CBasePlayerItem* item) {
-  auto* weapon = dynamic_cast<CBasePlayerWeapon*>(item);
-  return weapon && weapon->m_iClip == weapon->iMaxClip() &&
-   fixture.Ammo(*weapon) == weapon->iMaxAmmo1();
- };
- nextRoll = 2;
- if (group == "blind-csol" || group == "blind-csol-rollback" || group.starts_with("blind-csol-melee") || group == "blind-cof" || group == "blind-skull3")
+ Require(player.CanPlayerBuy(false), "the active player is in the physical buy zone");
+ Require(CSOL_WriteScenarioDifficultyRequest(NormalDifficulty), "ordinary difficulty may be pending");
+ Check(fixture.runtime->session->Difficulty().SelectedRow() == 1, "the requested difficulty has not taken effect");
+ open(41);
+ Check(fixture.Last().kind == Kind::End && offered(WEAPON_M4A1) && offered(WEAPON_KNIFE),
+  "ordinary rifles and the default knife are offered inside the map buy zone");
+ for (const auto& item : Catalog())
  {
-  player.m_signals.Update();
-  Require(!player.CanPlayerBuy(false), "fixture buyer has left the native buy zone");
+  if (item.source != WeaponSource::Csol) continue;
+  Check(!offered(item.id), "a CSOL weapon is unavailable in the catalog while ordinary difficulty is pending");
+  Require(fixture.Command({"csol_buy", "41", std::to_string(item.id)}), "direct request reaches the server");
+  Check(fixture.Last().result == Result::Unavailable, "ordinary requests refuse each CSOL weapon");
  }
- if (group == "blind-class-pistol" || group == "blind-class-melee")
+ Check(!BuyWeaponByWeaponID(&player, static_cast<WeaponIdType>(CSOL_WEAPON_K3)),
+  "the native purchase entry also refuses a CSOL firearm");
+ player.m_rebuyStruct.m_primaryWeapon = CSOL_WEAPON_K3;
+ player.m_rebuyStruct.m_secondaryWeapon = CSOL_WEAPON_TKNIFEEX2;
+ CSOL_RebuyMeleeSelected(player, 1022);
+ fixture.Replay();
+ player.Rebuy();
+ Check(player.m_iAccount == 16000 && fixture.debits.empty() && !fixture.adds,
+  "direct requests and both F2 entry points never charge or grant a CSOL weapon");
+ Require(fixture.Command({"csol_buy", "41", std::to_string(WEAPON_M4A1)}), "stock purchase reaches the server");
+ Check(fixture.Last().result == Result::Success && player.GetItemById(WEAPON_M4A1),
+  "stock rifle purchase succeeds in the physical buy zone");
+ player.m_signals.Update();
+ open(42);
+ Check(fixture.Last().result == Result::Unavailable && !player.CanPlayerBuy(false),
+  "leaving the zone closes the ordinary shop");
+
+}
+
+void MachinegunPurchases(Fixture& fixture)
+{
+ namespace mg = csol::machineguns;
+ auto& player = *fixture.player;
+ Require(fixture.runtime->session->Difficulty().SelectedRow() == NormalDifficulty,
+  "four machine guns use the active normal difficulty");
+ OwnedKnife(fixture);
+ int request = 100;
+ for (const auto& variant : mg::Variants)
  {
-  const bool pistol = group == "blind-class-pistol";
-  const char* kind = pistol ? "pistol" : "melee";
-  const int price = pistol ? 2500 : 9550;
-  const char* quote = pistol ? "2500" : "9550";
-  const int slot = pistol ? PISTOL_SLOT : KNIFE_SLOT;
-  const int otherSlot = pistol ? KNIFE_SLOT : PISTOL_SLOT;
-  const auto* previous = player.m_rgpPlayerItems[slot];
-  const auto* other = player.m_rgpPlayerItems[otherSlot];
-  const auto* rifle = player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
-  player.m_signals.Update();
-  Require(!player.CanPlayerBuy(false), "buyer is outside the buy zone");
+  const int price = mg::Rotary(variant) ? 7000 : 5750;
+  Require(CSOL_MachinegunReady(variant.id), variant.classname);
+  const auto* item = Find(variant.id);
+  Require(item && item->scenarioGrade == 0 && item->extendedPrice == price,
+   "recorded Scenario grade and mode-15 machine gun price");
+  const auto* previous = player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
   player.m_iAccount = price - 1;
-  open(kind, quote);
-  Check(fixture.debits.empty() && player.m_iAccount == price - 1 &&
-        player.m_rgpPlayerItems[slot] == previous && draws == 0, "insufficient cash leaves inventory and balance intact");
-  player.m_iAccount = 12050;
-  open(kind, "1");
-  Check(fixture.debits.empty() && player.m_iAccount == 12050 && player.m_rgpPlayerItems[slot] == previous &&
-        draws == 0, "an incorrect class-supply quote is rejected before the draw");
-  nextRoll = 1;
-  open(kind, quote);
-  const auto* received = player.m_rgpPlayerItems[slot];
-  Require(received && received != previous, "the command grants the selected class");
-  const auto* entry = csol::buy::Find(received->m_iId);
-  Check(entry && csol::buy::RebuySlot(*entry) == (pistol ? 1 : 3) && owns(slot, received->m_iId),
-        "the actual granted entity belongs to the advertised class and the buyer");
-  Check(fixture.debits == std::vector<int>{-price} && player.m_iAccount == 12050 - price,
-        "a successful class supply debits the advertised CS cash exactly once");
-  Check(player.m_rgpPlayerItems[otherSlot] == other && player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] == rifle,
-        "the other weapon slots keep their items");
-  if (pistol) Check(full(player.m_rgpPlayerItems[slot]), "the granted pistol has a full magazine and reserve");
+  fixture.debits.clear();
+  fixture.Buy(++request, variant.id);
+  Check(fixture.Last().result == Result::Insufficient && player.m_iAccount == price - 1 &&
+   fixture.debits.empty() && player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] == previous,
+   "one dollar short cannot replace the previous gun");
+  player.m_iAccount = price;
+  fixture.Buy(++request, variant.id);
+  auto* gun = dynamic_cast<CBasePlayerWeapon*>(player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]);
+  Require(fixture.Last().result == Result::Success && gun && CSOL_MachinegunIdentity(*gun) == &variant,
+   "the shop delivers the requested machine gun entity");
+  Check(player.m_iAccount == 0 && fixture.debits == std::vector<int>{-price} &&
+   player.m_rebuyStruct.m_primaryWeapon == variant.id && gun->m_iClip == mg::Clip,
+   "exact payment yields the selected 200-round gun and rebuy identity");
+  const EHANDLE handle(gun);
+  gun->m_iClip = 181;
+  gun->m_flNextPrimaryAttack = 1042;
+  player.m_iAccount = price;
+  const auto debits = Charges(fixture);
+  fixture.Replay();
+  fixture.Buy(++request, variant.id);
+  Check(fixture.Last().result == Result::Failed && player.m_iAccount == price &&
+   Charges(fixture) == debits && handle.Get<CBaseEntity>() == gun &&
+   player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] == gun && gun->m_iClip == 181 &&
+   gun->m_flNextPrimaryAttack == 1042, "F2 and duplicate purchase keep the actual gun and its firing state");
  }
- else if (group == "blind-weights")
- {
-  open("cs16", "6000");
-  Check(owns(PRIMARY_WEAPON_SLOT, WEAPON_M4A1) && player.m_iAccount == 10000 &&
-   fixture.debits == std::vector<int>{-6000}, "last ticket for the first stock weapon grants its real entity at the quoted price");
-  Check(draws == 1 && minimum == 1 && maximum == 7,
-   "disabled, out-of-category and unresolved entries contribute no weight");
-  auto* rifle = static_cast<CBasePlayerWeapon*>(player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]);
-  Check(full(rifle), "stock rifle arrives with a full magazine and reserve");
-  rifle->m_iClip = 3;
-  fixture.Ammo(*rifle) = 15;
-  nextRoll = 5;
-  open("cs16", "6000");
-  Check(owns(PISTOL_SLOT, WEAPON_USP) && player.m_iAccount == 4000 && draws == 2 && maximum == 5,
-   "the owned rifle is removed before the next weighted draw");
-  Check(full(player.m_rgpPlayerItems[PISTOL_SLOT]) && rifle->m_iClip == 3 && fixture.Ammo(*rifle) == 15,
-   "the pistol arrives full and the previous rifle is left alone");
- }
- else if (group == "blind-csol" || group == "blind-csol-rollback")
- {
-  nextRoll = 1;
-  player.m_iAccount = 15999;
-  open("csol", "16000");
-  Check(player.m_iAccount == 15999 && fixture.debits.empty() && draws == 0, "one short cannot buy a CSOL supply");
-  player.m_iAccount = 32000;
-  open("csol", "30000");
-  Check(player.m_iAccount == 32000 && fixture.debits.empty() && draws == 0, "reject a menu quote from before the price cut");
-  if (group == "blind-csol-rollback")
+}
+
+void DirectPurchase(Fixture& fixture)
+{
+ auto& player = *fixture.player;
+ const auto* k3 = Find(CSOL_WEAPON_K3);
+ const auto* cannon = Find(CSOL_WEAPON_CANNON);
+ Require(k3 && cannon && k3->scenarioGrade < LegendaryGrade && cannon->scenarioGrade < LegendaryGrade,
+  "real priced items have recorded original grades");
+ Check(fixture.runtime->session->Difficulty().SelectedRow() == NormalDifficulty,
+  "normal difficulty is active when the map starts");
+ Require(CSOL_WriteScenarioDifficultyRequest(1), "a lower difficulty can be staged independently");
+ fixture.Buy(61, k3->id);
+ Check(fixture.Last().result == Result::Success && player.GetItemById(static_cast<WeaponIdType>(k3->id)) &&
+  player.m_iAccount == 16000 - k3->extendedPrice && fixture.debits == std::vector<int>{-k3->extendedPrice},
+  "real normal-difficulty purchase buys once despite a pending easier difficulty");
+ Require(fixture.Command({"csol_buy", "61", std::to_string(k3->id)}), "duplicate request is consumed");
+ Check(fixture.Last().result == Result::Success && fixture.debits.size() == 1,
+  "a repeated packet returns the prior result without a second debit");
+ player.m_rebuyStruct = {};
+ player.m_rebuyStruct.m_primaryWeapon = cannon->id;
+ const int balance = player.m_iAccount;
+ fixture.Replay();
+ const auto* replacement = player.GetItemById(static_cast<WeaponIdType>(cannon->id));
+ const auto lastPaid = std::find_if(fixture.debits.rbegin(), fixture.debits.rend(), [](int amount) { return amount < 0; });
+ if (!replacement || player.m_iAccount != balance - cannon->extendedPrice)
+  std::cerr << "F2 balance " << balance << " -> " << player.m_iAccount << ", weapon " << bool(replacement)
+            << ", zone " << player.CanPlayerBuy(false) << ", row " << fixture.runtime->session->Difficulty().SelectedRow() << '\n';
+ Check(replacement && player.m_iAccount == balance - cannon->extendedPrice &&
+  lastPaid != fixture.debits.rend() && *lastPaid == -cannon->extendedPrice &&
+  std::count_if(fixture.debits.begin(), fixture.debits.end(), [](int amount) { return amount < 0; }) == 2,
+  "F2 buys the requested CSOL primary once using the applied difficulty");
+
+ // Exercise the real account hook between the debit and delivery. Losing
+ // eligibility within the same life must not commit a weapon or keep the money.
+ player.m_iAccount = 16000;
+ fixture.debits.clear();
+ player.m_signals.Signal(SIGNAL_BUY);
+ player.m_signals.Update();
+ Require(player.CanPlayerBuy(false), "buyer is in the zone before the debit callback");
+ int debitedBalance = -1;
+ fixture.intermediate = [&](CBasePlayer& buyer) {
+  if (debitedBalance < 0 && !fixture.debits.empty() && fixture.debits.back() < 0)
   {
-   auto* primary = fixture.Own("weapon_m4a1", PRIMARY_WEAPON_SLOT, WEAPON_M4A1);
-   auto* secondary = fixture.Own("weapon_usp", PISTOL_SLOT, WEAPON_USP);
-   fixture.Ammo(*primary) = 21;
-   fixture.Ammo(*secondary) = 12;
-   primary->m_iClip = 6;
-   secondary->m_iClip = 3;
-   for (int rejected : {CSOL_WEAPON_TKNIFEEX2, CSOL_WEAPON_K3})
-   {
-    fixture.rejectDeployId = rejected;
-    open("csol", "16000");
-    Check(player.m_iAccount == 32000 && player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] == primary &&
-     player.m_rgpPlayerItems[PISTOL_SLOT] == secondary && fixture.Ammo(*primary) == 21 &&
-     fixture.Ammo(*secondary) == 12 && primary->m_iClip == 6 && secondary->m_iClip == 3,
-     "a rejected grant in either slot returns the original weapons, ammo and money");
-   }
-   Check(fixture.debits == std::vector<int>{-16000, -16000} && draws == 4,
-    "each attempt draws both rewards and debits once before rolling back");
-   fixture.rejectDeployId = 0;
-   fixture.debits.clear();
-   draws = 0;
+   debitedBalance = buyer.m_iAccount;
+   buyer.m_signals.Update();
   }
-  open("csol", "16000");
-  Check(owns(PRIMARY_WEAPON_SLOT, CSOL_WEAPON_K3) && owns(PISTOL_SLOT, CSOL_WEAPON_TKNIFEEX2) &&
-   player.m_iAccount == 16000 && draws == 2 && maximum == 1 && fixture.debits == std::vector<int>{-16000},
-   "a single payment grants the actual primary and throwing knife");
-  Check(full(player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]) &&
-   full(player.m_rgpPlayerItems[PISTOL_SLOT]), "the CSOL box fills both rewards including ordinary throwing blades");
-  player.m_iAccount = 32000;
-  open("csol", "16000");
-  Check(player.m_iAccount == 32000 && draws == 2 && fixture.debits.size() == 1,
-   "the box takes no second payment when either slot has no remaining eligible reward");
- }
- else if (group.starts_with("blind-csol-melee"))
- {
-  const bool alreadyOwned = group == "blind-csol-melee-owned";
-  const bool rejectBonus = group == "blind-csol-melee-rollback";
-  if (alreadyOwned) fixture.Grant(1022);
-  if (rejectBonus) fixture.rejectDeployId = 1022;
-  const auto* oldKnife = player.m_rgpPlayerItems[KNIFE_SLOT];
-  nextRoll = 1;
-  player.m_iAccount = 32000;
-  open("csol", "16000");
-  Check(owns(PRIMARY_WEAPON_SLOT, CSOL_WEAPON_K3) && owns(PISTOL_SLOT, CSOL_WEAPON_TKNIFEEX2) &&
-        full(player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]) && full(player.m_rgpPlayerItems[PISTOL_SLOT]),
-        "the guaranteed primary and secondary arrive full");
-  Check(player.m_iAccount == 16000 && fixture.debits == std::vector<int>{-16000},
-        "the paid pair settles exactly once regardless of the bonus");
-  if (alreadyOwned || rejectBonus)
-   Check(player.m_rgpPlayerItems[KNIFE_SLOT] == oldKnife && draws == (alreadyOwned ? 2 : 3),
-         "an owned or failed melee bonus preserves the current knife");
-  else
-   Check(owns(KNIFE_SLOT, 1022) && draws == 3 && maximum == 2,
-         "the eligible melee bonus uses its configured weight and skips zero-weight weapons");
- }
- else if (group == "blind-skull3")
- {
-  nextRoll = 1;
-  player.m_iAccount = 32000;
-  open("csol", "16000");
-  auto* first = player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
-  auto* second = first ? first->m_pNext : nullptr;
-  Check(first && second && fixture.debits == std::vector<int>{-16000} && player.m_iAccount == 16000 &&
-   ((first->m_iId == csol::skull3::Id && second->m_iId == csol::skull3::DualId) ||
-    (first->m_iId == csol::skull3::DualId && second->m_iId == csol::skull3::Id)) &&
-   full(first) && full(second), "the two owned SKULL-3 entities have full clips and their shared reserve");
- }
- else if (group == "blind-cof")
- {
-  const int id=::guest::cof::FindFirearm(::guest::cof::Firearm::Glock)->hostId;
-  nextRoll = 1;
-  open("cof", "3000");
-  const auto* item=dynamic_cast<const CBasePlayerWeapon*>(player.m_rgpPlayerItems[PISTOL_SLOT]);
-  Check(owns(PISTOL_SLOT, id) && item && CSOL_IsGuestCof(*item) && player.m_pActiveItem == item &&
-   player.m_iAccount == 13000 && fixture.debits == std::vector<int>{-3000} && draws == 1 && maximum == 1,
-   "the CoF box charges the quoted price and deploys a real admitted CoF Glock");
-  Check(full(player.m_rgpPlayerItems[PISTOL_SLOT]), "the CoF Glock arrives with a full magazine and reserve");
-  open("cof", "3000");
-  Check(player.m_iAccount == 13000 && draws == 1 && fixture.debits.size() == 1,
-   "an already-owned CoF reward is skipped without a second debit");
- }
- else if (group == "blind-gates")
- {
-  open("cs16", "5999");
-  Check(player.m_iAccount == 16000 && draws == 0, "stale quote cannot draw or debit");
-  player.m_signals.Update();
-  Require(!player.CanPlayerBuy(false), "real native buy-zone predicate refuses a player outside the buy area");
-  Require(fixture.Command({"csol_buy_menu", "12"}), "ordinary shop request reaches its native handler");
-  const auto denied = fixture.Last();
-  Check(denied.kind == Kind::Result && denied.result == Result::Unavailable,
-   "ordinary weapon catalog remains gated by the native buy zone");
-  player.m_bIsVIP = true;
-  open("cs16", "6000");
-  player.m_bIsVIP = false;
-  CSGameRules()->m_bCTCantBuy = true;
-  open("cs16", "6000");
-  CSGameRules()->m_bCTCantBuy = false;
-  Check(player.m_iAccount == 16000 && draws == 0 && fixture.debits.empty(),
-   "the blind-box location exception does not bypass VIP or CT restrictions");
-  player.m_iAccount = 5999;
-  open("cs16", "6000");
-  Check(player.m_iAccount == 5999 && draws == 0, "insufficient CS money causes no draw");
-  player.m_iAccount = 16000;
-  open("cof", "3000");
-  Check(player.m_iAccount == 16000 && draws == 0 && fixture.debits.empty(),
-   "unprepared guest reward is omitted without charging");
-  fixture.engine.Set("csol_custom_blind_box", "0");
-  open("cs16", "6000");
-  Check(player.m_iAccount == 16000 && draws == 0 && !player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT],
-   "administrator toggle disables the gameplay consumer immediately");
-  fixture.engine.Set("csol_custom_blind_box", "1");
-  open("cs16", "6000");
-  Check(owns(PRIMARY_WEAPON_SLOT, WEAPON_M4A1) && player.m_iAccount == 10000 &&
-   draws == 1 && fixture.debits == std::vector<int>{-6000} && !player.CanPlayerBuy(false),
-   "blind box outside the buy zone grants the actual weapon without enabling the normal shop");
- }
- else if (group == "blind-refund")
- {
-  fixture.intermediate = [&](CBasePlayer&) { fixture.engine.Set("csol_custom_blind_box_price_2", "6100"); };
-  const int allocations = fixture.engine.allocations;
-  open("cs16", "6000");
-  fixture.intermediate = {};
-  Check(player.m_iAccount == 16000 && !player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] &&
-   fixture.engine.allocations == allocations, "a price change in the debit hook refunds the wallet before any weapon grant");
-  fixture.rejectDeployId = WEAPON_M4A1;
-  open("cs16", "6100");
-  Check(player.m_iAccount == 16000 && !player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] &&
-   fixture.debits == std::vector<int>{-6000, -6100}, "a rejected deployment fully refunds exactly one purchase with no replacement draw");
-  fixture.rejectDeployId = 0;
-  open("cs16", "6100");
-  Check(player.m_iAccount == 9900 && owns(PRIMARY_WEAPON_SLOT, WEAPON_M4A1) && draws == 3,
-   "a subsequent purchase can commit once after the prior transaction refunded");
- }
- else throw std::runtime_error("unknown blind box group");
+ };
+ fixture.Buy(62, k3->id);
+ fixture.intermediate = {};
+ Check(fixture.Last().result == Result::Failed && debitedBalance == 16000 - k3->extendedPrice &&
+  player.m_iAccount == 16000 && fixture.debits == std::vector<int>{-k3->extendedPrice} &&
+  !player.GetItemById(static_cast<WeaponIdType>(k3->id)) && player.GetItemById(static_cast<WeaponIdType>(cannon->id)) == replacement,
+  "after the real debit a lost buy zone refunds through the native account and preserves the equipped gun");
+}
+
+void MysteryClosed(Fixture& fixture)
+{
+ namespace custom = csol::scenario::custom;
+ auto& player = *fixture.player;
+ const auto settings = CSOL_CustomSettings();
+ Require(settings && settings->Enabled(custom::Feature::BlindBox) &&
+  settings->Pool(custom::BlindBox::Csol).size() == 2, "a populated legacy configuration was loaded");
+ for (const auto* category : {"cs16", "csol", "cof", "pistol", "melee"})
+  for (const auto* price : {"3000", "6000", "16000"})
+   Require(fixture.Command({"csol_blindbox", category, price}), "retired commands are consumed without settlement");
+ Require(fixture.Command({"csol_mystery_box"}), "the new outside-buy-zone mystery command is consumed");
+ Check(!player.CanPlayerBuy(false) && player.m_iAccount == 16000 && fixture.debits.empty() && !fixture.adds,
+  "closed mystery and retired supply commands do not charge CS money or grant weapons");
 }
 
 void AmmoRefill(Fixture& fixture)
@@ -1011,11 +999,20 @@ void AmmoRefill(Fixture& fixture)
  Check(player.m_iAccount == 1999 && partial() && fixture.debits.empty(), "insufficient funds change no ammo");
 
  player.m_iAccount = 16000;
- fixture.intermediate = [&](CBasePlayer&) { fixture.engine.Set("csol_custom_ammo_refill_price", "2500"); };
+ fixture.engine.Set("csol_custom_ammo_refill_price", "2500.5");
  open("2000");
- fixture.intermediate = {};
- Check(player.m_iAccount == 16000 && partial() && fixture.debits == std::vector<int>{-2000},
-   "a change during the wallet callback refunds the debit before filling ammo");
+ Check(player.m_iAccount == 16000 && partial() && fixture.debits.empty(),
+   "an invalid temporary price cannot settle at the old saved quote");
+ for (const char* replacement : {"2500", "2500.5"})
+ {
+  fixture.engine.Set("csol_custom_ammo_refill_price", "2000");
+  fixture.debits.clear();
+  fixture.intermediate = [&](CBasePlayer&) { fixture.engine.Set("csol_custom_ammo_refill_price", replacement); };
+  open("2000");
+  fixture.intermediate = {};
+  Check(player.m_iAccount == 16000 && partial() && fixture.debits == std::vector<int>{-2000},
+    "a changed or invalid offer during the wallet callback refunds before filling ammo");
+ }
 
  fixture.engine.Set("csol_custom_ammo_refill_price", "2000");
  fixture.debits.clear();
@@ -1150,15 +1147,20 @@ int main(int argc,char** argv){
   const std::string group=argv[1];
   if(group=="native-fallback")rebuy_test::NativeFallback();
   else{
-   const bool blindBox = group.starts_with("blind-");
+   const bool legacyConfig = group == "mystery-closed";
    const bool nightShop = group == "night-shop";
    const auto resourcePath = std::filesystem::absolute(argv[2]);
    rebuy_test::PreparePurchaseSettings(std::filesystem::absolute(argv[0]).parent_path() / (group + "-game"),
-    blindBox, nightShop, group);
-   rebuy_test::Fixture f(resourcePath, group == "blind-cof", nightShop);
+    legacyConfig, nightShop, group);
+   const bool normal = group.starts_with("owned-") || group == "direct-purchase" || group == "machineguns";
+   rebuy_test::Fixture f(resourcePath, group == "guest-purchase", nightShop, normal ? 2 : 1, group == "machineguns");
    if (nightShop) rebuy_test::NightShop(f);
-   else if (blindBox) rebuy_test::BlindBox(f, group);
+   else if (group == "guest-purchase") rebuy_test::GuestPurchase(f);
+   else if (group == "machineguns") rebuy_test::MachinegunPurchases(f);
    else if (group == "ammo-refill") rebuy_test::AmmoRefill(f);
+   else if (group == "purchase-policy") rebuy_test::PurchasePolicy(f);
+   else if (group == "direct-purchase") rebuy_test::DirectPurchase(f);
+   else if (group == "mystery-closed") rebuy_test::MysteryClosed(f);
    else if(group=="snapshot")rebuy_test::Snapshot(f);
    else if(group=="failed-capture")rebuy_test::FailedCapture(f);
    else if(group=="ordinary")rebuy_test::Ordinary(f);

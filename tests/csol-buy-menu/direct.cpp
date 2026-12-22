@@ -35,7 +35,16 @@ unsigned checks{},failures{},reads{},uploads{},deletes{},syncs{},clears{},activa
 unsigned nativeBuys{},nativeAutoBuys{},nativeDrops{};
 bool observePurchase{},dispatchVisible{};
 double time{};
-std::filesystem::path resources;
+std::filesystem::path resources,resourceOverlay;
+bool legacyOnly{};
+std::filesystem::path ResourcePath(const char* path)
+{
+ if(legacyOnly && (std::string_view(path)==PresentationResource ||
+     std::string_view(path)==EquipmentPresentationResource ||
+     std::string_view(path)==ArsenalPresentationResource))return {};
+ if(!resourceOverlay.empty() && std::filesystem::is_regular_file(resourceOverlay/path))return resourceOverlay/path;
+ return resources/path;
+}
 std::vector<std::string> commands;
 std::array<cvar_t,2> cvars{};
 std::array<std::string,2> favoriteStrings;
@@ -98,33 +107,209 @@ void LoseFocus(unsigned message)
  void* window{};unsigned wparam{};long lparam{};VGUI2Extension_CallbackContext context{};
  overlay.CallEngineSurfaceWndProc(window,message,wparam,lparam,&context);
 }
+void EquipmentCatalogTests(){
+ using namespace guest::cof::light;
+ if(!std::filesystem::is_regular_file(ResourcePath(EquipmentPresentationResource)))return;
+ Deliver(Kind::Capability);
+ Fresh();Select(7);
+ const auto& baseRows=Rows();
+ Check(std::none_of(baseRows.begin(),baseRows.end(),[](const Item* item){return guest::cof::light::Find(item->id)!=nullptr;}),
+       "base signon excludes lantern and flares from equipment");
+ Deliver(Kind::Capability,EquipmentPresentationRevision);
+ Check(Load(),"equipment signon loads actual alternative catalogue");
+ for(const auto& gear:{Lantern,Flare}){
+  Fresh();Select(7);
+  const auto& rows=Rows();
+  const auto row=std::find_if(rows.begin(),rows.end(),[&](const Item* item){return item->id==gear.id;});
+  Check(row!=rows.end() && presentation.images.contains(gear.id) && presentation.weaponInfo.items.contains(gear.id),
+        "listed equipment has a menu image and detail card");
+  if(row==rows.end())continue;
+  Check((*row)->extendedPrice==gear.price,"equipment uses its configured shop price");
+  const int index=int(row-rows.begin());page=index/9;
+  const auto count=purchases;
+  Select(index%9);
+  Check(!visible && commands.size()==1 && commands.front()=="csol_buy 7 "+std::to_string(gear.id)+"\n",
+        "selecting the actual equipment row submits the correct item once");
+  Deliver(Kind::Result,gear.id,Result::Success,7,32000-gear.price,gear.price);
+  Check(purchases==count+1,"equipment records the server purchase acknowledgement");
+ }
+ Deliver(Kind::Capability);
+ Check(Load() && !presentation.images.contains(Lantern.id) && !presentation.images.contains(Flare.id),
+       "return to a base-catalogue server releases both equipment cards");
+}
+void ClickSlot(int slot)
+{
+ const auto r=PixelBounds(presentation.slots[slot]);
+ inputCapture.SetCursorPos(r.x+r.w/2,r.y+r.h/2);
+ Check(Hit(inputCapture.x,inputCapture.y)==slot,"pointer resolves to the painted slot");
+ Key(241,true);
+ inputCapture.left=true;
+ BuyMenuFrame();
+ Check(visible && commands.empty(),"press and polling alone do not submit an order");
+ Key(241,false);
+ inputCapture.left=false;
+ BuyMenuFrame();
+}
+
+void MachinegunCatalogTests()
+{
+ if(resourceOverlay.empty() && !std::filesystem::is_regular_file(ResourcePath(PresentationResource)))return;
+ struct Quote {int id,price;const char* alias;const char* image;};
+ constexpr Quote quotes[]{
+  {45,5750,"mg3","mg3"}, {77,5750,"mg3xmas","mg3_xmas"},
+  {59,7000,"m134","m134"}, {76,7000,"m134xmas","m134_xmas"}
+ };
+ int selections{};
+ for(auto revision:{PresentationRevision,EquipmentPresentationRevision,ArsenalPresentationRevision})
+ {
+  Deliver(Kind::Capability,revision);
+  Check(Load(),"negotiated machinegun catalogue loads");
+  for(auto [id,price,alias,image]:quotes)
+  {
+   Fresh();Layout();
+   ClickSlot(4);
+   Check(category==5 && visible && commands.empty(),"clicking the machinegun category only changes pages");
+   const auto& rows=Rows();
+   const auto row=std::find_if(rows.begin(),rows.end(),[&](const Item* item){return item->id==id;});
+   Check(row!=rows.end() && std::count(rows.begin(),rows.end(),Find(id))==1,
+         "each machinegun appears once in its category");
+   if(row==rows.end())continue;
+   const auto& item=**row;
+   Check(item.extendedPrice==price && item.scenarioGrade==0 &&
+         std::string_view(item.alias)==alias && std::string_view(item.image)==image,
+         "each machinegun has the expected price, grade and image key");
+   Check(presentation.images.contains(id) && presentation.weaponInfo.items.contains(id) &&
+         PrepareBuyMenuItem(id),"actual card has a ready texture and weapon details");
+   const int index=int(row-rows.begin());
+   for(int i=0;i<index/9;++i)Key(149,true);
+   Check(page==index/9,"wheel reaches the requested listing");
+   const auto before=purchases;
+   Deliver(Kind::Item,id,Result::Unavailable,7,32000,price);
+   ClickSlot(index%9);
+   Check(!CanPurchase(item) && commands.empty() && visible && purchases==before,
+         "unavailable quote rejects an actual release");
+   Deliver(Kind::Item,id,Result::Available,7,price-1,price);
+   ClickSlot(index%9);
+   Check(!CanPurchase(item) && commands.empty() && visible && purchases==before,
+         "cash one below the quote rejects an actual release");
+   Deliver(Kind::Item,id,Result::Available,7,price,price);
+   Check(CanPurchase(item) && priceText.at(id)==L"$"+std::to_wstring(price),
+         "exact cash enables the authoritative quoted price");
+   ClickSlot(index%9);
+   Check(!visible && commands.size()==1 && commands.front()=="csol_buy 7 "+std::to_string(id)+"\n" &&
+         purchases==before,"release submits the selected id exactly once and closes before acknowledgement");
+   Deliver(Kind::Result,id,Result::Success,6,0,price);
+   Check(purchases==before,"stale reply ignored");
+   Deliver(Kind::Result,id,Result::Success,7,0,price);
+   Deliver(Kind::Result,id,Result::Success,7,0,price);
+   Check(purchases==before+1,"duplicate success counted once");
+   ++selections;
+  }
+ }
+ Check(selections==12,"all four variants tested across three catalogues");
+ std::cout<<"machinegun selections="<<selections<<" controlled quotes and SDK pointer events\n";
+ Deliver(Kind::Capability);
+ Check(Load(),"legacy catalogue still loads after the current revisions");
+}
+
+void QuoteLifecycle()
+{
+ struct Revision {int id;const char* file;bool equipment,arsenal;};
+ constexpr Revision choices[]{
+  {0,LegacyPresentationResource,false,false}, {16,LegacyPresentationResource,false,false},
+  {17,LegacyEquipmentPresentationResource,true,false}, {18,LegacyArsenalPresentationResource,true,true},
+  {19,PreviousPresentationResource,false,false}, {20,PreviousEquipmentPresentationResource,true,false},
+  {21,PreviousArsenalPresentationResource,true,true}, {22,PresentationResource,false,false},
+  {23,EquipmentPresentationResource,true,false}, {24,ArsenalPresentationResource,true,true},
+  {65535,LegacyPresentationResource,false,false}
+ };
+ for(auto [id,file,gear,arsenal]:choices){
+  Deliver(Kind::Capability,id);
+  Check(std::string_view(MenuResource(gear))==file && equipmentCatalog==gear && arsenalCatalog==arsenal,
+        "negotiation chooses matching images and item categories");
+ }
+ Check(Load(),"fallback catalogue reloads after negotiation");
+ Fresh();
+ category=5;
+ const auto* gun=Find(45);
+ auto listed=[&]{const auto& rows=Rows();return std::find(rows.begin(),rows.end(),gun)!=rows.end();};
+ Check(gun && listed(),"server quote exposes the machinegun");
+ Deliver(Kind::Begin);
+ Check(!listed() && !CanPurchase(*gun) && !priceText.contains(45),"refresh withdraws the previous offer before new items arrive");
+ Deliver(Kind::Item,45,Result::Available,6,32000,5750);
+ Deliver(Kind::End);
+ Check(!listed() && !CanPurchase(*gun),"a stale quote cannot revive a missing offer");
+ Purchase(*gun);
+ Check(visible && commands.empty(),"missing offer cannot be ordered from an old favourite");
+ Deliver(Kind::Begin);
+ Deliver(Kind::Item,45,Result::Available,7,5750,5750);
+ Check(!CanPurchase(*gun),"partial catalogue cannot be purchased");
+ Deliver(Kind::End,0,Result::Available,7,5750);
+ Check(listed() && balance==5750 && CanPurchase(*gun),"final quote with exact funds is usable");
+ Deliver(Kind::Item,45,Result::Available,7,5750,0);
+ Purchase(*gun);
+ Check(!CanPurchase(*gun) && !listed() && !priceText.contains(45) && visible && commands.empty(),"a zero CSOL quote cannot be used or retain the old offer");
+ Deliver(Kind::Begin);
+ Deliver(Kind::Item,45,Result::Available,7,5749,5750);
+ Deliver(Kind::End,0,Result::Available,7,5749);
+ Purchase(*gun);
+ Check(listed() && balance==5749 && !CanPurchase(*gun) && visible && commands.empty(),"one unit short cannot submit an order");
+ Deliver(Kind::Item,22,Result::Available,7,0,0);
+ Check(balance==0 && CanPurchase(*Find(22)),"a native zero-price offer still follows the server");
+}
+
 void DirectPurchaseFilter()
 {
  Fresh();
  constexpr int csolRifle = 112, csolKnife = 1022, stockRifle = 22;
- Check(!offers.contains(csolRifle) && !offers.contains(csolKnife) && offers.contains(stockRifle),
-       "an older server's CSOL offers do not enter the ordinary client catalog");
+ Check(offers.contains(csolRifle) && !offers.contains(csolKnife) && offers.contains(stockRifle),
+       "rated and priced CSOL firearms enter the catalog; unpriced knives do not");
  for (const int section : {4, 9})
  {
   category = section;
   const auto& rows = Rows();
   Check(std::all_of(rows.begin(), rows.end(), [](const Item* item) { return IsDirectPurchaseItem(*item); }),
-        "firearm and knife categories only contain direct-purchase weapons");
+        "firearm and knife categories only contain direct-purchase items");
  }
  query = L"skull";
  rowsCategory = -2;
- Check(Rows().empty(), "text search cannot find CSOL weapons");
+ Check(std::any_of(Rows().begin(), Rows().end(), [](const Item* item) { return item->id == csolRifle; }),
+       "search finds an offered CSOL firearm by alias");
  const auto saved = favoriteStrings[team - 1];
  favoriteStrings[team - 1] = "112,1022,22,0,0,0,0,0";
  cvars[team - 1].string = favoriteStrings[team - 1].data();
  LoadFavorites();
- Check(!favorites[0] && !favorites[1] && favorites[2] == stockRifle,
-       "old favorites hide CSOL entries and retain allowed stock entries");
+ Check(favorites[0] == csolRifle && !favorites[1] && favorites[2] == stockRifle,
+       "favorites keep priced firearms, and discard unpriced extended items");
  favoriteStrings[team - 1] = saved;
  cvars[team - 1].string = favoriteStrings[team - 1].data();
  LoadFavorites();
+ Deliver(Kind::Item,csolRifle,Result::Unavailable);
  Purchase(*Find(csolRifle));
- Check(visible && commands.empty(), "direct dispatch rejects a filtered item");
+ Check(visible && commands.empty(), "difficulty-locked server quote never dispatches");
+ Deliver(Kind::Item,csolRifle,Result::Available);
+ Purchase(*Find(csolRifle));
+ Check(!visible && commands.size()==1 && commands.front()=="csol_buy 7 112\n",
+       "the same item dispatches once when the server authorizes it");
+
+ const Item ordinary = *Find(csolRifle);
+ for (int grade : {7,8,9})
+ {
+  Item sample=ordinary;
+  sample.scenarioGrade=grade;
+  for (int level : {0,1,2,3,4,7,8})
+   Check(DirectPurchaseAllowed(sample,level)==(level>=(grade==7?2:4) && level<=7),
+         "grade threshold is inclusive and invalid difficulties stay closed");
+ }
+ Item legendary = ordinary;legendary.scenarioGrade=8;
+ Item unknown = ordinary;unknown.scenarioGrade=-1;
+ for (int difficulty=1;difficulty<=7;++difficulty)
+ {
+  Check(DirectPurchaseAllowed(ordinary,difficulty)==(difficulty>=2),"rated CSOL opens at Normal");
+  Check(DirectPurchaseAllowed(legendary,difficulty)==(difficulty>=4),"Legendary opens at Nightmare");
+  Check(!DirectPurchaseAllowed(unknown,difficulty),"unverified grade never bypasses the gate");
+  Check(DirectPurchaseAllowed(*Find(stockRifle),difficulty),"CS 1.6 stays available at every difficulty");
+ }
 }
 
 void StateTests(){
@@ -514,15 +699,21 @@ void SearchFocus(){
 }
 namespace csol::client {
 metahook_api_t* api{};cl_enginefunc_t engine{};cl_exportfuncs_t downstream{};ref_params_t view{};
-std::vector<std::byte> ReadResource(const char* path){++fixture::reads;std::ifstream in(fixture::resources/path,std::ios::binary);if(!in)throw std::runtime_error(std::string("missing fixture resource ")+path);std::vector<char> raw((std::istreambuf_iterator<char>(in)),{});std::vector<std::byte> bytes(raw.size());std::memcpy(bytes.data(),raw.data(),raw.size());return bytes;}
+std::vector<std::byte> ReadResource(const char* path){++fixture::reads;std::ifstream in(fixture::ResourcePath(path),std::ios::binary);if(!in)throw std::runtime_error(std::string("missing fixture resource ")+path);std::vector<char> raw((std::istreambuf_iterator<char>(in)),{});std::vector<std::byte> bytes(raw.size());std::memcpy(bytes.data(),raw.data(),raw.size());return bytes;}
 void SynchronizeSession(){++fixture::syncs;}void ClearNativeWeaponSelection(){}
 const goldcraft::csol_resources::Api& ResourceRefreshApi(){static goldcraft::csol_resources::Api value{};return value;}
 bool ResourceFontIsTracked(void** owner){return owner==&privateFont;}
 void* RegisterResourceFont(void*&,const char*,const char*,std::span<const std::byte>,unsigned long*){return nullptr;}
 }
 int main(int argc,char** argv){
- if(argc!=2)return 2;fixture::resources=argv[1];fixture::Setup();
- try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::DirectPurchaseFilter();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::NativeControls();fixture::SearchFocus();}
+ if(argc!=2 && argc!=3)return 2;
+ fixture::resources=argv[1];
+ if(argc==3){
+  if(std::string_view(argv[2])=="--legacy-only")fixture::legacyOnly=true;
+  else fixture::resourceOverlay=argv[2];
+ }
+ fixture::Setup();
+ try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::NativeControls();fixture::SearchFocus();}
  catch(const std::exception& e){++fixture::failures;std::cerr<<"EXCEPTION "<<e.what()<<'\n';}
  csol::client::extension=nullptr;csol::client::ResetBuyMenu();std::cout<<"checks="<<fixture::checks<<" failures="<<fixture::failures<<'\n';return fixture::failures?1:0;
 }

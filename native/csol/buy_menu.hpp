@@ -12,11 +12,19 @@ inline constexpr char Message[]="CSOBuy";
 inline constexpr std::size_t MessageBytes=16;
 // GoldSrc retains downloads by path. Change this resource revision when the
 // generated layout or required catalogue images change; the JSON schema is separate.
-inline constexpr char PresentationResource[]="models/csol/buymenu_v16.json";
-inline constexpr char EquipmentPresentationResource[]="models/csol/buymenu_v17.json";
-inline constexpr std::uint16_t EquipmentPresentationRevision=17;
-inline constexpr char ArsenalPresentationResource[]="models/csol/buymenu_v18.json";
-inline constexpr std::uint16_t ArsenalPresentationRevision=18;
+inline constexpr char PresentationResource[]="models/csol/buymenu_v22.json";
+inline constexpr std::uint16_t PresentationRevision=22;
+inline constexpr char EquipmentPresentationResource[]="models/csol/buymenu_v23.json";
+inline constexpr std::uint16_t EquipmentPresentationRevision=23;
+inline constexpr char ArsenalPresentationResource[]="models/csol/buymenu_v24.json";
+inline constexpr std::uint16_t ArsenalPresentationRevision=24;
+inline constexpr char PreviousPresentationResource[]="models/csol/buymenu_v19.json";
+inline constexpr char PreviousEquipmentPresentationResource[]="models/csol/buymenu_v20.json";
+inline constexpr char PreviousArsenalPresentationResource[]="models/csol/buymenu_v21.json";
+inline constexpr char LegacyPresentationResource[]="models/csol/buymenu_v16.json";
+inline constexpr char LegacyEquipmentPresentationResource[]="models/csol/buymenu_v17.json";
+inline constexpr char LegacyArsenalPresentationResource[]="models/csol/buymenu_v18.json";
+inline constexpr std::uint16_t LegacyEquipmentPresentationRevision=17, LegacyArsenalPresentationRevision=18;
 enum class Kind:std::uint8_t {Capability,Begin,Item,End,Result};
 enum class Result:std::uint8_t {Available,Unavailable,Insufficient,Success,Failed};
 struct Packet {Kind kind{};std::uint16_t request{},id{};std::int32_t price{},balance{};Result result{};std::uint8_t team{};};
@@ -29,6 +37,8 @@ struct Item {
     std::uint16_t id;int category;const char* alias;const char* name;const char* image;int extendedPrice;
     WeaponSlot slot{WeaponSlot::ByCategory};
     WeaponSource source{WeaponSource::CounterStrike};
+    // Original Item.csv grade for Scenario (0–8); -1 is unverified.
+    int scenarioGrade{-1};
 };
 // Purchase IDs share a namespace with extended weapons. A high weapon ID is
 // not an equipment-array index (the two CSOL knife bridges use 1022/1023).
@@ -36,7 +46,24 @@ constexpr bool IsStockEquipment(int id) { return id >= 1001 && id <= 1005; }
 constexpr bool IsEquipment(int id) { return IsStockEquipment(id) || guest::cof::light::Find(id); }
 constexpr bool IsAmmunition(int id) { return id == 2001 || id == 2002; }
 constexpr bool IsWeapon(const Item& item) { return !IsEquipment(item.id) && !IsAmmunition(item.id); }
-constexpr bool IsDirectPurchaseItem(const Item& item) { return item.source != WeaponSource::Csol; }
+inline constexpr int NormalDifficulty = 2, NightmareDifficulty = 4, LegendaryGrade = 8;
+inline constexpr int MysteryBoxCoinCost = 200;
+constexpr bool IsDirectPurchaseItem(const Item& item)
+{
+    return item.source != WeaponSource::Csol ||
+        (IsWeapon(item) && item.extendedPrice > 0 &&
+            item.scenarioGrade >= 0);
+}
+constexpr int MinimumPurchaseDifficulty(const Item& item)
+{
+    return item.source != WeaponSource::Csol ? 0 :
+        item.scenarioGrade >= LegendaryGrade ? NightmareDifficulty : NormalDifficulty;
+}
+constexpr bool DirectPurchaseAllowed(const Item& item, int appliedDifficulty)
+{
+    return IsDirectPurchaseItem(item) && (item.source != WeaponSource::Csol ||
+        (appliedDifficulty >= MinimumPurchaseDifficulty(item) && appliedDifficulty <= 7));
+}
 constexpr int RebuySlot(const Item& item)
 {
     if (!IsWeapon(item)) return item.id == 1002 ? 1001 : int(item.id);
