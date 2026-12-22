@@ -33,7 +33,21 @@ def main():
     rejects('missing compiled JSON', lambda: pair.verify_pair(args.server,args.client,{n:p for n,p in files.items() if n!=name}), 'absent')
     image = next(n for n in files if n.startswith('gfx/'))
     rejects('missing referenced image', lambda: pair.verify_pair(args.server,args.client,{n:p for n,p in files.items() if n!=image}), 'Missing required')
-    if len(receipt['menus']) == 2:
+    # A current client contains all three families. The server keeps a
+    # single stock fallback; older clients can have a complete older set.
+    legacy, previous, current = [
+        tuple(f"models/csol/buymenu_v{i}.json" for i in range(n, n+3)) for n in (16, 19, 22)]
+    contracts = (current, previous, legacy)
+    def resolve(*paths):
+        return pair.negotiated_menus(set(paths), contracts)
+    assert resolve(*current, *previous, *legacy) == resolve(*current, legacy[0]) == current
+    assert resolve(*previous, *legacy) == previous
+    assert resolve(*current[:2], *legacy) == current[:2]
+    assert resolve(current[0], current[2], *legacy) == ()
+    assert resolve(*current, previous[2]) == ()
+    assert resolve(*current, 'models/csol/buymenu_v25.json') == ()
+    checks.append('newest complete family; reject gaps and unknown revisions')
+    if len(receipt['menus']) >= 2:
         base = {n: files[n] for n in pair.menu_resources(name, files[name].read_bytes())}
         assert pair.verify_pair(args.server, args.client, base)['menus'] == [name]
         checks.append('same DLL pair with only the base catalogue')
@@ -48,6 +62,14 @@ def main():
                 rows[:] = [row for row in rows if row['id'] != item_id]
                 rejects(f'missing {section} row for {item_id}', lambda: pair.menu_resources(
                     equipment_menu, json.dumps(document).encode('utf8')), 'equipment card')
+    if len(receipt['menus']) == 3:
+        rejects('skip equipment catalogue', lambda: pair.verify_pair(
+            args.server, args.client, {n:p for n,p in files.items() if n!=equipment_menu}), 'Missing preceding')
+        arsenal = receipt['menus'][2]
+        document = json.loads(files[arsenal].read_bytes())
+        document['images'][:] = [row for row in document['images'] if row['id'] != 906]
+        rejects('missing arsenal weapon card', lambda: pair.menu_resources(
+            arsenal, json.dumps(document).encode('utf8')), 'equipment card')
     rejects('traversal', lambda: pair.resource_path('../models/menu.json'), 'Unsafe')
     checks.append('actual module pair and resource closure')
     fault = ''

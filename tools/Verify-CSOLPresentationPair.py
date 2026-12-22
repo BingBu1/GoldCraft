@@ -15,9 +15,50 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 MENU = re.compile(rb"models/csol/buymenu_v[0-9]+[.]json\x00")
 
-BASE_MENU = "models/csol/buymenu_v16.json"
-EQUIPMENT_MENU = "models/csol/buymenu_v17.json"
-ARSENAL_MENU = "models/csol/buymenu_v18.json"
+
+def menu_contracts(header: str) -> tuple[tuple[str, ...], ...]:
+    """Read the current family and any compatibility families declared by this build."""
+    declarations = dict(re.findall(
+        r'^\s*inline\s+constexpr\s+char\s+(\w*PresentationResource)\[\]\s*=\s*"(models/csol/buymenu_v[0-9]+[.]json)";',
+        header, re.MULTILINE))
+    families = []
+    for prefix in ("", "Previous", "Legacy"):
+        keys = [prefix + kind + "PresentationResource" for kind in ("", "Equipment", "Arsenal")]
+        if prefix and not any(key in declarations for key in keys):
+            continue
+        if not all(key in declarations for key in keys):
+            raise ValueError(f"Incomplete {prefix or 'current'} buy-menu contract")
+        families.append(tuple(declarations[key] for key in keys))
+    if len(set().union(*families)) != 3 * len(families):
+        raise ValueError("Duplicate buy-menu contract")
+    return tuple(families)
+
+
+MENU_FAMILIES = menu_contracts((ROOT / "native/csol/buy_menu.hpp").read_text("utf-8-sig"))
+BASE_MENU, EQUIPMENT_MENU, ARSENAL_MENU = MENU_FAMILIES[0]
+LEGACY_MENUS = MENU_FAMILIES[-1]
+EQUIPMENT_MENUS = {family[1] for family in MENU_FAMILIES}
+ARSENAL_MENUS = {family[2] for family in MENU_FAMILIES}
+
+
+def negotiated_menus(names: set[str], families=MENU_FAMILIES) -> tuple[str, ...]:
+    # Clients keep older generations for fallback. Servers may retain only
+    # their base JSON. Each generation must still start at its own base.
+    if len(names) == 1 and re.fullmatch(r"models/csol/buymenu_v(?:[1-9]|1[0-5])[.]json", next(iter(names))):
+        return tuple(names)  # Historical single-catalogue builds.
+    remaining = names.copy()
+    active = ()
+    for family in families:
+        found = remaining.intersection(family)
+        if not found:
+            continue
+        if found != set(family[:len(found)]):
+            return ()
+        if not active:
+            active = family[:len(found)]
+        remaining.difference_update(found)
+    return active if not remaining else ()
+
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -30,12 +71,9 @@ def compiled_menus(path: Path) -> tuple[str, ...]:
     if pe + 26 > len(data) or data[pe:pe+4] != b"PE\0\0" or struct.unpack_from("<H", data, pe+4)[0] != 0x14c:
         raise ValueError(f"Expected x86 PE: {path.name}")
     names = {match[:-1].decode("ascii") for match in MENU.findall(data)}
-    if len(names) == 1:
-        return (names.pop(),)
-    # A server negotiates the most recent installed catalogue at signon.
-    revisions = (BASE_MENU, EQUIPMENT_MENU, ARSENAL_MENU)
-    if names and names == set(revisions[:len(names)]):
-        return revisions[:len(names)]
+    active = negotiated_menus(names)
+    if active:
+        return active
     raise ValueError(f"Unexpected compiled buy-menu resources in {path.name}: {sorted(names)}")
 
 def compiled_menu(path: Path) -> str:
@@ -51,11 +89,11 @@ def menu_resources(name: str, data: bytes) -> list[str]:
     value = json.loads(data.decode("utf-8-sig"))
     if not isinstance(value, dict) or value.get("version") not in (3, 4):
         raise ValueError("Unsupported buy-menu presentation schema")
-    if name in (EQUIPMENT_MENU, ARSENAL_MENU):
+    if name in EQUIPMENT_MENUS or name in ARSENAL_MENUS:
         # CSOL_PrecacheBuyMenu requires both the list image and the detail
         # card for each offered item, even when every referenced file exists.
         details = value.get("weaponInfo")
-        required = (976, 977) if name == EQUIPMENT_MENU else (976, 977, *range(906, 913))
+        required = (976, 977) if name in EQUIPMENT_MENUS else (976, 977, *range(906, 913))
         for rows in (value.get("images"), details.get("items") if isinstance(details, dict) else None):
             ids = [row.get("id") for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
             for item_id in required:
