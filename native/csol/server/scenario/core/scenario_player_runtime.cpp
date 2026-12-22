@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../weapons/wpn_machineguns.h"
 #include "../../weapons/ammo_registry.h"
 #include "goldcraft/scenario_guest_weapon.hpp"
 #include "../monsters/scenario_monster_skills.h"
@@ -2210,7 +2211,7 @@ bool CCSOLScenarioPlayerRuntime::ReadEntitySource(CBaseEntity& entity, int& valu
             CSOL_CannonEmptyMonsterKillCallbacks(*weapon) || CSOL_BeamEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_TKnifeEmptyMonsterKillCallbacks(*weapon) || CSOL_K3EmptyMonsterKillCallbacks(*weapon) ||
             CSOL_MeleeEmptyMonsterKillCallbacks(*weapon) ||
-            CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) ||
+            CSOL_MachinegunIdentity(*weapon) || CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) ||
             // MP v138 reads the weapon ID for Balrog 1/3/5; the two Balrog 7 types return 172/242.
             CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog3(*weapon) ||
             CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) ||
@@ -3364,7 +3365,7 @@ bool CCSOLScenarioPlayerRuntime::NotifyMonsterKill(CSOLMonsterDeathCall& call,
         if (CSOL_NativeWeaponMonsterCallbacks(*weapon) || CSOL_CannonEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_BeamEmptyMonsterKillCallbacks(*weapon) || CSOL_TKnifeEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_K3EmptyMonsterKillCallbacks(*weapon) || CSOL_MeleeEmptyMonsterKillCallbacks(*weapon) ||
-            CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) ||
+            CSOL_MachinegunIdentity(*weapon) || CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) ||
             CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) ||
             CSOL_Skull1EmptyMonsterKillCallbacks(*weapon) || CSOL_IsSkull2(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsSkull5(*weapon)) return true;
         error.message = active ? "scenario active weapon kill callback is unsupported" :

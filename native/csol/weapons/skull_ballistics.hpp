@@ -15,4 +15,10 @@ inline int EntityContinuationDamage(int hitDamage)
 {
     return static_cast<int>(static_cast<float>(hitDamage) * .9f);
 }
+// 1141F990: other bullet types (including 32) convert the int damage to
+// double and multiply by 1181B250 (0.75), then truncate.
+inline int DefaultEntityContinuationDamage(int hitDamage)
+{
+    return static_cast<int>(static_cast<double>(hitDamage) * .75);
+}
 }

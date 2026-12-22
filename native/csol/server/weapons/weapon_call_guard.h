@@ -26,5 +26,5 @@ private:
     std::uint64_t m_round{};
 };
 
-// Enable shared host guards only for the independently verified SKULL-3 class.
+// Keep the existing host entry point; additional guns require an exact type check.
 CBasePlayerWeapon* CSOL_Skull3CallWeapon(CBasePlayerItem* item);

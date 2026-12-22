@@ -20,7 +20,9 @@
 #include "../../weapons/balrog7_state.hpp"
 #include "../../weapons/balrog_guns.hpp"
 #include "wpn_skull3.h"
+#include "wpn_machineguns.h"
 #include "../../weapons/m249ex.hpp"
+#include "../../weapons/machineguns.hpp"
 #include "../../weapons/skull1.hpp"
 #include "../../weapons/skull2.hpp"
 #include "../../weapons/skull3.hpp"
@@ -102,7 +104,8 @@ void CSOL_RememberWeaponSlotPosition(CBasePlayerItem& item)
     auto* weapon = dynamic_cast<CBasePlayerWeapon*>(&item);
     if (!weapon || !weapon->m_pPlayer) return;
     byte position{};
-    if (CSOL_IsSkull3(*weapon))
+    if (CSOL_MachinegunIdentity(*weapon)) position = 1;
+    else if (CSOL_IsSkull3(*weapon))
         position = csol::skull3::Position(weapon->m_iId == csol::skull3::DualId);
     else if (CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) || CSOL_IsChainsaw(*weapon))
     {
@@ -287,6 +290,7 @@ bool CSOL_AmmoPurchase(int id,int& price,int& count)
     if(const auto* guest=::guest::cof::FindFirearm(id)) {
         price=guest->ammunitionPrice;count=guest->ammunitionCount;return true;
     }
+    if (csol::machineguns::Find(id)) { price=csol::machineguns::AmmoCost;count=csol::machineguns::AmmoBuyAmount;return true; }
     if (id == csol::m249ex::Id) { price=csol::m249ex::AmmoCost;count=csol::m249ex::AmmoBuyAmount;return true; }
     if (id == csol::skull1::Id || id == csol::skull2::Id) { price=csol::skull1::AmmoCost;count=csol::skull1::AmmoBuyAmount;return true; }
     if (csol::skull3::IsWeapon(id)) { price=csol::skull3::AmmoCost;count=csol::skull3::AmmoBuyAmount;return true; }

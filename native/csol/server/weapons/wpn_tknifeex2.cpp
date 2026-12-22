@@ -19,6 +19,7 @@
 #include "wpn_k3.h"
 #include "wpn_melee.h"
 #include "wpn_m249ex.h"
+#include "wpn_machineguns.h"
 #include "wpn_skull1.h"
 #include "wpn_skull2.h"
 #include "wpn_skull3.h"
@@ -34,6 +35,7 @@
 #include "../../weapons/balrog7_state.hpp"
 #include "../../weapons/balrog_guns.hpp"
 #include "../../weapons/m249ex.hpp"
+#include "../../weapons/machineguns.hpp"
 #include "../../weapons/skull1.hpp"
 #include "../../weapons/skull2.hpp"
 #include "../../weapons/skull3.hpp"
@@ -672,6 +674,7 @@ bool CSOL_IsWeapon(const CBasePlayerWeapon* weapon)
         (weapon->m_iId == CSOL_WEAPON_BEAMGUNLE && !Q_strcmp(name, "weapon_beamgunle")) ||
         (weapon->m_iId == CSOL_WEAPON_CANNON && !Q_strcmp(name, "weapon_cannon")) ||
         (weapon->m_iId == CSOL_WEAPON_K3 && !Q_strcmp(name, "weapon_k3")) ||
+        CSOL_MachinegunIdentity(*weapon) ||
         (CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) && !Q_strcmp(name, csol::m249ex::Classname)) ||
         (CSOL_Skull1EmptyMonsterKillCallbacks(*weapon) && !Q_strcmp(name, csol::skull1::Classname)) ||
         (CSOL_IsSkull2(*weapon) && !Q_strcmp(name, csol::skull2::Classname)) ||
@@ -694,6 +697,7 @@ const char* CSOL_WorldModel(const CBasePlayerItem* item)
         if (CSOL_IsSfsniper(*weapon)) return csol::sfsniper::WorldModel;
         if (CSOL_IsBalrog9(*weapon)) return csol::balrog::knife9::WorldModel.data();
         if (CSOL_IsBalrog1(*weapon)) return csol::balrog::gun1::Find(weapon->m_iId)->worldModel.data();
+        if (const auto* gun = CSOL_MachinegunIdentity(*weapon)) return gun->worldModel;
         if (CSOL_M249EXEmptyMonsterKillCallbacks(*weapon)) return csol::m249ex::WorldModel;
         if (CSOL_Skull1EmptyMonsterKillCallbacks(*weapon)) return csol::skull1::WorldModel;
         if (CSOL_IsSkull2(*weapon)) return csol::skull2::WorldModel;
@@ -742,6 +746,7 @@ void CSOL_PrecacheWeapons()
         CSOL_PrecacheK3();
         CSOL_PrecacheMeleeWeapons();
         CSOL_PrecacheM249EX();
+        CSOL_PrecacheMachineguns();
         CSOL_PrecacheSkull1();
         CSOL_PrecacheSkull2();
         CSOL_PrecacheSkull3();

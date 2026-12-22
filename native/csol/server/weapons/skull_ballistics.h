@@ -13,3 +13,7 @@ Vector CSOL_Fire556AZ(CBasePlayer& player, const Vector& source, const Vector& f
 // supplies the maximum trace count and distance (SKULL-5: 8, SKULL-7: 7).
 Vector CSOL_Fire556AZ(CBasePlayer& player, const Vector& source, const Vector& forward,
     float spread, float distance, int penetration, int damage, float rangeModifier, unsigned seed);
+
+// MP bullet25 (762NatoBox): power35, distance4000, default entity continuation.
+Vector CSOL_FireBullet25(CBasePlayer& player, const Vector& source, const Vector& forward,
+    float spread, int damage, float rangeModifier, unsigned seed);

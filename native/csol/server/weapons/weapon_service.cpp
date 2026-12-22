@@ -14,6 +14,7 @@
 #include "wpn_k3.h"
 #include "wpn_melee.h"
 #include "wpn_m249ex.h"
+#include "wpn_machineguns.h"
 #include "wpn_skull1.h"
 #include "wpn_skull2.h"
 #include "wpn_skull3.h"
@@ -28,6 +29,7 @@
 #include "../../weapons/balrog5_state.hpp"
 #include "../../weapons/balrog7_state.hpp"
 #include "../../weapons/m249ex.hpp"
+#include "../../weapons/machineguns.hpp"
 #include "../../weapons/skull1.hpp"
 #include "../../weapons/skull2.hpp"
 #include "../../weapons/skull3.hpp"
@@ -91,6 +93,7 @@ const char* WeaponName(int id)
 {
     if(const auto* extra=guest::cof::arsenal::Find(id))return extra->classname;
     if(const auto* guest=::guest::cof::FindFirearm(id))return guest->classname.data();
+    if(const auto* gun=csol::machineguns::Find(id))return gun->classname;
     if(const auto* id9=csol::balrog::knife9::Find(id))return id9->classname.data();
     if(const auto* id1=csol::balrog::gun1::Find(id))return id1->classname.data();
     switch (id) {
@@ -447,6 +450,7 @@ public:
             (weapon != CSOL_WEAPON_CANNON || CSOL_CannonReady()) &&
             (weapon != CSOL_WEAPON_K3 || CSOL_K3Ready()) &&
             (weapon != csol::m249ex::Id || CSOL_M249EXReady()) &&
+            (!csol::machineguns::Find(weapon) || CSOL_MachinegunReady(weapon)) &&
             (weapon != csol::skull1::Id || CSOL_Skull1Ready()) &&
             (weapon != csol::skull2::Id || CSOL_Skull2Ready()) &&
             (!csol::skull3::IsWeapon(weapon) || CSOL_Skull3Ready()) &&
@@ -474,6 +478,7 @@ public:
         if(const auto* item=guest::cof::arsenal::Find(weapon))
             return item->Melee() ? CSOL_DeliverMeleeWeapon(*player,weapon) : CSOL_GiveCofArsenalGun(*player,weapon);
         if(guest::cof::FindFirearm(weapon))return CSOL_DeliverGuestCof(*player,weapon);
+        if(csol::machineguns::Find(weapon))return CSOL_DeliverMachinegun(*player,weapon);
         if(weapon==csol::chainsaw::Id)return CSOL_DeliverChainsaw(*player);
         if(weapon==csol::sfsniper::Id)return CSOL_DeliverSfsniper(*player);
         if(weapon==csol::janus1::Id)return CSOL_DeliverJanus1(*player);
