@@ -37,6 +37,9 @@ if(CSOL_MAP_VOTE_RESOURCES)
   endif()
   target_include_directories(csol_map_vote_presentation PRIVATE "${RAPIDJSON_INCLUDE_DIR}")
   add_test(NAME map_vote_original_assets COMMAND csol_map_vote_presentation "${CSOL_MAP_VOTE_RESOURCES}")
+  if(EXISTS "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v2.json")
+    add_test(NAME map_vote_expanded_assets COMMAND csol_map_vote_presentation "${CSOL_MAP_VOTE_RESOURCES}" --expanded)
+  endif()
   if(WIN32)
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/actual_client.inc"
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/extract_client_lifecycle.py"
@@ -59,5 +62,8 @@ if(CSOL_MAP_VOTE_RESOURCES)
     target_include_directories(csol_map_vote_client PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${RAPIDJSON_INCLUDE_DIR}"
       "${CMAKE_CURRENT_SOURCE_DIR}/../../external/MetaHookSv-20261007/MetaHook/thirdparty/sdl2-compat-fork/include")
     add_test(NAME map_vote_controlled_ui COMMAND csol_map_vote_client "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v1.json")
+    if(EXISTS "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v2.json")
+      add_test(NAME map_vote_expanded_ui COMMAND csol_map_vote_client "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v2.json")
+    endif()
   endif()
 endif()

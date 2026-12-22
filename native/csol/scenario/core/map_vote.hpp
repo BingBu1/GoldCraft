@@ -12,10 +12,11 @@
 namespace csol::scenario::map_vote
 {
 // GoldCraft's multiplayer policy; these are not inferred CSO constants.
-inline constexpr std::size_t MaxPlayers = 32, MaxChoices = 16;
+inline constexpr std::size_t MaxPlayers = 32, MaxChoices = 18;
 inline constexpr unsigned MinimumSeconds = 10, MaximumSeconds = 120, DefaultSeconds = 20;
 inline constexpr char MessageName[] = "CSOMapVote";
 inline constexpr char CommandName[] = "csol_scenario_vote";
+inline constexpr char ExpandedVoteCommand[] = "csol_scenario_vote_v2";
 enum class Phase : std::uint8_t { Idle, Open, Finished, Cancelled };
 enum class Ballot { Accepted, Unchanged, NotOpen, Stale, Ineligible, InvalidChoice };
 struct Choice { std::uint16_t id{}; std::string mapName; };
@@ -32,6 +33,9 @@ struct Snapshot
 bool ValidMapName(std::string_view name);
 std::vector<std::byte> Encode(const Snapshot& value);
 bool Decode(std::span<const std::byte> bytes, Snapshot& output);
+// Old clients see the original slate and the same vote counts. If a
+// hidden choice wins, close their ballot without claiming a different winner.
+Snapshot LegacyView(const Snapshot& value);
 
 // Local deadline projection. Repeated/delayed packets can shorten this fixed
 // ballot clock, but never extend it. Tally revisions are tracked separately.

@@ -47,6 +47,7 @@ bool inputSuspended{},ignoreHeldMouse{},pendingOpen{},clientLifetimeRegistered{}
 int left{},top{},fontHeight{},scroll{},hover{-1},dragY{},dragStart{};
 float scale{1},angles[3]{};
 std::uint16_t selection{};
+bool expandedPresentation{};
 unsigned rejected{},draws{},submitted{},restores{};
 constexpr int Confirm=100,CloseButton=101,ScrollTrack=102;
 
@@ -111,8 +112,27 @@ bool Load()
     if(loaded)return true;
     if(!surface)return false;
     try{
-        const auto bytes=ReadResource(mv::PresentationResource);
-        presentation=mv::ParsePresentation({reinterpret_cast<const char*>(bytes.data()),bytes.size()});
+        const auto readPresentation=[](const char* path) {
+            const auto bytes=ReadResource(path);
+            return mv::ParsePresentation({reinterpret_cast<const char*>(bytes.data()),bytes.size()});
+        };
+        presentation=readPresentation(mv::PresentationResource);
+        expandedPresentation=false;
+        // Extension assets are optional, with a complete legacy catalog as fallback.
+        if(Exists(mv::ExpandedPresentationResource)) {
+            try {
+                auto expanded=readPresentation(mv::ExpandedPresentationResource);
+                const bool compatible=expanded.maps.size()>presentation.maps.size() &&
+                    std::all_of(presentation.maps.begin(),presentation.maps.end(),[&](const auto& old) {
+                        const auto* card=expanded.Find(old.id);
+                        return card&&card->mapName==old.mapName;
+                    });
+                const auto paths=mv::Resources(expanded,mv::ExpandedPresentationResource);
+                if(compatible && std::all_of(paths.begin(),paths.end(),[](const auto& path){return Exists(path.c_str());})) {
+                    presentation=std::move(expanded);expandedPresentation=true;
+                }
+            }catch(const std::exception&){ /* Continue with the unmodified base presentation. */ }
+        }
         const auto fontBytes=ReadResource(presentation.fontResource.c_str());DWORD count{};
         privateFont=AddFontMemResourceEx(const_cast<std::byte*>(fontBytes.data()),DWORD(fontBytes.size()),nullptr,&count);
         if(!privateFont||!count)throw std::runtime_error("original map-vote font unavailable");
@@ -160,7 +180,15 @@ int Receive(const char*,int size,void* data)
     state=next;
     if(newVote){selection=state.selection;scroll=0;}
     if(state.phase!=mv::Phase::Open||!state.seconds){pendingOpen=false;Close();return 1;}
-    if(newVote){Suspend();Open();}return 1;
+    if(newVote){
+        if(expandedPresentation) {
+            char command[48];
+            std::snprintf(command,sizeof(command),"%s %u\n",mv::ExpandedVoteCommand,state.generation);
+            engine.pfnServerCmd(command);
+        }
+        Suspend();Open();
+    }
+    return 1;
 }
 void Layout()
 {
@@ -355,7 +383,7 @@ void InitializeScenarioMapVote()
 }
 void ResetScenarioMapVote()
 {
-    Close(false);pendingOpen=false;state={};countdown.Reset();loaded=false;selection=0;restoreMouse=false;swallowMouse=false;presentation={};
+    Close(false);pendingOpen=false;state={};countdown.Reset();loaded=expandedPresentation=false;selection=0;restoreMouse=false;swallowMouse=false;presentation={};
     if(surface)for(const auto& [path,texture]:textures)if(texture)surface->DeleteTextureByID(texture);textures.clear();
     if(privateFont)RemoveFontMemResourceEx(privateFont);privateFont=nullptr;fontHeight=0;
 }

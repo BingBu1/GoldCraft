@@ -15,11 +15,14 @@ import struct
 ROOT = Path(__file__).resolve().parent.parent
 GAMEUI = 'bd31fdf1c4ee795bf24de64ab28a6fcf0671c86db485ff3d563cbd505aa48770'
 MAPS = [(74, 'zs_lostcity'), (75, 'zs_2gate'), (76, 'zs_trap'),
-        (77, 'zs_lastclue'), (85, 'zs_chaos'), (98, 'zs_deadend'), (101, 'zs_nightmare')]
+        (77, 'zs_lastclue'), (85, 'zs_chaos'), (98, 'zs_deadend'), (101, 'zs_nightmare'),
+        (106, 'zs_trace'), (113, 'zs_decoy'), (146, 'zs_evacuate1'), (255, 'at_attack')]
 spec = importlib.util.spec_from_file_location('character_menu_exporter',
     Path(__file__).with_name('Prepare-CSOLCharacterMenu.py'))
 kv_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kv_module)
+
+MAX_CHOICES = 18  # map_vote.hpp
 
 
 def classic_survival_cards(maps):
@@ -39,7 +42,7 @@ def classic_survival_cards(maps):
         classic.append(dict(card, id=16000 + card['id'], map=bsp + '_classic',
                             name=f'{name}·经典{rounds}关'))
     merged = output + classic
-    if (len(classic) != len(variants) or len(merged) > 16
+    if (len(classic) != len(variants) or len(merged) > MAX_CHOICES
             or len({card['id'] for card in merged}) != len(merged)
             or len({card['map'] for card in merged}) != len(merged)):
         raise ValueError('Classic survival map selection conflicts with the vote catalog')
@@ -51,6 +54,8 @@ def main():
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--panel-evidence', type=Path,
                         help='Optional original GameUI round-panels.json evidence cross-check')
+    parser.add_argument('--legacy-difficulty-source', type=Path,
+                        help='extracted common directory with the original Easy/Hard map art')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     source, output = args.source.resolve(), args.output.resolve()
@@ -62,20 +67,22 @@ def main():
         raise ValueError('This layout requires the analyzed modern GameUI identity')
     generated, inputs = {}, {}
 
-    def read(name):
-        path = (source/name).resolve()
-        if not path.is_relative_to(source):
+    def read(name, origin=None):
+        folder = origin or source
+        path = (folder/name).resolve()
+        if not path.is_relative_to(folder):
             raise ValueError('Input path escapes common')
         data = path.read_bytes()
-        inputs[name] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        key = 'legacy:' + name if origin else name
+        inputs[key] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
         return data
 
     def kv(name):
         read(name)
         return next(iter(kv_module.keyvalues(source/name).values()))
 
-    def image(name, alias, expected=None):
-        data = read(name+'.tga')
+    def image(name, alias, expected=None, origin=None):
+        data = read(name+'.tga', origin)
         if expected and hashlib.sha256(data).hexdigest() != expected:
             raise ValueError('Original map-panel image changed: '+name)
         if len(data) < 18:
@@ -103,9 +110,14 @@ def main():
             catalog.setdefault(int(row[0]), row)
     maps = []
     for identity, name in MAPS:
-        row = catalog[identity]
-        if row[2] != name:
-            raise ValueError('First-season map catalog identity changed')
+        row = catalog.get(identity)
+        if identity == 255 and row is None:
+            if any(record[2] == name for record in catalog.values()):
+                raise ValueError('Conflicting numeric ID for '+name)
+            # Original map 255 was retired. Its localization and original preview survive.
+            row = ['255', '#CSO_attack', name]
+        if row is None or row[2] != name:
+            raise ValueError('Map catalog identity changed: '+name)
         label = translations.get(row[1].lstrip('#').lower())
         description = translations.get('cso_mapinfo_'+name)
         if not label or not description:
@@ -115,6 +127,31 @@ def main():
         # Keep the selected map's same original preview until its branch is needed.
         maps.append(dict(id=identity, map=name, name=label, description=description,
                          thumbnail=thumbnail, detail=thumbnail))
+    legacy_cards = classic_survival_cards(maps)
+    map_cards = list(legacy_cards)
+    if args.legacy_difficulty_source:
+        source_legacy = args.legacy_difficulty_source.resolve()
+        table_spec = importlib.util.spec_from_file_location('survival_exporter',
+            Path(__file__).with_name('Prepare-CSOLClassicSurvival.py'))
+        survival = importlib.util.module_from_spec(table_spec)
+        table_spec.loader.exec_module(survival)
+        by_map = {card['map']: card for card in maps}
+        used_images = {hashlib.sha256(generated[card['thumbnail']['path']]).digest() for card in maps}
+        for identity, base, tier in survival.LEGACY_DIFFICULTY:
+            name = f'{base}_{tier}'
+            thumb = image(f'gfx/maps/{base}{tier}_cso', 'map-' + name, origin=source_legacy)
+            digest = hashlib.sha256(generated[thumb['path']]).digest()
+            if digest in used_images:
+                raise ValueError('Old difficulty requires a distinct card image: ' + name)
+            used_images.add(digest)
+            card = by_map[base]
+            label = '旧版简单' if tier == 'easy' else '旧版困难'
+            map_cards.append(dict(card, id=16000 + identity, map=name,
+                                  name=card['name'].removesuffix('[求生]') + '·' + label,
+                                  thumbnail=thumb, detail=thumb))
+        if (len(map_cards) > MAX_CHOICES or len({card['id'] for card in map_cards}) != len(map_cards)
+                or len({card['map'] for card in map_cards}) != len(map_cards)):
+            raise ValueError('Old difficulty selection conflicts with the vote catalog')
     groups = {panel['kind']: panel for panel in evidence['panels']} if evidence else {}
     cards = []
     for kind in ['normal', 'selected', 'hover']:
@@ -157,9 +194,13 @@ def main():
                 card=[0, 0, 200, 134], cardImage=[0, 0, 200, 97], cardLabel=[10, 105, 170, 21],
                 confirm=[715, 352, 172, 41], close=[908, 1, 20, 20],
                 cards=cards, frame=frame, infoBackground=cards[0], buttons=buttons,
-                closeImages=close, scrollThumb=scroll, maps=classic_survival_cards(maps))
-    generated['models/csol/mapvote_v1.json'] = json.dumps(menu, ensure_ascii=False,
-                                                       separators=(',', ':')).encode('utf8')
+                closeImages=close, scrollThumb=scroll, maps=map_cards)
+    def save_menu(path, cards):
+        generated[path] = json.dumps(dict(menu, maps=cards), ensure_ascii=False,
+                                     separators=(',', ':')).encode('utf8')
+    save_menu('models/csol/mapvote_v1.json', legacy_cards)
+    if args.legacy_difficulty_source:
+        save_menu('models/csol/mapvote_v2.json', map_cards)
     output.mkdir(parents=True)
     files = []
     for name, data in generated.items():

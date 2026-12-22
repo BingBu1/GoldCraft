@@ -6,6 +6,8 @@ from pathlib import Path
 from csol_table_codec import class_table_codec
 
 MAPS = {'zs_lostcity': 50, 'zs_2gate': 20, 'zs_trap': 50}
+LEGACY_DIFFICULTY = ((86, 'zs_lostcity', 'easy'), (79, 'zs_lostcity', 'hard'),
+                     (87, 'zs_2gate', 'easy'), (80, 'zs_2gate', 'hard'))
 
 
 def decode(data):
@@ -33,6 +35,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--original', type=Path, required=True, help='extracted CS2024 cstrike directory')
     parser.add_argument('--current', type=Path, required=True, help='current server cstrike directory')
+    parser.add_argument('--legacy-difficulty-source', type=Path,
+                        help='extracted common directory with the original Easy/Hard tables')
     parser.add_argument('--output', type=Path, required=True, help='new staging directory')
     args = parser.parse_args()
     files = {}
@@ -43,6 +47,14 @@ def main():
             if prefix == 'zbs_':
                 data = prepare_rounds(data, (args.current / relative).read_bytes(), count)
             files[f'maps/{prefix}{name}_classic.cso'] = data
+    if args.legacy_difficulty_source:
+        for _, base, tier in LEGACY_DIFFICULTY:
+            for prefix in ('zbs_', 'zbs_wave_', 'zbs_zt_'):
+                relative = Path('maps') / f'{prefix}{base}{tier}.cso'
+                data = (args.legacy_difficulty_source / relative).read_bytes()
+                if prefix == 'zbs_':
+                    data = prepare_rounds(data, (args.current / 'maps' / f'{prefix}{base}.cso').read_bytes(), 20)
+                files[f'maps/{prefix}{base}_{tier}.cso'] = data
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / 'maps').mkdir()
     for filename, data in files.items():

@@ -108,9 +108,9 @@ Presentation ParsePresentation(std::string_view json)
     }
     return p;
 }
-std::vector<std::string> Resources(const Presentation& p)
+std::vector<std::string> Resources(const Presentation& p,const char* descriptor)
 {
-    std::vector<std::string> paths{PresentationResource,p.fontResource};
+    std::vector<std::string> paths{descriptor,p.fontResource};
     const auto add=[&](const auto& group){for(const auto& image:group)paths.push_back(image.path);};
     add(p.frame);add(p.infoBackground);add(p.closeImages);add(p.scrollThumb);
     for(const auto& group:p.cards)add(group);for(const auto& group:p.buttons)add(group);

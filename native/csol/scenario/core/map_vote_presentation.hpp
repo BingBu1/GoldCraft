@@ -6,6 +6,7 @@
 
 namespace csol::scenario::map_vote {
 inline constexpr char PresentationResource[]="models/csol/mapvote_v1.json";
+inline constexpr char ExpandedPresentationResource[]="models/csol/mapvote_v2.json";
 struct MapArtwork {
     std::uint16_t id{};
     std::string mapName,name,description;
@@ -25,5 +26,6 @@ struct Presentation {
     const MapArtwork* Find(std::uint16_t id) const;
 };
 Presentation ParsePresentation(std::string_view json);
-std::vector<std::string> Resources(const Presentation& presentation);
+std::vector<std::string> Resources(const Presentation& presentation,
+    const char* descriptor = PresentationResource);
 }

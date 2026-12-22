@@ -115,6 +115,38 @@ void Wire()
     auto wrong=value;wrong.winner=77;Check(Encode(wrong).empty(),"nonplurality winner rejected");
     wrong=value;wrong.seconds=1;Check(Encode(wrong).empty(),"finished clock must be zero");
 }
+void MixedWire()
+{
+    std::array<Choice,MaxChoices> slate{};
+    for(unsigned i=0;i<14;++i)slate[i]={std::uint16_t(200+i),"map_"+std::to_string(i)};
+    slate[14]={16086,"zs_lostcity_easy"};slate[15]={16079,"zs_lostcity_hard"};
+    slate[16]={16087,"zs_2gate_easy"};slate[17]={16080,"zs_2gate_hard"};
+    Vote vote;
+    Check(vote.Begin(1,slate,"zs_lostcity",0,10),"all eighteen cards fit in one ballot");
+    vote.Connect(1,101);vote.Connect(2,102);vote.Connect(3,103);
+    vote.Cast(1,101,1,16080,1);vote.Cast(2,102,1,16080,1);vote.Cast(3,103,1,200,1);
+    const auto full=vote.View(1,101,2);
+    const auto legacy=LegacyView(full);
+    Snapshot decoded;
+    const auto packet=Encode(full), base=Encode(legacy);
+    Check(packet.size()==72 && Decode(packet,decoded) && decoded==full,"full slate preserves the last ID");
+    Check(base.size()==60 && Decode(base,decoded) && decoded==legacy && legacy.count==14 &&
+        legacy.choices[0].votes==1 && !legacy.selection && legacy.eligible==3,
+        "hidden selection never leaks into a base message or changes the electorate");
+    Check(LegacyView(vote.View(3,103,2)).selection==200,"a visible vote remains selected");
+    const auto winner=vote.Finish(10,1);
+    const auto closed=LegacyView(vote.View(1,101,10));
+    Check(winner && winner->id==16080 && closed.phase==Phase::Cancelled && !closed.winner &&
+        Decode(Encode(closed),decoded) && decoded==closed,"hidden winner closes base clients without inventing a winner");
+    Check(vote.Begin(2,slate,"zs_lostcity",20,10),"fresh mixed vote");
+    const auto empty=vote.Finish(30,17);
+    Check(empty && empty->id==203,"a zero-vote tie draws from visible cards only");
+    Check(vote.Begin(3,slate,"zs_lostcity",40,10),"third mixed vote");
+    vote.Connect(1,101);vote.Connect(2,102);
+    vote.Cast(1,101,3,16080,41);vote.Cast(2,102,3,200,41);
+    const auto tied=vote.Finish(50,1);
+    Check(tied && tied->id==16080,"a genuine vote preserves the expanded tie candidate");
+}
 void ClientCountdown()
 {
     Vote vote;vote.Begin(1,choices,"zs_trap",0,20);
@@ -170,4 +202,4 @@ void CurrentMap()
     Check(zero&&zero->id==98,"zero-vote single current map still settles at deadline");
 }
 }
-int main(){Lifecycle();Validation();Wire();ClientCountdown();CurrentMap();std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}
+int main(){Lifecycle();Validation();Wire();MixedWire();ClientCountdown();CurrentMap();std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}

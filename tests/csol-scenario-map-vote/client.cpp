@@ -25,6 +25,7 @@ mv::Presentation presentation,original;
 mv::Snapshot state;
 mv::Countdown countdown;
 std::unordered_map<std::string,int> textures;
+bool expandedPresentation{};
 bool loaded{},visible{},mouseHeld{},restoreMouse{},swallowMouse{},registered{},listPainting{},dragging{},gameUiVisible{};
 bool inputSuspended{},ignoreHeldMouse{},pendingOpen{};
 #ifdef CSOL_MAP_VOTE_TEST_RESET
@@ -173,6 +174,7 @@ void ResetStaminaAudio(){}
 void ResetStaminaHud(){}
 void BodyStainsFrame(){}
 void PrepareCofLightEquipment(){}
+void PrepareScenarioRadar(){}
 void GuestCofAudioFrame(){}
 void HumanKickFrame(){}
 void ChallengePhaseFrame(){}
@@ -211,6 +213,7 @@ TestWeapon CurrentExtendedWeapon(){return {};}
 
 void Reset(unsigned count=7)
 {
+    expandedPresentation=false;
     separateVoteClock=false;voteClockTime=0;engineLevel=level="maps/zs_deadend.bsp";frameTime=-1;
     presentation=original;state={};state.generation=1;state.revision=1;state.phase=mv::Phase::Open;state.seconds=20;state.count=std::uint8_t(count);
     for(unsigned i=0;i<count;++i){
@@ -226,13 +229,13 @@ void Reset(unsigned count=7)
 void LayoutTests()
 {
     for(const auto resolution:std::array{std::pair{1920,1080},std::pair{1280,720},std::pair{800,600},std::pair{640,480}}){
-        Reset(16);surfaceValue.width=resolution.first;surfaceValue.height=resolution.second;Layout();
+        Reset(mv::MaxChoices);surfaceValue.width=resolution.first;surfaceValue.height=resolution.second;Layout();
         const float expected=std::min({1.f,float(resolution.first)/932,float(resolution.second)/510});
         Check(std::abs(scale-expected)<.0001f,"fixed-size on large screen, proportional shrink on small screen");
         Check(listPanel->bounds[0]==X(presentation.list.x)&&listPanel->bounds[1]==Y(presentation.list.y),"clipping panel and hit transform share origin");
-        scroll=MaxScroll();const auto last=Card(15);
+        scroll=MaxScroll();const auto last=Card(int(mv::MaxChoices)-1);
         Check(last.y+last.h==presentation.list.y+presentation.list.h,"bottom scroll aligns final card with viewport");
-        Check(Hit(X(last.x+30),Y(last.y+30))==15,"bottom-row pointer hits actual final map after resize");
+        Check(Hit(X(last.x+30),Y(last.y+30))==int(mv::MaxChoices)-1,"bottom-row pointer hits actual final map after resize");
         Check(Hit(X(last.x+30),Y(presentation.list.y-10))==-1,"cards above viewport cannot intercept input");
     }
     Reset(16);const auto thumb=Thumb();inputValue.x=X(thumb.x+5);inputValue.y=Y(thumb.y+5);inputValue.down[0]=true;
@@ -342,6 +345,96 @@ void Key(int key,const char* binding=nullptr,int down=1,bool post=false)
         context.Result==VGUI2Extension_Result::SUPERCEDE_SKIP_PLUGINS&&handled==1,
         "only pre callback consumes vote key before engine and other plugins");
 }
+void Negotiation()
+{
+    Reset();
+    auto next=state;
+    ++next.generation;Deliver(next);
+    Check(commands.empty(),"a base-only client never requests hidden choices");
+    if(!original.Find(16086))return;
+    expandedPresentation=true;
+    ++next.generation;Deliver(next);
+    Check(commands.size()==1 && commands[0]=="csol_scenario_vote_v2 "+std::to_string(next.generation)+"\n",
+          "client announces expanded art exactly once per new ballot");
+    Deliver(next);
+    next.choices[next.count++]={16086,0};
+    Deliver(next);
+    Check(commands.size()==1 && state.count==next.count && state.choices[state.count-1].id==16086,
+          "expanded response with the same revision updates the slate without renegotiating");
+    ++next.revision;next.phase=mv::Phase::Cancelled;next.seconds=0;Deliver(next);
+    Check(!visible && commands.size()==1,"ending the ballot does not request another one");
+    ResetScenarioMapVote();
+    Check(!expandedPresentation,"world reset forgets the previously loaded catalog");
+}
+void LegacyDifficultyCards()
+{
+    // Choice order recorded from an actual sixteen-choice ballot. The resource
+    // catalogue has two other entries that were absent from this generation.
+    constexpr std::array<std::uint16_t,16> ids{
+         74,75,76,77,98,106,113,146,255,16074,16075,16076,16086,16079,16087,16080};
+    constexpr const char* names[]{"zs_lostcity_easy","zs_lostcity_hard","zs_2gate_easy","zs_2gate_hard"};
+    if(std::none_of(ids.begin()+12,ids.end(),[](auto id){return original.Find(id)!=nullptr;}))return;
+    for(const auto id:ids)Check(original.Find(id)!=nullptr,"all live ballot IDs have loaded cards");
+    if(failures)return;
+    for(const auto [width,height]:std::array{std::pair{1920,1080},std::pair{1280,720},std::pair{800,600},std::pair{640,480}})
+    {
+        Reset(unsigned(ids.size()));
+        auto live=state;
+        ++live.generation;
+        for(std::size_t i=0;i<ids.size();++i)live.choices[i].id=ids[i];
+        Deliver(live);
+        surfaceValue.width=width;surfaceValue.height=height;Layout();
+        Check(visible && state.generation==live.generation && scroll==0,"live order opens on the first row");
+        surfaceValue.events.clear();Paint();
+        const auto countImage=[](int texture,unsigned panel){
+            return std::count_if(surfaceValue.events.begin(),surfaceValue.events.end(),[&](const Event& e){
+                return e.kind=="image" && e.texture==texture && e.panel==panel;
+            });
+        };
+        for(int i=12;i!=16;++i)
+            Check(countImage(textures.at(presentation.Find(ids[i])->thumbnail.path),2)==0,
+                  "first row view excludes the four difficulty cards");
+        const int steps=(MaxScroll()+47)/48;
+        for(int i=0;i<=steps;++i)Key(149);
+        Check(scroll==MaxScroll() && scroll>0,"wheel stops at lower bound");
+        for(int i=12;i!=16;++i)
+        {
+            const auto* map=presentation.Find(ids[i]);
+            const auto file=std::string("gfx/csol/mapvote/v1/map-")+names[i-12]+".tga";
+            Check(map->mapName==names[i-12] && map->thumbnail.path==file && map->detail.path==file,
+                  "legacy identity resolves to its own art on both surfaces");
+            const auto card=Card(i);
+            inputValue.x=X(card.x+card.w/2);inputValue.y=Y(card.y+card.h/2);
+            Check(Hit(inputValue.x,inputValue.y)==i,"last-page card center hits correct ballot slot");
+            Key(241);Key(241,nullptr,0);ScenarioMapVoteFrame();
+            Check(selection==ids[i],"mouse chooses the recorded legacy ID");
+            surfaceValue.events.clear();Paint();
+            const auto& image=presentation.cardImage;
+            const int x=card.x+image.x-presentation.list.x,y=card.y+image.y-presentation.list.y;
+            const std::array<int,4> thumb{int(x*scale),int(y*scale),int((x+image.w)*scale),int((y+image.h)*scale)};
+            const auto& p=presentation.preview;
+            const std::array<int,4> detail{X(p.x),Y(p.y),X(p.x+p.w),Y(p.y+p.h)};
+            const int texture=textures.at(file);
+            const auto painted=[&](unsigned panel,const std::array<int,4>& bounds){
+                return countImage(texture,panel)==1 && std::any_of(surfaceValue.events.begin(),surfaceValue.events.end(),
+                    [&](const Event& e){return e.kind=="image" && e.texture==texture && e.panel==panel && e.rect==bounds;});
+            };
+            Check(painted(2,thumb) && thumb[0]>=0 && thumb[1]>=0 && thumb[2]<=listPanel->bounds[2] &&
+                  thumb[3]<=listPanel->bounds[3],"thumbnail is fully inside its clipped panel");
+            Check(painted(1,detail),"selected map draws the same art in the preview rectangle");
+            Check(readCalls==0 && surfaceValue.stack.empty(),"selection restores panels without reading resources");
+            const auto before=commands.size();
+            Key(13);
+            Check(commands.size()==before+1 && commands.back()=="csol_scenario_vote "+
+                  std::to_string(live.generation)+" "+std::to_string(ids[i])+"\n",
+                  "Enter sends the server generation and selected legacy ID");
+        }
+        for(int i=0;i<=steps;++i)Key(150);
+        Check(scroll==0 && selection==16080,"scrolling back retains the selection");
+    }
+    std::cout<<"legacy difficulty card/preview/vote checks at four resolutions\n";
+}
+
 void PersistentTests()
 {
     Reset(16);selection=state.choices[3].id;scroll=MaxScroll();const auto chosen=selection;const auto offset=scroll;
@@ -525,7 +618,7 @@ int main(int argc,char** argv)
     std::ifstream file(argv[1],std::ios::binary);std::string json{std::istreambuf_iterator<char>(file),{}};
     original=mv::ParsePresentation(json);LayoutTests();PaintTests();OwnershipTests();AutoOpenTests();
 #ifdef CSOL_MAP_VOTE_TEST_RESET
-    PersistentTests();WindowFocusTests();
+    Negotiation();LegacyDifficultyCards();PersistentTests();WindowFocusTests();
     ReplacementLifecycleTests();
     CrossMapClockTests();
 #endif

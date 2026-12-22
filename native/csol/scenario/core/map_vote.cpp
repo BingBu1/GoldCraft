@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "map_vote.hpp"
+#include "classic_survival.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -76,6 +77,22 @@ bool Decode(std::span<const std::byte> bytes,Snapshot& output)
     if (!Valid(value)) return false;
     output = value;
     return true;
+}
+
+Snapshot LegacyView(const Snapshot& value)
+{
+    auto legacy = value;
+    legacy.count = 0;
+    legacy.choices = {};
+    for (unsigned i = 0; i < value.count; ++i)
+        if (!IsLegacyDifficultyVoteId(value.choices[i].id))
+            legacy.choices[legacy.count++] = value.choices[i];
+    if (IsLegacyDifficultyVoteId(legacy.selection)) legacy.selection = 0;
+    if (IsLegacyDifficultyVoteId(legacy.winner)) {
+        legacy.winner = 0;
+        legacy.phase = Phase::Cancelled;
+    }
+    return legacy;
 }
 
 bool Countdown::Observe(const Snapshot& value,double now)
@@ -163,7 +180,11 @@ std::optional<Choice> Vote::Finish(double now,std::uint32_t tieValue)
     if (phase_ != Phase::Open || !Time(now) || now < deadline_) return {};
     const auto maximum = *std::max_element(votes_.begin(),votes_.begin()+count_);
     std::array<std::size_t,MaxChoices> ties{};std::size_t count{};
-    for (std::size_t i = 0; i < count_; ++i) if (votes_[i] == maximum) ties[count++] = i;
+    for (std::size_t i = 0; i < count_; ++i)
+        if (votes_[i] == maximum && (maximum || !IsLegacyDifficultyVoteId(choices_[i].id))) ties[count++] = i;
+    // Server startup requires at least one base card. Keep Vote safe for
+    // callers building a variant-only slate as well.
+    if (!count) for (std::size_t i = 0; i < count_; ++i) ties[count++] = i;
     const auto& result = choices_[ties[tieValue % count]];
     winner_ = result.id;phase_ = Phase::Finished;Changed();
     return result;
