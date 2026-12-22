@@ -39,7 +39,7 @@ def main():
     sdk = ROOT / 'external/MetaHookSv-20261007/MetaHook/include/HLSDK'
     source = Path(__file__).with_name('probe.cpp')
     inputs = [identity(p.resolve()) for p in (source, Path(__file__), sample, args.compiler, args.environment,
-        ROOT / 'native/csol/scenario/custom/jump_prediction.hpp', sdk / 'pm_shared/pm_defs.h',
+        sdk / 'pm_shared/pm_defs.h',
         sdk / 'pm_shared/pm_movevars.h', sdk / 'common/usercmd.h', sdk / 'common/pmtrace.h')]
     record = dict(success=False, inputs=inputs, gameProcess=False, deployed=False, steps=[],
         boundary='Actual x86 native DLL PM on a flat engine-callback floor; not real input/network/frame-time acceptance')

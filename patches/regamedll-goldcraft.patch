@@ -616,10 +616,9 @@ index 70cdd7d..4ad0af7 100644
  	float SetBoneController(int iController, float flValue = 0.0f);
  	void InitBoneControllers();
 diff --git a/regamedll/dlls/client.cpp b/regamedll/dlls/client.cpp
-index daee11d..8d2329f 100644
 --- a/regamedll/dlls/client.cpp
 +++ b/regamedll/dlls/client.cpp
-@@ -1,4 +1,47 @@
+@@ -1,4 +1,46 @@
  #include "precompiled.h"
 +#include "../../../../native/csol/server/weapons/ammo_registry.h"
 +#include "../../../../native/csol/server/custom/body_stains.h"
@@ -663,11 +662,10 @@ index daee11d..8d2329f 100644
 +#include "../../../../native/csol/server/scenario/core/scenario_map_vote.h"
 +#include "../../../../native/csol/server/scenario/core/scenario_performance.h"
 +#include "../../../../native/csol/server/custom/action_stamina.h"
-+#include "../../../../native/csol/scenario/custom/jump_prediction.hpp"
  
  int gmsgWeapPickup = 0;
  int gmsgHudText = 0;
-@@ -138,7 +181,7 @@ bool g_bServerActive = false;
+@@ -138,7 +180,7 @@ bool g_bServerActive = false;
  bool g_bItemCreatedByBuying = false;
  PLAYERPVSSTATUS g_PVSStatus[MAX_CLIENTS];
  unsigned short m_usResetDecals;
@@ -676,7 +674,7 @@ index daee11d..8d2329f 100644
  
  void LinkUserMessages()
  {
-@@ -149,9 +192,9 @@ void LinkUserMessages()
+@@ -149,9 +191,9 @@ void LinkUserMessages()
  	gmsgGeigerRange   = REG_USER_MSG("Geiger", 1);
  	gmsgFlashlight    = REG_USER_MSG("Flashlight", 2);
  	gmsgFlashBattery  = REG_USER_MSG("FlashBat", 1);
@@ -688,7 +686,7 @@ index daee11d..8d2329f 100644
  	gmsgTrain         = REG_USER_MSG("Train", 1);
  	gmsgHudTextPro    = REG_USER_MSG("HudTextPro", -1);
  	gmsgHudText       = REG_USER_MSG("HudText", -1);
-@@ -205,7 +248,7 @@ void LinkUserMessages()
+@@ -205,7 +247,7 @@ void LinkUserMessages()
  	gmsgHostagePos    = REG_USER_MSG("HostagePos", 8);
  	gmsgHostageK      = REG_USER_MSG("HostageK", 1);
  	gmsgHLTV          = REG_USER_MSG("HLTV", 2);
@@ -697,7 +695,7 @@ index daee11d..8d2329f 100644
  	gmsgForceCam      = REG_USER_MSG("ForceCam", 3);
  	gmsgADStop        = REG_USER_MSG("ADStop", 0);
  	gmsgReceiveW      = REG_USER_MSG("ReceiveW", 1);
-@@ -216,7 +259,7 @@ void LinkUserMessages()
+@@ -216,7 +258,7 @@ void LinkUserMessages()
  	gmsgScenarioIcon  = REG_USER_MSG("Scenario", -1);
  	gmsgBotVoice      = REG_USER_MSG("BotVoice", 2);
  	gmsgBuyClose      = REG_USER_MSG("BuyClose", 0);
@@ -706,7 +704,7 @@ index daee11d..8d2329f 100644
  	gmsgBarTime2      = REG_USER_MSG("BarTime2", 4);
  	gmsgItemStatus    = REG_USER_MSG("ItemStatus", 1);
  	gmsgLocation      = REG_USER_MSG("Location", -1);
-@@ -234,6 +277,7 @@ void LinkUserMessages()
+@@ -234,6 +276,7 @@ void LinkUserMessages()
  
  void WriteSigonMessages()
  {
@@ -714,7 +712,7 @@ index daee11d..8d2329f 100644
  	for (int i = 0; i < MAX_WEAPONS; i++)
  	{
  		ItemInfo &info = CBasePlayerItem::m_ItemInfoArray[i];
-@@ -255,9 +299,11 @@ void WriteSigonMessages()
+@@ -255,9 +298,11 @@ void WriteSigonMessages()
  
  		MESSAGE_BEGIN(MSG_INIT, gmsgWeaponList);
  			WRITE_STRING(pszName);
@@ -728,7 +726,7 @@ index daee11d..8d2329f 100644
  			WRITE_BYTE(info.iMaxAmmo2);
  			WRITE_BYTE(info.iSlot);
  			WRITE_BYTE(info.iPosition);
-@@ -310,16 +356,42 @@ void BlinkAccount(CBasePlayer *pPlayer, int numBlinks)
+@@ -310,16 +355,42 @@ void BlinkAccount(CBasePlayer *pPlayer, int numBlinks)
  
  BOOL EXT_FUNC ClientConnect(edict_t *pEntity, const char *pszName, const char *pszAddress, char *szRejectReason)
  {
@@ -771,7 +769,7 @@ index daee11d..8d2329f 100644
  #ifndef REGAMEDLL_FIXES
  		CSound *pSound = CSoundEnt::SoundPointerForIndex(CSoundEnt::ClientSoundIndex(pEntity));
  
-@@ -333,10 +405,13 @@ void EXT_FUNC ClientDisconnect(edict_t *pEntity)
+@@ -333,10 +404,13 @@ void EXT_FUNC ClientDisconnect(edict_t *pEntity)
  		if (pPlayer)
  		{
  			pPlayer->Disconnect();
@@ -785,7 +783,7 @@ index daee11d..8d2329f 100644
  	}
  
  #ifndef REGAMEDLL_FIXES
-@@ -373,6 +448,15 @@ void respawn(entvars_t *pev, BOOL fCopyCorpse)
+@@ -373,6 +447,15 @@ void respawn(entvars_t *pev, BOOL fCopyCorpse)
  // Suicide...
  void EXT_FUNC ClientKill(edict_t *pEntity)
  {
@@ -801,7 +799,7 @@ index daee11d..8d2329f 100644
  	entvars_t *pev = &pEntity->v;
  	CBasePlayer *pPlayer = CBasePlayer::Instance(pev);
  
-@@ -401,6 +485,9 @@ LINK_HOOK_VOID_CHAIN(ShowVGUIMenu, (CBasePlayer *pPlayer, int MenuType, int BitM
+@@ -401,6 +484,9 @@ LINK_HOOK_VOID_CHAIN(ShowVGUIMenu, (CBasePlayer *pPlayer, int MenuType, int BitM
  
  void EXT_FUNC __API_HOOK(ShowVGUIMenu)(CBasePlayer *pPlayer, int MenuType, int BitMask, char *szOldMenu)
  {
@@ -811,7 +809,7 @@ index daee11d..8d2329f 100644
  #ifdef REGAMEDLL_ADD
  	if (CSGameRules()->ShouldSkipShowMenu()) {
  		CSGameRules()->MarkShowMenuSkipped();
-@@ -590,6 +677,7 @@ void ProcessKickVote(CBasePlayer *pVotingPlayer, CBasePlayer *pKickPlayer)
+@@ -590,6 +676,7 @@ void ProcessKickVote(CBasePlayer *pVotingPlayer, CBasePlayer *pKickPlayer)
  
  void CheckStartMoney()
  {
@@ -819,7 +817,7 @@ index daee11d..8d2329f 100644
  	int money = int(startmoney.value);
  
  #ifndef REGAMEDLL_ADD
-@@ -615,11 +703,24 @@ void CheckStartMoney()
+@@ -615,11 +702,24 @@ void CheckStartMoney()
  
  void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  {
@@ -844,7 +842,7 @@ index daee11d..8d2329f 100644
  
  	if (!g_pGameRules->IsMultiplayer())
  	{
-@@ -635,15 +736,18 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -635,15 +735,18 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  	pPlayer->m_iTeamKills = 0;
  	pPlayer->m_bJustConnected = true;
  	pPlayer->Spawn();
@@ -865,7 +863,7 @@ index daee11d..8d2329f 100644
  #endif
  
  	pPlayer->m_fGameHUDInitialized = FALSE;
-@@ -672,12 +776,16 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -672,12 +775,16 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  	pPlayer->m_rebuyString = nullptr;
  
  	SET_CLIENT_MAXSPEED(ENT(pPlayer->pev), 1);
@@ -883,7 +881,7 @@ index daee11d..8d2329f 100644
  
  #ifndef REGAMEDLL_FIXES
  	if (g_pGameRules && g_pGameRules->IsMultiplayer())
-@@ -690,6 +798,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -690,6 +797,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  	{
  		// find the target (by default info_target) for the camera view direction.
  		pTarget = UTIL_FindEntityByTargetname(nullptr, STRING(pPlayer->m_pIntroCamera->pev->target));
@@ -891,7 +889,7 @@ index daee11d..8d2329f 100644
  	}
  
  	if (pPlayer->m_pIntroCamera && pTarget)
-@@ -698,6 +807,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -698,6 +806,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  		CamAngles.x = -CamAngles.x;
  
  		UTIL_SetOrigin(pPlayer->pev, pPlayer->m_pIntroCamera->pev->origin);
@@ -899,7 +897,7 @@ index daee11d..8d2329f 100644
  
  		pPlayer->pev->angles = CamAngles;
  		pPlayer->pev->v_angle = pPlayer->pev->angles;
-@@ -718,6 +828,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -718,6 +827,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  		if (g_pGameRules)
  		{
  			g_pGameRules->GetPlayerSpawnSpot(pPlayer);
@@ -907,7 +905,7 @@ index daee11d..8d2329f 100644
  		}
  
  		pPlayer->m_iTeam = UNASSIGNED;
-@@ -729,6 +840,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -729,6 +839,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  	if (TheBots)
  	{
  		TheBots->OnEvent(EVENT_PLAYER_CHANGED_TEAM, (CBaseEntity *)pPlayer);
@@ -915,7 +913,7 @@ index daee11d..8d2329f 100644
  	}
  
  	pPlayer->m_iJoiningState = SHOWLTEXT;
-@@ -744,6 +856,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
+@@ -744,6 +855,7 @@ void EXT_FUNC ClientPutInServer(edict_t *pEntity)
  
  #ifdef REGAMEDLL_API
  	pPlayer->CSPlayer()->OnConnect();
@@ -923,7 +921,7 @@ index daee11d..8d2329f 100644
  #endif
  
  	UTIL_ClientPrintAll(HUD_PRINTNOTIFY, "#Game_connected", (sName[0] != '\0') ? sName : "<unconnected>");
-@@ -1308,7 +1421,7 @@ void EXT_FUNC __API_HOOK(BuyItem)(CBasePlayer *pPlayer, int iSlot)
+@@ -1308,7 +1420,7 @@ void EXT_FUNC __API_HOOK(BuyItem)(CBasePlayer *pPlayer, int iSlot)
  			return;
  	}
  
@@ -932,7 +930,7 @@ index daee11d..8d2329f 100644
  	bool bHasHelmet = (pPlayer->m_iKevlar == ARMOR_VESTHELM);
  	bool bEnoughMoney = false;
  
-@@ -1594,7 +1707,7 @@ LINK_HOOK_CHAIN(CBaseEntity *, BuyWeaponByWeaponID, (CBasePlayer *pPlayer, Weapo
+@@ -1594,7 +1706,7 @@ LINK_HOOK_CHAIN(CBaseEntity *, BuyWeaponByWeaponID, (CBasePlayer *pPlayer, Weapo
  
  CBaseEntity *EXT_FUNC __API_HOOK(BuyWeaponByWeaponID)(CBasePlayer *pPlayer, WeaponIdType weaponID)
  {
@@ -941,7 +939,7 @@ index daee11d..8d2329f 100644
  		return nullptr;
  
  #ifdef REGAMEDLL_ADD
-@@ -1655,6 +1768,9 @@ LINK_HOOK_VOID_CHAIN(HandleMenu_ChooseAppearance, (CBasePlayer *pPlayer, int slo
+@@ -1655,6 +1767,9 @@ LINK_HOOK_VOID_CHAIN(HandleMenu_ChooseAppearance, (CBasePlayer *pPlayer, int slo
  
  void EXT_FUNC __API_HOOK(HandleMenu_ChooseAppearance)(CBasePlayer *pPlayer, int slot)
  {
@@ -951,7 +949,7 @@ index daee11d..8d2329f 100644
  	int numSkins = AreRunningCZero() ? CZ_NUM_SKIN : CS_NUM_SKIN;
  
  	struct
-@@ -1806,6 +1922,8 @@ void EXT_FUNC __API_HOOK(HandleMenu_ChooseAppearance)(CBasePlayer *pPlayer, int
+@@ -1806,6 +1921,8 @@ void EXT_FUNC __API_HOOK(HandleMenu_ChooseAppearance)(CBasePlayer *pPlayer, int
  			pPlayer->MakeVIP();
  		}
  	}
@@ -960,7 +958,7 @@ index daee11d..8d2329f 100644
  }
  
  LINK_HOOK_CHAIN(BOOL, HandleMenu_ChooseTeam, (CBasePlayer *pPlayer, int slot), pPlayer, slot)
-@@ -1814,6 +1932,9 @@ LINK_HOOK_CHAIN(BOOL, HandleMenu_ChooseTeam, (CBasePlayer *pPlayer, int slot), p
+@@ -1814,6 +1931,9 @@ LINK_HOOK_CHAIN(BOOL, HandleMenu_ChooseTeam, (CBasePlayer *pPlayer, int slot), p
  // can be closed...false if the menu should be displayed again
  BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
  {
@@ -970,7 +968,7 @@ index daee11d..8d2329f 100644
  	// If this player is a VIP, don't allow him to switch teams/appearances unless the following conditions are met :
  	// a) There is another TEAM_CT player who is in the queue to be a VIP
  	// b) This player is dead
-@@ -2023,7 +2144,8 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
+@@ -2023,7 +2143,8 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
  	// If the code gets this far, the team is not TEAM_UNASSIGNED
  	// Player is switching to a new team (It is possible to switch to the
  	// same team just to choose a new appearance)
@@ -980,7 +978,7 @@ index daee11d..8d2329f 100644
  	{
  		// The specified team is full
  		// attempt to kick a bot to make room for this player
-@@ -2052,7 +2174,7 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
+@@ -2052,7 +2173,7 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
  		return FALSE;
  	}
  
@@ -989,7 +987,7 @@ index daee11d..8d2329f 100644
  #ifdef REGAMEDLL_ADD
  		&& !(pPlayer->pev->flags & FL_FAKECLIENT) && auto_join_team.value != 1.0f
  #endif
-@@ -2081,7 +2203,7 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
+@@ -2081,7 +2202,7 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
  	}
  
  	// If we already died and changed teams once, deny
@@ -998,7 +996,7 @@ index daee11d..8d2329f 100644
  	{
  		if (pPlayer->pev->deadflag != DEAD_NO)
  		{
-@@ -2101,9 +2223,9 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
+@@ -2101,9 +2222,9 @@ BOOL EXT_FUNC __API_HOOK(HandleMenu_ChooseTeam)(CBasePlayer *pPlayer, int slot)
  
  		// all players start with "mp_startmoney" bucks
  #ifdef REGAMEDLL_ADD
@@ -1010,7 +1008,7 @@ index daee11d..8d2329f 100644
  #endif
  
  		pPlayer->pev->solid = SOLID_NOT;
-@@ -2332,35 +2454,50 @@ bool EXT_FUNC __API_HOOK(BuyGunAmmo)(CBasePlayer *pPlayer, CBasePlayerItem *weap
+@@ -2332,35 +2453,50 @@ bool EXT_FUNC __API_HOOK(BuyGunAmmo)(CBasePlayer *pPlayer, CBasePlayerItem *weap
  
  	// Ensure that the weapon uses ammo
  	int nAmmo = weapon->PrimaryAmmoIndex();
@@ -1068,7 +1066,7 @@ index daee11d..8d2329f 100644
  		return true;
  	}
  
-@@ -2653,6 +2790,9 @@ BOOL HandleRadioAliasCommands(CBasePlayer *pPlayer, const char *pszCommand)
+@@ -2653,6 +2789,9 @@ BOOL HandleRadioAliasCommands(CBasePlayer *pPlayer, const char *pszCommand)
  
  void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *parg1)
  {
@@ -1078,7 +1076,7 @@ index daee11d..8d2329f 100644
  	const char *pstr = nullptr;
  	entvars_t *pev = &pEntity->v;
  	CBasePlayer *pPlayer = GetClassPtr<CCSPlayer>((CBasePlayer *)pev);
-@@ -3205,7 +3345,8 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
+@@ -3205,7 +3344,8 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
  		if (pPlayer->m_iMenu == Menu_ChooseAppearance)
  			return;
  
@@ -1088,7 +1086,7 @@ index daee11d..8d2329f 100644
  		{
  			if (pPlayer->pev->deadflag != DEAD_NO)
  			{
-@@ -3217,6 +3358,7 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
+@@ -3217,6 +3357,7 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
  		if (!CSGameRules()->IsCareer())
  		{
  			pPlayer->m_iMenu = Menu_ChooseTeam;
@@ -1096,7 +1094,7 @@ index daee11d..8d2329f 100644
  			if (CSGameRules()->m_bMapHasVIPSafetyZone && pPlayer->m_iJoiningState == JOINED && pPlayer->m_iTeam == CT)
  			{
  				if (CSGameRules()->IsFreezePeriod() || pPlayer->pev->deadflag != DEAD_NO)
-@@ -3693,6 +3835,13 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
+@@ -3693,6 +3834,13 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
  							pPlayer->GiveAmmo(pInfo->maxRounds, pInfo->ammoName2);
  						}
  					}
@@ -1110,7 +1108,7 @@ index daee11d..8d2329f 100644
  				}
  			}
  #endif
-@@ -3731,6 +3880,9 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
+@@ -3731,6 +3879,9 @@ void EXT_FUNC InternalCommand(edict_t *pEntity, const char *pcmd, const char *pa
  // Use CMD_ARGV, CMD_ARGV, and CMD_ARGC to get pointers the character string command.
  void EXT_FUNC ClientCommand_(edict_t *pEntity)
  {
@@ -1120,7 +1118,7 @@ index daee11d..8d2329f 100644
  	// Is the client spawned yet?
  	if (!pEntity->pvPrivateData)
  		return;
-@@ -3738,6 +3890,37 @@ void EXT_FUNC ClientCommand_(edict_t *pEntity)
+@@ -3738,6 +3889,37 @@ void EXT_FUNC ClientCommand_(edict_t *pEntity)
  	static char command[128] = "";
  	Q_strncpy(command, CMD_ARGV_(0), sizeof command - 1);
  	command[sizeof command - 1] = '\0';
@@ -1158,7 +1156,7 @@ index daee11d..8d2329f 100644
  
  	g_ReGameHookchains.m_InternalCommand.callChain(InternalCommand, pEntity, command, CMD_ARGV_(1));
  }
-@@ -3745,12 +3928,20 @@ void EXT_FUNC ClientCommand_(edict_t *pEntity)
+@@ -3745,12 +3927,20 @@ void EXT_FUNC ClientCommand_(edict_t *pEntity)
  // called after the player changes userinfo - gives dll a chance to modify it before it gets sent into the rest of the engine.
  void EXT_FUNC ClientUserInfoChanged(edict_t *pEntity, char *infobuffer)
  {
@@ -1179,7 +1177,7 @@ index daee11d..8d2329f 100644
  
  	// msg everyone if someone changes their name, and it isn't the first time (changing no name to current name)
  	if (pEntity->v.netname && STRING(pEntity->v.netname)[0] != '\0' && !FStrEq(STRING(pEntity->v.netname), szBufferName))
-@@ -3770,10 +3961,15 @@ void EXT_FUNC ClientUserInfoChanged(edict_t *pEntity, char *infobuffer)
+@@ -3770,10 +3960,15 @@ void EXT_FUNC ClientUserInfoChanged(edict_t *pEntity, char *infobuffer)
  			szName[0] = '*';
  
  		// Can set it a new name?
@@ -1197,7 +1195,7 @@ index daee11d..8d2329f 100644
  		}
  	}
  
-@@ -3783,19 +3979,28 @@ void EXT_FUNC ClientUserInfoChanged(edict_t *pEntity, char *infobuffer)
+@@ -3783,19 +3978,28 @@ void EXT_FUNC ClientUserInfoChanged(edict_t *pEntity, char *infobuffer)
  #else
  	g_pGameRules->ClientUserInfoChanged(pPlayer, infobuffer);
  #endif
@@ -1227,7 +1225,7 @@ index daee11d..8d2329f 100644
  	CLocalNav::Reset();
  
  	if (TheBots)
-@@ -3813,6 +4018,16 @@ void EXT_FUNC ServerDeactivate()
+@@ -3813,6 +4017,16 @@ void EXT_FUNC ServerDeactivate()
  
  void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
  {
@@ -1244,7 +1242,7 @@ index daee11d..8d2329f 100644
  	g_pEdicts = pEdictList;
  
  #ifdef REGAMEDLL_ADD
-@@ -3839,6 +4054,7 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
+@@ -3839,6 +4053,7 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
  	// Clients have not been initialized yet
  	for (i = 0; i < edictCount; i++)
  	{
@@ -1252,7 +1250,7 @@ index daee11d..8d2329f 100644
  		edict_t *pEdict = &pEdictList[i];
  
  		if (pEdict->free)
-@@ -3854,7 +4070,7 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
+@@ -3854,7 +4069,7 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
  		if (pClass && !pClass->IsDormant())
  		{
  			AddEntityHashValue(&pEdict->v, STRING(pEdict->v.classname), CLASSNAME);
@@ -1261,7 +1259,7 @@ index daee11d..8d2329f 100644
  		}
  		else
  		{
-@@ -3862,23 +4078,59 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
+@@ -3862,23 +4077,59 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
  		}
  	}
  
@@ -1321,7 +1319,7 @@ index daee11d..8d2329f 100644
  	}
  
  #ifdef REGAMEDLL_ADD
-@@ -3888,6 +4140,9 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
+@@ -3888,6 +4139,9 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
  
  void EXT_FUNC PlayerPreThink(edict_t *pEntity)
  {
@@ -1331,7 +1329,7 @@ index daee11d..8d2329f 100644
  	entvars_t *pev = &pEntity->v;
  	CBasePlayer *pPlayer = (CBasePlayer *)GET_PRIVATE(pEntity);
  
-@@ -3899,6 +4154,9 @@ void EXT_FUNC PlayerPreThink(edict_t *pEntity)
+@@ -3899,6 +4153,9 @@ void EXT_FUNC PlayerPreThink(edict_t *pEntity)
  
  void EXT_FUNC PlayerPostThink(edict_t *pEntity)
  {
@@ -1341,7 +1339,7 @@ index daee11d..8d2329f 100644
  	entvars_t *pev = &pEntity->v;
  	CBasePlayer *pPlayer = (CBasePlayer *)GET_PRIVATE(pEntity);
  
-@@ -3926,24 +4184,44 @@ void EXT_FUNC ParmsChangeLevel()
+@@ -3926,24 +4183,44 @@ void EXT_FUNC ParmsChangeLevel()
  
  void EXT_FUNC StartFrame()
  {
@@ -1388,7 +1386,7 @@ index daee11d..8d2329f 100644
  	}
  
  	EndFrame();
-@@ -3956,6 +4234,7 @@ void EndFrame()
+@@ -3956,6 +4233,7 @@ void EndFrame()
  
  void ClientPrecache()
  {
@@ -1396,7 +1394,7 @@ index daee11d..8d2329f 100644
  	int i;
  
  	PRECACHE_SOUND("weapons/dryfire_pistol.wav");
-@@ -4387,6 +4666,7 @@ void EXT_FUNC SysEngine_Error(const char *error_string)
+@@ -4387,6 +4665,7 @@ void EXT_FUNC SysEngine_Error(const char *error_string)
  
  void EXT_FUNC PlayerCustomization(edict_t *pEntity, customization_t *pCust)
  {
@@ -1404,7 +1402,7 @@ index daee11d..8d2329f 100644
  	CBasePlayer *pPlayer = (CBasePlayer *)GET_PRIVATE(pEntity);
  
  	if (!pPlayer)
-@@ -4418,6 +4698,7 @@ void EXT_FUNC PlayerCustomization(edict_t *pEntity, customization_t *pCust)
+@@ -4418,6 +4697,7 @@ void EXT_FUNC PlayerCustomization(edict_t *pEntity, customization_t *pCust)
  
  void EXT_FUNC SpectatorConnect(edict_t *pEntity)
  {
@@ -1412,7 +1410,7 @@ index daee11d..8d2329f 100644
  	CBaseSpectator *pPlayer = (CBaseSpectator *)GET_PRIVATE(pEntity);
  
  	if (pPlayer)
-@@ -4428,6 +4709,7 @@ void EXT_FUNC SpectatorConnect(edict_t *pEntity)
+@@ -4428,6 +4708,7 @@ void EXT_FUNC SpectatorConnect(edict_t *pEntity)
  
  void EXT_FUNC SpectatorDisconnect(edict_t *pEntity)
  {
@@ -1420,7 +1418,7 @@ index daee11d..8d2329f 100644
  	CBaseSpectator *pPlayer = (CBaseSpectator *)GET_PRIVATE(pEntity);
  
  	if (pPlayer)
-@@ -4438,6 +4720,7 @@ void EXT_FUNC SpectatorDisconnect(edict_t *pEntity)
+@@ -4438,6 +4719,7 @@ void EXT_FUNC SpectatorDisconnect(edict_t *pEntity)
  
  void EXT_FUNC SpectatorThink(edict_t *pEntity)
  {
@@ -1428,7 +1426,7 @@ index daee11d..8d2329f 100644
  	CBaseSpectator *pPlayer = (CBaseSpectator *)GET_PRIVATE(pEntity);
  
  	if (pPlayer)
-@@ -4448,6 +4731,13 @@ void EXT_FUNC SpectatorThink(edict_t *pEntity)
+@@ -4448,6 +4730,13 @@ void EXT_FUNC SpectatorThink(edict_t *pEntity)
  
  void EXT_FUNC SetupVisibility(edict_t *pViewEntity, edict_t *pClient, unsigned char **pvs, unsigned char **pas)
  {
@@ -1442,7 +1440,7 @@ index daee11d..8d2329f 100644
  	edict_t *pView = pClient;
  
  	// Find the client's PVS
-@@ -4541,6 +4831,7 @@ bool CheckEntityRecentlyInPVS(int clientnum, int entitynum, float currenttime)
+@@ -4541,6 +4830,7 @@ bool CheckEntityRecentlyInPVS(int clientnum, int entitynum, float currenttime)
  
  BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, edict_t *host, int hostflags, BOOL player, unsigned char *pSet)
  {
@@ -1450,7 +1448,7 @@ index daee11d..8d2329f 100644
  	if (ent != host)
  	{
  		if ((ent->v.effects & EF_NODRAW) == EF_NODRAW)
-@@ -4567,7 +4858,10 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
+@@ -4567,7 +4857,10 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
  
  	int i;
  	int hostnum = ENTINDEX(host) - 1;
@@ -1462,7 +1460,7 @@ index daee11d..8d2329f 100644
  		ResetPlayerPVS(host, hostnum);
  
  #ifdef REGAMEDLL_ADD
-@@ -4581,10 +4875,11 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
+@@ -4581,10 +4874,11 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
  				if (!ENGINE_CHECK_VISIBILITY(ent, pSet))
  				{
  					MarkEntityInPVS(hostnum, e, 0, false);
@@ -1477,7 +1475,7 @@ index daee11d..8d2329f 100644
  			}
  		}
  	}
-@@ -4720,7 +5015,10 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
+@@ -4720,7 +5014,10 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
  	else
  		state->playerclass = ent->v.playerclass;
  
@@ -1489,7 +1487,7 @@ index daee11d..8d2329f 100644
  	return TRUE;
  }
  
-@@ -4774,6 +5072,7 @@ void EXT_FUNC CreateBaseline(int player, int eindex, struct entity_state_s *base
+@@ -4774,6 +5071,7 @@ void EXT_FUNC CreateBaseline(int player, int eindex, struct entity_state_s *base
  
  void Entity_FieldInit(struct delta_s *pFields)
  {
@@ -1497,7 +1495,7 @@ index daee11d..8d2329f 100644
  	entity_field_alias[FIELD_ORIGIN0].field = DELTA_FINDFIELD(pFields, entity_field_alias[FIELD_ORIGIN0].name);
  	entity_field_alias[FIELD_ORIGIN1].field = DELTA_FINDFIELD(pFields, entity_field_alias[FIELD_ORIGIN1].name);
  	entity_field_alias[FIELD_ORIGIN2].field = DELTA_FINDFIELD(pFields, entity_field_alias[FIELD_ORIGIN2].name);
-@@ -4833,6 +5132,7 @@ void Entity_Encode(struct delta_s *pFields, const unsigned char *from, const uns
+@@ -4833,6 +5131,7 @@ void Entity_Encode(struct delta_s *pFields, const unsigned char *from, const uns
  
  void Player_FieldInit(struct delta_s *pFields)
  {
@@ -1505,7 +1503,7 @@ index daee11d..8d2329f 100644
  	player_field_alias[FIELD_ORIGIN0].field = DELTA_FINDFIELD(pFields, player_field_alias[FIELD_ORIGIN0].name);
  	player_field_alias[FIELD_ORIGIN1].field = DELTA_FINDFIELD(pFields, player_field_alias[FIELD_ORIGIN1].name);
  	player_field_alias[FIELD_ORIGIN2].field = DELTA_FINDFIELD(pFields, player_field_alias[FIELD_ORIGIN2].name);
-@@ -4946,6 +5246,11 @@ void EXT_FUNC RegisterEncoders()
+@@ -4946,6 +5245,11 @@ void EXT_FUNC RegisterEncoders()
  
  int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  {
@@ -1517,7 +1515,7 @@ index daee11d..8d2329f 100644
  #ifdef CLIENT_WEAPONS
  	entvars_t *pev = &pEdict->v;
  	CBasePlayer *pPlayer = CBasePlayer::Instance(pev);
-@@ -4975,9 +5280,10 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
+@@ -4975,9 +5279,10 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  				weapon->GetItemInfo(&II);
  #endif
  
@@ -1530,7 +1528,7 @@ index daee11d..8d2329f 100644
  
  					item->m_iId = II.iId;
  					item->m_iClip = weapon->m_iClip;
-@@ -4993,9 +5299,25 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
+@@ -4993,9 +5298,25 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  					item->fuser2 = weapon->m_flStartThrow;
  					item->fuser3 = weapon->m_flReleaseThrow;
  					item->iuser1 = weapon->m_iSwing;
@@ -1557,7 +1555,7 @@ index daee11d..8d2329f 100644
  					{
  						const WeaponInfoStruct *wpnInfo = GetDefaultWeaponInfo(II.iId);
  
-@@ -5009,6 +5331,25 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
+@@ -5009,6 +5330,25 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  			pPlayerItem = pPlayerItem->m_pNext;
  		}
  	}
@@ -1583,7 +1581,7 @@ index daee11d..8d2329f 100644
  #else
  	Q_memset(info, 0, sizeof(weapon_data_t) * MAX_WEAPONS);
  #endif
-@@ -5019,6 +5360,17 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
+@@ -5019,6 +5359,17 @@ int EXT_FUNC GetWeaponData(edict_t *pEdict, struct weapon_data_s *info)
  // Data sent to current client only engine sets cd to 0 before calling.
  void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clientdata_s *cd)
  {
@@ -1601,7 +1599,7 @@ index daee11d..8d2329f 100644
  	if (!ent || !ent->pvPrivateData)
  		return;
  
-@@ -5036,12 +5388,15 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5036,12 +5387,15 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  
  	cd->flags = pev->flags;
  #ifdef REGAMEDLL_FIXES
@@ -1618,7 +1616,7 @@ index daee11d..8d2329f 100644
  	cd->waterlevel = pev->waterlevel;
  	cd->watertype = pev->watertype;
  	cd->weapons = pev->weapons;
-@@ -5056,8 +5411,37 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5056,8 +5410,37 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  	cd->waterjumptime = int(pev->teleport_time);
  
  	Q_strlcpy(cd->physinfo, ENGINE_GETPHYSINFO(ent));
@@ -1642,14 +1640,14 @@ index daee11d..8d2329f 100644
 +
 +    if (!pevOrg && pPlayer && scope.Scenario())
 +    {
-+        const bool jumpDenied = CSOL_ActionStaminaJumpBlocked(*pPlayer);
++        const bool sprint = CSOL_StandaloneSprinting(playerIndex);
 +        if (!scope.Current()) return;
 +        const auto used = Q_strlen(cd->physinfo);
-+        if (used + sizeof("\\cso_jdeny\\1\\") <= sizeof(cd->physinfo))
++        if (used + sizeof("\\cso_spr\\1\\") <= sizeof(cd->physinfo))
 +            // Native hw10210's unchanged DT_STRING path omits the copied NUL.
 +            // Delimit the value so a shorter prefix cannot attach stale bytes.
-+            Q_strlcat(cd->physinfo, jumpDenied ? "\\cso_jdeny\\1\\" : "\\cso_jdeny\\0\\", sizeof(cd->physinfo));
-+        else CSOL_RejectGameRules("Scenario jump prediction physics info is full.");
++            Q_strlcat(cd->physinfo, sprint ? "\\cso_spr\\1\\" : "\\cso_spr\\0\\", sizeof(cd->physinfo));
++        else CSOL_RejectGameRules("Scenario sprint prediction physics info is full.");
 +    }
 +    if (!scope.Current()) return;
 +
@@ -1658,7 +1656,7 @@ index daee11d..8d2329f 100644
  	cd->fov = pev->fov;
  	cd->weaponanim = pev->weaponanim;
  	cd->pushmsec = pev->pushmsec;
-@@ -5126,7 +5510,7 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5126,7 +5509,7 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  			Q_memset(&II, 0, sizeof(II));
  
  			CBasePlayerWeapon *weapon = (CBasePlayerWeapon *)pPlayer->m_pActiveItem->GetWeaponPtr();
@@ -1667,7 +1665,7 @@ index daee11d..8d2329f 100644
  #ifdef REGAMEDLL_API
  				weapon->CSPlayerItem()->GetItemInfo(&II)
  #else
-@@ -5135,11 +5519,14 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5135,11 +5518,14 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  				)
  			{
  				cd->m_iId = II.iId;
@@ -1683,7 +1681,7 @@ index daee11d..8d2329f 100644
  				}
  				else
  				{
-@@ -5149,10 +5536,16 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
+@@ -5149,10 +5535,16 @@ void EXT_FUNC UpdateClientData(const edict_t *ent, int sendweapons, struct clien
  			}
  		}
  	}
@@ -1700,7 +1698,7 @@ index daee11d..8d2329f 100644
  	entvars_t *pev = const_cast<entvars_t *>(&pEdict->v);
  	CBasePlayer *pPlayer = CBasePlayer::Instance(pev);
  
-@@ -5162,11 +5555,20 @@ void EXT_FUNC CmdStart(const edict_t *pEdict, const struct usercmd_s *cmd, unsig
+@@ -5162,11 +5554,20 @@ void EXT_FUNC CmdStart(const edict_t *pEdict, const struct usercmd_s *cmd, unsig
  	if (pPlayer->pev->groupinfo)
  		UTIL_SetGroupTrace(pPlayer->pev->groupinfo, GROUP_OP_AND);
  
@@ -1721,7 +1719,7 @@ index daee11d..8d2329f 100644
  	entvars_t *pev = const_cast<entvars_t *>(&pEdict->v);
  	CBasePlayer *pPlayer = CBasePlayer::Instance(pev);
  
-@@ -5176,6 +5578,7 @@ void EXT_FUNC CmdEnd(const edict_t *pEdict)
+@@ -5176,6 +5577,7 @@ void EXT_FUNC CmdEnd(const edict_t *pEdict)
  	if (pPlayer->pev->groupinfo)
  		UTIL_UnsetGroupTrace();
  
@@ -6258,22 +6256,22 @@ index 2a12a7c..8d5ca0f 100644
 -SECTIONS
 -	.data READ WRITE
 diff --git a/regamedll/pm_shared/pm_shared.cpp b/regamedll/pm_shared/pm_shared.cpp
-index b524513..be7afa4 100644
 --- a/regamedll/pm_shared/pm_shared.cpp
 +++ b/regamedll/pm_shared/pm_shared.cpp
-@@ -1,4 +1,11 @@
+@@ -1,4 +1,12 @@
  #include "precompiled.h"
 +#ifndef CLIENT_DLL
 +#include "../../../../native/server/bridge.h"
 +#include "../../../../native/csol/server/scenario/core/game_rules_gate.h"
 +#include "../../../../native/csol/server/scenario/core/scenario_entity_lookup.h"
 +#include "../../../../native/csol/server/custom/action_stamina.h"
++#include "../../../../native/csol/scenario/custom/sprint_prediction.hpp"
 +#include "../../../../native/csol/player_collision.hpp"
 +#endif
  
  BOOL pm_shared_initialized = FALSE;
  
-@@ -1617,7 +1624,7 @@ qboolean PM_CheckWater()
+@@ -1617,7 +1625,7 @@ qboolean PM_CheckWater()
  	return (pmove->waterlevel > 1) ? TRUE : FALSE;
  }
  
@@ -6282,7 +6280,7 @@ index b524513..be7afa4 100644
  {
  	vec3_t point;
  	pmtrace_t tr;
-@@ -1690,6 +1697,16 @@ void PM_CategorizePosition()
+@@ -1690,6 +1698,16 @@ void PM_CategorizePosition()
  	}
  }
  
@@ -6299,52 +6297,7 @@ index b524513..be7afa4 100644
  // When a player is stuck, it's costly to try and unstick them
  // Grab a test offset for the player based on a passed in index
  int PM_GetRandomStuckOffsets(int nIndex, int server, vec_t *offset)
-@@ -2634,6 +2651,10 @@ LINK_HOOK_VOID_CHAIN2(PM_Jump)
- 
- void EXT_FUNC __API_HOOK(PM_Jump)()
- {
-+#ifndef CLIENT_DLL
-+	auto* const staminaMovement = pmove;
-+	const auto staminaJump = CSOL_PrepareActionStaminaJump(*staminaMovement);
-+#endif
- 	if (pmove->dead)
- 	{
- 		// don't jump again until released
-@@ -2726,7 +2747,23 @@
- 		return;
- 	}
- 
-+#ifndef CLIENT_DLL
-+	if (!CSOL_ActionStaminaJumpAllowed(staminaJump))
-+	{
-+		pmove->oldbuttons |= IN_JUMP;
-+		return;
-+	}
-+#endif
- 	PM_CatagorizeTextureType();
-+#ifndef CLIENT_DLL
-+	// A trace observer can retire the captured life or debit its balance.
-+	if (pmove != staminaMovement) return;
-+	if (!CSOL_ActionStaminaJumpAllowed(staminaJump))
-+	{
-+		pmove->oldbuttons |= IN_JUMP;
-+		return;
-+	}
-+#endif
- 
- 	// In the air now.
- 	pmove->onground = -1;
-@@ -2825,6 +2862,9 @@ void EXT_FUNC __API_HOOK(PM_Jump)()
- 	// Flag that we jumped.
- 	// don't jump again until released
- 	pmove->oldbuttons |= IN_JUMP;
-+#ifndef CLIENT_DLL
-+	if (pmove == staminaMovement) CSOL_CommitActionStaminaJump(staminaJump);
-+#endif
- }
- 
- LINK_HOOK_VOID_CHAIN2(PM_CheckWaterJump)
-@@ -3268,7 +3308,11 @@ void PM_PlayerMove(qboolean server)
+@@ -3268,7 +3286,11 @@ void PM_PlayerMove(qboolean server)
  		{
  			if (!pLadder)
  			{
@@ -6357,7 +6310,7 @@ index b524513..be7afa4 100644
  			}
  		}
  		else
-@@ -3317,7 +3361,11 @@ void PM_PlayerMove(qboolean server)
+@@ -3317,7 +3339,11 @@ void PM_PlayerMove(qboolean server)
  			// Was jump button pressed?
  			if (pmove->cmd.buttons & IN_JUMP)
  			{
@@ -6370,7 +6323,7 @@ index b524513..be7afa4 100644
  			}
  			else
  			{
-@@ -3325,7 +3373,11 @@ void PM_PlayerMove(qboolean server)
+@@ -3325,7 +3351,11 @@ void PM_PlayerMove(qboolean server)
  			}
  
  			// Perform regular water movement
@@ -6383,7 +6336,7 @@ index b524513..be7afa4 100644
  
  			VectorSubtract(pmove->velocity, pmove->basevelocity, pmove->velocity);
  
-@@ -3340,7 +3392,11 @@ void PM_PlayerMove(qboolean server)
+@@ -3340,7 +3370,11 @@ void PM_PlayerMove(qboolean server)
  			{
  				if (!pLadder)
  				{
@@ -6396,7 +6349,7 @@ index b524513..be7afa4 100644
  				}
  			}
  			else
-@@ -3534,7 +3590,16 @@ void PM_CreateStuckTable()
+@@ -3534,7 +3568,16 @@ void PM_CreateStuckTable()
  	}
  }
  
@@ -6413,7 +6366,7 @@ index b524513..be7afa4 100644
  
  // This module implements the shared player physics code between any particular game and
  // the engine. The same PM_Move routine is built into the game .dll and the client .dll and is
-@@ -3542,15 +3607,51 @@ LINK_HOOK_VOID_CHAIN(PM_Move, (struct playermove_s *ppmove, int server), ppmove,
+@@ -3542,15 +3585,54 @@ LINK_HOOK_VOID_CHAIN(PM_Move, (struct playermove_s *ppmove, int server), ppmove,
  // and client. This will ensure that prediction behaves appropriately.
  void EXT_FUNC __API_HOOK(PM_Move)(struct playermove_s *ppmove, int server)
  {
@@ -6446,6 +6399,9 @@ index b524513..be7afa4 100644
 +    pmove->clientmaxspeed=statusMaxSpeed;
 +#ifndef CLIENT_DLL
 +    {
++        if (server && scope.Scenario() && CSOL_StandaloneSprinting(pmove->player_index + 1))
++            csol::scenario::custom::ApplySprintMovement(*pmove);
++        if (!scope.Current()) return;
 +        if (server && !CSOL_InjectScenarioPlayerClips(*pmove)) return;
 +        const auto peers = server ? CSOL_ScenarioPassMask(pmove->player_index + 1) : 0;
 +        if (!scope.Current()) return;

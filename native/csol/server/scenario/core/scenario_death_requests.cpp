@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_death_requests.h"
+#include "../monsters/scenario_monster_death.h"
+#include "../../custom/action_stamina.h"
 
 #include <limits>
 #include <new>
@@ -122,12 +124,30 @@ bool CCSOLMonsterDeathRequests::EndTimedEvents(const TimedScope& scope)
     return generation == m_generation && m_error.empty();
 }
 
+void CSOLMonsterDeathArguments::CaptureStamina(const CCSOLScenarioMonster& victim)
+{
+    staminaOwner = 0;
+    // Independent melee actions have their own native life credit. A flare or
+    // unrelated projectile never inherits the weapon held at death time.
+    if (action.kind == CSOLMonsterActionKind::None)
+    {
+        if (!CSOLWeaponHeadshotDamage::Dispatching() ||
+            !CSOLWeaponHeadshotDamage::QualifiesForStamina(victim, attacker.Get(), inflictor.Get())) return;
+    }
+    else if (action.kind != CSOLMonsterActionKind::HumanKick &&
+             action.kind != CSOLMonsterActionKind::GuestCofPushback) return;
+    auto* killer = dynamic_cast<CBasePlayer*>(attacker.Get<CBaseEntity>());
+    if (killer && (action.kind == CSOLMonsterActionKind::None || CSOL_MonsterActionCreditCurrent(action, killer)))
+        staminaOwner = CSOL_StaminaKillOwner(*killer);
+}
+
 CSOLDeathRequestResult CCSOLMonsterDeathRequests::Request(CCSOLScenarioMonster& monster,
     const CSOLMonsterDeathArguments& arguments)
 {
     if (!m_error.empty()) return CSOLDeathRequestResult::Failed;
     auto pending = Capture(monster, arguments);
     if (!pending) return CSOLDeathRequestResult::Ignored;
+    pending->arguments.CaptureStamina(monster);
     return Dispatch(std::move(*pending));
 }
 

@@ -56,21 +56,6 @@ struct Call
             pool->Lease(*static_cast<CCSOLScenarioMonster*>(entity)) != lease)) return nullptr;
         return entity;
     }
-    static bool Read(void* context, float& amount) noexcept
-    {
-        auto& c = *static_cast<Call*>(context); bool infinite{};
-        return Current(context) && c.host.stamina(c.host.authority.context, amount, infinite) && Current(context);
-    }
-    static bool Infinite(void* context, bool& infinite) noexcept
-    {
-        auto& c = *static_cast<Call*>(context); float amount{};
-        return Current(context) && c.host.stamina(c.host.authority.context, amount, infinite) && Current(context);
-    }
-    static bool Set(void* context, float amount) noexcept
-    {
-        auto& c = *static_cast<Call*>(context);
-        return Current(context) && c.host.setStamina(c.host.authority.context, amount) && Current(context);
-    }
     static bool Sound(void* context, const PushbackSound& event) noexcept
     {
         auto& c = *static_cast<Call*>(context);
@@ -167,8 +152,7 @@ guest::cof::PushbackResult NativeLongGunPushback(CBasePlayer& actor,
     const std::shared_ptr<CCSOLScenarioRuntime>& runtime, const NativePushbackHost& host) noexcept
 {
     using namespace guest::cof;
-    if (!actor.pev || !runtime || !runtime->session || !host.authority.current || !host.stamina ||
-        !host.setStamina || !host.recoilEvent || !host.samples[0] || !*host.samples[0] ||
+    if (!actor.pev || !runtime || !runtime->session || !host.authority.current || !host.recoilEvent || !host.samples[0] || !*host.samples[0] ||
         !host.samples[1] || !*host.samples[1] || !std::isfinite(host.damage) || !(host.damage > 0) ||
         !gpGlobals || gpGlobals->maxEntities < 1 || !g_engfuncs.pfnFindEntityInSphere ||
         !g_engfuncs.pfnMakeVectors || !g_engfuncs.pfnEmitSound || !g_engfuncs.pfnPlaybackEvent)
@@ -178,8 +162,8 @@ guest::cof::PushbackResult NativeLongGunPushback(CBasePlayer& actor,
         Call call{actor, runtime, runtime->session, host};
         call.player = &actor; call.round = call.session->Map().RoundGeneration(); call.spawn = actor.m_iNumSpawns;
         return LongGunPushback({&call, reinterpret_cast<PushbackTarget>(&actor), Call::Current,
-            Call::Read, Call::Infinite, Call::Set, Call::Sound, Call::Vectors, Call::Position,
-            Call::Recoil, Call::Next, Call::Monster, Call::Alive, Call::Damage});
+            nullptr, nullptr, nullptr, Call::Sound, Call::Vectors, Call::Position,
+            Call::Recoil, Call::Next, Call::Monster, Call::Alive, Call::Damage}, PushbackCost::Free);
     }
     catch (...) { return PushbackResult::MissingBackend; }
 }

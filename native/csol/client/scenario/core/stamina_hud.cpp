@@ -35,7 +35,9 @@ HANDLE privateFont{};
 pfnUserMsgHook previous{},previousInit{},previousHide{};
 cvar_t* hudDraw{};
 DWORD ownerThread{};
-ULONGLONG retryAfter{},nextSprintBindingCheck{};
+ULONGLONG retryAfter{},nextSprintBindingCheck{},killTipUntil{};
+std::array<wchar_t,32> killTip{};
+int killTipLength{};
 bool registered{},requested{},gameUI{},console{},prepared{},dirty{true};
 int hidden{},width{},height{},labelLength{},fill{};
 int sprintHintLength{},sprintHintInset{},lineHeight{};
@@ -93,11 +95,11 @@ void RefreshSprintHint()
     const auto length=key.copy(sprintKey.data(),sprintKey.size()-1);
     sprintKey[length]='\0';
     sprintHintLength=key.empty()?std::swprintf(sprintHint.data(),sprintHint.size(),L"奔跑键未绑定"):
-        std::swprintf(sprintHint.data(),sprintHint.size(),L"按住 [%hs] 奔跑",sprintKey.data());
+        std::swprintf(sprintHint.data(),sprintHint.size(),L"按住 [%hs] 疾跑",sprintKey.data());
     int textWidth{},textHeight{};
     surface->GetTextSize(font,sprintHint.data(),textWidth,textHeight);
     if(textWidth>layout.width-2*layout.padding&&!key.empty())
-        sprintHintLength=std::swprintf(sprintHint.data(),sprintHint.size(),L"[%hs] 奔跑",sprintKey.data());
+        sprintHintLength=std::swprintf(sprintHint.data(),sprintHint.size(),L"[%hs] 疾跑",sprintKey.data());
 }
 void Paint()
 {
@@ -106,14 +108,21 @@ void Paint()
         BuyMenuVisible()||CharacterMenuVisible()||ScenarioMapVoteVisible()||(hidden&4)||(hudDraw&&hudDraw->value==0))return;
     const auto root=surface->GetEmbeddedPanel();if(!root)return;
     const auto& p=layout;
-    const int top=p.y-(sprintHintLength>0?sprintHintInset:0);
+    const bool showKill = killTipLength > 0 && GetTickCount64() < killTipUntil;
+    const int top=p.y-((showKill || sprintHintLength>0)?sprintHintInset:0);
     const int textX=p.x+p.padding,textY=top+p.padding/2;
     surface->PushMakeCurrent(root,false);
     surface->DrawSetColor(13,19,28,210);surface->DrawFilledRect(p.x,top,p.x+p.width,p.y+p.height);
     surface->DrawSetTextFont(font);
     surface->DrawSetTextColor(display.exhausted?245:225,display.exhausted?110:237,display.exhausted?107:248,255);
     surface->DrawSetTextPos(textX,textY);surface->DrawPrintText(label.data(),labelLength);
-    if(sprintHintLength>0)
+    if(showKill)
+    {
+        surface->DrawSetTextColor(115,246,178,255);
+        surface->DrawSetTextPos(textX,textY+lineHeight+2);
+        surface->DrawPrintText(killTip.data(),killTipLength);
+    }
+    else if(sprintHintLength>0)
     {
         surface->DrawSetTextColor(166,213,238,255);
         surface->DrawSetTextPos(textX,textY+lineHeight+2);
@@ -154,7 +163,19 @@ int Receive(const char* name,int size,void* data)
     {
         SynchronizeSession();
         if(!data||size<0||!state.Receive({static_cast<const std::byte*>(data),std::size_t(size)}))++rejected;
-        else{++accepted;dirty=true;}
+        else
+        {
+            ++accepted;dirty=true;
+            const auto value=state.Sample();
+            if(!value || !value->visible || value->infinite || value->life!=display.life) killTipLength=0;
+            if(value && value->killTip)
+            {
+                killTipLength=value->killTip==31 ?
+                    std::swprintf(killTip.data(),killTip.size(),L"击杀 · 体力已满") :
+                    std::swprintf(killTip.data(),killTip.size(),L"击杀回体 +%u",unsigned(value->killTip));
+                killTipUntil=GetTickCount64()+1000;
+            }
+        }
     }
     return previous?previous(name,size,data):1;
 }
@@ -195,7 +216,7 @@ void StaminaHudFrame()
     fill=int(float(layout.width-2*layout.padding)*(display.infinite?1.f:std::clamp(display.amount/display.maximum,0.f,1.f)));
 }
 void DrawStaminaHud(int intermission){requested=Owner()&&!intermission&&prepared&&display.visible;}
-void ResetStaminaHud(){if(!Owner())return;state.Reset();display={};requested=false;hidden=0;dirty=true;sprintHintLength=0;nextSprintBindingCheck=0;}
+void ResetStaminaHud(){if(!Owner())return;state.Reset();killTipLength=0;display={};requested=false;hidden=0;dirty=true;sprintHintLength=0;nextSprintBindingCheck=0;}
 void InvalidateStaminaHudResources(){if(!Owner())return;font=0;prepared=false;dirty=true;width=height=0;retryAfter=0;requested=false;}
 void ShutdownStaminaHud()
 {
@@ -205,5 +226,5 @@ void ShutdownStaminaHud()
     privateFont=nullptr;surface=nullptr;extension=nullptr;registered=false;hudDraw=nullptr;gameUI=console=false;
 }
 void StaminaHudDiagnostics(std::ostream& out)
-{out<<"staminaHud life="<<display.life<<" revision="<<display.revision<<" visible="<<display.visible<<" amount="<<display.amount<<" maximum="<<display.maximum<<" infinite="<<display.infinite<<" exhausted="<<display.exhausted<<" accepted="<<accepted<<" rejected="<<rejected<<" draws="<<draws<<" sprintHint="<<(sprintHintLength>0)<<" sprintKey="<<(sprintHintLength>0?sprintKey.data():"")<<'\n';}
+{out<<"staminaHud life="<<display.life<<" revision="<<display.revision<<" visible="<<display.visible<<" amount="<<display.amount<<" maximum="<<display.maximum<<" infinite="<<display.infinite<<" exhausted="<<display.exhausted<<" accepted="<<accepted<<" rejected="<<rejected<<" draws="<<draws<<" killTip="<<(killTipLength>0&&GetTickCount64()<killTipUntil)<<" sprintHint="<<(sprintHintLength>0)<<" sprintKey="<<(sprintHintLength>0?sprintKey.data():"")<<'\n';}
 }

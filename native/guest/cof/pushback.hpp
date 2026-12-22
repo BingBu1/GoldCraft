@@ -54,5 +54,6 @@ struct PushbackHost
 // Original CoF hl.dll 0036b91c /100E8B40, after its player-owned .23F task.
 // Scheduling, authoritative stamina ownership and target leases belong to the
 // host. This operation neither needs nor revokes an active weapon binding.
-PushbackResult LongGunPushback(const PushbackHost&) noexcept;
+enum class PushbackCost { Original, Free };
+PushbackResult LongGunPushback(const PushbackHost&, PushbackCost cost = PushbackCost::Original) noexcept;
 }

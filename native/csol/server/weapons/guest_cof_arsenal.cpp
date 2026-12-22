@@ -307,16 +307,10 @@ class HandWeapon : public ArsenalWeapon
         if(Identity()==Pickaxe)return 49.F/30;
         return 29.F/30;
     }
-    bool PickaxeStamina(bool debit)
-    {
-        CSOLScenarioSdkScope scope;
-        const auto runtime=CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
-        return scope.Current() && CSOL_GuestCofPickaxeSwing(runtime, *m_pPlayer, debit);
-    }
     int PredictionFlags() override
     {
         using namespace guest::cof::prediction;
-        if (contact != Contact::None || (Identity() == Pickaxe && !PickaxeStamina(false))) return 0;
+        if (contact != Contact::None) return 0;
         return Ready | (reverse ? Alternate : 0);
     }
     void Strike(CSOLWeaponCall& call);
@@ -344,7 +338,6 @@ public:
         case Branch: sequence=RANDOM_LONG(3,4);delay=.37F;primary=idle=35.F/38;swing=BranchSounds[0];break;
         case Nightstick: sequence=RANDOM_LONG(3,5);delay=.31F;primary=idle=1;break;
         case Pickaxe:
-            if(!PickaxeStamina(false))return;
             sequence=1;delay=1;primary=idle=2.66F;break;
         case Switchblade:
             sequence=RANDOM_LONG(0,2)==0 ? (reverse?8:3) : (reverse?18:16);
@@ -410,7 +403,6 @@ void HandWeapon::Strike(CSOLWeaponCall& call)
 {
     const auto id=Identity();
     auto& owner=*m_pPlayer;
-    if(id==Pickaxe && !PickaxeStamina(true))return;
     UTIL_MakeVectors(owner.pev->v_angle);
     const Vector direction=gpGlobals->v_forward, start=owner.GetGunPosition();
     const auto attack = HandAttackFor(id, reverse, false);
@@ -662,12 +654,7 @@ class HuntingRifle final : public Gun
         case Action::Push:{
             CSOLScenarioSdkScope scope;
             auto runtime=CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
-            struct Context { CSOLWeaponCall& call; CBasePlayer& player; decltype(runtime) map; } ctx{call,*m_pPlayer,runtime};
-            csol::server::cof::NativePushbackHost host{{&ctx,[](void* p) noexcept {return static_cast<Context*>(p)->call.Current();}},
-                [](void* p,float& amount,bool& infinite) noexcept {auto& c=*static_cast<Context*>(p);
-                    return c.call.Current() && CSOL_ReadGuestCofPushbackStamina(c.map,c.player,amount,infinite);},
-                [](void* p,float requested) noexcept {auto& c=*static_cast<Context*>(p);
-                    return c.call.Current() && CSOL_DebitGuestCofPushbackStamina(c.map,c.player,requested);},
+            csol::server::cof::NativePushbackHost host{{&call,[](void* p) noexcept {return static_cast<CSOLWeaponCall*>(p)->Current();}},
                 {RifleSounds[4],RifleSounds[5]},recoilEvent,float(Resources(Rifle).secondary),false};
             csol::server::cof::NativeLongGunPushback(*m_pPlayer,runtime,host);
             break;
@@ -705,10 +692,6 @@ public:
     void SecondaryAttack() override
     {
         if(!Deployed() || scoped || action!=Action::Ready || m_flNextPrimaryAttack>0)return;
-        CSOLScenarioSdkScope scope;
-        auto runtime=CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
-        float amount{};bool infinite{};
-        if(!CSOL_ReadGuestCofPushbackStamina(runtime,*m_pPlayer,amount,infinite) || amount<=0)return;
         Schedule(Action::Push,.23F);Lock(1);SendWeaponAnim(12,0);
     }
     void Reload() override

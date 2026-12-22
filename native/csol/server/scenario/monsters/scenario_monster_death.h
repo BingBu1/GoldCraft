@@ -6,7 +6,7 @@
 
 class CCSOLMonsterModels;
 
-// A confirmed weapon head hit belongs to one multidamage batch and one pool lease.
+// A confirmed weapon head hit or melee contact belongs to one multidamage batch and one pool lease.
 class CSOLWeaponHeadshotDamage
 {
 public:
@@ -16,13 +16,15 @@ public:
     CSOLWeaponHeadshotDamage& operator=(const CSOLWeaponHeadshotDamage&) = delete;
 
     static void Record(CCSOLScenarioMonster& target, const entvars_t* attacker,
-        const edict_t& source, std::uint64_t lease) noexcept
+        const edict_t& source, std::uint64_t lease, bool head = true) noexcept
     {
         if (const auto* entity = attacker->pContainingEntity)
-            pending = {&target, entity, &source, lease, entity->serialnumber, source.serialnumber};
+            pending = {&target, entity, &source, lease, entity->serialnumber, source.serialnumber, head};
     }
     static void Clear() noexcept { pending.target = nullptr; }
     static bool Dispatching() noexcept { return active != nullptr; }
+    static bool QualifiesForStamina(const CCSOLScenarioMonster& target, const edict_t* attacker,
+        const edict_t* source) noexcept;
     static bool Consume(const CCSOLScenarioMonster& target, const entvars_t* inflictor,
         const entvars_t* attacker) noexcept;
 
@@ -34,10 +36,12 @@ private:
         const edict_t* source{};
         std::uint64_t lease{};
         int attackerSerial{}, sourceSerial{};
+        bool head{};
     };
-    inline static Hit pending{nullptr, nullptr, nullptr, 0, 0, 0};
+    inline static Hit pending{nullptr, nullptr, nullptr, 0, 0, 0, false};
     inline static CSOLWeaponHeadshotDamage* active{};
     Hit m_hit;
+    bool consumed{};
     CSOLWeaponHeadshotDamage* m_previous;
 };
 

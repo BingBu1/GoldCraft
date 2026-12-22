@@ -12,8 +12,6 @@ namespace csol::server::cof
 struct NativePushbackHost
 {
     guest::cof::PlaySfxCall authority;
-    bool (*stamina)(void*, float& amount, bool& infinite) noexcept {};
-    bool (*setStamina)(void*, float requestedAmount) noexcept {};
     std::array<const char*, 2> samples{}; // Cold-prepared swing/hit, in that order.
     unsigned short recoilEvent{};
     float damage{}; // Authored scenario melee value, independent of the held gun.

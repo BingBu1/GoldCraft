@@ -18,6 +18,7 @@ struct Surface final:fixture::Surface
     std::map<vgui::HFont,int> heights;
     std::array<int,4> lastFill{};
     int textX{},textY{};
+    std::array<wchar_t,80> lastText{};
     vgui::VPANEL GetEmbeddedPanel()override{return 1;}
     void DrawSetTextureRGBA(int,const unsigned char*,int,int,int,bool)override{++uploads;}
     vgui::HFont CreateFont()override{return 100+ ++createdFonts;}
@@ -32,6 +33,8 @@ struct Surface final:fixture::Surface
         using namespace csol::client;
         ++texts;
         fixture::Check(length==std::wcslen(text),"prepared string length matches drawing");
+        fixture::Check(length>=0 && std::size_t(length)<lastText.size(),"HUD text fits the capture");
+        std::copy_n(text,length,lastText.data());lastText[length]=0;
         int w{},h{};GetTextSize(font,text,w,h);
         fixture::Check(textX>=layout.x&&textX+w<=layout.x+layout.width&&textY>=0&&
             textY+h<=layout.y+layout.height-layout.padding-layout.barHeight,"labels fit above stamina track");
@@ -76,7 +79,7 @@ int main(int argc,char** argv)
     Check(!test_stamina::bindingReads&&!sprintHintLength,"unlimited noon never draws a sprint prompt");
     const auto rejectedBefore=rejected;send({1,9,50,100,true,false,false});Check(rejected==rejectedBefore+1&&display.infinite,"late old life cannot replace current HUD");
     send({2,2,145,150,true,false,false});
-    Check(sprintHintLength>0&&std::wstring_view(sprintHint.data())==L"按住 [Shift] 奔跑","grant displays the actual default key in dusk");
+    Check(sprintHintLength>0&&std::wstring_view(sprintHint.data())==L"按住 [Shift] 疾跑","grant displays the actual default key in dusk");
     auto texts=fake.texts;DrawStaminaHud(0);Paint();Check(fake.texts==texts+2,"authorized frame draws energy and sprint labels");
     const auto lookups=test_stamina::bindingReads;
     allocation_probe::calls=0;allocation_probe::active=true;
@@ -96,11 +99,23 @@ int main(int argc,char** argv)
     test_stamina::sprint=true;test_stamina::sprintBinding="ALT";
     send({2,3,90,100,true,false,false});
     Check(sprintHintLength>0&&std::wstring_view(sprintHint.data()).find(L"[ALT]")!=std::wstring_view::npos,"night keeps the new binding visible after a fresh grant");
+    const auto now=GetTickCount64();
+    send({2,4,89,100,true,false,false,27});DrawStaminaHud(0);Paint();
+    Check(std::wstring_view(fake.lastText.data())==L"击杀回体 +27" && killTipUntil>=now+1000 &&
+        killTipUntil<=GetTickCount64()+1000,"one-second tip replaces the binding with the credited amount");
+    const auto expiry=killTipUntil;
+    send({2,5,90,100,true,false,false});DrawStaminaHud(0);Paint();
+    Check(std::wstring_view(fake.lastText.data())==L"击杀回体 +27" && killTipUntil==expiry,
+        "ordinary balance updates neither erase nor replay the tip");
+    killTipUntil=GetTickCount64();DrawStaminaHud(0);Paint();
+    Check(std::wstring_view(fake.lastText.data())==sprintHint.data(),"expiry restores the live sprint key");
+    send({2,6,100,100,true,false,false,31});DrawStaminaHud(0);Paint();
+    Check(std::wstring_view(fake.lastText.data())==L"击杀 · 体力已满","full stamina never advertises a gain");
     const auto prior=fake.fills;
     for(auto* menu:{&test_stamina::buy,&test_stamina::characters,&test_stamina::vote}){*menu=true;DrawStaminaHud(0);Paint();*menu=false;}
     Check(fake.fills==prior,"menus suppress stamina HUD");view.health=0;DrawStaminaHud(0);Paint();Check(fake.fills==prior,"death suppresses immediately even before retire packet");view.health=100;
     InvalidateStaminaHudResources();StaminaHudFrame();Check(prepared&&display.life==2&&sprintHintLength>0&&test_stamina::reads==1,"resource refresh keeps authority and font owner");
-    send({2,4,0,0,false,false,false});DrawStaminaHud(0);Paint();Check(fake.fills==prior&&!display.visible&&!sprintHintLength,"retire snapshot hides bar and sprint hint");
+    send({2,7,0,0,false,false,false});DrawStaminaHud(0);Paint();Check(fake.fills==prior&&!killTipLength&&!display.visible&&!sprintHintLength,"retire snapshot hides bar and sprint hint");
     Init("InitHUD",0,nullptr);Check(!state.Sample(),"new connection clears old stamina");ShutdownStaminaHud();Check(!privateFont&&SnapshotResourceFonts().empty(),"shutdown releases actual GDI font registry");
     return fixture::Passed();
 }

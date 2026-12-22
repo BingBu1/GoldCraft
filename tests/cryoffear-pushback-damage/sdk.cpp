@@ -6,10 +6,13 @@
 #include "../csol-challenge-environment/provider_loader.hpp"
 #include "../../native/csol/server/custom/gameplay_settings.h"
 #include "../../native/csol/server/custom/action_stamina.h"
+#include "../../native/csol/server/custom/body_stains.h"
+#include "../../native/csol/server/scenario/monsters/scenario_monster_death.h"
 #include "../../native/csol/server/weapons/guest_cof_pushback.hpp"
 #include <filesystem>
 #include <fstream>
 extern "C" void weapon_scout(entvars_t*);
+extern "C" void weapon_knife(entvars_t*);
 
 namespace
 {
@@ -66,17 +69,85 @@ void CofDamage()
     { Case c; ConfigError error; Check(Push(c, error, damage) == ActionResult::Failed && c.target->pev->health == 1000,
         "invalid CoF damage fails before mutation"); }
 }
+void PrepareKillStamina(Case& c, ConfigError& error)
+{
+    Require(CSOL_TickActionStamina(c.runtime, *c.actor, 100, error), error.message.c_str());
+    for (std::uint64_t token = 1; token <= 5; ++token)
+        Require(CSOL_TryDebitKickStamina(c.runtime, *c.actor, token) == CSOLKickStaminaDebit::Applied,
+            "eligible action brings the balance below the cap");
+    Require(CSOL_ActionStaminaView(c.runtime, *c.actor)->amount == 50, "finite balance before kill");
+}
+void KillRewards()
+{
+    enum Hit { Body, Head, Melee, MeleeHead, Kick, StaleLease, Nonlethal };
+    for (auto hit : {Body, Head, Melee, MeleeHead, Kick, StaleLease, Nonlethal})
+    {
+        Case c; ConfigError error;
+        const bool melee = hit == Melee || hit == MeleeHead;
+        auto* ed = c.e.Reserve(c.e.nextEntity++, melee ? "weapon_knife" : "weapon_scout");
+        (melee ? weapon_knife : weapon_scout)(&ed->v);
+        auto* weapon = dynamic_cast<CBasePlayerWeapon*>(CBaseEntity::Instance(ed));
+        Require(weapon != nullptr, "native weapon factory builds the attack source");
+        weapon->m_iId = melee ? WEAPON_KNIFE : WEAPON_SCOUT;
+        weapon->m_pPlayer = c.actor;
+        c.actor->m_pActiveItem = weapon;
+        PrepareKillStamina(c, error);
+        if (hit != Nonlethal) c.target->pev->health = 2;
+        c.target->HostState().lastHitgroup = HITGROUP_HEAD;
+        if (hit == Kick)
+            Require(c.Kick(error) == Result::Killed, error.message.c_str());
+        else if (hit == StaleLease)
+        {
+            CSOLWeaponHeadshotDamage::Record(*c.target, c.actor->pev, *c.actor->edict(),
+                c.target->Pool()->Lease(*c.target) + 1);
+            CSOLWeaponHeadshotDamage batch(*c.target, c.actor->pev, c.actor->pev);
+            c.target->TakeDamage(c.actor->pev, c.actor->pev, 3, DMG_BULLET);
+        }
+        else
+        {
+            CSOL_SetBodyStainPolicy(false, 0);
+            TraceResult trace{};
+            trace.pHit = c.target->edict();
+            trace.vecEndPos = c.target->pev->origin;
+            trace.flFraction = .5f;
+            trace.iHitgroup = hit == Body || hit == Melee ? HITGROUP_CHEST : HITGROUP_HEAD;
+            CSOLBodyStainShot shot(c.actor, c.actor->pev->origin, melee ? weapon : nullptr);
+            ClearMultiDamage();
+            shot.TraceAttack(c.target, c.actor->pev, 3, Vector(.6f, .8f, 0), &trace,
+                melee ? DMG_CLUB : DMG_BULLET);
+            Require(gMultiDamage.hEntity.Get<CBaseEntity>() == c.target && gMultiDamage.amount > 0,
+                "native TraceAttack queued the actual monster even without blood effects");
+            ApplyMultiDamage(c.actor->pev, c.actor->pev);
+            ClearMultiDamage();
+        }
+        Check(!CSOL_RulesRejected(), "real kill keeps game rules available");
+        Check((c.target->pev->deadflag == DEAD_DEAD) == (hit != Nonlethal), "real monster death boundary");
+        const auto view = CSOL_ActionStaminaView(c.runtime, *c.actor);
+        std::cout << "contact=" << hit << " health=" << c.target->pev->health << " dead=" << c.target->pev->deadflag
+            << " rejected=" << CSOL_RulesRejected() << " stamina=" << (view ? view->amount : -1) << '\n';
+        const bool credited = hit == Head || melee || hit == Kick;
+        Check(view && view->amount == (credited ? 70 : 50),
+            "only confirmed lethal head or melee receives one roll at the controlled lower bound");
+    }
+}
 void CofDeath()
 {
+    KillRewards();
     for (bool deferred : {false, true}) for (bool respawn : {false, true})
     {
         Case c; c.Held(WEAPON_KNIFE); c.target->pev->health = 2; ConfigError error;
+        PrepareKillStamina(c, error);
         auto& requests = c.runtime->gameplay->Deaths().Requests();
         auto scope = deferred ? requests.BeginBehavior(*c.target) : std::optional<CCSOLMonsterDeathRequests::BehaviorScope>{};
         Require(!deferred || scope.has_value(), "open actual deferred CoF death scope");
         Require(Push(c, error) == ActionResult::Killed, error.message.c_str());
+        if (deferred) Check(CSOL_ActionStaminaView(c.runtime, *c.actor)->amount == 50,
+            "pending death grants no early stamina");
         if (respawn && deferred) c.runtime->players->PlayerSpawnStarted(EHANDLE(c.actor));
         if (scope) Require(requests.EndBehavior(*scope), requests.Error().c_str());
+        const auto stamina = CSOL_ActionStaminaView(c.runtime, *c.actor);
+        Check(respawn && deferred ? !stamina || stamina->amount == 50 : stamina && stamina->amount == 70,
+            "one push kill credits its original live owner only");
         Check(c.target->pev->deadflag == DEAD_DEAD, "actual death owner completes CoF lethal damage");
         const auto records = c.runtime->deathServices->Records();
         Check(std::count_if(records.begin(), records.end(), [](const auto& r)
@@ -216,17 +287,10 @@ struct NativeProbe
     ~NativeProbe(){g_engfuncs=originalFunctions;current=nullptr;}
     static bool Current(void* context) noexcept
     {const auto& p=*static_cast<NativeProbe*>(context);return p.c.runtime&&!p.c.runtime->Closing();}
-    static bool Read(void* context,float& amount,bool& infinite) noexcept
-    {
-        auto& p=*static_cast<NativeProbe*>(context);
-        return CSOL_ReadGuestCofPushbackStamina(p.c.runtime,*p.c.actor,amount,infinite);
-    }
-    static bool Debit(void* context,float amount) noexcept
-    {auto& p=*static_cast<NativeProbe*>(context);++p.debits;return CSOL_DebitGuestCofPushbackStamina(p.c.runtime,*p.c.actor,amount);}
     guest::cof::PushbackResult Run(float damage=17)
     {
         return csol::server::cof::NativeLongGunPushback(*c.actor,c.runtime,
-            {{this,Current},Read,Debit,{"guest/cof/weapons/melee_swing.wav","guest/cof/weapons/melee_hit.wav"},7,damage,quiet});
+            {{this,Current},{"guest/cof/weapons/melee_swing.wav","guest/cof/weapons/melee_hit.wav"},7,damage,quiet});
     }
 };
 void CofNative()
@@ -239,8 +303,8 @@ void CofNative()
         if(kind==2)p.c.target->pev->takedamage=DAMAGE_NO;
         Require(p.Run()==PushbackResult::Applied,"actual original core, sphere, sound and scenario damage execute");
         const auto view=CSOL_ActionStaminaView(p.c.runtime,*p.c.actor);
-        Check(view&&view->amount==85&&p.debits==1&&p.swings==1&&p.hits==1&&p.recoils==1&&p.queries==4,
-            "single native CoF action debits the same ledger and skips self/non-monster in engine order");
+        Check(view&&view->amount==100&&p.debits==0&&p.swings==1&&p.hits==1&&p.recoils==1&&p.queries==4,
+            "single native CoF action preserves the ledger and skips self/non-monster in engine order");
         Check(p.c.target->pev->health==(kind==0?983:kind==1?0:1000),
             "native target damage preserves authored17, real lethal death and ignored target result");
         Check(!p.c.actor->m_pActiveItem&&!CSOL_HumanKickMonsterStaggered(*p.c.target,100),
@@ -248,8 +312,10 @@ void CofNative()
     }
     {
         NativeProbe p;ConfigError error;
-        for(float amount:{85.F,70.F,55.F,40.F,25.F,10.F,-5.F})
-            Require(CSOL_DebitGuestCofPushbackStamina(p.c.runtime,*p.c.actor,amount),"consume the native balance before noon");
+        for(std::uint64_t token=1;token<=10;++token)
+            Require(CSOL_TryDebitKickStamina(p.c.runtime,*p.c.actor,token)==CSOLKickStaminaDebit::Applied,"deplete via kicks");
+        Require(p.Run()==PushbackResult::Applied && CSOL_ActionStaminaView(p.c.runtime,*p.c.actor)->amount==0,
+            "free push works at zero without a kill");
         Require(CSOL_SetChallengeStaminaPhase(p.c.runtime,csol::scenario::custom::Phase::Noon,true)&&
             CSOL_TickActionStamina(p.c.runtime,*p.c.actor,100,error),"actual shared phase switches to infinite noon");
         Require(p.Run()==PushbackResult::Applied,"actual native infinite push executes");

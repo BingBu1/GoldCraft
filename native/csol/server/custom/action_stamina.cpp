@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
-#include "pm_defs.h"
 #include "action_stamina.h"
 #include "gameplay_settings.h"
 #include "../characters.h"
 #include "../../scenario/custom/stamina_audio.hpp"
 #include "../../scenario/custom/stamina_snapshot.hpp"
+#include "../../scenario/custom/sprint_prediction.hpp"
 #include "../../scenario/custom/standalone_stamina_state.hpp"
 #include "../scenario/core/game_rules_gate.h"
 #include "../scenario/core/scenario_runtime.h"
@@ -40,7 +40,6 @@ struct State
     std::uint64_t runtimeGeneration{}, round{}, generation{}, life{}, spawn{}, serial{}, tick{}, token{};
     int nativeSpawns{};
     std::uint32_t recoveryEvents{};
-    std::uint64_t jumpRequest{},jumpConsumed{};
     custom::StaminaSnapshot published;
     std::uint32_t hudRevision{};
     bool hudPublished{};
@@ -143,7 +142,6 @@ bool Configuration(const custom::Snapshot& settings, custom::StandaloneStaminaCo
     };
     if (!apply(custom::Setting::SprintMaximum, config.recovery.maximum) ||
         !apply(custom::Setting::SprintCostPerUnit, config.runCostPerUnit) ||
-        !apply(custom::Setting::JumpCost, config.jumpCost) ||
         !apply(custom::Setting::KickCost, config.kickCost) ||
         !apply(custom::Setting::DuskMaximumMultiplier, config.duskMaximum) ||
         !apply(custom::Setting::DuskRecoveryMultiplier, config.duskRecovery)) return false;
@@ -207,11 +205,11 @@ State* Prepare(const Runtime& runtime, CBasePlayer& player, std::optional<float>
     state.settings=settings;state.config=config;return &state;
 }
 bool PublishHud(State& state,const Runtime& runtime,CBasePlayer& player,const custom::StaminaView& view,
-    csol::scenario::ConfigError& error,bool force)
+    csol::scenario::ConfigError& error,bool force,std::uint8_t killTip=0)
 {
     const bool visible=Enabled();
     custom::StaminaSnapshot next{state.serial,0,visible?view.amount:0,visible?view.maximum:0,
-        visible,visible&&view.infinite,visible&&view.exhausted};
+        visible,visible&&view.infinite,visible&&view.exhausted,killTip};
     const auto& old=state.published;
     if(!force&&state.hudPublished&&next.amount==old.amount&&next.maximum==old.maximum&&next.visible==old.visible&&
         next.infinite==old.infinite&&next.exhausted==old.exhausted)return state.Current(runtime,player);
@@ -452,15 +450,11 @@ std::optional<float> CSOL_ActionStaminaRunSpeed(const Runtime& runtime, CBasePla
     // player/session/EHANDLE ownership on every ordinary weapon speed reset.
     if (!frameOwner.begun || !SprintUnlocked(runtime)) return {};
     auto* state = Find(runtime, player);
-    if (!state || !state->frameMovement || !player.pev || !std::isfinite(weaponSpeed) || !g_engfuncs.pfnCVarGetFloat) return {};
+    if (!state || !state->frameMovement || !player.pev || !std::isfinite(weaponSpeed)) return {};
     const auto serial = state->serial;
     const bool ducking = (player.pev->flags & FL_DUCKING) != 0;
     const bool running = state->stamina.Running(state->key);
-    // GoldCraft uses a fixed target speed for standing sprints.
-    constexpr float SprintGroundSpeed = 300.0f;
-    const float baseSpeed = running && !ducking ? SprintGroundSpeed : weaponSpeed;
-    const float speed = custom::StandaloneMaxSpeed(baseSpeed, ducking, running,
-        [] { return CVAR_GET_FLOAT("sv_maxspeed"); });
+    const float speed = custom::ScenarioGroundSpeed(weaponSpeed, ducking, running);
     if (!std::isfinite(speed) || !state->Current(runtime, player) || state->serial != serial) return {};
     return speed;
 }
@@ -473,53 +467,50 @@ std::optional<custom::StaminaView> CSOL_ActionStaminaView(const Runtime& runtime
 }
 bool CSOL_ActionStaminaCanKick(const Runtime& runtime, CBasePlayer& player)
 { const auto view = CSOL_ActionStaminaView(runtime, player); return view && view->kickAvailable; }
-CSOLActionStaminaJump CSOL_PrepareActionStaminaJump(const playermove_s& movement)
+bool CSOL_StandaloneSprinting(int slot)
 {
-    if(!movement.server||movement.movetype!=MOVETYPE_WALK||!Enabled())return {};
-    const CSOLActionStaminaJump denied{0,0,0,true};
-    if(operating||movement.player_index<0||movement.player_index>=32||!gpGlobals)return denied;
-    Guard guard;CSOLScenarioSdkScope scope;
-    if(!scope.Scenario())return {};
-    if(!scope.Current())return denied;
-    const auto access=scope.EntityAccess();const auto runtime=CSOL_ScenarioRuntimeForAccess(access.get());
-    auto* player=dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(movement.player_index+1,access));
-    if(!player||!scope.Current())return denied;
+    if (!frameOwner.sprintUnlocked || slot < 1 || slot >= int(states.size())) return false;
+    const auto& state = states[slot];
+    if (!state.frameMovement || !state.input.granted || !state.stamina.Running(state.key)) return false;
+    const auto runtime = state.runtime.lock();
+    auto* player = state.address;
+    return player && SprintUnlocked(runtime) && state.Current(runtime, *player) &&
+        !(player->pev->flags & FL_DUCKING);
+}
+
+std::uint64_t CSOL_StaminaKillOwner(CBasePlayer& player)
+{
+    if (operating || !Enabled() || player.m_iTeam != CT || !player.pev ||
+        (player.pev->flags & (FL_FAKECLIENT | FL_PROXY))) return 0;
+    Guard guard;
+    const int slot = player.entindex();
+    if (slot < 1 || slot >= int(states.size())) return 0;
+    const auto& state = states[slot];
+    return state.Current(state.runtime.lock(), player) ? state.serial : 0;
+}
+
+void CSOL_RewardStaminaKill(CBasePlayer& player, std::uint64_t owner)
+{
+    if (!owner || operating || !Enabled() || !g_engfuncs.pfnRandomLong || player.m_iTeam != CT) return;
+    Guard guard;
+    const int slot = player.entindex();
+    if (slot < 1 || slot >= int(states.size())) return;
+    auto& state = states[slot];
+    const auto runtime = state.runtime.lock();
+    const auto valid = [&] { return state.serial == owner && state.Current(runtime, player) && state.serial == owner; };
+    if (!valid()) return;
+    const auto before = state.stamina.View(state.key);
+    if (!before || before->infinite) return;
+    const int points = before->amount < before->maximum ? RANDOM_LONG(20, 30) : 20;
+    if (!valid()) return;
+    const auto gained = state.stamina.CreditKill(state.key, points);
+    const auto view = state.stamina.View(state.key);
+    if (!gained || !view) return;
+    const int rounded = int(*gained + .5f);
+    const auto tip = std::uint8_t(rounded ? rounded : 31);
     csol::scenario::ConfigError error;
-    auto* state = Prepare(runtime, *player, UsesFrameRecovery(*player) ? std::nullopt :
-        std::optional{gpGlobals->time}, error);
-    if(!state||!scope.Current()||state->jumpRequest==UINT64_MAX)return denied;
-    return {state->serial,++state->jumpRequest,unsigned(movement.player_index+1)};
-}
-bool CSOL_ActionStaminaJumpAllowed(CSOLActionStaminaJump jump)
-{
-    if(jump.denied)return false;
-    if(!jump.owner)return true;
-    if(operating||!jump.request||jump.slot<1||jump.slot>=states.size())return false;
-    Guard guard;auto& state=states[jump.slot];
-    if(state.serial!=jump.owner||state.retired||jump.request>state.jumpRequest||jump.request<=state.jumpConsumed)return false;
-    const auto runtime=state.runtime.lock();auto* player=state.address;
-    return player&&state.Current(runtime,*player)&&state.serial==jump.owner&&state.stamina.CanJump(state.key);
-}
-bool CSOL_ActionStaminaJumpBlocked(CBasePlayer& player)
-{
-    if(!Enabled())return false;
-    if(operating)return true;
-    Guard guard;CSOLScenarioSdkScope scope;
-    if(!scope.Scenario())return false;
-    if(!scope.Current())return true;
-    const auto runtime=CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
-    const auto* state=Find(runtime,player);
-    return !state||!state->stamina.CanJump(state->key);
-}
-bool CSOL_CommitActionStaminaJump(CSOLActionStaminaJump jump)
-{
-    if(operating||!jump.owner||!jump.request||jump.slot<1||jump.slot>=states.size())return false;
-    Guard guard;auto& state=states[jump.slot];
-    if(state.serial!=jump.owner||state.retired||jump.request>state.jumpRequest||jump.request<=state.jumpConsumed)return false;
-    const auto runtime=state.runtime.lock();auto* player=state.address;
-    if(!player||!state.Current(runtime,*player)||state.serial!=jump.owner)return false;
-    state.jumpConsumed=jump.request;
-    return Enabled()&&state.stamina.DebitJump(state.key);
+    if (!PublishHud(state, runtime, player, *view, error, true, tip) && !error.message.empty())
+        CSOL_RejectGameRules(error.message.c_str());
 }
 CSOLKickStaminaDebit CSOL_TryDebitKickStamina(const Runtime& runtime, CBasePlayer& player, std::uint64_t token)
 {
@@ -531,29 +522,6 @@ CSOLKickStaminaDebit CSOL_TryDebitKickStamina(const Runtime& runtime, CBasePlaye
     if (token == state->token) return CSOLKickStaminaDebit::Duplicate;
     if (token < state->token || !state->stamina.DebitKick(state->key)) return CSOLKickStaminaDebit::Declined;
     state->token = token; return CSOLKickStaminaDebit::Applied;
-}
-bool CSOL_GuestCofPickaxeSwing(const Runtime& runtime, CBasePlayer& player, bool debit)
-{
-    // On maps with stamina switched off there is no meter to spend.
-    if (!Enabled()) return true;
-    if (operating) return false;
-    Guard guard;
-    auto* state = Find(runtime, player);
-    if (!state || !state->settings) return false;
-    const auto view = state->stamina.View(state->key);
-    if (!view || !view->alive) return false;
-    return view->infinite || (view->amount >= 8.F &&
-        (!debit || state->stamina.DebitExternalAction(state->key, view->amount, 8.F)));
-}
-bool CSOL_DebitGuestCofPushbackStamina(const Runtime& runtime, CBasePlayer& player, float requestedAmount)
-{
-    if (operating || !std::isfinite(requestedAmount) || !Enabled()) return false;
-    Guard guard;
-    auto* state = Find(runtime, player);
-    if (!state || !state->settings) return false;
-    const auto view = state->stamina.View(state->key);
-    return view && requestedAmount == view->amount - 15.F &&
-        state->stamina.DebitExternalAction(state->key, view->amount, 15.F);
 }
 bool CSOL_ReadGuestCofPushbackStamina(const Runtime& runtime, CBasePlayer& player, float& amount, bool& infinite)
 {

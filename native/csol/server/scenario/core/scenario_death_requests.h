@@ -27,6 +27,8 @@ struct CSOLMonsterDeathArguments
     CSOLZombieGibKill gibKill{};
     CSOLMonsterDeathContext context;
     CSOLMonsterActionCredit action;
+    std::uint64_t staminaOwner{};
+    void CaptureStamina(const CCSOLScenarioMonster& victim);
 };
 
 class CCSOLMonsterDeathExecutor

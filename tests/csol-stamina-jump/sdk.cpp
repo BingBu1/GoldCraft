@@ -5,7 +5,7 @@
 #include "pm_defs.h"
 #include "pm_movevars.h"
 #include "in_buttons.h"
-#include "../../native/csol/scenario/custom/jump_prediction.hpp"
+#include "../../native/csol/scenario/custom/sprint_prediction.hpp"
 #include "../../native/csol/player_collision.hpp"
 namespace jump_sdk
 {
@@ -51,29 +51,27 @@ struct Downstream
 }
 namespace jump_sdk
 {
-void Snapshot(Case& c,bool denied)
+void Snapshot(Case& c)
 {
     g_engfuncs.pfnGetPhysicsInfoString=[](const edict_t*)->const char*{return "\\ordinary\\retained";};
     clientdata_t snapshot{};
     c.f.engine.api.pfnUpdateClientData(c.player.edict(),0,&snapshot);
     const std::string_view info(snapshot.physinfo);
     Expect(info.starts_with("\\ordinary\\retained"),"actual outgoing clientdata retains native physics info");
-    Expect((info.find("\\cso_jdeny\\1")!=info.npos)==denied,"actual clientdata derives jump denial from same native life");
+    Expect(info.find("\\cso_jdeny")==info.npos,"server never publishes a jump veto");
     const auto buffer=std::make_unique<playermove_t>();auto& prediction=*buffer;
     prediction.server=0;prediction.movetype=MOVETYPE_WALK;
     prediction.onground=0;prediction.cmd.buttons=IN_JUMP;prediction.maxspeed=250;
     std::strcpy(prediction.physinfo,snapshot.physinfo);
     prediction.PM_Info_ValueForKey=[](const char* text,const char* key)->const char*
     {
-        if(std::strcmp(key,custom::JumpDeniedKey)==0)
-            return std::strstr(text,"\\cso_jdeny\\1")?"1":"";
+        if(std::strcmp(key,"cso_jdeny")==0) return "1"; // Even a stale denial must be inert.
         return "";
     };
     csol::client::PlayerMove(&prediction,0);
     Expect(csol::client::clientMoves==1&&csol::client::clipChecks==1,
         "verbatim actual plugin PlayerMove delegates exactly once after player clips");
-    Expect((prediction.onground==0&&prediction.velocity[2]==0)==denied,
-        "actual outgoing denial and actual client PM adapter agree on physical departure");
+    Expect(prediction.onground==-1 && prediction.velocity[2]>0,"actual client prediction accepts free jump");
     const auto saved=std::make_unique<playermove_t>(prediction);
     csol::client::clipAllowed=false;csol::client::PlayerMove(&prediction,0);
     Expect(csol::client::clientMoves==1&&std::memcmp(&prediction,saved.get(),sizeof(prediction))==0,
@@ -100,29 +98,21 @@ void Run(std::string_view group)
     Require(CSOL_TickActionStamina(c.f.runtime,c.player,100,error),"actual initialized stamina before command");
     if(group=="new-life")
     {
-        const auto previous=CSOL_PrepareActionStaminaJump(move);
-        Require(previous.owner&&previous.request,"old life captures native jump token");
+        const auto previous=CSOL_StaminaKillOwner(c.player);
         CSOL_ScenarioPlayerSpawnStarted(c.player);
-        ++c.player.m_iNumSpawns; // Native Spawn counter input; callback above owns the real profile serial.
-        Require(CSOL_TickActionStamina(c.f.runtime,c.player,100,error),"actual SpawnStarted profile admits a new stamina life");
-        Expect(!CSOL_CommitActionStaminaJump(previous)&&CSOL_ActionStaminaView(c.f.runtime,c.player)->amount==100,
-            "old native jump cannot debit new SpawnStarted life");
-        const auto current=CSOL_PrepareActionStaminaJump(move);
-        Require(current.owner!=previous.owner&&CSOL_CommitActionStaminaJump(current),"new life receives independent accepted-jump authority");
-        Expect(CSOL_ActionStaminaView(c.f.runtime,c.player)->amount==85,"new life charges its own original15 only");
+        ++c.player.m_iNumSpawns;
+        Require(CSOL_TickActionStamina(c.f.runtime,c.player,100,error),"new stamina life");
+        Require(CSOL_TryDebitKickStamina(c.f.runtime,c.player,1)==CSOLKickStaminaDebit::Applied,"new kick");
+        CSOL_RewardStaminaKill(c.player,previous);
+        Expect(previous && CSOL_StaminaKillOwner(c.player)!=previous &&
+            CSOL_ActionStaminaView(c.f.runtime,c.player)->amount==90,"delayed death cannot credit new life");
         return;
     }
     if(group=="low"||group=="zero"||group=="snapshot-low"||group=="snapshot-zero")
         for(std::uint64_t token=1;token<=((group=="zero"||group=="snapshot-zero")?10:9);++token)
             Require(CSOL_TryDebitKickStamina(c.f.runtime,c.player,token)==CSOLKickStaminaDebit::Applied,"actual prior kicks leave10 stamina");
     if(group.starts_with("snapshot-"))
-    {Snapshot(c,group!="snapshot-normal");return;}
-    if(group=="exact")
-    {
-        for(int i=0;i<5;++i)
-            Require(CSOL_CommitActionStaminaJump(CSOL_PrepareActionStaminaJump(move)),"actual accepted jumps debit75");
-        Require(CSOL_TryDebitKickStamina(c.f.runtime,c.player,1)==CSOLKickStaminaDebit::Applied,"actual accepted kick leaves exact15");
-    }
+    {Snapshot(c);return;}
     const float before=CSOL_ActionStaminaView(c.f.runtime,c.player)->amount;
     if(group=="client")move.server=0;
     if(group=="fly")move.movetype=MOVETYPE_FLY;
@@ -149,36 +139,20 @@ void Run(std::string_view group)
     if(group=="retire"||group=="map-cancel")
     {Expect(!CSOL_ActionStaminaView(c.f.runtime,c.player),"old jump cannot debit a retired map/life");return;}
     const auto after=CSOL_ActionStaminaView(c.f.runtime,c.player);Require(bool(after),"actual stamina owner remains");
-    const bool accepted=group=="normal"||group=="noon"||group=="duplicate"||group=="exact"||group=="fly";
-    const bool charged=accepted&&group!="noon"&&group!="fly";
-    Expect(after->amount==before-(charged?15:0)-(group=="callback-debit"?90:0),"only native accepted server jump debits user15");
+    const bool accepted=group=="normal"||group=="noon"||group=="duplicate"||group=="exact"||group=="fly"||
+        group=="low"||group=="zero"||group=="callback-debit"||group=="client";
+    Expect(after->amount==before-(group=="callback-debit"?90:0),"native jump never spends stamina");
+    if(!accepted && group!="water")Expect(move.onground!=-1 || group=="air","native movement gates remain");
     if(accepted)
     {
         Expect(move.onground==-1&&move.velocity[2]>0&&(move.oldbuttons&IN_JUMP),"actual native gates accepted and ran jump epilogue");
         ScenarioStaminaNativeJump();
         Expect(CSOL_ActionStaminaView(c.f.runtime,c.player)->amount==after->amount,"held/air repeat cannot debit another jump");
     }
-    if(group=="low"||group=="zero"||group=="callback-debit")
+    if(group=="zero"||group=="low")
     {
-        const float balance=group=="zero"?0:10;
-        Expect(after->amount==balance&&move.onground==0&&move.velocity[2]==0&&textureCalls==(group=="callback-debit"?1:0),
-            "human insufficient-fee rule refuses physical departure, sound and debit");
-        Require(CSOL_TickActionStamina(c.f.runtime,c.player,100,error),"actual same-frame PostThink clamp");
-        const auto clamped=CSOL_ActionStaminaView(c.f.runtime,c.player);
-        Expect(clamped&&clamped->amount==balance&&clamped->exhausted==(balance==0),"rejected jump cannot invent depletion or recovery");
-        const auto predicted=std::make_unique<playermove_t>(move);auto& prediction=*predicted;
-        prediction.oldbuttons=0;prediction.server=0;
-        Require(custom::ApplyJumpPredictionGate(prediction,true),"native prediction accepts authoritative denial bit");
-        Expect((move.oldbuttons&IN_JUMP)==(prediction.oldbuttons&IN_JUMP),"denied server and client retain the same native held-key latch");
-    }
-    if(group=="duplicate")
-    {
-        move.onground=0;move.oldbuttons=0;
-        const auto token=CSOL_PrepareActionStaminaJump(move);
-        Require(CSOL_CommitActionStaminaJump(token),"valid internal accepted-call token debits once");
-        const float amount=CSOL_ActionStaminaView(c.f.runtime,c.player)->amount;
-        Expect(!CSOL_CommitActionStaminaJump(token)&&CSOL_ActionStaminaView(c.f.runtime,c.player)->amount==amount,"same token cannot debit twice");
-        auto bad=token;bad.slot=33;Expect(!CSOL_CommitActionStaminaJump(bad),"out-of-range token cannot address another slot");
+        const auto now=CSOL_ActionStaminaView(c.f.runtime,c.player);
+        Expect(now->amount==before && now->exhausted==(before==0),"zero and low balances preserved");
     }
 }
 }

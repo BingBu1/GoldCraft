@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_death_owner.h"
+#include "../../custom/action_stamina.h"
 #include "../../custom/gameplay_settings.h"
 #include "../monsters/scenario_monster_effects.h"
 #include "scenario_player_upgrades.h"
@@ -41,6 +42,13 @@ CCSOLScenarioMonster* CSOLMonsterDeathCall::Current() const
 CBaseEntity* CSOLMonsterDeathCall::Inflictor() const
 {
     return Current() ? m_arguments.inflictor.Get<CBaseEntity>() : nullptr;
+}
+
+void CSOLMonsterDeathCall::RewardStamina() const
+{
+    if (m_arguments.staminaOwner)
+        if (auto* killer = dynamic_cast<CBasePlayer*>(Attacker()))
+            CSOL_RewardStaminaKill(*killer, m_arguments.staminaOwner);
 }
 
 CBaseEntity* CSOLMonsterDeathCall::Attacker() const
@@ -225,6 +233,11 @@ bool CCSOLMonsterDeathOwner::ExecuteDeath(CCSOLScenarioMonster& monster,
             }
         }
         if (!step(call.m_stages.MarkDead(gibbed), "scenario dead state failed")) return false;
+        if (arguments.staminaOwner)
+        {
+            call.RewardStamina();
+            if (!step(true, "scenario changed during kill stamina credit")) return false;
+        }
         if (gibbed)
         {
             m_models.EmitZombieGibSound(*call.Current());

@@ -61,8 +61,8 @@ void Run()
     Check(state.RunDisplacement(Life,{43,64,900},false)==5&&state.Step(Life,4,13.2f,.1f)->amount==recovered-.5f,
         "next displacement debit resets recovery before an increment");
     const float balance=state.View(Life)->amount;
-    Check(state.RunDisplacement(Life,{100,100,900},true)==0&&state.Running(Life)&&state.View(Life)->amount==balance,
-        "duck skips debit while preserving the original running flag");
+    Check(state.RunDisplacement(Life,{100,100,900},true)==0&&!state.Running(Life)&&state.View(Life)->amount==balance,
+        "duck stops the sprint and skips debit");
     Check(state.RequestRun(Life,false)&&state.RunDisplacement(Life,{100,100,900},false)==0&&!state.Running(Life),
         "release clears running without charging distance");
     Check(state.RequestRun(Life,true)&&state.RunDisplacement(Life,{900,900,900},false)==0,

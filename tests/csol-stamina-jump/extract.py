@@ -14,8 +14,8 @@ if out.exists()or not out.is_relative_to(ROOT/'build'):raise ValueError('Use a f
 source=ROOT/'external/ReGameDLL_CS/regamedll/pm_shared/pm_shared.cpp';text=source.read_text('utf-8-sig')
 marker='void EXT_FUNC __API_HOOK(PM_Jump)()\n{';start=text.index(marker);end=text.index('\n}',start)+2
 body=text[start:end].replace('void EXT_FUNC __API_HOOK(PM_Jump)()','void ScenarioStaminaNativeJump()')
-if body.count('CSOL_CommitActionStaminaJump')!=1 or body.count('CSOL_PrepareActionStaminaJump')!=1:
-    raise ValueError('Production accepted-jump hook contract changed')
+if 'ActionStamina' in body or 'staminaJump' in body or 'pmove->onground = -1' not in body:
+    raise ValueError('Jump must keep its native takeoff independent of stamina')
 out.mkdir(parents=True);target=out/'stamina_pm_jump.inc';target.write_text(body+'\n','utf8')
 plugin=ROOT/'native/csol/client/plugin.cpp';plugin_text=plugin.read_text('utf-8-sig')
 start=plugin_text.index('static void PlayerMove(playermove_t* move, int server)\n{')

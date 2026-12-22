@@ -96,7 +96,12 @@ void Stamina()
     Check(!state.Receive(*bytes),"duplicate never resets stamina");
     value.revision=2;value.amount=0;value.exhausted=true;bytes=EncodeStamina(value);
     Check(state.Receive(*bytes)&&state.Sample()->exhausted,"real exhausted state retained");
-    value={1,3,0,0,false,false,false};bytes=EncodeStamina(value);Check(state.Receive(*bytes)&&!state.Sample()->visible,"retirement hides old stamina");
+    value={1,3,27,100,true,false,false,27};bytes=EncodeStamina(value);
+    Check(bytes&&state.Receive(*bytes)&&state.Sample()->killTip==27&&!state.Receive(*bytes),
+        "instant kill tip has one revision and cannot replay");
+    value.killTip=31;Check(!EncodeStamina(value),"full indicator requires full balance");
+    value.amount=100;Check(EncodeStamina(value).has_value(),"full meter reports no extra gain");
+    value={1,4,0,0,false,false,false};bytes=EncodeStamina(value);Check(state.Receive(*bytes)&&!state.Sample()->visible,"retirement hides old stamina");
     value={2,1,100,100,true,true,false};bytes=EncodeStamina(value);Check(state.Receive(*bytes)&&state.Sample()->infinite,"new life noon uses infinite flag");
     value.life=1;value.revision=100;bytes=EncodeStamina(value);Check(!state.Receive(*bytes),"old life rejected even with higher revision");
     value.life=3;value.amount=101;Check(!EncodeStamina(value),"amount above capacity rejected");

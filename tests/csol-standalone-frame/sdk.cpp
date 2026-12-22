@@ -155,7 +155,7 @@ void Run(std::string_view group)
         Tick(c, 120);
         c.player.ResetMaxSpeed();
         const float normalSpeed = c.player.pev->maxspeed;
-        Require(normalSpeed > 0 && normalSpeed != 300, "native scenario movement has a distinct baseline");
+        Require(normalSpeed > 0, "native scenario movement has a distinct baseline");
         const auto probe = Probe(c);
         Require(CSOL_TickActionStamina(c.f.runtime, c.player, 120.021f, c.error),
             "client post-think can run ahead of the next world frame while awaiting readiness");
@@ -180,15 +180,15 @@ void Run(std::string_view group)
         Tick(c, 122);
         const auto granted = Grant(c);
         Expect(Read(c).time.phase == custom::Phase::Dusk && granted.enabled && granted.life == probe.life &&
-            c.player.pev->maxspeed == c.weapon->GetMaxSpeed() * .5f &&
+            c.player.pev->maxspeed == c.weapon->GetMaxSpeed() &&
             CSOL_ActionStaminaView(c.f.runtime, c.player)->maximum == 150,
             "dusk opens the existing movement policy with enhanced finite stamina and a fresh request");
         Command(c, "sprintON", life);
         Tick(c, 122.02f);
-        Expect(c.player.pev->maxspeed == 300, "dusk sprint uses the fixed standing speed");
+        Expect(c.player.pev->maxspeed == c.weapon->GetMaxSpeed() * 1.5f, "dusk sprint uses the weapon-relative standing speed");
         const auto duskPackets = inputPackets();
         Tick(c, 125);
-        Expect(Read(c).time.phase == custom::Phase::Night && c.player.pev->maxspeed == 300 &&
+        Expect(Read(c).time.phase == custom::Phase::Night && c.player.pev->maxspeed == c.weapon->GetMaxSpeed() * 1.5f &&
             CSOL_ActionStaminaView(c.f.runtime, c.player)->maximum == 100 && inputPackets() == duskPackets,
             "eternal night keeps the live sprint and token without publishing another input packet");
 
@@ -210,15 +210,15 @@ void Run(std::string_view group)
         Tick(c, 129);
         const auto nextGrant = Grant(c);
         Expect(nextGrant.enabled && nextGrant.life == nextProbe.life && nextGrant.life > revoked.life &&
-            c.player.pev->maxspeed == c.weapon->GetMaxSpeed() * .5f,
+            c.player.pev->maxspeed == c.weapon->GetMaxSpeed(),
             "the next dusk grants a new token without inheriting a sprint request");
         Command(c, "sprintON", life);
         Tick(c, 129.01f);
-        Expect(c.player.pev->maxspeed == c.weapon->GetMaxSpeed() * .5f,
+        Expect(c.player.pev->maxspeed == c.weapon->GetMaxSpeed(),
             "queued sprint from the previous period cannot activate the new one");
         Command(c, "sprintON", std::to_string(nextGrant.life));
         Tick(c, 129.02f);
-        Expect(c.player.pev->maxspeed == 300, "the new token enables a fresh sprint");
+        Expect(c.player.pev->maxspeed == c.weapon->GetMaxSpeed() * 1.5f, "the new token enables a fresh sprint");
 
         auto* replay = static_cast<csol::IScenarioReplayService*>(
             CreateInterface(csol::ScenarioReplayServiceVersion, nullptr));
@@ -344,7 +344,7 @@ void Run(std::string_view group)
         Require(Frame(c, 100.03f), "next actual frame applies acknowledged movement");
         const auto grant = Grant(c);
         Expect(grant.enabled && grant.life == challenge.life && grant.revision > challenge.revision &&
-            CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 125 && Amount(c) == 100,
+            CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 250 && Amount(c) == 100,
             "exact current acknowledgement precedes first grant and cannot charge pre-admission distance");
         return;
     }
@@ -366,23 +366,23 @@ void Run(std::string_view group)
         const auto weaponSpeed = c.weapon->GetMaxSpeed();
         Command(c, "sprintON", life, 3);
         Require(Frame(c, 100.01f), "malformed native command keeps movement frame valid");
-        Expect(CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 125,
+        Expect(CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 250,
             "native ClientCommand rejects an extra argument instead of accepting partial command");
         Command(c, "sprintON", std::to_string(grant.life + 1));
         Require(Frame(c, 100.02f), "stale native command keeps movement owner");
-        Expect(CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 125,
+        Expect(CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 250,
             "native route rejects stale life token");
         const auto calls = speedCalls;
         Command(c, "sprintON", life);
         Expect(speedCalls == calls && Amount(c) == 100,
             "original command edge changes request only, without resetting speed or debiting");
         Require(Frame(c, 100.03f), "next real frame applies valid native run request");
-        Expect(CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 300 && c.player.pev->maxspeed == 300,
-            "native ResetMaxSpeed applies the fixed standing sprint speed");
+        Expect(CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 375 && c.player.pev->maxspeed == c.weapon->GetMaxSpeed() * 1.5f,
+            "native ResetMaxSpeed applies the weapon-relative standing sprint speed");
         Command(c, "sprintOFF", life);
         Require(Frame(c, 100.04f), "next real frame applies native release request");
-        Expect(CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 125 && c.player.pev->maxspeed == weaponSpeed * .5f,
-            "actual ResetMaxSpeed reaches the native weapon speed then original half-walk multiplier");
+        Expect(CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 250 && c.player.pev->maxspeed == weaponSpeed,
+            "actual ResetMaxSpeed reaches the native weapon speed without a walk multiplier");
         return;
     }
     Expect(!CSOL_ActionStaminaRunCommand(c.f.runtime, c.player, true, "") &&
@@ -392,16 +392,16 @@ void Run(std::string_view group)
         "malformed and stale input cannot change actual run request");
     Require(CSOL_ActionStaminaRunCommand(c.f.runtime, c.player, true, life), "current grant accepts run request");
     Require(Frame(c, 100.01f), "first running frame captures original displacement origin");
-    Expect(Amount(c) == 100 && CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 300,
+    Expect(Amount(c) == 100 && CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250) == 375,
         "request edge starts native run without charging the prior position");
     if (group == "speed-layers")
     {
         const auto weaponSpeed = c.weapon->GetMaxSpeed();
         c.player.ResetMaxSpeed();
-        Expect(c.player.pev->maxspeed == 300 &&
-            CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 210) == 300 &&
-            CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 400) == 300,
-            "standing sprint reaches 300 with weapon speeds on either side of 300");
+        Expect(c.player.pev->maxspeed == c.weapon->GetMaxSpeed() * 1.5f &&
+            CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 210) == 315 &&
+            CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 400) == 600,
+            "standing sprint follows each weapon above or below 400");
         auto* rules = static_cast<CHalfLifeMultiplay*>(g_pGameRules);
         rules->m_bFreezePeriod = TRUE; c.player.ResetMaxSpeed();
         Expect(c.player.pev->maxspeed == 1, "native freeze retains priority over running");
@@ -410,10 +410,10 @@ void Run(std::string_view group)
         Expect(c.player.pev->maxspeed == 900, "native observer movement is unchanged");
         c.player.pev->iuser1 = OBS_NONE; c.player.pev->flags |= FL_DUCKING;
         c.player.ResetMaxSpeed();
-        Expect(c.player.pev->maxspeed == weaponSpeed * .8f, "actual crouch reset uses original weapon-derived0.8 multiplier");
+        Expect(c.player.pev->maxspeed == weaponSpeed, "actual crouch reset uses normal weapon speed");
         c.player.pev->flags &= ~FL_DUCKING;
         c.f.engine.Set("sv_maxspeed", "100"); c.player.ResetMaxSpeed();
-        Expect(c.player.pev->maxspeed == 100, "actual engine maximum caps the final native run speed");
+        Expect(c.player.pev->maxspeed == weaponSpeed * 1.5f, "per-player target is independent of engine cap");
         return;
     }
     if (group == "callback-close" || group == "callback-reset" || group == "callback-partial")
@@ -446,8 +446,9 @@ void Run(std::string_view group)
     const float expected = group == "crouch" || group == "release" ? 100 : group == "depleted" ? 0 : 90;
     Expect(Amount(c) == expected, "actual frame uses original horizontal-distance cost once");
     const auto speed = CSOL_ActionStaminaRunSpeed(c.f.runtime, c.player, 250);
-    Expect(speed == (group == "crouch" ? 200 : group == "release" || group == "depleted" ? 125 : 300),
-        "current owner applies fixed sprint speed and weapon-derived walk and crouch speeds");
+    const float expectedSpeed = group == "crouch" || group == "release" || group == "depleted" ? 250 : 375;
+    Expect(speed == expectedSpeed,
+        "current owner applies weapon-relative sprint speed and weapon-derived walk and crouch speeds");
     if (group == "postthink")
     {
         const auto packets = c.packets.size(); const auto calls = speedCalls;

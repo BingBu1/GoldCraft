@@ -370,10 +370,10 @@ CSOLBodyStainShot::CSOLBodyStainShot(CBaseEntity* shooter, const Vector& source,
     const auto slot = player->m_pActiveItem->iItemSlot();
     const bool firearm = slot == PRIMARY_WEAPON_SLOT || slot == PISTOL_SLOT;
     if (melee ? slot == KNIFE_SLOT : firearm) weaponAttacker_ = player->edict();
+    melee_ = melee && weaponAttacker_;
     if (!enabled || (!melee && (!firearm || !splashRadiusSquared)) ||
         !player->pev->viewmodel || !player->pev->weaponmodel) return;
     if (!CaptureOwner(*player, source)) return;
-    melee_ = melee != nullptr;
     weapon_ = active;
     weaponSerial_ = active->serialnumber;
     view_ = player->pev->viewmodel;
@@ -415,13 +415,14 @@ void CSOLBodyStainShot::TraceAttack(CBaseEntity* target, entvars_t* attacker, fl
     const bool head = trace && trace->iHitgroup == HITGROUP_HEAD &&
         weaponAttacker_ && attacker == &weaponAttacker_->v;
     const bool stain = owner_ && attacker == &owner_->v && (melee_ || (damageType & DMG_BULLET));
-    if (!head && !stain)
+    const bool melee = melee_ && weaponAttacker_ && attacker == &weaponAttacker_->v;
+    if (!head && !stain && !melee)
     {
         target->TraceAttack(attacker, damage, direction, trace, damageType);
         return;
     }
     AttackTrace contact{*this, target, trace, head ? attacker : nullptr,
-        projectile_ ? projectile_ : weaponAttacker_, false, stain && melee_};
+        projectile_ ? projectile_ : weaponAttacker_, false, melee};
     struct Restore
     {
         AttackTrace* previous;

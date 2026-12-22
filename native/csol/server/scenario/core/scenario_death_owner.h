@@ -25,6 +25,7 @@ public:
     // A disconnected/replaced player must not receive the remaining player
     // tail. The already committed monster death still runs effects, targets,
     // death rules, Golden cleanup and PostDeath with no attacker.
+    void RewardStamina() const;
     void RevokeAttacker() { m_arguments.attacker = static_cast<CBaseEntity*>(nullptr); }
     const CSOLMonsterDeathContext& Context() const { return m_arguments.context; }
     CSOLMonsterActionKind Action() const { return m_arguments.action.kind; }

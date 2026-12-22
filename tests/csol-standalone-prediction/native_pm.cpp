@@ -5,7 +5,7 @@
 #include "../csol-standalone-frame/sdk.cpp"
 #include "pm_defs.h"
 #include "pm_movevars.h"
-#include "../../native/csol/scenario/custom/jump_prediction.hpp"
+#include "../../native/csol/scenario/custom/sprint_prediction.hpp"
 #include "native_sample.hpp"
 
 namespace standalone_native_test
@@ -101,11 +101,11 @@ std::unique_ptr<playermove_t> Movement(movevars_t& variables)
 void Run(std::string_view group)
 {
     Require(group == "walk" || group == "run" || group == "crouch" || group == "jump" ||
-        group == "wall" || group == "freeze", "known actual native-PM group");
+        group == "wall" || group == "freeze" || group == "fast", "known actual native-PM group");
     Settings(); Case c(MusicResources);
     auto* rules = static_cast<CHalfLifeMultiplay*>(g_pGameRules);
     rules->m_bFreezePeriod = FALSE;
-    const float weaponSpeed = c.player.m_pActiveItem->GetMaxSpeed();
+    const float weaponSpeed = group == "fast" ? 300.f : c.player.m_pActiveItem->GetMaxSpeed();
     SetNight(c);
     Admit(c, 100); Require(Frame(c, 100), "actual current-life movement owner is ready");
     const auto life = std::to_string(Grant(c).life);
@@ -121,7 +121,7 @@ void Run(std::string_view group)
     Require(initialize && predict && c.f.engine.api.pfnPM_Init && c.f.engine.api.pfnPM_Move,
         "actual client and GameDLL expose complete public PM entry points");
     movevars_t variables{};
-    variables.gravity = 800; variables.maxspeed = 320; variables.stopspeed = 75;
+    variables.gravity = 800; variables.maxspeed = group == "fast" ? 400 : 320; variables.stopspeed = 75;
     variables.accelerate = 5; variables.airaccelerate = 10; variables.friction = 4;
     variables.wateraccelerate = 10; variables.waterfriction = 1; variables.edgefriction = 2;
     variables.stepsize = 18; variables.maxvelocity = 2000; variables.entgravity = 1;
@@ -131,7 +131,7 @@ void Run(std::string_view group)
     moving = server.get(); c.f.engine.api.pfnPM_Init(moving);
     wall = group == "wall";
     float maxPositionDifference{}, maxVelocityDifference{};
-    unsigned clamped{}, frozen{}, denied{};
+    unsigned clamped{}, frozen{};
     for (unsigned step = 0; step != 160; ++step)
     {
         const float now = 100.01f + step * .01f;
@@ -146,13 +146,13 @@ void Run(std::string_view group)
         rules->m_bFreezePeriod = group == "freeze" && step < 100;
         if (rules->m_bFreezePeriod) c.player.pev->flags |= FL_FROZEN;
         Require(Frame(c, now), "real frame advances the authoritative movement owner");
+        if (group == "fast") CSOL_ApplyScenarioMovement(c.player, weaponSpeed);
         clientdata_t snapshot{};
         c.f.engine.api.pfnUpdateClientData(c.player.edict(), 0, &snapshot);
         const float expected = rules->m_bFreezePeriod ? 1.f :
-            group == "walk" ? weaponSpeed * .5f : group == "crouch" ? weaponSpeed * .8f : 300.f;
+            group == "walk" || group == "crouch" ? weaponSpeed : weaponSpeed * 1.5f;
         Expect(snapshot.maxspeed == expected, "actual native snapshot carries one authoritative speed transform");
-        const bool jumpDenied = CSOL_ActionStaminaJumpBlocked(c.player);
-        const bool departure = client->onground != -1 && !(client->oldbuttons & IN_JUMP) && !jumpDenied;
+        const bool departure = client->onground != -1 && !(client->oldbuttons & IN_JUMP);
         const auto amount = Amount(c);
         for (auto* move : {client.get(), server.get()})
         {
@@ -164,7 +164,8 @@ void Run(std::string_view group)
             if (group == "jump" && step % 4 == 0) move->cmd.buttons |= IN_JUMP;
             if (move == client.get())
             {
-                if (custom::ApplyJumpPredictionGate(*move, jumpDenied)) ++denied;
+                if (std::string_view(snapshot.physinfo).find("\\cso_spr\\1\\") != std::string_view::npos)
+                    custom::ApplySprintMovement(*move);
                 predict(move, 0); ++nativeMoves;
                 Expect(Amount(c) == amount, "native prediction does not debit server stamina");
             }
@@ -212,11 +213,13 @@ void Run(std::string_view group)
     }
     Expect(maxPositionDifference < .01f && maxVelocityDifference < .01f,
         "unmodified native client and actual server complete PM agree across the command stream");
+    if (group == "fast") Expect(clamped > 0 && Amount(c) < 100 && server->velocity.Length2D() == 450.f,
+        "400 input reaches 450 in a paid sprint with a 300 weapon speed");
     if (group == "jump") Expect(departures >= 3, "several native jumps are executed");
     if (wall) Expect(wallContacts > 0 && server->origin[0] >= 239.99f,
         "both complete PM paths actually reach the controlled wall");
     std::cout << "nativeMoves=" << nativeMoves << " serverMoves=" << serverMoves << " departures=" << departures
-        << " wallContacts=" << wallContacts << " clamped=" << clamped << " frozen=" << frozen << " denied=" << denied
+        << " wallContacts=" << wallContacts << " clamped=" << clamped << " frozen=" << frozen
         << " maxPositionDifference=" << maxPositionDifference << " maxVelocityDifference=" << maxVelocityDifference << '\n';
 }
 }

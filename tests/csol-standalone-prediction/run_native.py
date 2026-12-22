@@ -44,7 +44,7 @@ def main():
     command = [sys.executable, "-B", str(ROOT / "tests/csol-emergency-kick/run.py"),
                "--seal", str(args.seal.resolve(strict=True)), "--adapter-dir", str(args.adapter_dir.resolve(strict=True)),
                "--output", str(out / "sdk"), "--fixture", str(Path(__file__).with_name("native_pm.cpp")),
-               "--fixture-include", str(adapter), "--groups", "walk", "run", "crouch", "jump", "wall", "freeze",
+               "--fixture-include", str(adapter), "--groups", "walk", "run", "crouch", "jump", "wall", "freeze", "fast",
                "--sealed-production"]
     receipt = dict(success=False, sourceCopies=0, inputsBefore=before, command=command,
                    graphicalClient=False, networkTransport=False, realMapCollision=False, deployed=False,

@@ -17,17 +17,21 @@ PushbackResult Failure(const PushbackHost& host) noexcept
 }
 }
 
-PushbackResult LongGunPushback(const PushbackHost& host) noexcept
+PushbackResult LongGunPushback(const PushbackHost& host, PushbackCost cost) noexcept
 {
-    if (!host.owner || !host.current || !host.stamina || !host.infiniteStamina ||
-        !host.setStamina || !host.sound || !host.makeVectors || !host.gunPosition ||
+    if (!host.owner || !host.current ||
+        (cost == PushbackCost::Original && (!host.stamina || !host.infiniteStamina || !host.setStamina)) ||
+        !host.sound || !host.makeVectors || !host.gunPosition ||
         !host.recoil || !host.next || !host.monster || !host.alive || !host.damage)
         return PushbackResult::MissingBackend;
     if (!host.current(host.context)) return PushbackResult::Cancelled;
     float stamina{};
-    if (!host.stamina(host.context, stamina) || !host.current(host.context)) return Failure(host);
-    if (!std::isfinite(stamina)) return PushbackResult::InvalidInput;
-    if (!(stamina > 0)) return PushbackResult::Ineligible;
+    if (cost == PushbackCost::Original)
+    {
+        if (!host.stamina(host.context, stamina) || !host.current(host.context)) return Failure(host);
+        if (!std::isfinite(stamina)) return PushbackResult::InvalidInput;
+        if (!(stamina > 0)) return PushbackResult::Ineligible;
+    }
 
     if (!host.sound(host.context, {host.owner, PushbackSample::Swing, 1, 1, .8F, 0, 100}) ||
         !host.current(host.context)) return Failure(host);
@@ -35,8 +39,8 @@ PushbackResult LongGunPushback(const PushbackHost& host) noexcept
     PushbackVector source{};
     if (!host.gunPosition(host.context, source) || !host.current(host.context)) return Failure(host);
     if (!Finite(source)) return PushbackResult::InvalidInput;
-    bool infinite{};
-    if (!host.infiniteStamina(host.context, infinite) || !host.current(host.context)) return Failure(host);
+    bool infinite = cost == PushbackCost::Free;
+    if (!infinite && (!host.infiniteStamina(host.context, infinite) || !host.current(host.context))) return Failure(host);
     if (!infinite)
     {
         // Read after the original sound/vector/position callbacks. A snapshot

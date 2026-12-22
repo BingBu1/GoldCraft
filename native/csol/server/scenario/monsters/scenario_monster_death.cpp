@@ -22,16 +22,24 @@ CSOLWeaponHeadshotDamage::~CSOLWeaponHeadshotDamage()
     active = m_previous;
 }
 
+bool CSOLWeaponHeadshotDamage::QualifiesForStamina(const CCSOLScenarioMonster& target,
+    const edict_t* attacker, const edict_t* source) noexcept
+{
+    if (!active || !attacker || !source) return false;
+    const auto& hit = active->m_hit;
+    const auto* pool = target.Pool();
+    return hit.target == &target && hit.source == source && hit.attacker == attacker &&
+        pool && pool->Lease(target) == hit.lease && !attacker->free &&
+        attacker->serialnumber == hit.attackerSerial && !source->free && source->serialnumber == hit.sourceSerial;
+}
+
 bool CSOLWeaponHeadshotDamage::Consume(const CCSOLScenarioMonster& target,
     const entvars_t* inflictor, const entvars_t* attacker) noexcept
 {
-    if (!active || active->m_hit.target != &target || inflictor != &active->m_hit.source->v ||
-        attacker != &active->m_hit.attacker->v) return false;
-    const auto hit = std::exchange(active, nullptr)->m_hit;
-    const auto* pool = target.Pool();
-    return pool && pool->Lease(target) == hit.lease && !hit.attacker->free &&
-        hit.attacker->serialnumber == hit.attackerSerial && !hit.source->free &&
-        hit.source->serialnumber == hit.sourceSerial;
+    if (!active || active->consumed || !inflictor || !attacker ||
+        !QualifiesForStamina(target, attacker->pContainingEntity, inflictor->pContainingEntity)) return false;
+    active->consumed = true;
+    return active->m_hit.head;
 }
 
 CCSOLMonsterDeathStages::CCSOLMonsterDeathStages(CCSOLScenarioMonster& monster,

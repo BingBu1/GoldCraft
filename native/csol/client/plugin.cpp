@@ -78,7 +78,7 @@
 #include "scenario/core/playerclip.hpp"
 #include <pm_defs.h>
 #include "../player_collision.hpp"
-#include "../scenario/custom/jump_prediction.hpp"
+#include "../scenario/custom/sprint_prediction.hpp"
 
 namespace csol::client
 {
@@ -626,8 +626,10 @@ static void PlayerMove(playermove_t* move, int server)
 {
     if (!server && !InjectPlayerClips(*move)) return;
     if (!server && move->PM_Info_ValueForKey)
-        scenario::custom::ApplyJumpPredictionGate(*move, scenario::custom::JumpDenied(
-            move->PM_Info_ValueForKey(move->physinfo, scenario::custom::JumpDeniedKey)));
+    {
+        const auto* sprint = move->PM_Info_ValueForKey(move->physinfo, scenario::custom::SprintPhysicsKey);
+        if (sprint && sprint[0] == '1' && !sprint[1]) scenario::custom::ApplySprintMovement(*move);
+    }
     // Read only the server's current prediction data, never a local CVAR or
     // cached scoreboard team. Disconnect/map/slot changes therefore cannot
     // retain a previous server's pass-through permission.

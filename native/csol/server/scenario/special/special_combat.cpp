@@ -38,6 +38,8 @@ void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
 {
     const auto* victim = call.Current();
     if (!victim || !JoinedHuman(dynamic_cast<CBasePlayer*>(call.Attacker()))) return;
+    call.RewardStamina();
+    if (!call.Current()) return;
     const auto gameplay = runtime.gameplay;
     const auto drops = runtime.drops;
     csol::scenario::ConfigError error;
@@ -534,6 +536,10 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
     death.action = hit.ActionCredit();
     if (player && Survivor(player)) RecordDamage(*player, attackerSlot, now, dealt);
     const bool lethal = monster.pev->health <= 0;
+    if (lethal)
+    {
+        death.CaptureStamina(monster);
+    }
     lethalCommitted_ = lethal;
     CSOL_CommitMonsterActionHealth(hit);
     CSOL_FinishMonsterActionDamage(hit, lethal);

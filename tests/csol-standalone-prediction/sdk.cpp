@@ -6,6 +6,7 @@
 #include "../csol-standalone-frame/sdk.cpp"
 #include "pm_defs.h"
 #include "pm_movevars.h"
+#include "../../native/csol/scenario/custom/sprint_prediction.hpp"
 
 extern playermove_t* pmove;
 void PM_CheckParameters();
@@ -35,13 +36,15 @@ void SnapshotAndClamp(Case& c, float expected, bool frozen = false)
         move.movevars = &variables;
         move.server = server; move.multiplayer = TRUE;
         move.movetype = MOVETYPE_WALK;
-        move.maxspeed = 900;
+        move.maxspeed = CVAR_GET_FLOAT("sv_maxspeed") == 100 ? 100 : 400;
         move.clientmaxspeed = snapshot.maxspeed;
         move.flags = snapshot.flags;
         move.cmd.forwardmove = 400; move.cmd.sidemove = 300;
         move.frametime = .01f;
         auto* previous = pmove;
         pmove = &move;
+        if (std::string_view(snapshot.physinfo).find("\\cso_spr\\1\\") != std::string_view::npos)
+            custom::ApplySprintMovement(move);
         PM_CheckParameters();
         pmove = previous;
         Expect(move.maxspeed == expected && move.clientmaxspeed == snapshot.maxspeed,
@@ -66,16 +69,16 @@ void Run(std::string_view group)
     Require(Frame(c, 100), "real movement frame prepares walk and current-life input");
     const auto grant = Grant(c);
     const auto life = std::to_string(grant.life);
-    SnapshotAndClamp(c, weapon * .5f);
+    SnapshotAndClamp(c, weapon);
     Command(c, "sprintON", life);
-    SnapshotAndClamp(c, weapon * .5f); // A queued request alone does not run a new frame.
+    SnapshotAndClamp(c, weapon); // A queued request alone does not run a new frame.
     Require(Frame(c, 100.02f), "accepted current-life sprint reaches the next real frame");
-    SnapshotAndClamp(c, 300);
+    SnapshotAndClamp(c, weapon * 1.5f);
     if (group == "crouch")
     {
         c.player.pev->flags |= FL_DUCKING;
         Require(Frame(c, 100.03f), "native crouch consumes the current frame");
-        SnapshotAndClamp(c, weapon * .8f);
+        SnapshotAndClamp(c, weapon);
     }
     else if (group == "freeze")
     {
@@ -87,13 +90,13 @@ void Run(std::string_view group)
         c.player.pev->flags &= ~FL_FROZEN;
         rules->m_bFreezePeriod = FALSE;
         Require(Frame(c, 100.03f), "thaw preserves the current run owner");
-        SnapshotAndClamp(c, 300);
+        SnapshotAndClamp(c, weapon * 1.5f);
     }
     else if (group == "engine-limit")
     {
         c.f.engine.Set("sv_maxspeed", "100");
         c.player.ResetMaxSpeed();
-        SnapshotAndClamp(c, 100);
+        SnapshotAndClamp(c, weapon * 1.5f);
     }
     else
     {
@@ -101,10 +104,10 @@ void Run(std::string_view group)
         c.player.pev->origin.x += 80;
         Require(Frame(c, 100.03f), "real frame charges accepted horizontal run displacement");
         Expect(Amount(c) == 92, "frame owns the original0.1 per-unit debit");
-        SnapshotAndClamp(c, 300);
+        SnapshotAndClamp(c, weapon * 1.5f);
         Command(c, "sprintOFF", life);
         Require(Frame(c, 100.04f), "release is consumed by the next actual frame");
-        SnapshotAndClamp(c, weapon * .5f);
+        SnapshotAndClamp(c, weapon);
     }
 }
 }

@@ -9,7 +9,7 @@ namespace csol::scenario::custom
 struct StandaloneStaminaConfig
 {
     StandaloneRecoveryConfig recovery;
-    float jumpCost{15}, kickCost{10}, duskMaximum{1.5f}, duskRecovery{1.25f};
+    float kickCost{10}, duskMaximum{1.5f}, duskRecovery{1.25f};
     float runCostPerUnit{.1f};
     // Explicit custom linear-per-second override; absent uses original
     // StandAlone's accelerating recovery, never the former CoF period.
@@ -19,7 +19,7 @@ inline bool Valid(const StandaloneStaminaConfig& config) noexcept
 {
     auto recovery=config.recovery;
     recovery.lowThreshold=std::min(recovery.lowThreshold,recovery.maximum);
-    return Valid(recovery) && std::isfinite(config.jumpCost) && config.jumpCost >= 0 &&
+    return Valid(recovery) &&
         std::isfinite(config.runCostPerUnit) && config.runCostPerUnit >= 0 &&
         std::isfinite(config.kickCost) && config.kickCost >= 0 &&
         std::isfinite(config.duskMaximum) && config.duskMaximum >= 1 &&
@@ -64,25 +64,21 @@ public:
     }
     bool CanKick(LifeKey key) const noexcept
     { const auto view = View(key); return view && view->kickAvailable; }
-    bool CanJump(LifeKey key) const noexcept
-    { return Current(key) && CanAffordStandaloneJump(recovery_.amount, config_.jumpCost, phase_ == Phase::Noon); }
     bool DebitKick(LifeKey key) noexcept
     { return CanKick(key) && Debit(config_.kickCost); }
-    bool DebitJump(LifeKey key) noexcept
-    { return CanJump(key) && Debit(config_.jumpCost); }
-    // Explicit host action, sharing this ledger and its normal recovery/HUD.
-    // CoF permits a positive balance below its cost; saturating that accepted
-    // debit keeps the native CSOL ledger nonnegative (human choice2026-11-16).
-    bool DebitExternalAction(LifeKey key, float expected, float cost) noexcept
+    // A kill is an instant credit, independent of the passive recovery clock.
+    // Keep a pending movement/kick debit observable even when the credit offsets it.
+    std::optional<float> CreditKill(LifeKey key, int points) noexcept
     {
-        if (!Current(key) || !std::isfinite(expected) || !(expected > 0) ||
-            expected != recovery_.amount || !std::isfinite(cost) || !(cost > 0)) return false;
-        if (phase_ != Phase::Noon)
-        {
-            recovery_.amount = std::max(expected - cost, 0.0f);
-            if (recovery_.amount == 0) depleted_ = true;
-        }
-        return true;
+        if (!Current(key) || phase_ == Phase::Noon || points < 20 || points > 30) return {};
+        const float before = recovery_.amount;
+        const bool pending = recovery_.observed != before;
+        recovery_.amount = std::min(Capacity(), before + float(points));
+        if (!pending) recovery_.observed = recovery_.amount;
+        else recovery_.observed = before;
+        if (recovery_.amount >= config_.recovery.lowThreshold) recovery_.lowSound = false;
+        depleted_ = recoveryVoice_ = false;
+        return recovery_.amount - before;
     }
     bool RequestRun(LifeKey key, bool requested) noexcept
     {
@@ -96,6 +92,8 @@ public:
         if (!Current(key)) return {};
         const bool infinite = phase_ == Phase::Noon;
         float amount = infinite ? Capacity() : recovery_.amount;
+        // Crouching suspends the sprint. Never bill crouched displacement on stand-up.
+        if (ducking) run_.running = false;
         const auto distance = AdvanceStandaloneRunDisplacement(run_, amount, origin, ducking,
             infinite ? 0 : config_.runCostPerUnit);
         if (!distance) return {};

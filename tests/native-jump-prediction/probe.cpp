@@ -18,7 +18,6 @@ using trace_t = trace_s;
 #include <pm_defs.h>
 #include <pm_movevars.h>
 #include <in_buttons.h>
-#include "../../native/csol/scenario/custom/jump_prediction.hpp"
 
 namespace
 {
@@ -121,8 +120,6 @@ int main(int argc, char** argv)
             current->cmd.buttons = (step%4==0) ? IN_JUMP : 0;
             const bool departure = current->onground != -1 && (current->cmd.buttons & IN_JUMP) && !(current->oldbuttons & IN_JUMP);
             const float before = current->origin[2];
-            const bool gated = csol::scenario::custom::ApplyJumpPredictionGate(*current, false);
-            Require(!gated, "Sufficient-balance gate leaves actual native command untouched");
             native(current,0); ++moves;
             if (departure)
             {

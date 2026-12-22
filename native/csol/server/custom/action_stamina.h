@@ -8,21 +8,12 @@
 class CBasePlayer;
 class CCSOLScenarioRuntime;
 class CSOLScenarioEntityAccess;
-struct playermove_s;
 namespace csol::scenario { struct ConfigError; }
 enum class CSOLKickStaminaDebit { Applied, Duplicate, Declined, Retired };
-struct CSOLActionStaminaJump
-{
-    std::uint64_t owner{},request{};
-    unsigned slot{};
-    bool denied{};
-};
-// Trusted native PM only: capture before callbacks, commit at the original
-// successful jump epilogue. Failed/swimming/client-predicted calls never commit.
-CSOLActionStaminaJump CSOL_PrepareActionStaminaJump(const playermove_s& movement);
-bool CSOL_ActionStaminaJumpAllowed(CSOLActionStaminaJump jump);
-bool CSOL_CommitActionStaminaJump(CSOLActionStaminaJump jump);
-bool CSOL_ActionStaminaJumpBlocked(CBasePlayer& player);
+bool CSOL_StandaloneSprinting(int slot);
+// Bind the lethal action to its native life before a deferred death can run.
+std::uint64_t CSOL_StaminaKillOwner(CBasePlayer& player);
+void CSOL_RewardStaminaKill(CBasePlayer& player, std::uint64_t owner);
 bool CSOL_PrecacheActionStamina(const std::shared_ptr<const CSOLScenarioEntityAccess>& access,
     csol::scenario::ConfigError& error);
 
@@ -50,14 +41,6 @@ std::optional<csol::scenario::custom::StaminaView> CSOL_ActionStaminaView(
 // increasing within a player life; repeating the last token never debits twice.
 CSOLKickStaminaDebit CSOL_TryDebitKickStamina(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
     CBasePlayer& player, std::uint64_t actionToken);
-// CoF pickaxe checks eight at wind-up and spends it at contact.
-bool CSOL_GuestCofPickaxeSwing(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
-    CBasePlayer& player, bool debit);
-// Original CoF positive gate/debit15, explicitly on the existing CSOL ledger.
-// requestedAmount must equal its current amount minus15. This never grants
-// stamina, advances recovery, seeds a life, or publishes a second HUD.
-bool CSOL_DebitGuestCofPushbackStamina(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
-    CBasePlayer& player, float requestedAmount);
 // Noon exposes available capacity to the original positive-amount gate while
 // preserving the stored native balance. This is a read, never a refill.
 bool CSOL_ReadGuestCofPushbackStamina(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,

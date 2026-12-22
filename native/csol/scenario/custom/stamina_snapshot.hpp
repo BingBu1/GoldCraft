@@ -18,10 +18,14 @@ struct StaminaSnapshot
     std::uint32_t revision{};
     float amount{},maximum{};
     bool visible{},infinite{},exhausted{};
+    // Zero is a normal snapshot. 1..30 show the credited points, 31 means full.
+    std::uint8_t killTip{};
 };
 inline bool Valid(const StaminaSnapshot& value) noexcept
 {
     if(!value.life||!value.revision||!std::isfinite(value.amount)||!std::isfinite(value.maximum))return false;
+    if(value.killTip && (value.killTip>31 || !value.visible || value.infinite || value.exhausted ||
+        (value.killTip==31 && value.amount!=value.maximum)))return false;
     if(!value.visible)return value.amount==0&&value.maximum==0&&!value.infinite&&!value.exhausted;
     // The actual JSON bounds are maximum1e6 * dusk multiplier1000.
     return value.maximum>0&&value.maximum<=1e9f&&value.amount>=0&&value.amount<=value.maximum&&
@@ -31,7 +35,7 @@ inline std::optional<std::array<std::byte,StaminaMessageSize>> EncodeStamina(con
 {
     if(!Valid(value))return {};
     std::array<std::byte,StaminaMessageSize> bytes{};
-    bytes[0]=std::byte{1};bytes[1]=std::byte(unsigned(value.visible)|(unsigned(value.infinite)<<1)|(unsigned(value.exhausted)<<2));
+    bytes[0]=std::byte{1};bytes[1]=std::byte(unsigned(value.visible)|(unsigned(value.infinite)<<1)|(unsigned(value.exhausted)<<2)|(unsigned(value.killTip)<<3));
     for(unsigned i=0;i<8;++i)bytes[2+i]=std::byte(value.life>>(8*i));
     for(unsigned i=0;i<4;++i)bytes[10+i]=std::byte(value.revision>>(8*i));
     const auto amount=std::bit_cast<std::uint32_t>(value.amount),maximum=std::bit_cast<std::uint32_t>(value.maximum);
@@ -40,9 +44,9 @@ inline std::optional<std::array<std::byte,StaminaMessageSize>> EncodeStamina(con
 }
 inline std::optional<StaminaSnapshot> DecodeStamina(std::span<const std::byte> bytes) noexcept
 {
-    if(bytes.size()!=StaminaMessageSize||bytes[0]!=std::byte{1}||std::to_integer<unsigned>(bytes[1])>7)return {};
+    if(bytes.size()!=StaminaMessageSize||bytes[0]!=std::byte{1})return {};
     const auto flags=std::to_integer<unsigned>(bytes[1]);
-    StaminaSnapshot value{};value.visible=flags&1;value.infinite=flags&2;value.exhausted=flags&4;
+    StaminaSnapshot value{};value.visible=flags&1;value.infinite=flags&2;value.exhausted=flags&4;value.killTip=std::uint8_t(flags>>3);
     std::uint32_t amount{},maximum{};
     for(unsigned i=0;i<8;++i)value.life|=std::to_integer<std::uint64_t>(bytes[2+i])<<(8*i);
     for(unsigned i=0;i<4;++i)

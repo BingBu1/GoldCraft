@@ -24,7 +24,7 @@
 #include "../scenario/core/scenario_runtime.h"
 #include "../scenario/core/scenario_session.h"
 #include "../scenario/monsters/scenario_monster_pool.h"
-#include "../custom/action_stamina.h"
+#include <limits>
 #include "native/guest/cof/catalog.hpp"
 #include "native/guest/cof/admission.hpp"
 #include "native/guest/cof/scenario_damage.hpp"
@@ -171,17 +171,14 @@ bool ActionCallCurrent(void* context) noexcept
     auto& row=*static_cast<Map::Player*>(context);
     return row.object&&row.actionMap&&ActionCurrent(context,*row.object,row.actionMap->epoch,row.actionLife);
 }
-bool SharedStamina(void* context,float& amount,bool& infinite) noexcept
+bool PushbackAllowance(void* context, float& amount, bool& infinite) noexcept
 {
-    auto& row=*static_cast<Map::Player*>(context);
-    if(!ActionCallCurrent(context))return false;
-    return CSOL_ReadGuestCofPushbackStamina(row.actionRuntime,*row.object,amount,infinite)&&ActionCallCurrent(context);
-}
-bool SharedStaminaDebit(void* context,float amount) noexcept
-{
-    auto& row=*static_cast<Map::Player*>(context);
-    if(!ActionCallCurrent(context))return false;
-    return CSOL_DebitGuestCofPushbackStamina(row.actionRuntime,*row.object,amount)&&ActionCallCurrent(context);
+    // The guest scheduler asks for a positive action budget before scheduling
+    // a shove. Scenario pushback is unlimited, independent of the sprint meter.
+    if (!ActionCallCurrent(context)) return false;
+    amount = std::numeric_limits<float>::max();
+    infinite = true;
+    return true;
 }
 bool DispatchAction(void* context,CBasePlayer& player,PlayerThinkKind kind) noexcept
 {
@@ -228,12 +225,8 @@ bool DispatchAction(void* context,CBasePlayer& player,PlayerThinkKind kind) noex
         Map::Player& row;std::uint64_t life;
         static bool Current(void* p) noexcept
         {auto& c=*static_cast<Lease*>(p);return c.row.actionLife==c.life&&ActionCallCurrent(&c.row);}
-        static bool Stamina(void* p,float& amount,bool& infinite) noexcept
-        {auto& c=*static_cast<Lease*>(p);return Current(p)&&SharedStamina(&c.row,amount,infinite)&&Current(p);}
-        static bool Debit(void* p,float amount) noexcept
-        {auto& c=*static_cast<Lease*>(p);return Current(p)&&SharedStaminaDebit(&c.row,amount)&&Current(p);}
     } lease{row,row.actionLife};
-    const NativePushbackHost push{{&lease,Lease::Current},Lease::Stamina,Lease::Debit,
+    const NativePushbackHost push{{&lease,Lease::Current},
         {sounds[0],sounds[1]},event,damage,false};
     const auto result=NativeLongGunPushback(player,runtime,push);
     return ActionCallCurrent(context)&&(result==PushbackResult::Applied||result==PushbackResult::Ineligible);
@@ -251,7 +244,7 @@ bool PrepareActions(void* context,CBasePlayer& player,std::uint64_t map,std::uin
     row.actionRuntime=runtime;row.actionRound=runtime->session->Map().RoundGeneration();
     row.actionMap=&owner;row.actionLife=life;row.actionSpawn=player.m_iNumSpawns;
     output=owner.actions.PrepareShared(slot,player,life,
-        {&row,ActionCurrent,DispatchAction,SharedStamina,PlayerThinkBit(PlayerThinkKind::Pushback)});
+        {&row,ActionCurrent,DispatchAction,PushbackAllowance,PlayerThinkBit(PlayerThinkKind::Pushback)});
     if(!output.Current())return false;
     row.action=output;return true;
 }

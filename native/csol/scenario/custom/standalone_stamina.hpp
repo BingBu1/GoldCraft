@@ -76,11 +76,4 @@ inline std::optional<StandaloneRecoveryEvents> AdvanceStandaloneRecovery(
     state = next;
     return events;
 }
-// Human rule2026-11-15; the original jump default18 is deliberately replaced
-// by configured cost (human selected15). This is not an original-CoF rule.
-inline bool CanAffordStandaloneJump(float amount, float cost, bool infinite) noexcept
-{
-    return std::isfinite(amount) && amount >= 0 && std::isfinite(cost) && cost >= 0 &&
-        (infinite || amount >= cost);
-}
 }
