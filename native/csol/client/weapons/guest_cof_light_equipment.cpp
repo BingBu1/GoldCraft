@@ -35,7 +35,8 @@ struct LightPose
 };
 HeldModel lanternView, lanternPlayer, flareView, flarePlayer;
 int lanternWorld{}, flareWorld{};
-bool prepared{};
+bool prepared{}, rendererChecked{};
+double modelRetryAt{}, lastModelCheck{};
 unsigned frame{};
 LightPose localPose;
 struct LanternSnapshot
@@ -186,27 +187,52 @@ void ResetCofLightEquipment()
 {
     while(lightCount)ReleaseEquipmentLight(lightCount-1);
     shadowScene=nullptr;
-    prepared=false; lanternWorld=flareWorld=0;
+    prepared=rendererChecked=false; lanternWorld=flareWorld=0;
+    modelRetryAt=lastModelCheck=0;
     lanternView={};lanternPlayer={};flareView={};flarePlayer={};
     localPose={};playerPoses={};localLantern={};frame=0;
 }
 
 void PrepareCofLightEquipment()
 {
-    if(prepared || !FindWeaponDefinition(gear::Lantern.id) || !FindWeaponDefinition(gear::Flare.id) ||
-       !engine.pEventAPI || !engine.pEventAPI->EV_FindModelIndex || !studio.GetModelByIndex ||
+    // Definitions can arrive before the engine publishes the corresponding
+    // model slots. Keep lantern and flare independent on servers that offer
+    // only one of them, and never replace successful entries during a retry.
+    const bool lanternPending=!(lanternView.index && lanternPlayer.index && lanternWorld);
+    const bool flarePending=!(flareView.index && flarePlayer.index && flareWorld);
+    if((!lanternPending && !flarePending) || !engine.pEventAPI ||
+       !engine.pEventAPI->EV_FindModelIndex || !studio.GetModelByIndex ||
        !studio.Mod_Extradata || !engine.GetViewModel || !engine.GetLocalPlayer || !engine.PM_TraceLine ||
        !engine.GetClientTime || !engine.pfnRandomLong || !engine.pfnRandomFloat)return;
-    if(api && api->GetPluginModuleHandleByBaseFileName){
-        auto module=api->GetPluginModuleHandleByBaseFileName("Renderer");
-        if(!module)module=api->GetPluginModuleHandleByBaseFileName("Renderer_AVX2");
-        auto factory=module?reinterpret_cast<CreateInterfaceFn>(GetProcAddress(HMODULE(module),"CreateInterface")):nullptr;
-        if(factory)shadowScene=static_cast<IMetaRendererScene*>(factory(METARENDERER_SCENE_INTERFACE_VERSION,nullptr));
+    const bool lantern=lanternPending && FindWeaponDefinition(gear::Lantern.id);
+    const bool flare=flarePending && FindWeaponDefinition(gear::Flare.id);
+    if(!lantern && !flare)return;
+    constexpr double ModelRetryInterval=.25;
+    const double now=engine.GetClientTime();
+    if(!std::isfinite(now) || (now>=lastModelCheck && now<modelRetryAt))return;
+    lastModelCheck=now;
+    modelRetryAt=now+ModelRetryInterval;
+    if(!rendererChecked){
+        rendererChecked=true;
+        if(api && api->GetPluginModuleHandleByBaseFileName){
+            auto module=api->GetPluginModuleHandleByBaseFileName("Renderer");
+            if(!module)module=api->GetPluginModuleHandleByBaseFileName("Renderer_AVX2");
+            auto factory=module?reinterpret_cast<CreateInterfaceFn>(GetProcAddress(HMODULE(module),"CreateInterface")):nullptr;
+            if(factory)shadowScene=static_cast<IMetaRendererScene*>(factory(METARENDERER_SCENE_INTERFACE_VERSION,nullptr));
+        }
     }
-    lanternView=Held(gear::Lantern.view,2); lanternPlayer=Held(gear::Lantern.player,2);
-    flareView=Held(gear::Flare.view,1); flarePlayer=Held(gear::FlareLitPlayer,1);
-    lanternWorld=ModelIndex(gear::Lantern.world); flareWorld=ModelIndex(gear::Flare.world);
-    prepared=true;
+    if(lantern){
+        if(!lanternView.index)lanternView=Held(gear::Lantern.view,2);
+        if(!lanternPlayer.index)lanternPlayer=Held(gear::Lantern.player,2);
+        if(!lanternWorld)lanternWorld=std::max(0,ModelIndex(gear::Lantern.world));
+    }
+    if(flare){
+        if(!flareView.index)flareView=Held(gear::Flare.view,1);
+        if(!flarePlayer.index)flarePlayer=Held(gear::FlareLitPlayer,1);
+        if(!flareWorld)flareWorld=std::max(0,ModelIndex(gear::Flare.world));
+    }
+    prepared=lanternView.index || lanternPlayer.index || lanternWorld ||
+             flareView.index || flarePlayer.index || flareWorld;
 }
 
 void CofLightEquipmentPose(const cl_entity_s* entity,const model_s* model,const void* header)
