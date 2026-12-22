@@ -79,6 +79,7 @@ void CCSOLScenarioMap::Clear()
     m_resources.Clear();
     m_deathRules.Clear();
     m_roundIndex.reset();
+    m_chaosState.reset();
     m_waveSummaryCount = 0;
     m_waveDispatchStopped = false;
     m_clearPoint = -1.0f;
@@ -138,10 +139,12 @@ bool CCSOLScenarioMap::BeginMap(csol::scenario::RulesProfile profile, std::strin
         if (!EntityAccessAllowed()) return false;
     }
     const auto* tables = m_resources.Tables();
-    if (tables->scenarioType != 0 && tables->scenarioType != 1)
-        return Fail("scenario map lifecycle currently supports subtypes 0 and 1 only");
-    if ((tables->scenarioType == 1 && !tables->triggerRules) || tables->rounds.rows.empty())
+    if (tables->scenarioType != 0 && tables->scenarioType != 1 && tables->scenarioType != 4)
+        return Fail("scenario map lifecycle currently supports subtypes 0, 1 and 4 only");
+    if ((tables->scenarioType != 0 && !tables->triggerRules) || tables->rounds.rows.empty())
         return Fail("scenario map requires its subtype's rules and at least one round");
+    if (tables->scenarioType == 4 && (!tables->chaosRoutes || tables->chaosRoutes->routes.empty()))
+        return Fail("scenario chaos map requires a nonempty route table");
     if (!m_deathRules.BeginMap(nextMap, files, m_error))
     {
         m_state = CSOLScenarioMapState::Failed;
@@ -159,8 +162,9 @@ bool CCSOLScenarioMap::CollectEntities()
         m_state == CSOLScenarioMapState::RoundActive) return true;
     if (m_state != CSOLScenarioMapState::ResourcesLoaded) return false;
     MapOperation operation(m_busy);
+    const auto access = m_entityAccess;
     const auto points = m_points.CollectMap();
-    if (!EntityAccessAllowed()) return false;
+    if (!access->Allowed() || m_entityAccess != access) return false;
     if (points == CSOLPointCollection::ProxyUnavailable)
     {
         // Proxy rejection has not consumed markers; allow a later retry after
@@ -172,15 +176,135 @@ bool CCSOLScenarioMap::CollectEntities()
         return Fail("scenario map needs the unsupported SP spawn-file fallback");
     // Ordinary survival maps use native player points and zombiespawn markers
     // without TRG volumes. An empty zbstrigger list is valid for that subtype.
-    if (m_resources.Tables()->scenarioType == 1)
+    if (m_resources.Tables()->scenarioType != 0)
     {
         const auto volumes = m_volumes.CollectMap();
-        if (!EntityAccessAllowed()) return false;
-        if (volumes != CSOLTriggerCollection::Ready)
-            return Fail("scenario map needs the unsupported MAP_TRG volume-file fallback");
+        if (!access->Allowed() || m_entityAccess != access) return false;
+        if (volumes == CSOLTriggerCollection::NeedsMapTriggerFile)
+        {
+            // zs_nightmare has no zbstrigger brush; its single volume is in
+            // maps/ZBS_MAP_TRG_<map>.cso (see LoadMapTriggerVolumes).
+            const csol::scenario::ResourceFileApi files{g_engfuncs.pfnLoadFileForMe, g_engfuncs.pfnFreeFile};
+            csol::scenario::TriggerVolumes fallback;
+            csol::scenario::ResourceError error;
+            const bool loaded = m_resources.LoadMapTriggerVolumes(files, fallback, error);
+            if (!access->Allowed() || m_entityAccess != access) return false;
+            if (!loaded)
+            {
+                m_error = std::move(error);
+                m_state = CSOLScenarioMapState::Failed;
+                return false;
+            }
+            if (!m_volumes.InstallMapTriggerFile(std::move(fallback), access))
+                return Fail("scenario MAP_TRG fallback could not be installed");
+        }
+        else if (volumes != CSOLTriggerCollection::Ready)
+            return Fail("scenario map trigger collection did not complete");
     }
     m_error = {};
     m_state = CSOLScenarioMapState::EntitiesCollected;
+    return true;
+}
+
+bool CCSOLScenarioMap::InitializeChaosRoute(float routeOverride, std::uint32_t randomValue,
+    csol::scenario::ConfigError& error)
+{
+    error = {};
+    const auto* tables = m_resources.Tables();
+    if (!EntityAccessAllowed() || Busy() || m_chaosState || m_roundIndex ||
+        (m_state != CSOLScenarioMapState::ResourcesLoaded && m_state != CSOLScenarioMapState::EntitiesCollected) ||
+        !tables || tables->scenarioType != 4 || !tables->chaosRoutes)
+    {
+        error.message = "chaos route initialization requires an unstarted chaos map";
+        return false;
+    }
+    csol::scenario::ChaosRoomState candidate;
+    if (!csol::scenario::InitializeChaosRooms(*tables->chaosRoutes, tables->rounds.rows.size(),
+        std::nullopt, routeOverride, randomValue, candidate, error)) return false;
+    m_chaosState = candidate;
+    return true;
+}
+
+bool CCSOLScenarioMap::PrepareChaosReplay(float routeOverride, std::uint32_t randomValue,
+    ChaosReplay& replay, csol::scenario::ConfigError& error) const
+{
+    error = {};
+    const auto* tables = m_resources.Tables();
+    if (!EntityAccessAllowed() || Busy() || !m_chaosState || !tables ||
+        tables->scenarioType != 4 || !tables->chaosRoutes ||
+        (m_state != CSOLScenarioMapState::RoundActive && m_state != CSOLScenarioMapState::EntitiesCollected))
+    {
+        error.message = "chaos replay requires a live challenge with a selected route";
+        return false;
+    }
+    // Custom same-map replay starts a new draw. Normal exits never enter here.
+    ChaosReplay candidate;
+    if (!csol::scenario::InitializeChaosRooms(*tables->chaosRoutes, tables->rounds.rows.size(),
+        std::nullopt, routeOverride, randomValue, candidate.start, error)) return false;
+    candidate.previous = *m_chaosState;
+    candidate.generation = m_roundGeneration;
+    candidate.access = m_entityAccess;
+    replay = std::move(candidate);
+    return true;
+}
+
+bool CCSOLScenarioMap::CanCommitChaosReplay(const ChaosReplay& replay) const
+{
+    return replay.access && replay.access == m_entityAccess && EntityAccessAllowed() && !Busy() &&
+        (m_state == CSOLScenarioMapState::RoundActive || m_state == CSOLScenarioMapState::EntitiesCollected) &&
+        replay.generation == m_roundGeneration && m_chaosState == replay.previous;
+}
+
+bool CCSOLScenarioMap::CommitChaosReplay(ChaosReplay& replay)
+{
+    if (!CanCommitChaosReplay(replay)) return false;
+    m_chaosState = replay.start;
+    replay.access.reset();
+    return true;
+}
+
+bool CCSOLScenarioMap::PrepareChaosExit(const csol::scenario::GoalTrigger& goal,
+    csol::scenario::ChaosRoomState& next, csol::scenario::ConfigError& error) const
+{
+    error = {};
+    const auto* tables = m_resources.Tables();
+    if (!EntityAccessAllowed() || m_state != CSOLScenarioMapState::RoundActive ||
+        !tables || tables->scenarioType != 4 || !tables->chaosRoutes || !tables->triggerRules ||
+        !m_chaosState || !m_roundIndex || m_chaosState->room < 0 ||
+        static_cast<std::size_t>(m_chaosState->room) != *m_roundIndex ||
+        m_chaosState->route >= tables->chaosRoutes->routes.size() || !m_round.Group())
+    {
+        error.message = "chaos exit requires the current physical room";
+        return false;
+    }
+    const auto& rows = *tables->triggerRules;
+    const auto group = rows.groups.find(*m_round.Group());
+    const bool matches = group != rows.groups.end() &&
+        std::any_of(group->second.begin(), group->second.end(), [&](std::size_t index)
+        {
+            return index < rows.rows.size() && rows.rows[index].command == 'g' &&
+                rows.rows[index].trigger == goal.id && rows.rows[index].suffix == goal.suffix;
+        });
+    if (!matches)
+    {
+        error.message = "chaos exit identity is not in the active trigger group";
+        return false;
+    }
+    next = *m_chaosState;
+    return csol::scenario::NextChaosRoom(tables->chaosRoutes->routes[next.route], next.room,
+        goal.suffix, tables->rounds.rows.size(), next.room, error);
+}
+
+bool CCSOLScenarioMap::CommitChaosExit(const csol::scenario::GoalTrigger& goal,
+    csol::scenario::ChaosRoomState previous, std::uint64_t generation,
+    csol::scenario::ConfigError& error)
+{
+    error = {};
+    if (!EntityAccessAllowed() || m_roundGeneration != generation || m_chaosState != previous)
+        return false;
+    csol::scenario::ChaosRoomState next;
+    if (!PrepareChaosExit(goal, next, error)) return false;
+    m_chaosState = next;
     return true;
 }
 
@@ -201,6 +325,45 @@ bool CCSOLScenarioMap::BeginRound(std::size_t roundIndex, float now, float freez
     }
     if (m_roundGeneration == std::numeric_limits<std::uint64_t>::max())
         return Fail("scenario round identity exhausted");
+    // MP113826CF/113A2E20: remap a fresh TRG input using the retained route.
+    // The immutable resource table is also used by validation and replay.
+    std::optional<csol::scenario::TriggerRuleTable> chaosRules;
+    std::vector<std::int16_t> chaosGoals;
+    std::optional<std::span<const std::int16_t>> goals;
+    if (tables->scenarioType == 4)
+    {
+        if (!m_chaosState || !tables->chaosRoutes || !tables->triggerRules ||
+            m_chaosState->route >= tables->chaosRoutes->routes.size() ||
+            m_chaosState->room < 0 || static_cast<std::size_t>(m_chaosState->room) != roundIndex)
+        {
+            m_error = {"", {0, "scenario chaos round does not match its selected physical room"}};
+            return false;
+        }
+        const auto& route = tables->chaosRoutes->routes[m_chaosState->route];
+        chaosRules = *tables->triggerRules;
+        csol::scenario::ApplyChaosRoute(route, *chaosRules);
+        const auto& row = tables->rounds.rows[roundIndex];
+        if (!row.waves.empty())
+        {
+            const auto group = csol::scenario::TriggerKey(row.waves.front());
+            std::vector<csol::scenario::TriggerRule> roomRules;
+            if (const auto found = chaosRules->groups.find(group); found != chaosRules->groups.end())
+            {
+                roomRules.reserve(found->second.size());
+                for (const auto index : found->second)
+                {
+                    if (index >= chaosRules->rows.size())
+                    {
+                        m_error = {"", {0, "scenario chaos trigger group contains an invalid record"}};
+                        return false;
+                    }
+                    roomRules.push_back(chaosRules->rows[index]);
+                }
+            }
+            chaosGoals = csol::scenario::ChaosGoalTriggers(route, roomRules);
+        }
+        goals = std::span<const std::int16_t>(chaosGoals);
+    }
     MapOperation operation(m_busy);
     const auto previousIndex = m_roundIndex;
     const auto previousState = m_state;
@@ -226,8 +389,8 @@ bool CCSOLScenarioMap::BeginRound(std::size_t roundIndex, float now, float freez
     const bool started = tables->scenarioType == 0 ?
         m_round.BeginOrdinary(tables->waves, tables->rounds.rows[roundIndex], now, freezeTime,
             m_points.Points(), notifications, detail, &committed) :
-        m_round.Begin(tables->waves, *tables->triggerRules, m_volumes.Volumes(),
-            tables->rounds.rows[roundIndex], now, freezeTime, m_points.Points(), notifications, detail, &committed);
+        m_round.Begin(tables->waves, chaosRules ? *chaosRules : *tables->triggerRules, m_volumes.Volumes(),
+            tables->rounds.rows[roundIndex], now, freezeTime, m_points.Points(), notifications, detail, &committed, goals);
     if (!started)
     {
         if (!EntityAccessAllowed()) return false;

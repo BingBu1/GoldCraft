@@ -41,8 +41,8 @@ void WaveTriggerActions::RefreshWaves()
     if (Valid()) events_.WavesChanged(waves_.ActiveWaves());
 }
 
-void WaveTriggerActions::GoalReached()
+void WaveTriggerActions::GoalReached(const GoalTrigger& trigger)
 {
-    if (Valid()) events_.GoalReached();
+    if (Valid()) events_.GoalReached(trigger);
 }
 }

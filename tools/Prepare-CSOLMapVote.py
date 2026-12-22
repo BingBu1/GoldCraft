@@ -40,7 +40,7 @@ def classic_survival_cards(maps):
         name = card['name'].removesuffix('[求生]')
         output.append(dict(card, name=name + '·现行5关'))
         classic.append(dict(card, id=16000 + card['id'], map=bsp + '_classic',
-                            name=f'{name}·经典{rounds}关'))
+                            name=f'{name}·原版{rounds}关'))
     merged = output + classic
     if (len(classic) != len(variants) or len(merged) > MAX_CHOICES
             or len({card['id'] for card in merged}) != len(merged)
@@ -145,9 +145,14 @@ def main():
                 raise ValueError('Old difficulty requires a distinct card image: ' + name)
             used_images.add(digest)
             card = by_map[base]
-            label = '旧版简单' if tier == 'easy' else '旧版困难'
+            title = card['name'].removesuffix('[求生]')
+            tier_name = {'easy': '入门', 'hard': '噩梦'}[tier]
+            original = translations.get('cso_' + base.removeprefix('zs_') + tier)
+            description = translations.get('cso_mapinfo_' + base + tier)
+            if original != f'{title}({tier_name})' or not description:
+                raise ValueError('Old difficulty localization missing or mismatched: ' + name)
             map_cards.append(dict(card, id=16000 + identity, map=name,
-                                  name=card['name'].removesuffix('[求生]') + '·' + label,
+                                  name=f'{title}·{tier_name}20关', description=description,
                                   thumbnail=thumb, detail=thumb))
         if (len(map_cards) > MAX_CHOICES or len({card['id'] for card in map_cards}) != len(map_cards)
                 or len({card['map'] for card in map_cards}) != len(map_cards)):

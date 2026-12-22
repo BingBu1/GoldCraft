@@ -117,7 +117,7 @@ struct Waves final : csol::scenario::TriggerWaveEvents
     void WaveActivated(std::uint16_t) override { throw std::runtime_error("no wave activation in assembly cases"); }
     void BeforeSpatialWaveEnd(std::uint16_t) override { throw std::runtime_error("no spatial wave completion in assembly cases"); }
     void WavesChanged(std::span<const std::uint16_t>) override { ++changes; }
-    void GoalReached() override { throw std::runtime_error("no ready combat rules in assembly cases"); }
+    void GoalReached(const csol::scenario::GoalTrigger&) override { throw std::runtime_error("no ready combat rules in assembly cases"); }
 };
 
 struct EffectState
@@ -676,7 +676,7 @@ void WaveBoundaryCases(Engine& engine)
         Fixture f(engine); f.Ready(); const auto events = InstallWaves(f); ConfigError error;
         auto observer = std::make_shared<WaveObserver>();
         Require(events->Register(observer) != 0, "goal case has a real unused wave subscriber");
-        events->GoalReached();
+        events->GoalReached({});
         Check(!events->Check(error) && error.message.find("FinishRound") != std::string::npos && observer->ids.empty(),
             "incomplete real FinishRound is explicit and cannot be replaced by a wave observer broadcast");
     }

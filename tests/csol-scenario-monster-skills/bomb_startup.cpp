@@ -20,7 +20,7 @@ struct Waves : csol::scenario::TriggerWaveEvents {
     void WaveActivated(std::uint16_t) override {}
     void BeforeSpatialWaveEnd(std::uint16_t) override {}
     void WavesChanged(std::span<const std::uint16_t>) override {}
-    void GoalReached() override {}
+    void GoalReached(const csol::scenario::GoalTrigger&) override {}
 };
 struct Deaths : CCSOLMonsterDeathExecutor {
     bool ExecuteDeath(CCSOLScenarioMonster&, const CSOLMonsterDeathArguments&) override

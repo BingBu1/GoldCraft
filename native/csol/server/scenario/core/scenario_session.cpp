@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_session.h"
+#include "../../game_mode.h"
+#include <cstdlib>
 #include "human_kick.h"
 #include "../../custom/gameplay_settings.h"
 #include "scenario_player_runtime.h"
@@ -672,6 +674,18 @@ std::unique_ptr<CCSOLScenarioReplaySettings> CCSOLScenarioSession::PrepareReplay
     candidate->players = m_players;
     candidate->access = m_map.EntityAccess();
     candidate->round = m_map.RoundGeneration();
+    if (tables->scenarioType == 4)
+    {
+        float routeOverride{};
+        if (!CSOL_RequestedChaosRoute(routeOverride))
+        {
+            error.message = "invalid zbs_rrr_set for chaos replay";
+            return {};
+        }
+        // Use the initial selection policy once, after other replay checks.
+        const auto random = routeOverride > 0 ? 0u : static_cast<std::uint32_t>(std::rand());
+        if (!m_map.PrepareChaosReplay(routeOverride, random, candidate->chaos.emplace(), error)) return {};
+    }
     return candidate;
 }
 
@@ -681,6 +695,7 @@ bool CCSOLScenarioSession::CommitReplaySettings(CCSOLScenarioReplaySettings& set
         !std::isfinite(now) || now < 0 ||
         !settings.access || !settings.access->Allowed() || m_map.EntityAccess() != settings.access ||
         m_map.RoundGeneration() != settings.round || m_players != settings.players ||
+        (settings.chaos && !m_map.CanCommitChaosReplay(*settings.chaos)) ||
         (!settings.walls && m_walls.Count() != 0) || !settings.hits) return false;
     SessionOperation operation(m_busy);
     if (!m_map.ApplyDifficulty(settings.difficulty)) return Fail(m_map.Error());
@@ -698,6 +713,7 @@ bool CCSOLScenarioSession::CommitReplaySettings(CCSOLScenarioReplaySettings& set
     // Character/loadout ownership stays in the runtime and is rebound on spawn.
     m_players->Clear();
     if (!ResetWallUpgradeChallenge()) return false;
+    if (settings.chaos && !m_map.CommitChaosReplay(*settings.chaos)) return false;
     settings.consumed = true;
     m_error = {};
     return true;

@@ -57,7 +57,8 @@ bool TriggerRound::BeginOrdinary(const WaveTable& table, const RoundRow& round,
 
 bool TriggerRound::Begin(const WaveTable& table, const TriggerRuleTable& rules,
     const TriggerVolumes& volumes, const RoundRow& round, float now, float freezeTime,
-    SpawnPoints& points, TriggerWaveEvents& events, ConfigError& error, bool* committed)
+    SpawnPoints& points, TriggerWaveEvents& events, ConfigError& error, bool* committed,
+    std::optional<std::span<const std::int16_t>> goals)
 {
     error = {};
     if (committed) *committed = false;
@@ -101,7 +102,7 @@ bool TriggerRound::Begin(const WaveTable& table, const TriggerRuleTable& rules,
     if (!waves.Prepare(table, waveIds, error)) return false;
     auto triggers = triggers_;
     triggers.ClearUsedTriggers();
-    if (!triggers.Install(rules, volumes, group, error)) return false;
+    if (!triggers.Install(rules, volumes, group, error, goals)) return false;
 
     struct StartScope
     {

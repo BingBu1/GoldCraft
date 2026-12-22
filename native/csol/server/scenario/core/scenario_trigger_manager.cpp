@@ -11,6 +11,17 @@ void CCSOLTriggerManager::BeginMap()
     m_status = CSOLTriggerCollection::NotCollected;
 }
 
+bool CCSOLTriggerManager::InstallMapTriggerFile(csol::scenario::TriggerVolumes volumes,
+    const std::shared_ptr<const CSOLScenarioEntityAccess>& access)
+{
+    // File load/free may reenter the owner and revoke or replace this map.
+    if (!access || !access->Allowed() || m_access != access ||
+        m_status != CSOLTriggerCollection::NeedsMapTriggerFile) return false;
+    m_volumes = std::move(volumes);
+    m_status = CSOLTriggerCollection::Ready;
+    return true;
+}
+
 CSOLTriggerCollection CCSOLTriggerManager::CollectMap()
 {
     const auto access = m_access;

@@ -104,7 +104,7 @@ struct Waves final:csol::scenario::TriggerWaveEvents
     void WavesChanged(std::span<const std::uint16_t>)override{++changes;if(onChanged)onChanged();}
     void WaveActivated(std::uint16_t)override{++activated;throw std::runtime_error("BeginRound must not activate a wave");}
     void BeforeSpatialWaveEnd(std::uint16_t)override{throw std::runtime_error("unexpected wave end");}
-    void GoalReached()override{throw std::runtime_error("unexpected goal");}
+    void GoalReached(const csol::scenario::GoalTrigger&)override{throw std::runtime_error("unexpected goal");}
 };
 
 struct Fixture

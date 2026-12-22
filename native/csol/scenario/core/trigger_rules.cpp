@@ -2,7 +2,10 @@
 #include "trigger_rules.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
+#include <cmath>
+#include <string>
 #include <utility>
 
 namespace csol::scenario
@@ -94,6 +97,46 @@ bool ReadTriggerRules(std::string_view bytes, TriggerRuleTable& output, ConfigEr
         candidate.rows.push_back(std::move(row));
     }
     output = std::move(candidate);
+    return true;
+}
+
+bool ReadMapTriggerVolumes(std::string_view bytes, TriggerVolumes& output, ConfigError& error)
+{
+    CsvDocument source;
+    if (!ReadCsv(bytes, source, error)) return false;
+    TriggerVolumes candidate;
+    std::array<float, 6> bounds{};
+    for (const auto& record : source.records)
+    {
+        int id{};
+        if (!Integer(Field(record, 0), id))
+        {
+            error = {record.byteOffset, "invalid MAP_TRG trigger id"};
+            return false;
+        }
+        for (std::size_t column = 0; column < bounds.size(); ++column)
+        {
+            auto value = TrimStart(Field(record, column + 1));
+            if (value.empty()) continue;
+            if (value.front() == '+') value.remove_prefix(1);
+            double parsed{};
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+            const float narrowed = static_cast<float>(parsed); // atof double, stored as float
+            if (result.ec != std::errc{} || !std::isfinite(narrowed))
+            {
+                error = {record.byteOffset, "invalid MAP_TRG bound in column " + std::to_string(column + 1)};
+                return false;
+            }
+            bounds[column] = narrowed;
+        }
+        TriggerVolume volume;
+        volume.id = static_cast<std::int16_t>(id);
+        std::copy_n(bounds.begin(), 3, volume.mins.begin());
+        std::copy_n(bounds.begin() + 3, 3, volume.maxs.begin());
+        candidate.Register(volume);
+    }
+    output = std::move(candidate);
+    error = {};
     return true;
 }
 }

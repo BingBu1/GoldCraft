@@ -71,6 +71,12 @@ bool ReadTriggerRuleResource(std::span<const std::byte> encoded, TriggerRuleTabl
     return DecodeResource(encoded, plain, error) && ReadTriggerRules(plain, output, error);
 }
 
+bool ReadMapTriggerResource(std::span<const std::byte> encoded, TriggerVolumes& output, ConfigError& error)
+{
+    std::string plain;
+    return DecodeResource(encoded, plain, error) && ReadMapTriggerVolumes(plain, output, error);
+}
+
 bool ReadChaosRouteResource(std::span<const std::byte> encoded, ChaosRouteTable& output, ConfigError& error)
 {
     std::string plain;

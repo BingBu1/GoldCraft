@@ -94,7 +94,7 @@ struct Waves final : csol::scenario::TriggerWaveEvents
     void WaveActivated(std::uint16_t) override {}
     void BeforeSpatialWaveEnd(std::uint16_t) override {}
     void WavesChanged(std::span<const std::uint16_t>) override {}
-    void GoalReached() override { throw std::runtime_error("no ready combat rules in this fixture"); }
+    void GoalReached(const csol::scenario::GoalTrigger&) override { throw std::runtime_error("no ready combat rules in this fixture"); }
 };
 struct UnusedExecutor final : CCSOLMonsterDeathExecutor
 {
@@ -1258,7 +1258,7 @@ struct RoundRulesFixture
             engine.messages.contains("TextMsg") && engine.messages.at("TextMsg") == gmsgTextMsg,
             "registered rules expose their real trigger consumer and SDK message channels");
         player = Player(1,Vector(32,0,0));
-        wire.packets.clear(); goal->GoalReached();
+        wire.packets.clear(); goal->GoalReached({});
         Check(!rules->IsGameStarted() && !rules->m_bRoundTerminating && wire.packets.empty(),
             "a goal request before the first round cannot fabricate pending success");
         rules->RestartRound();
@@ -1343,7 +1343,7 @@ void RegisteredRulesRoundSuccess(Engine& engine)
             "stage success sends exact sound, CT/T score, outcome or reward event, and reward state before a seven-second deadline");
         Check(first.calls == 1 && second.calls == 1 && first.gib == GIB_NORMAL && second.gib == GIB_NORMAL &&
             !first.attacker && !second.attacker, "actual apache enumeration continues after the first controlled Killed callback frees itself");
-        f.wire.packets.clear(); f.goal->GoalReached(); f.Tick(deadline-0.25f);
+        f.wire.packets.clear(); f.goal->GoalReached({}); f.Tick(deadline-0.25f);
         Check(f.rules->m_iNumCTWins == 1 && f.wire.packets.empty() && f.wire.cleanups == 1,
             "repeated completion and pre-deadline manager ticks do not duplicate success or rebuild the loaded group");
         // The requested option is latched in real Precache; a mid-map change
@@ -1362,14 +1362,14 @@ void RegisteredRulesRoundSuccess(Engine& engine)
             f.rules->m_flRestartRoundTime == finalDeadline &&
             f.wire.Completion(engine.messages.at("MPToCL"),gmsgTeamScore,2,reward,gmsgTextMsg),
             "new group completes the final row using the map-latched five/thirty-second policy");
-        f.wire.packets.clear(); f.rules->RestartRound(); f.goal->GoalReached(); f.Tick(finalDeadline-0.25f);
+        f.wire.packets.clear(); f.rules->RestartRound(); f.goal->GoalReached({}); f.Tick(finalDeadline-0.25f);
         Check(f.wire.cleanups == 2 && f.wire.packets.empty() && !f.rules->IsGameOver() && f.rules->m_iNumCTWins == 2,
             "final-result wait rejects restart/repeated goal and remains incomplete until its deadline");
         f.Tick(finalDeadline);
         Check(!CSOL_RulesRejected() && !f.rules->IsGameOver() && f.rules->IsGameStarted() && !f.rules->IsFreezePeriod() &&
             f.rules->m_bRoundTerminating && f.rules->m_flRestartRoundTime == 0 && f.wire.cleanups == 2 && f.wire.packets.empty(),
             "default final deadline keeps native controls in free play while retaining the old wave/trigger stop gate");
-        f.rules->RestartRound(); f.goal->GoalReached(); f.Scans(2);
+        f.rules->RestartRound(); f.goal->GoalReached({}); f.Scans(2);
         Check(!f.rules->IsGameOver() && f.rules->m_bRoundTerminating && f.rules->m_iNumCTWins == 2 &&
             f.wire.cleanups == 2 && f.wire.packets.empty(), "free-play rules do not consume a stale pending target or score another goal");
     }
@@ -1401,7 +1401,7 @@ void RegisteredRulesRoundReentry(Engine& engine)
             const bool selected = variant < 3 ? steps++ == variant : edge == 'e' && ends++ == variant-3;
             if (!selected || attempted) return;
             ++attempted; const auto packets = f.wire.packets.size();
-            f.goal->GoalReached(); f.rules->RestartRound();
+            f.goal->GoalReached({}); f.rules->RestartRound();
             Check(f.wire.packets.size() == packets && f.wire.cleanups == 1,
                 "actual public restart and goal reentry cannot start nested completion or cleanup inside an open packet");
         };
@@ -1455,7 +1455,7 @@ void RegisteredRulesRoundMessageFailure(Engine& engine)
         !f.rules->m_bRoundTerminating && f.wire.cleanups == 1,
         "missing required round-clear writer rejects before a packet, score mutation, pending transition or cleanup");
     g_engfuncs.pfnWriteString = write;
-    f.goal->GoalReached(); f.rules->RestartRound(); f.Scans(2);
+    f.goal->GoalReached({}); f.rules->RestartRound(); f.Scans(2);
     Check(f.wire.packets.empty() && f.wire.cleanups == 1 && f.rules->m_iNumCTWins == 0,
         "restoring a writer does not silently resume rejected map rules or repeat a partial completion");
 }
@@ -1554,7 +1554,7 @@ void RegisteredRulesFinishChoice(Engine& engine)
         }
         else Check(FreePlayState(f) && !edges.catalogLoads && !edges.mapChecks && !edges.changes && !edges.warnings,
             "current action zero retains free play without evaluating an unused invalid map or issuing a warning");
-        f.goal->GoalReached(); f.rules->RestartRound(); f.Scans(8);
+        f.goal->GoalReached({}); f.rules->RestartRound(); f.Scans(8);
         Check(edges.changes == (change ? 1 : 0) && edges.mapChecks == (change ? 1 : 0) &&
             f.rules->m_iNumCTWins == 2 && f.wire.cleanups == 2 && f.wire.packets.empty() && !edges.warnings,
             "repeated final ticks, goal and restart do not retry a change request or resume old stage triggers");
@@ -1602,7 +1602,7 @@ void RegisteredRulesFinishFallback(Engine& engine)
         f.Tick(deadline);
         Check(FreePlayState(f) && edges.warnings == 1 && edges.changes == 0 && edges.mapChecks == (variant == 8 ? 1 : 0),
             "invalid policy, catalog identity/subtype/support, engine refusal or missing edge falls back once without rejecting current gameplay");
-        engine.Set("csol_scenario_finish_action","0"); f.goal->GoalReached(); f.rules->RestartRound(); f.Scans(5);
+        engine.Set("csol_scenario_finish_action","0"); f.goal->GoalReached({}); f.rules->RestartRound(); f.Scans(5);
         Check(FreePlayState(f) && edges.warnings == 1 && edges.changes == 0 && edges.mapChecks == (variant == 8 ? 1 : 0),
             "corrected configuration cannot repeatedly reapply an already consumed final policy or duplicate its warning");
     }
@@ -1618,7 +1618,7 @@ void RegisteredRulesFinishReentry(Engine& engine)
         {
             if (point != boundary || attempted) return;
             ++attempted; const auto checks = edges.mapChecks, changes = edges.changes;
-            f.rules->Think(); f.rules->RestartRound(); f.goal->GoalReached();
+            f.rules->Think(); f.rules->RestartRound(); f.goal->GoalReached({});
             Check(checks == edges.mapChecks && changes == edges.changes && f.wire.cleanups == 2 && f.wire.packets.empty(),
                 "actual rule reentry at finish-policy engine boundaries cannot initiate nested final actions");
             engine.Set("csol_scenario_finish_action","0"); engine.Set("csol_scenario_nextmap","changed_after_snapshot");
@@ -1718,7 +1718,7 @@ void RegisteredRulesFinalTextReentry(Engine& engine)
             Check(!f.rules->m_bRoundTerminating && f.rules->m_flRestartRoundTime == 0,
                 "final-clear prompt is sent before the actual final TerminateRound commit");
             const auto packets = f.wire.packets.size();
-            f.rules->Think(); f.goal->GoalReached(); f.rules->RestartRound();
+            f.rules->Think(); f.goal->GoalReached({}); f.rules->RestartRound();
             Check(f.wire.packets.size() == packets && f.rules->m_iNumCTWins == 2 && f.wire.cleanups == 2 &&
                 !f.rules->m_bRoundTerminating && f.rules->m_flRestartRoundTime == 0,
                 "real reentry at each final TextMsg boundary cannot duplicate final clear or commit a nested deadline");
@@ -1728,7 +1728,7 @@ void RegisteredRulesFinalTextReentry(Engine& engine)
             f.rules->m_flRestartRoundTime == engine.globals.time+30.0f &&
             f.wire.Completion(engine.messages.at("MPToCL"),gmsgTeamScore,2,false,gmsgTextMsg),
             "final completion sends one Chinese prompt between RoundClear and both team scores then commits its deadline");
-        f.wire.packets.clear(); f.goal->GoalReached(); f.rules->RestartRound(); f.Scans(2);
+        f.wire.packets.clear(); f.goal->GoalReached({}); f.rules->RestartRound(); f.Scans(2);
         Check(f.wire.packets.empty() && f.wire.cleanups == 2 && f.rules->m_iNumCTWins == 2,
             "final prompt is not repeated after the completion stack has returned");
     }
@@ -1780,7 +1780,7 @@ void RegisteredRulesFinalTextFailure(Engine& engine)
             f.wire.PacketIs(0,MSG_BROADCAST,9,{{'t',0,"spk \"RoundClear\"\n"}}),
             "final TextMsg channel/writer failure rejects after RoundClear but before final deadline and score/reward suffix");
         gmsgTextMsg = originalId; g_engfuncs.pfnWriteByte = originalByte;
-        f.wire.packets.clear(); f.goal->GoalReached(); f.rules->RestartRound(); f.Scans(2);
+        f.wire.packets.clear(); f.goal->GoalReached({}); f.rules->RestartRound(); f.Scans(2);
         Check(CSOL_RulesRejected() && f.wire.packets.empty() && f.wire.cleanups == 2 &&
             f.rules->m_flRestartRoundTime == 0 && !f.rules->m_bRoundTerminating && f.rules->m_iNumCTWins == 2,
             "restoring final text facilities does not silently resume the rejected completion");

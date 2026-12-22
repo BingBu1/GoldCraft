@@ -144,7 +144,7 @@ struct Events : TriggerWaveEvents
     void BeforeSpatialWaveEnd(std::uint16_t) override { Invoke('e'); }
     void WavesChanged(std::span<const std::uint16_t> ids) override
     { summaries.emplace_back(ids.begin(), ids.end()); const auto* p = map.SpawnPoints().Points().FindMonsterPoint(1, 1); quotas.push_back(p ? p->consumed : 0); Invoke('r'); }
-    void GoalReached() override { Invoke('g'); }
+    void GoalReached(const csol::scenario::GoalTrigger&) override { Invoke('g'); }
 };
 void DenyAll(CCSOLScenarioMap& map, Events& events)
 {

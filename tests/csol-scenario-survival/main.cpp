@@ -33,7 +33,7 @@ struct Events final : TriggerWaveEvents
     void BeforeSpatialWaveEnd(std::uint16_t) override {}
     void WavesChanged(std::span<const std::uint16_t> ids) override
     { ++summaries; active.assign(ids.begin(), ids.end()); }
-    void GoalReached() override { ++goals; }
+    void GoalReached(const csol::scenario::GoalTrigger&) override { ++goals; }
 };
 struct DispatchState { std::size_t calls{}; bool valid{true}; const MonsterTypeTable* types{}; };
 void Dispatch(void* context, const WaveRow& row, RowClock&)

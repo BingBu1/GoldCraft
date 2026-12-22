@@ -162,7 +162,7 @@ struct WaveObserver final : csol::scenario::TriggerWaveEvents
     void WaveActivated(std::uint16_t) override {}
     void BeforeSpatialWaveEnd(std::uint16_t) override {}
     void WavesChanged(std::span<const std::uint16_t>) override {++summaries;}
-    void GoalReached() override {}
+    void GoalReached(const csol::scenario::GoalTrigger&) override {}
 };
 
 struct UnusedDeathExecutor final : CCSOLMonsterDeathExecutor
@@ -599,7 +599,7 @@ struct ScanActions final : csol::scenario::TriggerActions
     void DrainOrdinaryMonsters() override { Check(false, "unexpected trigger monster drain"); }
     bool EndWave(std::uint16_t,bool) override {return false;}
     void RefreshWaves() override {++refreshes;}
-    void GoalReached() override {++goals;}
+    void GoalReached(const csol::scenario::GoalTrigger&) override {++goals;}
 };
 
 void InstallScanProgram(csol::scenario::TriggerProgram& program)

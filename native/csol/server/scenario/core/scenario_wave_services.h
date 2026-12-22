@@ -27,7 +27,7 @@ public:
     void BeforeSpatialWaveEnd(std::uint16_t id) override;
     bool DrainOrdinaryMonsters(csol::scenario::ConfigError& error) override;
     void WavesChanged(std::span<const std::uint16_t> active) override;
-    void GoalReached() override;
+    void GoalReached(const csol::scenario::GoalTrigger& goal) override;
     // Trusted registrations. Snapshot/token removal and recursive-dispatch
     // rejection are host safety adaptations; CSO's list mutation semantics
     // are not established. Preserve current order, honor removals before later

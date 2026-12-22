@@ -9,6 +9,8 @@ namespace csol::scenario
 {
 struct TriggerRuleTable;
 struct ChaosRouteTable;
+class TriggerVolumes;
+bool ReadMapTriggerResource(std::span<const std::byte> encoded, TriggerVolumes& output, ConfigError& error);
 // Import raw .cso resource bytes from the game filesystem. The caller selects
 // encrypted input explicitly; there is no reliable format magic to autodetect.
 // Decode a private copy, trim only terminal NUL padding, then validate the CSV.

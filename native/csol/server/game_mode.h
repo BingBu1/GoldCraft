@@ -10,6 +10,9 @@ void CSOL_InitGameModes();
 // -1 means no valid prepared mode; callers must not silently choose a mode.
 int CSOL_LockedGameMode();
 bool CSOL_GameModeIsolationReady();
+// zbs_rrr_set for first Chaos initialization and explicit replay. Reading this
+// never draws a random value; positive fractions retain original truncation.
+bool CSOL_RequestedChaosRoute(float& output);
 // Captured by a new map or explicit challenge replay; changing the CVAR alone
 // never retunes difficulty/drop tables partway through combat.
 bool CSOL_RequestedScenarioDifficulty(std::uint16_t& output);

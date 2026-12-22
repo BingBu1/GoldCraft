@@ -17,7 +17,8 @@ public:
     bool Begin(const WaveTable& table, const TriggerRuleTable& rules,
         const TriggerVolumes& volumes, const RoundRow& round,
         float now, float freezeTime, SpawnPoints& points,
-        TriggerWaveEvents& events, ConfigError& error, bool* committed = nullptr);
+        TriggerWaveEvents& events, ConfigError& error, bool* committed = nullptr,
+        std::optional<std::span<const std::int16_t>> goals = std::nullopt);
     // MP113A1F77: ordinary subtypes copy every waveTypes ID into the active
     // list. They have no temporary TRG group or spatial trigger program.
     bool BeginOrdinary(const WaveTable& table, const RoundRow& round,

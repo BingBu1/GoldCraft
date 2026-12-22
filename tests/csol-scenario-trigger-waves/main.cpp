@@ -48,7 +48,7 @@ struct Events final : TriggerWaveEvents
     }
     void WavesChanged(std::span<const std::uint16_t> active) override
     { ::Check(Copy(active) == Copy(waves.ActiveWaves()), "refresh observer receives current actual controller list"); Add('r'); }
-    void GoalReached() override { Add('g'); }
+    void GoalReached(const csol::scenario::GoalTrigger&) override { Add('g'); }
     std::vector<std::pair<char, std::uint16_t>> Tags() const
     { std::vector<std::pair<char, std::uint16_t>> result; for (const auto& event : log) result.emplace_back(event.kind, event.id); return result; }
 };
@@ -192,7 +192,7 @@ void Failures()
     Check(events.log.empty() && Copy(controller.ActiveWaves()) == std::vector<std::uint16_t>{7, 7} && controller.FindWave(8)->StartOffset()==0 && controller.FindWave(8)->Clocks()[0].next==2, "first invalid activation suppresses later cached wave activation ends goal and refresh");
     Check(controller.FindWave(7)->Clocks()[0].next == before.next && controller.FindWave(7)->Clocks()[0].end == before.end && schedule.nextThink == 999 && schedule.start == 10 && schedule.elapsed == 7, "invalid wave activation retains prior clock and all schedule fields");
     const auto error = failed.Error().message;
-    failed.ActivateWave(404, 0); failed.EndWave(7, true); failed.RefreshWaves(); failed.GoalReached();
+    failed.ActivateWave(404, 0); failed.EndWave(7, true); failed.RefreshWaves(); failed.GoalReached({});
     Check(!failed.Valid() && failed.Error().message == error && events.log.empty() && Copy(controller.ActiveWaves()) == std::vector<std::uint16_t>{7, 7}, "failed adapter remains failed and all subsequent public actions stay suppressed");
     Check(program.UsedTriggers().empty(), "failed activation does not commit the later once-only used state");
     WaveTriggerActions fresh(controller, schedule, events); fresh.ActivateWave(8, 3.5f);
@@ -226,7 +226,7 @@ void ObserverFailures()
             actions.Error().message == (diagnostic ? "observer failed before dispatch" : ""),
             "pre-dispatch cancellation stays distinct from observer failure");
         events.observerValid = true; events.observerError = {};
-        actions.ActivateWave(7, 4); actions.EndWave(7, true); actions.RefreshWaves(); actions.GoalReached();
+        actions.ActivateWave(7, 4); actions.EndWave(7, true); actions.RefreshWaves(); actions.GoalReached({});
         Check(!actions.Current() && events.log.empty() && controller.ActiveWaves().empty() && schedule.nextThink == 900,
             "same adapter latches failed or cancelled observer even after its observation fields recover");
     }
@@ -255,7 +255,7 @@ void ObserverFailures()
         Check(program.UsedTriggers().empty() && program.Arrivals() == 0 && controller.FindWave(8)->StartOffset() == 0,
             "failed activation does not disable its one-shot or modify the later preloaded wave");
         events.observerValid = true; events.observerError = {}; events.callback = {};
-        actions.RefreshWaves(); actions.GoalReached();
+        actions.RefreshWaves(); actions.GoalReached({});
         Check(!actions.Valid() && events.log.size() == 1, "callback cancellation remains latched for this dispatch");
     }
     for (bool diagnostic : {false, true})

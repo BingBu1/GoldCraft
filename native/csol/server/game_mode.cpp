@@ -7,6 +7,7 @@
 #include "../../include/goldcraft/csol_game_mode_api.hpp"
 
 #include <charconv>
+#include <cmath>
 #include <string_view>
 
 namespace
@@ -22,6 +23,8 @@ cvar_t nextScenarioMap{"csol_scenario_nextmap", "zs_deadend", FCVAR_SERVER};
 // lookup; a positive ID is required when maplist names a file twice (e.g.
 // zs_decoy 113 and event 197) and must name the loading map.
 cvar_t scenarioMapId{"csol_scenario_map_id", "0", FCVAR_SERVER};
+// MP11DBA0F0 / 114A1003: original route override, sampled at initial setup.
+cvar_t chaosRoute{"zbs_rrr_set", "0", FCVAR_SERVER};
 bool registered{};
 
 void InitialScenarioMapId()
@@ -84,6 +87,7 @@ void CSOL_InitGameModes()
     CVAR_REGISTER(&finishAction);
     CVAR_REGISTER(&nextScenarioMap);
     CVAR_REGISTER(&scenarioMapId);
+    CVAR_REGISTER(&chaosRoute);
     CSOL_InitGameplaySettings();
     // Command-buffer +cvar ordering is not a first-map contract. The launcher
     // supplies this explicit option, consumed once after real registration and
@@ -100,6 +104,16 @@ void CSOL_InitGameModes()
 
 int CSOL_LockedGameMode() { return modes.LockedMode(); }
 bool CSOL_GameModeIsolationReady() { return modes.PluginIsolationReady(); }
+
+bool CSOL_RequestedChaosRoute(float& output)
+{
+    // MP1137FDD1 consumes the registered float, not an integer string parser.
+    // Reject invalid conversion inputs without changing the caller's state.
+    if (!registered || !std::isfinite(chaosRoute.value) || chaosRoute.value >= 2147483648.0f)
+        return false;
+    output = chaosRoute.value;
+    return true;
+}
 
 bool CSOL_RequestedScenarioDifficulty(std::uint16_t& output)
 {

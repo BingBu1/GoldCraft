@@ -24,7 +24,7 @@ public:
         return false;
     }
     virtual void WavesChanged(std::span<const std::uint16_t> active) = 0;
-    virtual void GoalReached() = 0;
+    virtual void GoalReached(const GoalTrigger& trigger) = 0;
 };
 
 // Make one adapter for a trigger dispatch and check Error afterwards. Invalid
@@ -40,7 +40,7 @@ public:
     bool EndWave(std::uint16_t id, bool spatial) override;
     void DrainOrdinaryMonsters() override;
     void RefreshWaves() override;
-    void GoalReached() override;
+    void GoalReached(const GoalTrigger& trigger) override;
     const ConfigError& Error() const { Current(); return error_; }
     bool Current() const override;
     bool Valid() const { return Current(); }

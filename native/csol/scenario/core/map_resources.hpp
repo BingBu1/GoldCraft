@@ -75,6 +75,9 @@ public:
     bool BeginMapFromCatalog(RulesProfile profile, std::string_view mapName,
         ResourceFileApi files, ResourceError& error, std::optional<int> selectedMapId = {});
     bool Reload(ResourceFileApi files, ResourceError& error);
+    // MP1139D35A: only after the BSP zbstrigger map is empty. Host admission
+    // rejects missing files/required geometry, preserving output on failure.
+    bool LoadMapTriggerVolumes(ResourceFileApi files, TriggerVolumes& output, ResourceError& error) const;
     // Recalculate from immutable source attributes, never from a previous
     // difficulty's scaled values. Call only after old monsters are retired.
     bool ApplyDifficulty(const DifficultyResources& difficulty, ConfigError& error);

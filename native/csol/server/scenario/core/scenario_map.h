@@ -57,6 +57,31 @@ public:
     { return EntityAccessAllowed() && !Busy() && m_resources.CheckDifficulty(difficulty, error); }
     bool BeginRound(std::size_t roundIndex, float now, float freezeTime,
         csol::scenario::TriggerWaveEvents& events);
+    // Non-restore initialization only. The rules owner supplies the original
+    // override/random inputs; ordinary BeginRound must retain this selection.
+    bool InitializeChaosRoute(float routeOverride, std::uint32_t randomValue,
+        csol::scenario::ConfigError& error);
+    const std::optional<csol::scenario::ChaosRoomState>& ChaosState() const { return m_chaosState; }
+    // Host replay policy. Only a fresh challenge can replace the route.
+    class ChaosReplay
+    {
+        friend class CCSOLScenarioMap;
+        std::shared_ptr<const CSOLScenarioEntityAccess> access;
+        std::uint64_t generation{};
+        csol::scenario::ChaosRoomState previous, start;
+    public:
+        const auto& Start() const { return start; }
+    };
+    bool PrepareChaosReplay(float routeOverride, std::uint32_t randomValue, ChaosReplay& replay,
+        csol::scenario::ConfigError& error) const;
+    bool CanCommitChaosReplay(const ChaosReplay& replay) const;
+    bool CommitChaosReplay(ChaosReplay& replay);
+    bool PrepareChaosExit(const csol::scenario::GoalTrigger& goal,
+        csol::scenario::ChaosRoomState& next, csol::scenario::ConfigError& error) const;
+    // Call only after old-room completion; reject callbacks from retired rounds.
+    bool CommitChaosExit(const csol::scenario::GoalTrigger& goal,
+        csol::scenario::ChaosRoomState previous, std::uint64_t generation,
+        csol::scenario::ConfigError& error);
     // Called from scenario GameRules after its continuation timers. Read actual
     // rule gates, but use its separately maintained alive-CT snapshot; total CT
     // count and the scanner's current slot are not substitutes for that value.
@@ -146,7 +171,8 @@ private:
         bool DrainOrdinaryMonsters(csol::scenario::ConfigError& error) override
         { return Check(error) && m_events.DrainOrdinaryMonsters(error) && Check(error); }
         void WavesChanged(std::span<const std::uint16_t> active) override;
-        void GoalReached() override { csol::scenario::ConfigError error; if (Check(error)) m_events.GoalReached(); }
+        void GoalReached(const csol::scenario::GoalTrigger& goal) override
+        { csol::scenario::ConfigError error; if (Check(error)) m_events.GoalReached(goal); }
     private:
         CCSOLScenarioMap& m_owner;
         csol::scenario::TriggerWaveEvents& m_events;
@@ -170,6 +196,7 @@ private:
     CCSOLTriggerPlayerScan m_scan;
     csol::scenario::ResourceError m_error;
     std::optional<std::size_t> m_roundIndex;
+    std::optional<csol::scenario::ChaosRoomState> m_chaosState;
     // Retained across maps so the same round index cannot revive old callbacks.
     std::uint64_t m_roundGeneration{};
     std::array<CSOLActiveWave, 30> m_waveSummary{};

@@ -42,6 +42,9 @@ class CCSOLScenarioReplaySettings
     std::uint64_t round{};
     float experienceRatio{}, joinLevelRatio{};
     bool consumed{};
+    std::optional<CCSOLScenarioMap::ChaosReplay> chaos;
+public:
+    std::size_t StartRound() const { return chaos ? static_cast<std::size_t>(chaos->Start().room) : 0; }
 };
 
 // Owned by the selected GameRules. Precache must run after g_pGameRules has

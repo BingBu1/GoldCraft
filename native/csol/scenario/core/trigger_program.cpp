@@ -18,7 +18,7 @@ struct ExecutionScope
 }
 
 bool TriggerProgram::Install(const TriggerRuleTable& table, const TriggerVolumes& volumes,
-    int group, ConfigError& error)
+    int group, ConfigError& error, std::optional<std::span<const std::int16_t>> goals)
 {
     error = {};
     if (executing_)
@@ -65,20 +65,30 @@ bool TriggerProgram::Install(const TriggerRuleTable& table, const TriggerVolumes
     // pointing at the one final overwritten state. Linear scanning preserves
     // that order and tests the exact box; it is bounded by configured rule rows.
     std::reverse(order.begin(), order.end());
+    std::optional<std::vector<std::int16_t>> selectedGoals;
+    if (goals) selectedGoals.emplace(goals->begin(), goals->end());
     matches_.reserve(order.size());
     states_ = std::move(states);
     order_ = std::move(order);
+    // MP1139D500 builds the route-filtered list in TRG source order; unlike
+    // spatial match nodes, this sequence must not be reversed or deduplicated.
+    goals_ = std::move(selectedGoals);
+    goalIndex_ = 0;
     return true;
 }
 
 bool TriggerProgram::CountGoal(const State& state, int aliveCtCount, TriggerActions& actions)
 {
     if (!actions.Current()) return false;
+    // MP1139C72E / 1139DD48: an empty Chaos list and non-selected g IDs
+    // contribute no arrivals, for both spatial and explicit-ID dispatch.
+    if (goals_ && (goals_->empty() || (*goals_)[goalIndex_] != state.rule.trigger)) return false;
     ++arrivals_;
     const auto count = std::bit_cast<std::int8_t>(static_cast<std::uint8_t>(aliveCtCount));
     if (static_cast<float>(std::bit_cast<std::int32_t>(arrivals_)) <
         static_cast<float>(count) * state.ratio) return false;
-    actions.GoalReached();
+    const GoalTrigger trigger{state.rule.trigger, state.rule.suffix};
+    actions.GoalReached(trigger);
     return actions.Current();
 }
 
@@ -89,7 +99,16 @@ void TriggerProgram::BeginMap()
     order_.clear();
     matches_.clear();
     used_.clear();
+    goals_.reset();
+    goalIndex_ = 0;
     arrivals_ = 0;
+}
+
+void TriggerProgram::BeginPlayerScanCycle()
+{
+    arrivals_ = 0;
+    // MP113884D8: rotate at cursor zero, before checking even the first slot.
+    if (goals_ && !goals_->empty()) goalIndex_ = (goalIndex_ + 1) % goals_->size();
 }
 
 void TriggerProgram::ClearUsedTriggers()

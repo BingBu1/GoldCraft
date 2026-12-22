@@ -25,7 +25,7 @@ struct Events final : csol::scenario::TriggerWaveEvents
     void WaveActivated(std::uint16_t) override {}
     void BeforeSpatialWaveEnd(std::uint16_t) override {}
     void WavesChanged(std::span<const std::uint16_t>) override {}
-    void GoalReached() override { throw std::runtime_error("control fixture cannot complete a map"); }
+    void GoalReached(const csol::scenario::GoalTrigger&) override { throw std::runtime_error("control fixture cannot complete a map"); }
 };
 struct NoDeath final : CCSOLMonsterDeathExecutor
 {

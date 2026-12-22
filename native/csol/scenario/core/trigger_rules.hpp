@@ -30,4 +30,11 @@ struct TriggerRuleTable
 // geometry fallback. Preserve all extra TRG columns without assigning guessed
 // behavior to hostCrashReset/roundTimeBase, which this loader does not consume.
 bool ReadTriggerRules(std::string_view bytes, TriggerRuleTable& output, ConfigError& error);
+
+// MP1139D35A..1139D4C9: read only when the BSP zbstrigger map is empty.
+// Headerless from row 0: col0 short id, col1..3 mins, col4..6 maxs, later
+// rows replace an earlier key. The six float locals are zeroed once before
+// the loop and an empty getter does not write, so an empty cell keeps the
+// previous row's value. Volumes have no entity (entityIndex 0).
+bool ReadMapTriggerVolumes(std::string_view bytes, TriggerVolumes& output, ConfigError& error);
 }

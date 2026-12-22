@@ -40,6 +40,48 @@ bool ReadFile(const std::string& path, ResourceFileApi files,
 }
 }
 
+bool MapResources::LoadMapTriggerVolumes(ResourceFileApi files, TriggerVolumes& output, ResourceError& error) const
+{
+    error = {};
+    if (mapName_.empty() || !files.load || !files.release)
+    {
+        error.detail.message = "MAP_TRG requires a scenario map session and file callbacks";
+        return false;
+    }
+    const std::string path = "maps/ZBS_MAP_TRG_" + mapName_ + ".cso";
+    int length = 0;
+    std::unique_ptr<unsigned char, decltype(files.release)> bytes(files.load(path.c_str(), &length), files.release);
+    ConfigError detail;
+    TriggerVolumes candidate;
+    if (!bytes)
+        detail.message = "required scenario MAP_TRG file is missing";
+    else if (length <= 0 || length > 8 * 1024 * 1024 || length % 8)
+        detail.message = "invalid encrypted scenario configuration size";
+    else if (ReadMapTriggerResource(std::as_bytes(std::span(bytes.get(), static_cast<std::size_t>(length))),
+        candidate, detail))
+    {
+        // Host admission safety: the original unchecked loader can leave a
+        // zero box for missing keys. Do not advertise required fallback
+        // geometry as loaded when it cannot execute this map's TRG rules.
+        // This does not alter TriggerProgram's original missing-key behavior
+        // or merge external volumes into a nonempty BSP trigger table.
+        if (tables_ && tables_->triggerRules)
+        {
+            for (const auto& rule : tables_->triggerRules->rows)
+            {
+                if (candidate.Find(rule.trigger)) continue;
+                error = {path, {0, "required scenario MAP_TRG volume is missing: " +
+                    std::to_string(rule.trigger)}};
+                return false;
+            }
+        }
+        output = std::move(candidate);
+        return true;
+    }
+    error = {path, std::move(detail)};
+    return false;
+}
+
 bool MapResources::BeginMapFromCatalog(std::string_view mapName, ResourceFileApi files, ResourceError& error)
 {
     return BeginCatalogImpl(mapName, files, error, {});

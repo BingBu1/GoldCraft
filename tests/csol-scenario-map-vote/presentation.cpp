@@ -2,6 +2,7 @@
 #include "../../native/csol/scenario/core/map_vote_presentation.hpp"
 #include "../../native/csol/image_codec.hpp"
 #include "../../native/csol/scenario/core/classic_survival.hpp"
+#include "../../native/csol/scenario/core/map_support.hpp"
 #include <algorithm>
 #include <set>
 #include <filesystem>
@@ -29,6 +30,8 @@ int main(int argc,char** argv)
     Check(p.card.w==200&&p.card.h==134&&p.cardImage.h==97&&p.cardLabel.w==170,"actual modern card layout");
     Check(p.confirm.x==715&&p.confirm.y==352&&p.confirm.w==172&&p.confirm.h==41,"original GlowButton placement");
     using namespace csol::scenario;
+    static_assert(HasMapGameplay("zs_chaos", 4) && !HasMapGameplay("zs_chaos", 1));
+    static_assert(HasMapGameplay("zs_nightmare", 1) && !HasMapGameplay("zs_nightmare", 4));
     const bool classics=p.maps.size()!=7;
     const bool later=p.maps.size()>10;
     Check(expanded?p.maps.size()==18:(p.maps.size()==7||p.maps.size()==10||p.maps.size()==14),
@@ -59,6 +62,17 @@ int main(int argc,char** argv)
         }
     }
     if(expanded){
+        constexpr std::pair<int,const char*> names[]{
+            {16074,"失落之城·原版50关"},{16075,"黑暗之门·原版20关"},{16076,"地狱围栏·原版50关"},
+            {16086,"失落之城·入门20关"},{16079,"失落之城·噩梦20关"},
+            {16087,"黑暗之门·入门20关"},{16080,"黑暗之门·噩梦20关"}};
+        for (const auto& [id,title] : names) {
+            const auto* card=p.Find(id);
+            Check(card && card->name==title,"survival variant label matches its actual round table");
+            if(card && IsLegacyDifficultyVoteId(id))
+                Check(card->description.find(id==16086 || id==16087 ? "(入门)" : "(噩梦)")!=std::string::npos,
+                    "legacy detail shows the matching original tier");
+        }
         const auto base=mv::ParsePresentation(Read(root/mv::PresentationResource));
         Check(base.maps.size()+std::size(LegacyDifficultyMaps)==p.maps.size(),"v2 extends a complete base");
         for(const auto& original:base.maps){

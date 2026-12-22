@@ -123,7 +123,7 @@ void CCSOLScenarioWaveServices::WavesChanged(std::span<const std::uint16_t>)
     // local 30-entry cache and checks identity around its engine query.
 }
 
-void CCSOLScenarioWaveServices::GoalReached()
+void CCSOLScenarioWaveServices::GoalReached(const csol::scenario::GoalTrigger&)
 {
     if (Pin())
         m_error.message = "scenario FinishRound consumers are not completely implemented";

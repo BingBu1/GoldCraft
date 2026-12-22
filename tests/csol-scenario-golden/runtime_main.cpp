@@ -72,7 +72,7 @@ struct Actions : TriggerActions
     void DrainOrdinaryMonsters() override { Check(false, "unexpected trigger monster drain"); }
     bool EndWave(std::uint16_t, bool) override { ++ended; return false; }
     void RefreshWaves() override { ++refreshed; }
-    void GoalReached() override { ++goals; }
+    void GoalReached(const csol::scenario::GoalTrigger&) override { ++goals; }
 };
 
 void UnknownExplicitRecords()

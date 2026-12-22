@@ -359,7 +359,17 @@ static void ScenarioHudInfo()
     FrozenSmokeDiagnostics(report);
     ParticleEffectsDiagnostics(report);
     HudStyleDiagnostics(report);
-    engine.Con_Printf("%s", report.str().c_str());
+    // The engine truncates a single long console print before the map vote
+    // and money diagnostics. Keep this work on the explicit info command.
+    auto text = report.view();
+    while (!text.empty())
+    {
+        auto count = std::min<std::size_t>(text.size(), 768);
+        const auto newline = text.substr(0, count).find('\n');
+        if (newline != text.npos) count = newline + 1;
+        engine.Con_Printf("%.*s", static_cast<int>(count), text.data());
+        text.remove_prefix(count);
+    }
 }
 static void Init()
 {

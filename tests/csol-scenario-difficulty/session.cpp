@@ -75,7 +75,7 @@ struct Events:TriggerWaveEvents
     void WaveActivated(std::uint16_t)override{if(callback)callback();}
     void BeforeSpatialWaveEnd(std::uint16_t)override{if(callback)callback();}
     void WavesChanged(std::span<const std::uint16_t>)override{if(callback)callback();}
-    void GoalReached()override{if(callback)callback();}
+    void GoalReached(const csol::scenario::GoalTrigger&)override{if(callback)callback();}
 };
 std::string ScalingTable()
 {

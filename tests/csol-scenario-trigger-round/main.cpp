@@ -104,7 +104,7 @@ struct Events : TriggerWaveEvents
     void BeforeSpatialWaveEnd(std::uint16_t id) override { Add('e', id); }
     void WavesChanged(std::span<const std::uint16_t> active) override
     { ::Check(std::equal(active.begin(), active.end(), round.Waves().ActiveWaves().begin(), round.Waves().ActiveWaves().end()), "summary uses committed active list"); Add('r'); }
-    void GoalReached() override { Add('g'); }
+    void GoalReached(const csol::scenario::GoalTrigger&) override { Add('g'); }
     std::vector<std::pair<char, std::uint16_t>> Tags() const
     { std::vector<std::pair<char, std::uint16_t>> out; for (const auto& e : log) out.emplace_back(e.type, e.id); return out; }
 };

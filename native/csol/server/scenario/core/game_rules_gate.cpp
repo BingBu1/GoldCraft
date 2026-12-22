@@ -64,6 +64,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <bit>
 
@@ -562,7 +563,15 @@ public:
             return false;
         }
         if (!OwnsRules()) return false;
-        if (!UpdateSpawnCapacity(0)) return false;
+        const auto* initialTables = m_runtime->session->Map().Tables();
+        if (initialTables && initialTables->scenarioType == 4)
+        {
+            // MP1141239D initializes the route on the first player, not during
+            // world activation. Do not sample zbs_rrr_set before server.cfg or
+            // advertise capacity for an unselected physical room.
+            m_iSpawnPointCount_CT = m_iSpawnPointCount_Terrorist = 0;
+        }
+        else if (!UpdateSpawnCapacity(0)) return false;
         // A valid map can accept team/character selection before combat is
         // installed. Keep that state explicit: it cannot start a round or
         // respawn a combatant, and never claims that the map is playable.
@@ -1132,7 +1141,19 @@ public:
         const auto previousRound = session->Map().RoundGeneration();
         const auto pending = m_pendingRound;
         auto replay = std::move(m_replaySettings);
-        const auto nextRound = replay ? 0 : m_phase == Phase::Advancing ? *pending : m_roundIndex;
+        const auto* initialTables = session->Map().Tables();
+        const bool chaos = initialTables && initialTables->scenarioType == 4;
+        if (chaos && !session->Map().ChaosState())
+        {
+            CSOL_RejectGameRules("Scenario chaos challenge has no selected route.");
+            return;
+        }
+        // Capacity and BeginRound use the prepared START, while the HUD starts
+        // at stage one even if START is a different physical room.
+        const auto nextRound = replay ? replay->StartRound() :
+            chaos ? static_cast<std::size_t>(session->Map().ChaosState()->room) :
+            m_phase == Phase::Advancing ? *pending : m_roundIndex;
+        const auto displayRound = replay ? 0u : chaos ? m_displayRound : nextRound;
         const auto ownerCurrent = [&]()
         {
             return Ready() && m_runtime == runtime && runtime->session == session &&
@@ -1238,12 +1259,13 @@ public:
         // A committed same-map replay is a new challenge. Ordinary stage
         // progression keeps the original origin; cancelled replay never gets
         // here and must not erase the old challenge's elapsed time.
-        if (!tables || !m_roundClock.BeginRound(nextRound, tables->rounds.rows.size(), now, replay != nullptr))
+        if (!tables || !m_roundClock.BeginRound(displayRound, tables->rounds.rows.size(), now, replay != nullptr))
         {
             CSOL_RejectGameRules("Scenario round clock metadata is invalid.");
             return;
         }
         m_roundIndex = nextRound;
+        m_displayRound = displayRound;
         if (replay) { m_teamKillsSent = {}; m_teamKillsNext = -1.0f; }
         m_pendingRound.reset();
         m_completionLocked = false;
@@ -1639,7 +1661,7 @@ public:
         const auto* tables = m_runtime->session->Map().Tables();
         csol::scenario::RoundSettings settings;
         csol::scenario::ConfigError error;
-        const auto round = m_runtime->session->Map().RoundIndex().value_or(0);
+        const auto round = m_runtime->session->Map().RoundIndex().value_or(m_roundIndex);
         if (!tables || !csol::scenario::ReadRoundSettings(tables->rounds, round, settings, error))
         {
             CSOL_RejectGameRules("Scenario observer has no current spawn group.");
@@ -1653,7 +1675,9 @@ public:
     }
     edict_t* SelectSpawn(CBasePlayer& player)
     {
-        if (!SelectionReady()) return nullptr;
+        // Native ClientPutInServer -> Spawn reaches this before team choice.
+        // Capacity is deliberately unavailable until Chaos chooses its START.
+        if (!InitializeFirstRoom() || !SelectionReady()) return nullptr;
         if (!Ready() || player.m_bJustConnected || player.m_iTeam == UNASSIGNED ||
             player.m_iTeam == SPECTATOR || (player.pev->flags & FL_SPECTATOR) ||
             m_runtime->session->Map().State() == CSOLScenarioMapState::EntitiesCollected)
@@ -1839,11 +1863,45 @@ public:
         csol::scenario::ConfigError status;
         if (Check(status)) events->WavesChanged(active);
     }
-    void GoalReached() override
+    void GoalReached(const csol::scenario::GoalTrigger& goal) override
+    {
+        if (!Ready() || m_restarting || m_completing || m_completionLocked || m_phase != Phase::Playing) return;
+        const auto runtime = m_runtime;
+        const auto session = runtime->session;
+        auto& map = session->Map();
+        const auto* tables = map.Tables();
+        if (!tables || tables->scenarioType != 4) { GoalReached(); return; }
+        const auto gameplay = runtime->gameplay;
+        const auto events = runtime->waveEvents;
+        const auto access = map.EntityAccess();
+        const auto generation = map.RoundGeneration();
+        const auto previous = map.ChaosState();
+        csol::scenario::ChaosRoomState next;
+        csol::scenario::ConfigError error;
+        if (!previous || !map.PrepareChaosExit(goal, next, error))
+        {
+            CSOL_RejectGameRules(error.message.empty() ? "Scenario chaos exit has no route." : error.message.c_str());
+            return;
+        }
+        // MP1139C795/1139DDAE: FinishRound sees the old room. The exit setter
+        // runs afterward, and cannot mutate an owner retired by that callback.
+        if (!GoalReached()) return;
+        if (!Ready() || m_runtime != runtime || runtime->session != session ||
+            runtime->gameplay != gameplay || runtime->waveEvents != events || !Check(error) ||
+            map.EntityAccess() != access || !access->Allowed() || map.RoundGeneration() != generation ||
+            !m_completionLocked || (m_phase != Phase::Advancing && m_phase != Phase::Completing)) return;
+        if (!map.CommitChaosExit(goal, *previous, generation, error))
+        {
+            if (!error.message.empty()) CSOL_RejectGameRules(error.message.c_str());
+            return;
+        }
+        if (m_phase == Phase::Advancing) m_pendingRound = static_cast<std::size_t>(next.room);
+    }
+    bool GoalReached()
     {
         csol::scenario::ConfigError status;
         if (!Check(status) || !Ready() || m_restarting || m_completing ||
-            m_phase != Phase::Playing || m_completionLocked) return;
+            m_phase != Phase::Playing || m_completionLocked) return false;
         const auto runtime = m_runtime;
         const auto session = runtime->session;
         const auto gameplay = runtime->gameplay;
@@ -1855,7 +1913,7 @@ public:
             !std::isfinite(gpGlobals->time))
         {
             CSOL_RejectGameRules("Scenario completion has no current round.");
-            return;
+            return false;
         }
         const auto current = [&]()
         {
@@ -1875,11 +1933,22 @@ public:
         m_completing = true;
         struct CompletionScope { bool& flag; ~CompletionScope() { flag = false; } } completing{m_completing};
         const auto messages = session->Messages();
-        if (!accepted(messages.SendRoundClearSound(), "Scenario round-clear sound message failed.")) return;
+        if (!accepted(messages.SendRoundClearSound(), "Scenario round-clear sound message failed.")) return false;
         m_iNumCTWins = std::bit_cast<std::int16_t>(static_cast<std::uint16_t>(
             static_cast<std::uint16_t>(m_iNumCTWins) + 1u));
-        const bool final = m_roundIndex + 1 >= tables->rounds.rows.size();
+        const auto& chaos = session->Map().ChaosState();
+        if (tables->scenarioType == 4 && (!chaos || !tables->chaosRoutes ||
+            chaos->route >= tables->chaosRoutes->routes.size()))
+        {
+            CSOL_RejectGameRules("Scenario chaos completion has no selected route.");
+            return false;
+        }
+        const bool final = tables->scenarioType == 4 ?
+            csol::scenario::IsChaosFinalRoom(tables->chaosRoutes->routes[chaos->route], chaos->room) :
+            m_roundIndex + 1 >= tables->rounds.rows.size();
         const auto nextRound = std::min(m_roundIndex + 1, tables->rounds.rows.size() - 1);
+        const auto nextDisplay = tables->scenarioType == 4 ?
+            std::min(m_displayRound + 1, tables->rounds.rows.size() - 1) : nextRound;
         float delay = 7.0f;
         switch (*tables->mapId)
         {
@@ -1889,26 +1958,31 @@ public:
         if (final) delay = m_shortFinalDelay ? 5.0f : 30.0f;
         m_phase = final ? Phase::Completing : Phase::Advancing;
         if (final && !accepted(messages.SendAllRoundsClear(gmsgTextMsg),
-            "Scenario final-clear text message failed.")) return;
+            "Scenario final-clear text message failed.")) return false;
         TerminateRound(delay, WINSTATUS_CTS);
         // The loaded Map/TRG remains on the old generation until the deadline.
         // Only a non-final completion publishes a pending BeginRound target.
-        if (!final) m_pendingRound = nextRound;
-        if (!accepted(messages.SendNativeTeamScore(gmsgTeamScore, true, m_iNumCTWins), "Scenario CT score message failed.")) return;
-        if (!accepted(messages.SendNativeTeamScore(gmsgTeamScore, false, m_iNumTerroristWins), "Scenario T score message failed.")) return;
-        const bool reward = m_rewardRound != 0 && static_cast<std::int64_t>(nextRound) == m_rewardRound;
+        // FinishRound alone never advances Chaos's physical controller. Only
+        // the g callback's later exit setter can replace this retained room.
+        if (!final) m_pendingRound = tables->scenarioType == 4 ? m_roundIndex : nextRound;
+        if (!accepted(messages.SendNativeTeamScore(gmsgTeamScore, true, m_iNumCTWins), "Scenario CT score message failed.")) return false;
+        if (!accepted(messages.SendNativeTeamScore(gmsgTeamScore, false, m_iNumTerroristWins), "Scenario T score message failed.")) return false;
+        // MP11381F7F/113833B0: completion advances the display counter even
+        // when Chaos remains on the old physical room until its exit callback.
+        m_displayRound = nextDisplay;
+        const bool reward = m_rewardRound != 0 && static_cast<std::int64_t>(nextDisplay) == m_rewardRound;
         const bool notified = reward ? messages.SendWaveEvent(std::array<std::uint8_t, 4>{0x1B, 7, 0x83, 0}) :
             messages.SendRoundOutcome(true);
-        if (!accepted(notified, "Scenario success message failed.")) return;
-        if (!accepted(gameplay->ScheduleRoundDrain(gpGlobals->time), "Scenario completion could not schedule monster removal.")) return;
-        const bool pastReward = m_rewardRound != 0 && static_cast<std::int64_t>(nextRound) + 1 > m_rewardRound;
-        if (!accepted(messages.SendRoundRewardState(pastReward), "Scenario reward-state message failed.")) return;
+        if (!accepted(notified, "Scenario success message failed.")) return false;
+        if (!accepted(gameplay->ScheduleRoundDrain(gpGlobals->time), "Scenario completion could not schedule monster removal.")) return false;
+        const bool pastReward = m_rewardRound != 0 && static_cast<std::int64_t>(nextDisplay) + 1 > m_rewardRound;
+        if (!accepted(messages.SendRoundRewardState(pastReward), "Scenario reward-state message failed.")) return false;
         // Original113FC5C0 walks living apache entities through Killed. Keep
         // an edict cursor, not a C++ pointer, across arbitrary death callbacks.
         if (!g_engfuncs.pfnFindEntityByString || !g_engfuncs.pfnEntOffsetOfPEntity)
         {
             accepted(false, "Scenario round cleanup cannot enumerate target entities.");
-            return;
+            return false;
         }
         edict_t* cursor{};
         for (;;)
@@ -1916,26 +1990,27 @@ public:
             // ReHLDS FindEntityByString/NUM_FOR_EDICT only use this address
             // as a slot cursor and resume at index+1, even after private free.
             auto* found = FIND_ENTITY_BY_STRING(cursor, "classname", "monster_apache");
-            if (!current()) return;
+            if (!current()) return false;
             if (!found) break;
             cursor = found;
             const EHANDLE handle(found);
             if (found->free) continue;
             const int offset = OFFSET(found);
-            if (!current()) return;
+            if (!current()) return false;
             if (handle.Get() != found || found->free) continue;
             if (!offset) break;
             auto* target = CBaseEntity::Instance(found);
-            if (!target) { accepted(false, "Scenario round cleanup found a target without private data."); return; }
+            if (!target) { accepted(false, "Scenario round cleanup found a target without private data."); return false; }
             if (target->pev->health > 0 && !(target->pev->flags & FL_KILLME))
             {
                 target->Killed(nullptr, GIB_NORMAL);
-                if (!current()) return;
+                if (!current()) return false;
             }
         }
         // FinishRound belongs to these rules, not the wave-observer registry.
         // Original final HUD/voice/account consumers and special collections
         // remain separate work; no successful account award is manufactured.
+        return true;
     }
     bool CompleteMonsterClearPoint(CSOLMonsterDeathCall& call, csol::scenario::ConfigError& error)
     {
@@ -2406,9 +2481,57 @@ private:
         else if (!players->Error().message.empty()) CSOL_RejectGameRules(players->Error().message.c_str());
         return false;
     }
+    bool InitializeFirstRoom()
+    {
+        if (!OwnsRules() || CSOL_RulesRejected() || m_phase == Phase::Loading ||
+            m_runtime->session->State() != CSOLScenarioSessionState::Active ||
+            !m_runtime->players || !m_runtime->players->Active()) return false;
+        const auto runtime = m_runtime;
+        const auto session = runtime->session;
+        auto& map = session->Map();
+        const auto* tables = map.Tables();
+        if (!tables || !map.EntityAccessAllowed()) return false;
+        if (tables->scenarioType != 4 || map.ChaosState()) return true;
+        if (map.State() != CSOLScenarioMapState::EntitiesCollected) return false;
+        const auto players = runtime->players;
+
+        float routeOverride{};
+        if (!CSOL_RequestedChaosRoute(routeOverride))
+        {
+            CSOL_RejectGameRules("Invalid zbs_rrr_set for initial Chaos route selection.");
+            return false;
+        }
+        // MP1137FDD1..1137FDF0: a positive override does not consume rand().
+        const auto random = routeOverride > 0 ? 0u : static_cast<std::uint32_t>(std::rand());
+        csol::scenario::ConfigError error;
+        if (!map.InitializeChaosRoute(routeOverride, random, error))
+        {
+            CSOL_RejectGameRules(error.message.c_str());
+            return false;
+        }
+        m_roundIndex = static_cast<std::size_t>(map.ChaosState()->room);
+        const auto access = map.EntityAccess();
+        const auto generation = map.RoundGeneration();
+        return UpdateSpawnCapacity(m_roundIndex) && OwnsRules() && m_runtime == runtime &&
+            runtime->session == session && map.EntityAccess() == access && access->Allowed() &&
+            map.RoundGeneration() == generation && runtime->players == players && players->Active();
+    }
     bool UpdateSpawnCapacity(std::size_t round)
     {
-        const auto* tables = m_runtime->session->Map().Tables();
+        const auto runtime = m_runtime;
+        const auto session = runtime->session;
+        const auto players = runtime->players;
+        const auto access = session->Map().EntityAccess();
+        const auto generation = session->Map().RoundGeneration();
+        const auto current = [&]
+        {
+            return OwnsRules() && !CSOL_RulesRejected() && m_runtime == runtime &&
+                runtime->session == session && session->Map().EntityAccess() == access &&
+                access->Allowed() && session->Map().RoundGeneration() == generation &&
+                runtime->players == players && players && players->Active();
+        };
+        if (!current()) return false;
+        const auto* tables = session->Map().Tables();
         csol::scenario::RoundSettings settings;
         csol::scenario::ConfigError error;
         if (!tables || !csol::scenario::ReadRoundSettings(tables->rounds, round, settings, error))
@@ -2416,7 +2539,8 @@ private:
             CSOL_RejectGameRules("Scenario team capacity has no current round settings.");
             return false;
         }
-        const auto count = m_runtime->session->Map().SpawnPoints().PlayerPointCount(CT, settings.playerSpawn);
+        const auto count = session->Map().SpawnPoints().PlayerPointCount(CT, settings.playerSpawn);
+        if (!current()) return false;
         if (!count || count > 128)
         {
             CSOL_RejectGameRules("Scenario CT spawn group is empty or exceeds its point limit.");
@@ -2425,11 +2549,14 @@ private:
         // A spawn group is a set of reusable locations, not a player limit.
         // The scenario selector tries clear points then its original fallback;
         // allied movement is handled independently on server and client.
-        m_iSpawnPointCount_CT = std::min(gpGlobals->maxClients, 32);
+        const auto capacity = std::min(gpGlobals->maxClients, 32);
+        const auto cameras = UTIL_CountEntities("trigger_camera");
+        if (!current()) return false;
+        m_iSpawnPointCount_CT = capacity;
         m_iSpawnPointCount_Terrorist = 0;
-        m_bMapHasCameras = UTIL_CountEntities("trigger_camera");
+        m_bMapHasCameras = cameras;
         m_bLevelInitialized = true;
-        return OwnsRules() && !CSOL_RulesRejected();
+        return true;
     }
     bool FailGameplay()
     {
@@ -2463,6 +2590,7 @@ private:
     AdminMapVote m_adminMapVote{AdminMapVote::Idle};
     bool m_mapVoteStarted{};
     std::size_t m_roundIndex{};
+    std::size_t m_displayRound{}; // zero-based manager+288; distinct from Chaos physical room
     std::optional<std::size_t> m_pendingRound;
     std::unique_ptr<CCSOLScenarioReplaySettings> m_replaySettings;
     csol::scenario::consumables::Continuation m_continuation;

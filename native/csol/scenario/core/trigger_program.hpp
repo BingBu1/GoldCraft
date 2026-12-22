@@ -8,6 +8,12 @@
 
 namespace csol::scenario
 {
+struct GoalTrigger
+{
+    std::int16_t id{};
+    std::string suffix;
+};
+
 // The game adapter performs these actions synchronously. EndWave removes only
 // the first active match, and spatial=true preserves the additional scenario
 // observer notification that the explicit-ID command path does not send.
@@ -22,7 +28,7 @@ public:
     virtual bool EndWave(std::uint16_t id, bool spatial) = 0;
     virtual void DrainOrdinaryMonsters() = 0;
     virtual void RefreshWaves() = 0;
-    virtual void GoalReached() = 0;
+    virtual void GoalReached(const GoalTrigger& trigger) = 0;
 };
 
 struct TriggerResult
@@ -32,18 +38,22 @@ struct TriggerResult
     bool goalReached{};
 };
 
-// Implements the w/g/k rules used by gametype1. Mode4 target ordering and other
-// commands remain separate; Install rejects unsupported commands in its group.
+// Implements the w/g/k rules and optional subtype4 goal selection. Unsupported
+// commands in the installed group are rejected.
 class TriggerProgram
 {
 public:
+    // nullopt keeps ordinary goal counting; an engaged empty list is Chaos
+    // with no eligible goal. Install owns a copy, preserving order/duplicates,
+    // and resets its selection to zero without resetting scan-cycle arrivals.
     bool Install(const TriggerRuleTable& table, const TriggerVolumes& volumes,
-        int group, ConfigError& error);
+        int group, ConfigError& error,
+        std::optional<std::span<const std::int16_t>> goals = std::nullopt);
     void BeginMap();
     void ClearUsedTriggers();
     // Called exactly once when the manager starts a complete client-slot scan,
     // including when that cycle's first slot is empty, dead or otherwise skipped.
-    void BeginPlayerScanCycle() { arrivals_ = 0; }
+    void BeginPlayerScanCycle();
     TriggerResult CheckPlayer(const std::array<float, 3>& origin, float elapsed,
         int aliveCtCount, TriggerActions& actions);
     TriggerResult ExecuteTrigger(int id, float elapsed, int aliveCtCount, TriggerActions& actions);
@@ -69,6 +79,8 @@ private:
     std::vector<std::int16_t> order_;
     std::vector<std::int16_t> matches_;
     std::vector<std::int16_t> used_;
+    std::optional<std::vector<std::int16_t>> goals_;
+    std::size_t goalIndex_{};
     std::uint32_t arrivals_{};
     bool executing_{};
 };

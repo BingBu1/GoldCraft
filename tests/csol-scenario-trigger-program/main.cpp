@@ -41,7 +41,7 @@ struct Actions : TriggerActions
         if(onEnd)onEnd();return removed;
     }
     void RefreshWaves() override{events.push_back({'r'});if(onRefresh)onRefresh();}
-    void GoalReached() override{events.push_back({'g'});if(onGoal)onGoal();}
+    void GoalReached(const csol::scenario::GoalTrigger&) override{events.push_back({'g'});if(onGoal)onGoal();}
     void Clear(){events.clear();}
 };
 TriggerRule Rule(int group,int id,char command='w',int cooldown=0,int ratio=0,
