@@ -9,6 +9,7 @@
 #include "../../weapons/sfsniper.hpp"
 #include "../../weapons/chainsaw.hpp"
 #include "weapon_slots.h"
+#include "../../weapons/weapon_slots.hpp"
 #include "wpn_beamgun.h"
 #include "wpn_cannon.h"
 #include "wpn_k3.h"

@@ -199,7 +199,9 @@ void CBalrog3::PrimaryAttack()
         m_flAccuracy, conditions->deadline, conditions->forceStand,
         (m_pPlayer->pev->flags & FL_ONGROUND) != 0);
     bg::Balrog3State state{m_iShotsFired, (m_iWeaponState & gun::BcsFlag) != 0};
-    auto& reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
+    auto* stock = CSOL_AmmoSlot(*m_pPlayer, m_iPrimaryAmmoType);
+    if (!stock) return;
+    int& reserve = *stock;
     const auto shot = state.BeginTrigger(m_iClip, reserve);
     m_iShotsFired = state.shots;
     m_iWeaponState = state.bcs ? gun::BcsFlag : 0;

@@ -372,7 +372,7 @@ void CBalrog11::Reload()
     else
     {
         ++m_iClip;
-        --CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
+        if (int* reserve = CSOL_AmmoSlot(*m_pPlayer, m_iPrimaryAmmoType)) --*reserve;
         m_fInSpecialReload = 1;
     }
 }
