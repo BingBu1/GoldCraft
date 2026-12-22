@@ -23,12 +23,20 @@ namespace
 namespace mg = machineguns;
 using Sequence = mg::RotarySequence;
 
+struct CorrectedRound
+{
+    event_args_t args{};
+    float spread{}, primary{};
+    int clip{-1};
+};
 struct FirstPerson
 {
     int id{}, model{}, authoritativeAnimation{-1};
     int clip{-1}, reserve{-1};
     int confirmedClip{-1}, confirmedReserve{-1};
-    int presentedClip{-1};
+    int presentedClip{-1}, heldClip{-1};
+    unsigned heldSeed{};
+    CorrectedRound corrected;
     bool predict{}, shot{};
     double rotaryAnimationTime{-1.0};
 };
@@ -199,7 +207,7 @@ void Receive(const WeaponCurrent& state)
         // CSOWpnCur is reliable. A late predicted snapshot may still refer
         // to the start of the same burst, before the last confirmed shot.
         if (state.clip > first.confirmedClip && first.confirmedClip >= 0)
-            first.presentedClip = -1;
+            first.presentedClip = first.heldClip = first.corrected.clip = -1;
         first.confirmedClip = state.clip;
         first.confirmedReserve = state.reserve;
         first.clip = first.reserve = -1;
@@ -356,6 +364,21 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
             rotate(mg::Release(sequence,weapon.fuser3 <= 0));
     }
     if (animation >= 0) to->client.weaponanim = animation;
+    const auto& input = from->weapondata[ActiveWeaponSlot];
+    const bool held = rotary && predict && alive && source.m_flNextAttack <= 0 &&
+        (source.iuser3 & 3) == 1 && (cmd->buttons & (IN_ATTACK | IN_RELOAD)) == IN_ATTACK &&
+        !weapon.m_fInReload && !input.m_fInReload;
+    const auto shotArgs = [&]()
+    {
+        event_args_t args{};
+        args.ducking = (source.flags & FL_DUCKING) != 0;
+        std::copy_n(to->client.origin,3,args.origin);
+        std::copy_n(cmd->viewangles,3,args.angles);
+        std::copy_n(to->client.velocity,3,args.velocity);
+        args.iparam1 = int(source.punchangle[0] * 100);
+        args.iparam2 = int(source.punchangle[1] * 100);
+        return args;
+    };
     if (runFunctions && alive)
     {
         const bool newView = first.id != variant->id || first.model != source.viewmodel;
@@ -380,23 +403,27 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         first.authoritativeAnimation = source.weaponanim;
         // Replaying an older snapshot can move the same round to the next
         // command. Simulate it normally, present it once per held burst.
-        const bool newRound = fired && (first.presentedClip < 0 || weapon.m_iClip < first.presentedClip);
+        // A corrected spin transition is presentable only by its immediate
+        // live successor with the same actual simulated firing state.
+        const bool carry = !fired && held && first.corrected.clip >= 0 && seed == first.heldSeed + 1 &&
+            input.iuser1 == static_cast<int>(Sequence::Firing) && input.m_iClip == first.corrected.clip &&
+            input.m_flNextPrimaryAttack == first.corrected.primary;
+        const bool newRound = (fired || carry) && (first.presentedClip < 0 || weapon.m_iClip < first.presentedClip);
         if (const auto* local = newRound && engine.GetLocalPlayer ? engine.GetLocalPlayer() : nullptr)
         {
             first.presentedClip = weapon.m_iClip;
-            event_args_t args{};
+            auto args = carry ? first.corrected.args : shotArgs();
             args.entindex = local->index;
-            args.ducking = (source.flags & FL_DUCKING) != 0;
-            std::copy_n(to->client.origin,3,args.origin);
-            std::copy_n(cmd->viewangles,3,args.angles);
-            std::copy_n(to->client.velocity,3,args.velocity);
-            args.iparam1 = int(source.punchangle[0] * 100);
-            args.iparam2 = int(source.punchangle[1] * 100);
-            args.fparam1 = (SharedSpread(seed) + SharedSpread(seed + 1)) * spread;
-            args.fparam2 = (SharedSpread(seed + 2) + SharedSpread(seed + 3)) * spread;
+            const unsigned shotSeed = carry ? first.heldSeed : seed;
+            const float shotSpread = carry ? first.corrected.spread : spread;
+            args.fparam1 = (SharedSpread(shotSeed) + SharedSpread(shotSeed + 1)) * shotSpread;
+            args.fparam2 = (SharedSpread(shotSeed + 2) + SharedSpread(shotSeed + 3)) * shotSpread;
             Fire(args,*variant,engine.GetClientTime ? engine.GetClientTime() : time,animation);
             ++stats.predictedShots;
         }
+        first.corrected.clip = -1;
+        first.heldClip = held && !fired && mg::IsStarting(sequence) ? weapon.m_iClip : -1;
+        first.heldSeed = seed;
         first.clip = predict ? weapon.m_iClip : -1;
         first.reserve = predict ? int(to->client.vuser4[1]) : -1;
     }
@@ -412,6 +439,16 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         step(to->client.m_flNextAttack);
         weapon.iuser1 = static_cast<int>(sequence);
         mg::StorePredictedTimers(weapon);
+    }
+    if (!runFunctions)
+    {
+        // Do not play effects or draw random numbers on replay. Only the
+        // latest revision of the last held command can supply a real shot.
+        first.corrected.clip = -1;
+        if (fired && held && first.heldClip == input.m_iClip && first.heldSeed == seed &&
+            first.id == variant->id && first.model == source.viewmodel && mg::IsStarting(mg::DecodeSequence(input.iuser1)) &&
+            WeaponPresentationAllowed(variant->id) && HumanKickWeaponPresentationAllowed(variant->id,source.viewmodel))
+            first.corrected = {shotArgs(),spread,weapon.m_flNextPrimaryAttack,weapon.m_iClip};
     }
     to->weapondata[ActiveWeaponSlot] = weapon;
     return true;

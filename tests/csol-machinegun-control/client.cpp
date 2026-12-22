@@ -24,6 +24,9 @@ unsigned checks{}, failures{}, nativeCalls{}, animations{}, soundCalls{}, impact
 int selected{}, lastSequence{}, lastBody{}, lastShell{}, lastOwner{}, lastPitch{};
 float clockTime{}, lastVolume{}, lastAttenuation{}, lastShellX{}, lastShellY{}, lastSoundX{};
 float xSpread{}, ySpread{};
+unsigned predictionSeed=123, expectedShotSeed=123;
+bool kickActive{};
+unsigned spreadCalls{};
 bool localImpact{};
 const char* lastSound{};
 int id{};
@@ -150,7 +153,7 @@ bool Dispatch(local_state_t& from,local_state_t& to,int buttons,int ms,int run)
 {
     usercmd_t cmd{};cmd.buttons=buttons;cmd.msec=static_cast<unsigned char>(ms);
     for (const auto* module:WeaponModules())
-        if (module->predict && module->predict(&from,&to,&cmd,run,clockTime,123)) return true;
+        if (module->predict && module->predict(&from,&to,&cmd,run,clockTime,predictionSeed)) return true;
     return false;
 }
 local_state_t Step(local_state_t from,int buttons,int ms=0,int run=1)
@@ -168,6 +171,7 @@ void Select(const Gun& g)
 {
     ResetWeaponModules();
     prediction.value=1;clockTime=10;selected=id=g.number;
+    predictionSeed=expectedShotSeed=123;kickActive=false;
     definition.id=id;definition.name=g.classname;
     std::snprintf(model.name,sizeof(model.name),"%s",g.path);
     view.curstate.modelindex=id+100;view.curstate.sequence=0;view.curstate.effects=0;
@@ -434,6 +438,90 @@ void Replay(const Gun& g)
     Step(atBoundary,IN_ATTACK,10);
     Check(soundCalls==before+2,"first shot of next life has effects");
 }
+// The first prediction of 4653 missed the deadline. Its replay consumed
+// one round. Only its live successor may present that corrected discharge.
+void CorrectedSpin(const Gun& g)
+{
+    if (!g.rotary) return;
+    namespace mg = csol::machineguns;
+    const auto start=[&](float before)
+    {
+        auto s=State(g,154,20);
+        s.client.origin[0]=73;
+        auto& w=s.weapondata[0];
+        w.iuser1=3;
+        w.fuser3=.0078125f;
+        mg::PackTimers(w,-.001f,before,true);
+        return s;
+    };
+    enum class Case { Present, Cancel, Release, Gap, OtherModel, Reload, Death, Freeze, NoReplay,
+                      OtherClip, DifferentTime, OtherWeapon, Kick, NoPrediction, Refill, Last };
+    for(int i=0;i<static_cast<int>(Case::Last);++i)
+    {
+        Select(g);
+        predictionSeed=expectedShotSeed=4653;
+        const auto test=static_cast<Case>(i);
+        const auto snd=soundCalls, shells=tempCalls, traces=impacts, random=spreadCalls;
+        const auto early=Step(start(.01843f),IN_ATTACK,17);
+        Check(early.weapondata[0].m_iClip==154 && early.weapondata[0].iuser1==3,"4653 initial windup");
+        auto s=start(.016031f);
+        if (test==Case::NoReplay)
+        {
+            s.weapondata[0].iuser1=4;
+            s.weapondata[0].m_iClip=153;
+            s.weapondata[0].m_flNextPrimaryAttack=.043f;
+            mg::PackTimers(s.weapondata[0],.043f,0,true);
+        }
+        else
+        {
+            if (test==Case::OtherModel) ++s.client.viewmodel;
+            if (test==Case::OtherWeapon) selected=28;
+            if (test==Case::Kick) kickActive=true;
+            const auto corrected=Step(s,IN_ATTACK,17,0);
+            s=Step(s,IN_ATTACK,17,0);
+            Check(corrected.weapondata[0].m_iClip==153 && s.weapondata[0].m_iClip==153 &&
+                s.weapondata[0].iuser1==4,"4653 replay revises one round");
+            selected=id;kickActive=false;
+        }
+        if (test==Case::Cancel) Step(start(.01843f),IN_ATTACK,17,0);
+        if (test==Case::OtherModel) --s.client.viewmodel;
+        if (test==Case::Reload) { s.weapondata[0].m_fInReload=1; s.client.m_flNextAttack=.5f; }
+        if (test==Case::Death) s.client.health=0;
+        if (test==Case::Freeze) s.client.iuser3=2;
+        if (test==Case::OtherClip) --s.weapondata[0].m_iClip;
+        if (test==Case::DifferentTime)
+        {
+            s.weapondata[0].m_flNextPrimaryAttack=.025f;
+            mg::PackTimers(s.weapondata[0],.025f,0,true);
+        }
+        if (test==Case::NoPrediction) prediction.value=0;
+        if (test==Case::Refill)
+            for (const auto* m:WeaponModules()) if(m->receive)
+            {
+                m->receive({id,1,153,20,0});
+                m->receive({id,1,200,20,0});
+            }
+        Check(soundCalls==snd && tempCalls==shells && impacts==traces && spreadCalls==random,
+            "replay itself cannot draw or consume spread");
+        predictionSeed=test==Case::Gap ? 4655 : 4654;
+        s.client.origin[0]=19;
+        const auto next=Step(s,test==Case::Release ? 0 : IN_ATTACK,13);
+        const unsigned presented=test==Case::Present;
+        Check(soundCalls==snd+presented && tempCalls==shells+2*presented &&
+            impacts==traces+presented && spreadCalls==random+4*presented,
+            "only the matching live continuation presents the corrected shot");
+        if (presented)
+        {
+            Check(lastSoundX==73 && Near(xSpread,.0125f) && Near(ySpread,-.0125f) &&
+                next.weapondata[0].m_iClip==153 && Near(next.weapondata[0].m_flNextPrimaryAttack,.030f),
+                "preserve the shot origin, seed, spread and advanced cooldown");
+            predictionSeed=4655;
+            Step(next,IN_ATTACK,11);
+            Check(soundCalls==snd+1 && tempCalls==shells+2,"corrected round presents once");
+        }
+    }
+    Select(g);
+}
 void Events(const Gun& g)
 {
     Select(g);
@@ -559,6 +647,7 @@ const WeaponDefinition* FindWeaponDefinition(int id)
     return id==fixture::definition.id ? &fixture::definition : nullptr;
 }
 bool WeaponPresentationAllowed(int id) { return fixture::selected==id; }
+bool HumanKickWeaponPresentationAllowed(int,int) { return !fixture::kickActive; }
 void ReconcileWeaponAnimation(int id,int model,int sequence,int body,bool)
 {
     fixture::Check(id==fixture::selected && model==id+100,"selected weapon and viewmodel");
@@ -566,8 +655,10 @@ void ReconcileWeaponAnimation(int id,int model,int sequence,int body,bool)
 }
 float SharedRandomFloat(unsigned seed,float low,float high)
 {
-    fixture::Check(seed>=123 && seed<=127 && low==-.5f && high==.5f,"seeded spread inputs");
-    return seed==125 || seed==126 ? -.25f : .25f;
+    ++fixture::spreadCalls;
+    const unsigned offset=seed-fixture::expectedShotSeed;
+    fixture::Check(offset<=4 && low==-.5f && high==.5f,"seeded spread inputs");
+    return offset==2 || offset==3 ? -.25f : .25f;
 }
 
 }
@@ -580,6 +671,7 @@ int main()
         const auto start=fixture::checks;
         fixture::Prediction(g);
         fixture::Replay(g);
+        fixture::CorrectedSpin(g);
         fixture::Events(g);
         std::cout << g.classname << " checks=" << fixture::checks-start << '\n';
     }
