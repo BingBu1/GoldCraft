@@ -150,7 +150,7 @@ void DenyAll(CCSOLScenarioMap& map, Events& events)
 {
     const auto state = map.State(); const auto* tables = map.Tables(); const auto index = map.RoundIndex();
     const auto error = map.Error().detail.message;
-    Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !map.EndMap() && !map.CollectEntities() && !map.BeginRound(0, 0, 0, events), "busy owner denies all four lifecycle operations");
+    Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !map.CollectEntities() && !map.BeginRound(0, 0, 0, events), "busy owner denies nested preparation, collection and round start");
     Check(map.State() == state && map.Tables() == tables && map.RoundIndex() == index && map.Error().detail.message == error, "rejected nested operations preserve caller state tables index and error");
 }
 void ResourceAndLifecycle()
@@ -162,7 +162,12 @@ void ResourceAndLifecycle()
     engine.onLoad = [&] { ++fileReentries; DenyAll(map, events); }; engine.onFree = engine.onLoad;
     Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.State() == CSOLScenarioMapState::ResourcesLoaded, "owner loads subtype1 through real SDK engine function table");
     engine.onLoad = {}; engine.onFree = {};
-    Check(engine.loads == Paths("map_session_test") && engine.frees == engine.loads && fileReentries == 10 && engine.allocations.empty(), "exact catalog plus four resource order and each allocation released once");
+    auto expected = Paths("map_session_test");
+    expected.emplace_back("maps/ZBS_DIE_EVENT_map_session_test.cso");
+    Check(engine.loads == expected && engine.frees == Paths("map_session_test") &&
+        fileReentries == 11 && engine.allocations.empty(),
+        "optional death rule is requested last and a missing file has no allocation to release");
+    if (!map.Tables()) throw std::runtime_error("map resources failed: " + map.Error().detail.message);
     Check(map.Tables()->scenarioType == 1 && map.Tables()->rounds.rows.size() == 2 && !map.BeginRound(0, 0, 0, events), "resources alone do not permit round start");
     int removalCallbacks = 0; engine.onRemove = [&](CBaseEntity&) { ++removalCallbacks; DenyAll(map, events); };
     Check(map.CollectEntities() && map.State() == CSOLScenarioMapState::EntitiesCollected, "owner collects real exported marker objects");
@@ -253,6 +258,24 @@ void CommittedRoundCancellation()
 }
 void Failures()
 {
+    {
+        MapEngine engine; engine.SyntheticFiles(); engine.Markers();
+        CCSOLScenarioMap map; bool retired{};
+        engine.onLoad = [&] {
+            if (retired) return;
+            retired = true;
+            Check(!map.EndMap() && !map.EntityAccessAllowed(),
+                "nested EndMap immediately revokes access while teardown is deferred");
+        };
+        Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") &&
+            retired && !map.CollectEntities() && !engine.searches && engine.allocations.empty(),
+            "cancelled preparation releases files without visiting an old entity");
+        engine.onLoad = {};
+        Check(map.EndMap() && !map.Tables() &&
+            map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") &&
+            map.EntityAccessAllowed() && map.CollectEntities(),
+            "retirement finishes outside the callback and a fresh map can collect");
+    }
     for (const auto& path : Paths("map_session_test"))
     {
         MapEngine engine; engine.SyntheticFiles(); engine.Markers(); CCSOLScenarioMap map; Events events(map);
@@ -261,7 +284,17 @@ void Failures()
         Check(!map.RoundIndex() && !map.Round().Group() && map.PlayerScan().NextPlayerSlot() == 1 && map.SpawnPoints().Points().Players().empty() && map.TriggerVolumes().Volumes().Volumes().empty(), "failed new map cannot retain old resources entities round or scanner");
         Check(map.Error().path == path && !map.Error().detail.message.empty() && engine.allocations.empty() && !map.CollectEntities() && !map.BeginRound(0, 0, 0, events), "file failure identifies exact engine path and disables dependent lifecycle");
     }
-    for (int subtype : {0, 3, 4, 10})
+    {
+        MapEngine engine; engine.SyntheticFiles(); engine.Markers(true, false);
+        engine.files["resource/maplist.csv"] = Catalog(0);
+        CCSOLScenarioMap map;
+        Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") &&
+            map.Tables() && map.Tables()->scenarioType == 0 && !map.Tables()->triggerRules &&
+            map.CollectEntities(), "survival accepts spawn markers without trigger volumes");
+        Check(std::find(engine.loads.begin(), engine.loads.end(), Paths("map_session_test")[4]) == engine.loads.end(),
+            "survival skips the trigger file");
+    }
+    for (int subtype : {3, 4, 10})
     {
         MapEngine engine; engine.SyntheticFiles(); engine.files["resource/maplist.csv"] = Catalog(subtype); CCSOLScenarioMap map; Events events(map);
         Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.State() == CSOLScenarioMapState::Failed && !map.CollectEntities() && !map.BeginRound(0, 0, 0, events), "owner explicitly refuses all unsupported subtype profiles");
@@ -338,7 +371,12 @@ void Actual(const char* common, const char* pointPath, const char* volumePath)
     }
     Check(tr.Done(), "trigger fixture consumed exactly");
     CCSOLScenarioMap map; Events events(map);
-    Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "zs_deadend") && map.State() == CSOLScenarioMapState::ResourcesLoaded && engine.loads == Paths("zs_deadend") && engine.frees == engine.loads, "actual owner resolves catalog and reads four encrypted map resources through SDK callbacks");
+    auto expectedLoads = Paths("zs_deadend");
+    expectedLoads.emplace_back("maps/ZBS_DIE_EVENT_zs_deadend.cso");
+    Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "zs_deadend") &&
+        map.State() == CSOLScenarioMapState::ResourcesLoaded && engine.loads == expectedLoads &&
+        engine.frees == Paths("zs_deadend"), "catalog, four tables and optional death rule probe through SDK callbacks");
+    if (!map.Tables()) throw std::runtime_error("map resources failed: " + map.Error().detail.message);
     Check(map.Tables()->waves.rows.size() == 288 && map.Tables()->rounds.rows.size() == 2 && map.Tables()->monsterTypes.rows.size() == 38 && map.Tables()->triggerRules->rows.size() == 29, "actual owner owns 288/2/38/29 table data after engine frees");
     Check(map.CollectEntities() && engine.removed == expectedRemoval && engine.removes == 214 && engine.creates == 1, "actual owner consumes 184 point and 30 brush markers with one proxy");
     const auto& points = map.SpawnPoints().Points(); Check(points.Monsters().size() == 164 && points.Players().size() == 2 && map.TriggerVolumes().Volumes().Volumes().size() == 29, "actual duplicate IDs and player groups retained");
@@ -359,7 +397,7 @@ void Actual(const char* common, const char* pointPath, const char* volumePath)
     Check(!map.Round().Waves().FindWave(1) && map.Round().Waves().FindWave(30)->Rows().size() == 29, "actual owner boss stage replaces traversal preloads");
     const auto* boss = map.TriggerVolumes().Volumes().Find(30); auto& player = *engine.players[1]; player.pev->origin = Vector((boss->mins[0] + boss->maxs[0]) * .5f, (boss->mins[1] + boss->maxs[1]) * .5f, (boss->mins[2] + boss->maxs[2]) * .5f);
     Check(map.PlayerScan().Update(true, map.Round().Triggers(), 2, 4, actions).waveCommands == 1 && map.PlayerScan().NextPlayerSlot() == 3 && map.Round().Waves().ActiveWaves().size() == 1 && map.Round().Waves().ActiveWaves()[0] == 30 && actions.Valid(), "actual next player slot triggers preloaded boss wave via full scanner adapter chain");
-    Check(engine.searches == searches && engine.removes == removes && engine.loads.size() == 5, "actual two rounds never reread resources or recollect marker snapshots");
+    Check(engine.searches == searches && engine.removes == removes && engine.loads == expectedLoads, "actual two rounds never reread resources or recollect marker snapshots");
     engine.ClearWorld(); Check(map.EndMap() && !map.Tables() && !map.RoundIndex() && map.PlayerScan().NextPlayerSlot() == 1, "actual map teardown safe after engine edicts freed");
 }
 void ObserverSequence(CCSOLScenarioMap& map, Events& events)

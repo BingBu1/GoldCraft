@@ -27,6 +27,7 @@ struct Bounds{Vector mins,maxs;};
 struct Engine
 {
     static Engine* active;
+    edict_t world{};
     globalvars_t globals{};
     std::array<char,65536> strings{};
     std::size_t nextString{1};
@@ -43,6 +44,8 @@ struct Engine
     {
         active=this;gpGlobals=&globals;globals.pStringBase=strings.data();g_engfuncs={};
         g_engfuncs.pfnPvAllocEntPrivateData=Allocate;g_engfuncs.pfnIndexOfEdict=Index;g_engfuncs.pfnSetModel=SetModel;
+        g_engfuncs.pfnFindEntityByString = FindByString;
+        g_engfuncs.pfnEntOffsetOfPEntity = Offset;
     }
     ~Engine()
     {
@@ -61,6 +64,26 @@ struct Engine
         return ed->pvPrivateData=std::calloc(1,static_cast<std::size_t>(size));
     }
     static int Index(const edict_t* ed){return active->indices.at(ed);}
+    static int Offset(const edict_t* ed) { return ed && ed != &active->world ? Index(ed) : 0; }
+    static edict_t* FindByString(edict_t* previous, const char* field, const char* name)
+    {
+        if (!field || _stricmp(field, "classname") != 0 || !name)
+            throw std::invalid_argument("unexpected trigger fixture lookup");
+        auto& engine = *active;
+        ++engine.searches;
+        const int start = Offset(previous);
+        edict_t* result = &engine.world;
+        int best = 0;
+        for (const auto& [ed, index] : engine.indices)
+        {
+            if (index <= start || (best && index >= best) || ed->free || !ed->v.classname) continue;
+            if (std::strcmp(STRING(ed->v.classname), name)) continue;
+            best = index;
+            result = const_cast<edict_t*>(ed);
+        }
+        if (!best) engine.calls.emplace_back("end");
+        return result;
+    }
     int String(const std::string& value)
     {
         const auto offset=nextString;nextString+=value.size()+1;
@@ -145,26 +168,28 @@ void Manager()
     using namespace csol::scenario;
     Engine engine;CCSOLTriggerManager manager;
     engine.models["*1"]={Vector(-10,-20,-30),Vector(10,20,30)};
-    auto& a=engine.Add(81,"*1");a.m_iId=5;engine.Spawn(a);
+    // Allocate in reverse order. The final duplicate is chosen by ascending edict index.
+    auto& c=engine.Add(81,"*1");c.m_iId=7;engine.Spawn(c);
     auto& b=engine.Add(23,"*1");b.m_iId=65541;engine.Spawn(b);b.pev->mins=Vector(1,2,3);b.pev->maxs=Vector(10,20,30);
-    auto& c=engine.Add(18,"*1");c.m_iId=7;engine.Spawn(c);
+    auto& a=engine.Add(18,"*1");a.m_iId=5;engine.Spawn(a);
     auto& dead=engine.Add(19,"*1");dead.m_iId=8;engine.Spawn(dead);dead.pev->flags|=FL_KILLME;
     auto& free=engine.Add(20,"*1");free.m_iId=9;engine.Spawn(free);free.edict()->free=TRUE;
     engine.Fake(21);
     engine.onRemove=[&](CBaseEntity& e)
     {
-        if(e.entindex()==81){b.pev->mins=Vector(999,999,999);++c.edict()->serialnumber;}
+        if(e.entindex()==18){b.pev->mins=Vector(999,999,999);++c.edict()->serialnumber;}
     };
     Check(manager.Status()==CSOLTriggerCollection::NotCollected&&manager.Volumes().Volumes().empty(),"new trigger manager has no geometry");
     Check(manager.CollectMap()==CSOLTriggerCollection::Ready,"manager collects real valid trigger entities");
     const auto* winner=manager.Volumes().Find(5);
     Check(manager.Volumes().Volumes().size()==2&&winner&&winner->id==65541&&winner->entityIndex==23,"duplicate narrowed id keeps final entire snapshot");
     Check(winner&&winner->mins==std::array<float,3>{1,2,3},"all trigger snapshots captured before removal callback mutation");
-    Check(engine.removed==std::vector<int>{81,23},"free killmarked foreign and recycled handles are never removed");
+    Check(engine.removed==std::vector<int>{18,23},"free killmarked foreign and recycled handles are never removed");
     Check(manager.Volumes().Find(7)&&!manager.Volumes().Find(8)&&!manager.Volumes().Find(9),"later handle invalidation preserves snapshot, preexisting invalid markers excluded");
     const auto end=std::find(engine.calls.begin(),engine.calls.end(),"end");
-    const auto removed=std::find(engine.calls.begin(),engine.calls.end(),"remove:81");
-    Check(end<removed,"entire classname scan finishes before first trigger removal");
+    const auto removed=std::find(engine.calls.begin(),engine.calls.end(),"remove:18");
+    Check(engine.searches == 6 && end != engine.calls.end() && removed != engine.calls.end() && end < removed,
+        "engine skips the free slot and finishes the scan before the first removal");
     const auto searches=engine.searches,removes=engine.removes;
     Check(manager.CollectMap()==CSOLTriggerCollection::Ready&&engine.searches==searches&&engine.removes==removes,"ordinary recollection keeps geometry without searching or deleting again");
     engine.ClearEdicts();manager.BeginMap();
@@ -280,16 +305,6 @@ void BoundsOracle(const char* path)
 }
 // Lookup and removal services are controlled substitutes. Entity and manager
 // methods, real EntityHandle and RTTI are compiled without extraction/rewrite.
-CBaseEntity* UTIL_FindEntityByClassname(CBaseEntity* previous,const char* classname)
-{
-    auto& engine=*Engine::active;++engine.searches;bool eligible=previous==nullptr;
-    for(auto& ed:engine.edicts)
-    {
-        if(!eligible){if(ed.get()==previous->edict())eligible=true;continue;}
-        if(ed->pvPrivateData&&FClassnameIs(ed.get(),classname))return static_cast<CBaseEntity*>(ed->pvPrivateData);
-    }
-    engine.calls.emplace_back("end");return nullptr;
-}
 BOOL UTIL_IsValidEntity(edict_t* ed){return ed&&!ed->free&&!(ed->v.flags&FL_KILLME);}
 void UTIL_Remove(CBaseEntity* entity)
 {

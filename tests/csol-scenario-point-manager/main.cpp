@@ -77,10 +77,11 @@ std::size_t Position(const Engine& engine,const std::string& call)
 void ReadyCollection()
 {
     Engine engine;CCSOLSpawnPointManager manager;
-    auto& first=engine.Player(81,7,2);auto& second=engine.Player(29,7,2);
+    // Deliberately create higher indices first. The engine enumerates by edict index.
+    auto& second=engine.Player(81,7,2);auto& first=engine.Player(29,7,2);
     auto& alias=engine.Player(40,65535,2);
     auto& proxy=engine.Player(7,-1,2);auto& spareProxy=engine.Player(8,-1,1);
-    auto& oldMonster=engine.Monster(21,30,2);auto& lastMonster=engine.Monster(12,30,8);
+    auto& lastMonster=engine.Monster(21,30,2);auto& oldMonster=engine.Monster(12,30,8);
     auto& otherMonster=engine.Monster(67,-1,4,0);
     auto& fallback=engine.Add("info_player_start",200);
     auto& deadPlayer=engine.Player(55,9);deadPlayer.pev->flags|=FL_KILLME;
@@ -89,25 +90,25 @@ void ReadyCollection()
     Check(manager.Status()==CSOLPointCollection::NotCollected&&manager.PlayerProxy()==nullptr,"new manager has no collected state or cached proxy");
     engine.onRemove=[&](CBaseEntity& e)
     {
-        if(e.entindex()==21) lastMonster.pev->origin=Vector(999,999,999);
-        if(e.entindex()==81) second.pev->origin=Vector(888,888,888);
+        if(e.entindex()==12) lastMonster.pev->origin=Vector(999,999,999);
+        if(e.entindex()==29) second.pev->origin=Vector(888,888,888);
     };
     Check(manager.CollectMap()==CSOLPointCollection::Ready,"existing proxy and valid BSP players produce ready status");
     Check(engine.creates==0&&engine.dispatches==0&&manager.PlayerProxy()==&proxy,"first existing full-id-minus-one proxy reused without spawn");
     Check(!(proxy.pev->flags&FL_KILLME)&&!(spareProxy.pev->flags&FL_KILLME),"all full-id-minus-one proxies survive marker collection");
     Check(manager.PlayerPointCount(2,7)==2&&manager.PlayerPointCount(2,-1)==1,"duplicate players append and65535 alias stays collectible");
     const auto* points=manager.Points().FindPlayerPoints(2,7);
-    Check(points&&(*points)[0].entityIndex==81&&(*points)[1].entityIndex==29,"player traversal order is retained, not sorted by fixture index");
+    Check(points&&(*points)[0].entityIndex==29&&(*points)[1].entityIndex==81,"player traversal follows ascending edict indices");
     Check(points&&(*points)[0].origin==std::array<float,3>{firstOrigin.x,firstOrigin.y,firstOrigin.z}&&
         (*points)[1].origin==std::array<float,3>{secondOrigin.x,secondOrigin.y,secondOrigin.z},"all player snapshots captured before remove callback mutates next point");
     const auto* monster=manager.Points().FindMonsterPoint(1,30);
-    Check(monster&&monster->point.entityIndex==12&&monster->maxSpawn==8&&monster->consumed==0,"duplicate monster final record wins with reset quota");
+    Check(monster&&monster->point.entityIndex==21&&monster->maxSpawn==2&&monster->consumed==0,"duplicate monster final record wins with reset quota");
     Check(monster&&monster->point.origin==std::array<float,3>{lastOrigin.x,lastOrigin.y,lastOrigin.z},"all monster snapshots captured before deletion callback changes winner");
     Check(manager.Points().Monsters().size()==2&&manager.Points().FindMonsterPoint(0,-1),"monster explicit team0 and negative id retained");
     Check(!WasRemoved(engine,200)&&!(fallback.pev->flags&FL_KILLME),"valid playerspawn group prevents info_player_start fallback consumption");
     Check(!WasRemoved(engine,55)&&!WasRemoved(engine,56)&&!manager.Points().FindPlayerPoints(2,9)&&!manager.Points().FindMonsterPoint(1,9),"dead or free markers are skipped");
-    Check(engine.removed==std::vector<int>{21,12,67,81,29,40},"monster class consumed first then player class, each in traversal order");
-    Check(Position(engine,"end:zombiespawn")<Position(engine,"remove:21")&&Position(engine,"end:playerspawn")<Position(engine,"remove:81"),"each entity class search completes before first marker removal");
+    Check(engine.removed==std::vector<int>{12,21,67,29,40,81},"monster class consumed first then player class, each in traversal order");
+    Check(Position(engine,"end:zombiespawn")<Position(engine,"remove:12")&&Position(engine,"end:playerspawn")<Position(engine,"remove:29"),"each entity class search completes before first marker removal");
     Check(manager.Points().ConsumePointQuota(1,30),"saved monster quota can be consumed");
     const int searches=engine.searches,removes=engine.removes,creates=engine.creates;
     Check(manager.CollectMap()==CSOLPointCollection::Ready&&engine.searches==searches&&engine.removes==removes&&engine.creates==creates,"ready recollection does not rescan or remove markers or create proxy");
@@ -143,9 +144,9 @@ void FallbackAndMissing()
         Check(manager.CollectMap()==CSOLPointCollection::Ready,"info_player_start used only without normal playerspawn");
         Check(manager.PlayerPointCount(2,0)==2&&manager.PlayerPointCount(1,0)==0,"fallback collects every live start as team2 id0 regardless of native team");
         const auto* points=manager.Points().FindPlayerPoints(2,0);
-        Check(points&&(*points)[0].entityIndex==20&&(*points)[1].entityIndex==6&&(*points)[1].angles==std::array<float,3>{9,10,11},"fallback retains all starts in search order with angles");
-        Check(engine.removed==std::vector<int>{70,20,6}&&manager.PlayerProxy()==&proxy,"fallback markers removed after monster markers and proxy retained");
-        Check(Position(engine,"end:info_player_start")<Position(engine,"remove:20"),"fallback completes scan before removals");
+        Check(points&&(*points)[0].entityIndex==6&&(*points)[1].entityIndex==20&&(*points)[0].angles==std::array<float,3>{9,10,11},"fallback retains all starts in search order with angles");
+        Check(engine.removed==std::vector<int>{70,6,20}&&manager.PlayerProxy()==&proxy,"fallback markers removed after monster markers and proxy retained");
+        Check(Position(engine,"end:info_player_start")<Position(engine,"remove:6"),"fallback completes scan before removals");
     }
     {
         Engine engine;CCSOLSpawnPointManager manager;engine.Monster(31,6,9);

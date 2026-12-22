@@ -95,15 +95,23 @@ edict_t* EventEngine::QuerySlot(int slot)
 }
 edict_t* EventEngine::Find(edict_t* previous, const char* field, const char* name)
 {
-    Require(std::strcmp(field, "targetname") == 0, "target query field");
+    // ReHLDS pr_cmds.cpp iGetIndex/PF_find_Shared: case-insensitive field
+    // selection, exact string values, ascending edict index after previous.
+    // Keep this fixture's supported field set explicit; an unexpected engine
+    // query must fail instead of silently looking through targetname values.
+    const bool byClass = field && _stricmp(field, "classname") == 0;
+    const bool byTarget = field && _stricmp(field, "targetname") == 0;
+    if (!byClass && !byTarget) throw std::invalid_argument("unsupported fixture entity query field");
+    if (!name) return nullptr;
     const int start = previous ? Engine::Index(previous) : 0;
     self->trace.push_back({'f', start, 0, name});
-    if (self->findOverride) return self->findOverride(previous, name);
+    if (byTarget && self->findOverride) return self->findOverride(previous, name);
     edict_t* found = self->worldSentinel ? &self->world : nullptr;
     int best = std::numeric_limits<int>::max();
     for (const auto& [ed, index] : self->indices) {
-        if (index <= start || index >= best || ed->free || !ed->v.targetname) continue;
-        if (std::strcmp(STRING(ed->v.targetname), name) != 0) continue;
+        if (index <= start || index >= best || ed->free) continue;
+        const auto value = byClass ? ed->v.classname : ed->v.targetname;
+        if (!value || std::strcmp(STRING(value), name) != 0) continue;
         best = index; found = const_cast<edict_t*>(ed);
     }
     const auto callback = self->onQuery; if (callback) callback('f', start);

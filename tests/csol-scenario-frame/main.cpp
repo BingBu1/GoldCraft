@@ -336,6 +336,18 @@ void SummaryCache()
 }
 void ReentryAndReset()
 {
+    {
+        FrameFixture retiring; retiring.Activate();
+        bool requested{};
+        retiring.onDispatch = [&](const WaveRow&, RowClock&) {
+            requested = true;
+            Check(!retiring.map.EndMap() && !retiring.map.EntityAccessAllowed(),
+                "teardown revokes access immediately inside a frame callback");
+        };
+        Check(!retiring.Frame(0, 0).valid && requested && retiring.engine.slots.empty(),
+            "revoked frame cannot scan players after dispatch");
+        Check(retiring.map.EndMap() && !retiring.map.Tables(), "teardown completes after the frame returns");
+    }
     FrameFixture fixture; fixture.Activate();
     auto deny = [&]
     {
@@ -343,7 +355,7 @@ void ReentryAndReset()
         const auto index = fixture.map.RoundIndex();
         Check(!fixture.map.UpdateFrame(fixture.rules, 0, 4, fixture.Dispatch, &fixture, fixture.events).valid,
             "nested frame rejected while owner operation is active");
-        Check(!fixture.map.EndMap() && !fixture.map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !fixture.map.CollectEntities() &&
+        Check(!fixture.map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !fixture.map.CollectEntities() &&
             !fixture.map.BeginRound(1, 0, 0, fixture.events), "frame callbacks cannot mutate owner lifecycle");
         Check(fixture.map.State() == state && fixture.map.PlayerScan().NextPlayerSlot() == slot && fixture.map.RoundIndex() == index,
             "rejected reentry preserves caller state cursor and phase");

@@ -5,6 +5,7 @@
 #include <set>
 #include <string_view>
 #include "pool_fixture.hpp"
+#include "../../native/csol/server/scenario/core/scenario_messages.h"
 
 namespace
 {
@@ -33,6 +34,8 @@ void Initialization()
     Check(fixture.engine.creates == CCSOLMonsterPool::Capacity && fixture.engine.exports == CCSOLMonsterPool::Capacity && fixture.engine.dispatches == CCSOLMonsterPool::Capacity &&
         fixture.engine.precaches.size() == CCSOLMonsterPool::Capacity && fixture.engine.modelCalls.size() == CCSOLMonsterPool::Capacity,
         "exactly 200 creations exports and initial Spawn calls, without double Spawn");
+    Check(fixture.engine.modelReads == CCSOLMonsterPool::Capacity,
+        "each initial model supplies its trace hull before the pool becomes ready");
     std::set<const edict_t*> edicts;
     for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity; ++i)
     {
@@ -137,7 +140,12 @@ void SolidQuery()
     const int classname = Engine::AllocString("monster_entity");
     auto* unregistered = PoolEngine::CreatePoolEntity(classname); DispatchSpawn(unregistered);
     auto* extra = static_cast<CCSOLScenarioMonster*>(unregistered->pvPrivateData);
-    Check(extra->pev->solid != 0 && !fixture.pool.HasSolidMonster(0), "same-class unregistered entity is not part of pool query");
+    Check(extra && !extra->Pool() && extra->pev->solid == SOLID_NOT &&
+        fixture.engine.modelReads == CCSOLMonsterPool::Capacity,
+        "DispatchSpawn outside the initial pool operation has no authority to initialize the entity");
+    if (!extra) return;
+    extra->pev->solid = SOLID_SLIDEBOX;
+    Check(!fixture.pool.HasSolidMonster(0), "same-class solid unregistered entity is not part of pool query");
 }
 void DeathAndFree()
 {
@@ -173,14 +181,70 @@ void DeathAndFree()
             fixture.points.FindMonsterPoint(1, 7)->consumed == count, "invalid death time preserves state and quota");
     }
 }
+// Run the production death notice traversal against an empty four-slot server.
+// Recipient serialization is exercised by the death-events SDK fixture.
+struct EvictionFixture final : PoolFixture
+{
+    inline static EvictionFixture* active{};
+    CCSOLScenarioMessages messages;
+    std::set<std::string> registrations;
+    std::vector<int> slots;
+
+    EvictionFixture()
+    {
+        active = this;
+        engine.globals.maxEntities = Engine::Index(pool.At(pool.Capacity - 1)->edict()) + 1;
+        g_engfuncs.pfnRegUserMsg = [](const char* name, int size)
+        {
+            if (!name || !*name || size < -1 || size > 192 || !active->registrations.emplace(name).second)
+                throw std::runtime_error("invalid or duplicate eviction message registration");
+            return 63 + static_cast<int>(active->registrations.size());
+        };
+        g_engfuncs.pfnPEntityOfEntIndex = [](int slot)
+        {
+            if (slot < 1 || slot > active->engine.globals.maxClients)
+                throw std::runtime_error("eviction queried a slot outside the client array");
+            active->slots.push_back(slot);
+            return Engine::FromOffset(slot);
+        };
+        if (!messages.Register() || !registrations.contains("MPToCL"))
+            throw std::runtime_error("eviction notice registration failed");
+        Fill();
+    }
+    ~EvictionFixture()
+    {
+        g_engfuncs.pfnRegUserMsg = nullptr;
+        g_engfuncs.pfnPEntityOfEntIndex = nullptr;
+        active = nullptr;
+    }
+    CCSOLScenarioMonster* Replace(std::size_t priority, std::span<const std::size_t> protectedSlots = {})
+    { return pool.Acquire(types.at(priority), 7, points, protectedSlots, nullptr, &messages); }
+};
 void EvictionAndRestart()
 {
     {
         PoolFixture fixture; fixture.Fill();
+        auto* first = fixture.pool.At(0);
+        Check(fixture.pool.Lease(*first) != 0 && fixture.pool.Borrowed(*first),
+            "ordinary victim starts with a valid lease");
+        const auto quota = fixture.points.FindMonsterPoint(1, 7)->consumed;
+        Check(!fixture.Acquire(2) && fixture.pool.State() == CSOLMonsterPoolState::Failed &&
+            fixture.pool.Error() == "scenario eviction death notice service is unavailable" &&
+            fixture.pool.At(0) == first && fixture.pool.Lease(*first) == 0 && !fixture.pool.Borrowed(*first),
+            "missing service fails the pool and revokes access to the old lease");
+        Check(first->Type() == &fixture.types[0] && first->pev->deadflag == DEAD_NO &&
+            first->pev->solid == SOLID_SLIDEBOX && first->pev->movetype == MOVETYPE_STEP &&
+            fixture.points.FindMonsterPoint(1, 7)->consumed == quota,
+            "missing death notice service stops eviction before touching victim or quota");
+        CheckCounts(fixture, CCSOLMonsterPool::Capacity, CCSOLMonsterPool::Capacity - 6, 6, 0);
+    }
+    {
+        EvictionFixture fixture;
         auto* dying = fixture.pool.At(0);
         Check(fixture.pool.BeginDeath(*dying, 9, fixture.points), "ordinary first slot is dying while pool remains full");
         Check(fixture.points.FindMonsterPoint(1, 7)->consumed == 0xffffffffu, "first death decrements original attempted-spawn counter");
-        auto* replacement = fixture.Acquire(2);
+        auto* replacement = fixture.Replace(2);
+        Check(fixture.slots == std::vector<int>{1, 2, 3, 4}, "dying victim notification visits every client slot once");
         Check(replacement == dying && replacement->Slot() == 0 && replacement->TypeId() == 30200 &&
             !replacement->m_pfnThink && replacement->pev->takedamage == DAMAGE_NO,
             "full pool selects first ordinary slot even when dying, then reuses it inertly");
@@ -189,13 +253,17 @@ void EvictionAndRestart()
         CheckCounts(fixture, CCSOLMonsterPool::Capacity, CCSOLMonsterPool::Capacity - 7, 6, 1);
     }
     {
-        PoolFixture fixture; fixture.Fill();
+        EvictionFixture fixture;
         const std::array<std::size_t, 2> protectedSlots{0, 1};
-        Check(fixture.Acquire(2, 7, protectedSlots)->Slot() == 2, "protected slots skip to first unprotected ordinary slot");
+        auto* replacement = fixture.Replace(2, protectedSlots);
+        Check(replacement && replacement->Slot() == 2 && fixture.slots == std::vector<int>{1, 2, 3, 4},
+            "protected slots skip to first unprotected ordinary slot and notify once");
+        fixture.slots.clear();
         std::array<std::size_t, CCSOLMonsterPool::Capacity> all{};
         for (std::size_t i = 0; i < all.size(); ++i) all[i] = i;
         const auto quota = fixture.points.FindMonsterPoint(1, 7)->consumed;
-        Check(!fixture.Acquire(1, 7, all) && fixture.points.FindMonsterPoint(1, 7)->consumed == quota,
+        Check(!fixture.Replace(1, all) && fixture.slots.empty() && fixture.pool.State() == CSOLMonsterPoolState::Ready &&
+            fixture.points.FindMonsterPoint(1, 7)->consumed == quota,
             "all candidates protected refuses without untracked edict or victim quota change");
         CheckCounts(fixture, CCSOLMonsterPool::Capacity, CCSOLMonsterPool::Capacity - 7, 6, 1);
     }
@@ -329,8 +397,9 @@ void DestructionAndForwardingGuards()
         Check(!fixture.pool.Initialize() && fixture.pool.State() == CSOLMonsterPoolState::Failed &&
             !fixture.pool.At(0) && fixture.pool.AvailableCount() == 0,
             "precache or model callback can destroy replace or retire its current entity without stale post-callback writes");
-        Check(fixture.engine.modelCalls.size() == (duringPrecache ? 6u : 7u),
-            "failed precache identity stops before model setup; model callback is the last Spawn operation");
+        Check(fixture.engine.modelCalls.size() == (duringPrecache ? 6u : 7u) &&
+            fixture.engine.modelReads == 6,
+            "failed precache stops before model setup and invalidated model stops before hull lookup");
     }
     for (const int allocation : {2, 7, static_cast<int>(CCSOLMonsterPool::Capacity)})
     for (const bool realDestroy : {false, true})

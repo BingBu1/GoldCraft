@@ -105,12 +105,12 @@ struct Services final : CCSOLMonsterFactoryServices
     std::vector<std::shared_ptr<State>> states;
     std::function<void(const std::shared_ptr<State>&)> configure;
     std::function<void()> onProtected;
-    std::function<bool(CSOLMonsterSpawnCall&, ConfigError&)> onEffects, onOverlap, onRules;
+    std::function<bool(CSOLMonsterSpawnCall&, ConfigError&)> onAttributes, onEffects, onOverlap, onRules;
     mutable int protectedQueries{};
     std::vector<std::size_t> protectedSlots;
     CCSOLScenarioMonster* last{};
     std::vector<int> bossIds;
-    int rules{}, effects{}, overlaps{}, created{};
+    int attributes{}, rules{}, effects{}, overlaps{}, created{};
     explicit Services(std::vector<std::string>& value) : log(value) {}
     std::unique_ptr<CCSOLMonsterSpawnBehavior> Make(CSOLMonsterSpawnCall& call, bool boss, int id)
     {
@@ -123,6 +123,16 @@ struct Services final : CCSOLMonsterFactoryServices
     std::unique_ptr<CCSOLMonsterSpawnBehavior> CreateBoss(CSOLMonsterSpawnCall& call, std::int32_t id, ConfigError&) override { return Make(call, true, id); }
     std::span<const std::size_t> ProtectedSlots() const override
     { ++protectedQueries; log.emplace_back("protected"); if (onProtected) onProtected(); return protectedSlots; }
+    bool ResetRoundDamage(ConfigError&) override { throw std::runtime_error("factory-only fixture has no round damage manager"); }
+    bool UpdateHealthSummary(float, ConfigError&) override { throw std::runtime_error("factory-only fixture has no frame damage manager"); }
+    bool AttributesApplied(CSOLMonsterSpawnCall& call, ConfigError& error) override
+    {
+        ++attributes; log.emplace_back("attributes"); last = call.Current();
+        Require(last && last->pev->health > 0 && last->pev->max_health == last->pev->health &&
+            last->pev->takedamage == DAMAGE_NO && !last->Pool()->Busy(),
+            "attribute observer sees resolved health on an inactive, independently mutable pool lease");
+        return onAttributes ? onAttributes(call,error) : true;
+    }
     bool ClearSpawnEffects(CSOLMonsterSpawnCall& call, ConfigError& error) override
     { ++effects; log.emplace_back("effects"); last = call.Current(); Require(last != nullptr, "effects gets current lease"); return onEffects ? onEffects(call,error) : true; }
     bool ResolveSpawnOverlap(CSOLMonsterSpawnCall& call, ConfigError& error) override
@@ -202,7 +212,7 @@ struct Fixture
     ~Fixture()
     {
         Unhook(); onEngine={}; onHook={}; engine.onModel={}; engine.onQuery={}; engine.onMessage={}; engine.onRemove={}; engine.findOverride={};
-        services.onProtected={}; services.onEffects={}; services.onOverlap={}; services.onRules={}; services.configure={};
+        services.onProtected={}; services.onAttributes={}; services.onEffects={}; services.onOverlap={}; services.onRules={}; services.configure={};
         for(auto& state:services.states) { state->onReset={}; state->onRecreate={}; state->onDestroy={}; }
         owner->Reset(); occupancy.Shutdown(); pool.Shutdown(); factory->Reset(); map.EndMap(); engine.DisposeAll(); engine.DestroyWorld(); pool.ForgetMap();
         active=nullptr;
@@ -259,7 +269,7 @@ void Order()
     auto& target=f.engine.AddTarget(500,"mm_zb_spawn_41");
     target.action=[&] { f.log.emplace_back("target");auto& m=f.Last();Check(m.pev->takedamage==DAMAGE_YES,"targets see reset-complete damage state"); };
     Require(f.Spawn(41,0x1ab)==Result::Spawned,"nonzero priority factory succeeds"); auto& m=f.Last();const auto* state=f.factory->State(m);
-    const std::vector<std::string> expected{"protected","model","size","create","reset:1","target","effects","origin","rng","rng","rng","hook-high","hook-low","hook-low-return","hook-high-return","overlap","rules"};
+    const std::vector<std::string> expected{"protected","attributes","model","size","create","reset:1","target","effects","origin","rng","rng","rng","hook-high","hook-low","hook-low-return","hook-high-return","overlap","rules"};
     Check(f.NoQueries()==expected,"full external stage order and genuine hook priority/order");
     Check(f.engine.uses.size()==1&&f.engine.uses[0].type==USE_SET&&f.engine.uses[0].value==0&&
         !f.engine.uses[0].activator&&!f.engine.uses[0].caller,"spawn targets use null/null SET zero");
@@ -336,7 +346,7 @@ void ReuseAndEarlyDeath()
         const int queries=f.queries;Require(f.Spawn(variant==0||variant==1?40:41)==Result::Spawned,"reuse/recreate spawn");
         Check(&f.Last()==&monster,"same entity address reused");
         Check(f.services.created==(variant==0?1:2)&&previous->resets==(variant==0?2:1),"ordinary reuse vs explicit/boss/category recreation");
-        if(variant==0)Check(f.queries-queries==2,"same type sequence cache avoids repeated label queries");
+        if(variant==0)Check(f.queries-queries==3,"cached type still reads its trace hull and two sequence metadata records");
         if(variant==2)Check(f.services.bossIds==std::vector<int>{41},"Boss creation receives record ID");
         Check(previous->destroyed==(variant==0?0:1),"old behavior lifetime ends after replacement completes");
     }
@@ -376,10 +386,12 @@ void ReuseAndEarlyDeath()
         Require(f.Spawn(41)==Result::Spawned,"same lease early death accepted as completed spawn");auto& m=f.Last();
         Check(f.pool.Lease(m)==lease&&m.pev->health==0&&m.pev->takedamage==DAMAGE_NO&&m.pev->deadflag==DEAD_DEAD,
             "spawn never revives or reenables damage after target death");
-        Check(f.services.rules==0&&f.services.overlaps==1&&f.deathServices.next==2&&
+        Check(f.services.rules==0 && f.services.overlaps==0 && f.services.effects==0 &&
+            f.randomCalls==0 && std::count(f.log.begin(),f.log.end(),"origin")==0 &&
+            f.deathServices.next==2 &&
             f.deathServices.effectNotifications==1&&f.deathServices.effectDestructions==1&&
             !m.DamageEffects()->At(1).notify&&m.DamageEffects()->At(1).count==0&&f.Quota()==0,
-            "late overlap still runs but positive-health rules skipped; owner returns quota once");
+            "target death skips effects, placement, timers, overlap and rules and returns quota once");
         Check(f.pool.Borrowed(m)!=early&&f.services.states[0]->deathBefore==1&&f.services.states[0]->deathPost==1,
             "parked and borrowed death paths preserve their actual pool state");
     }
@@ -387,11 +399,27 @@ void ReuseAndEarlyDeath()
         Fixture f;Require(f.Spawn()==Result::Spawned,"spawn retained behavior before model-query replacement");
         auto& monster=f.Last();auto old=f.services.states[0];f.Fill();Require(f.pool.Free(monster),"reuse same slot");
         auto replacement=std::make_shared<State>();replacement->name="query";replacement->log=&f.log;f.services.states.push_back(replacement);
-        bool replaced{};f.onEngine=[&](auto stage,auto* ed)
-        { if(stage=="query"&&!replaced){replaced=true;Require(static_cast<CCSOLScenarioMonster*>(ed->pvPrivateData)->InstallBehavior(std::make_unique<Behavior>(replacement)),"replace after model operation during label query");} };
+        auto rejected = std::make_shared<State>();
+        rejected->name = "locked"; rejected->log = &f.log;
+        const int before = f.queries;
+        f.onEngine = [&](auto stage, auto* ed)
+        {
+            if (stage != "query" || f.queries > before + 2) return;
+            Require(ed->pvPrivateData == &monster, "model callback belongs to the reused slot");
+            if (f.queries == before + 1)
+            {
+                Require(f.pool.Busy() && !monster.InstallBehavior(std::make_unique<Behavior>(rejected)),
+                    "trace hull lookup rejects behavior replacement inside the model operation");
+                Check(rejected->destroyed == 1 && !rejected->resets && !old->destroyed,
+                    "only the rejected candidate is released during the guarded query");
+                return;
+            }
+            Require(!f.pool.Busy() && monster.InstallBehavior(std::make_unique<Behavior>(replacement)),
+                "first sequence label lookup permits replacement after model operation");
+        };
         f.services.onRules=[&](auto&,auto&){Check(old->destroyed==0,"entry behavior retained through final rules callback");return true;};
         old->onDestroy=[&]{Require(f.owner->Reset(),"retained behavior destructor cancels dispatcher");};
-        Check(f.Spawn(41)==Result::Cancelled&&replacement->resets==1&&old->destroyed==1,
+        Check(f.Spawn(41)==Result::Cancelled&&rejected->destroyed==1&&replacement->resets==1&&old->destroyed==1,
             "query replacement reset uses current behavior; final destructor cancellation rechecked");
         Check(f.pool.ActiveCount()==f.pool.Capacity-1,"cancelled same lease returned without touching other slots");
     }
@@ -491,7 +519,9 @@ void ClearPointCases()
         else f.engine.AddTarget(500, "mm_zb_spawn_41").action = kill;
         Require(f.Spawn(41) == Result::Spawned, "early death preserves completed same-lease spawn");
         Check(deaths == 1 && f.pool.Lease(f.Last()) == lease && f.Last().pev->health == 0 &&
-            f.map.ClearPoint() == -1 && f.services.rules == 0 && f.services.overlaps == 1 && f.deathServices.next == 2,
+            f.map.ClearPoint() == -1 && f.services.rules == 0 && f.deathServices.next == 2 &&
+            f.services.overlaps == (stage == 2 ? 1 : 0) && f.services.effects == (stage == 2 ? 1 : 0) &&
+            f.randomCalls == (stage == 2 ? 3 : 0),
             "target death, parked target death and overlap death all skip positive-health manager tail");
     }
     for (const int failure : {0, 1, 2})
@@ -510,13 +540,42 @@ void ClearPointCases()
 
 void Cancellation()
 {
-    for(const char* stage:{"protected","model","size","query","origin","rng"})
+    for(const char* stage:{"protected","attributes","model","size","query","origin","rng"})
     {
         Fixture f;bool ran{};const auto cancel=[&]{if(!ran){ran=true;Require(f.owner->Reset(),"dispatcher reset callback");}};
         if(std::strcmp(stage,"protected")==0)f.services.onProtected=cancel;
+        else if(std::strcmp(stage,"attributes")==0)f.services.onAttributes=[&](auto&,auto&){cancel();return true;};
         else f.onEngine=[&](auto name,auto*){if(name==stage)cancel();};
         Check(f.Spawn()==Result::Cancelled&&ran&&f.pool.ActiveCount()==0&&f.factory->Error().message.empty(),
             "stage generation cancellation returns only incomplete lease and keeps factory error clean");
+    }
+    for(const int failure:{0,1,2})
+    {
+        Fixture f;
+        f.services.onAttributes=[&](auto&,ConfigError& error)->bool
+        {
+            if(failure==2)throw std::runtime_error("explicit attribute exception");
+            if(failure==1)error={73,"explicit attribute refusal"};
+            return false;
+        };
+        Check(f.Spawn()==Result::Failed&&f.services.attributes==1&&f.services.created==0&&
+            f.pool.ActiveCount()==0&&std::count(f.log.begin(),f.log.end(),"model")==0&&
+            std::count(f.log.begin(),f.log.end(),"size")==0,
+            "attribute false/diagnostic/exception returns incomplete lease before model or behavior creation");
+        Check(!f.factory->Error().message.empty(),"attribute refusal locks a useful factory diagnostic");
+        if(failure==1)Check(f.factory->Error().message=="explicit attribute refusal","factory preserves explicit attribute error");
+    }
+    {
+        Fixture f;f.services.onAttributes=[&](auto& call,auto&){f.Reborrow(*call.Current());return true;};
+        Check(f.Spawn()==Result::Failed&&f.pool.ActiveCount()==f.pool.Capacity&&f.services.created==0&&
+            std::count(f.log.begin(),f.log.end(),"model")==0,
+            "attribute same-slot reuse preserves replacement and prevents old lease model continuation");
+    }
+    {
+        Fixture f;f.services.onAttributes=[&](auto&,auto&){f.ReleaseMap();return true;};
+        Check(f.Spawn()==Result::Cancelled&&f.services.created==0&&f.services.rules==0&&
+            std::count(f.log.begin(),f.log.end(),"model")==0,
+            "attribute callback can release map storage without model continuation or stale entity access");
     }
     for(bool releaseStorage:{false,true})
     {
@@ -524,10 +583,34 @@ void Cancellation()
         { if(releaseStorage) f.ReleaseMap();else Require(f.owner->Reset(),"ReAPI dispatcher cancel");chain->callOriginal(m); };
         Check(f.Spawn()==Result::Cancelled&&f.services.overlaps==0,"real ReAPI original endpoint rejects cancelled or freed entity");
     }
-    for(int query: {1,34,35})
+    for(int query: {1,2,34,35,36})
     {
-        Fixture f;f.onEngine=[&](auto stage,auto*) { if(stage=="query"&&f.queries==query)f.ReleaseMap(); };
-        Check(f.Spawn()==Result::Cancelled&&f.services.rules==0,"model query callback storage release stops cache/first/second sequence query safely");
+        Fixture f;
+        bool retired{};
+        f.onEngine = [&](auto stage, auto*)
+        {
+            if (stage != "query" || f.queries != query) return;
+            if (query == 1)
+            {
+                Require(f.pool.Busy() && f.owner->Reset() && f.map.EndMap() && f.occupancy.Shutdown() &&
+                    !f.pool.Shutdown(), "trace hull callback retires the map but cannot destroy the busy pool");
+            }
+            else
+            {
+                Require(!f.pool.Busy(), "sequence queries run outside the model operation");
+                f.ReleaseMap();
+            }
+            retired = true;
+        };
+        Check(f.Spawn() == Result::Cancelled && retired && f.queries == query &&
+            f.services.overlaps == 0 && f.services.rules == 0,
+            "map retirement stops further hull, label, metadata and manager callbacks");
+        if (query == 1)
+        {
+            Require(!f.pool.Busy() && f.pool.Shutdown(), "pool shutdown succeeds after the hull callback unwinds");
+            f.engine.DisposeAll(); f.engine.DestroyWorld();
+            Require(f.pool.ForgetMap(), "retired pool releases old map storage");
+        }
     }
     for(int mode=0;mode<3;++mode)
     {
@@ -537,8 +620,8 @@ void Cancellation()
         const auto result=f.Spawn();
         Check(result==(mode==2?Result::Failed:Result::Spawned),"ReAPI suppress/original/redirection semantics");
         Check(std::count(f.log.begin(),f.log.end(),"hook-low")==0,"callOriginal/suppress skip lower hook");
-        if(mode==0)Check(f.queries==33,"suppressed original performs no metadata queries");
-        if(mode==1)Check(f.queries==35,"callOriginal invokes both real metadata queries");
+        if(mode==0)Check(f.queries==34,"suppressed original retains only the hull and label queries");
+        if(mode==1)Check(f.queries==36,"callOriginal adds both real metadata queries after hull and labels");
         if(mode==2)Check(f.pool.ActiveCount()==0&&f.services.overlaps==0,"redirected original fails without registering incomplete slot");
     }
     {

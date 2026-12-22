@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Preparation only. Link the complete matched SDK and actual monster/death
-// services. DamageProbe throws on EVERY method: positive cases establish only
-// construction/registration and never claim an implemented damage/AI chain.
+// services. DamageProbe observes only the explicit Boss lifecycle methods;
+// actual damage stages throw and never pretend to implement damage/AI.
 #include "../csol-scenario-rules-session/sdk_engine.hpp"
 #include "../../native/csol/server/scenario/monsters/scenario_monster_services.h"
 #include "../../native/csol/server/scenario/core/scenario_death_services.h"
@@ -90,6 +90,29 @@ void Markers(Engine& engine)
 struct DamageProbe final : CCSOLMonsterDamageServices
 {
     mutable int calls{};
+    int resets{},initializes{},updates{},removals{};
+    float lastUpdate{};
+    std::function<void()> onReset;
+    std::function<void(const EHANDLE&)> onRemove;
+    std::function<bool(CSOLMonsterSpawnCall&,ConfigError&)> onInitialize;
+    std::function<bool(float,ConfigError&)> onUpdate;
+    void ResetBossDamageState() override
+    { ++resets; if(onReset)onReset(); }
+    void RemoveBossParticipant(const EHANDLE& player) override
+    { ++removals; Require(bool(onRemove),"participant removal requires an explicit lifecycle observer"); onRemove(player); }
+    bool InitializeBossHealth(CSOLMonsterSpawnCall& call,ConfigError& error) override
+    {
+        ++initializes;
+        Require(call.Current()!=nullptr,"Boss initialization forwards a current spawn call");
+        Require(bool(onInitialize),"Boss initialization requires an explicit lifecycle observer");
+        return onInitialize(call,error);
+    }
+    bool UpdateBossHealth(float now,ConfigError& error) override
+    {
+        ++updates; lastUpdate=now;
+        Require(bool(onUpdate),"Boss frame update requires an explicit lifecycle observer");
+        return onUpdate(now,error);
+    }
     [[noreturn]] void Unexpected() const
     { ++calls; throw std::runtime_error("construction-only damage probe must never consume a damage stage"); }
     const bool& DamageSuppressed() const override { Unexpected(); }
@@ -160,7 +183,7 @@ struct Fixture
         Require(g_pGameRules && !CSOL_RulesRejected(), "native rules host an independent real Runtime");
         e.onTrace = [](edict_t*, TraceResult& trace) { trace.flFraction = 0.5f; trace.vecEndPos = Vector(0, 0, 0); };
         runtime = std::make_shared<CCSOLScenarioRuntime>(); session = runtime->session;
-        Require(session->Precache(mapName, 1, scope), "actual Session prepares authored map resources");
+        Require(session->Precache(csol::scenario::RulesProfile::StandardVer2, mapName, 1, scope), "actual Session prepares authored map resources");
         deaths = runtime->deathServices = std::make_shared<CCSOLScenarioDeathServices>(runtime);
         services = runtime->monsterServices = std::make_shared<CCSOLScenarioMonsterServices>(runtime, session, deaths);
         runtime->monsterDamageServices = damage;

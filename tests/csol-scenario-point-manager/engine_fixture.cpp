@@ -9,12 +9,40 @@ extern "C" void csol_playerspawn_proxy(entvars_t*);
 extern "C" void zombiespawn(entvars_t*);
 Engine* Engine::active{};
 
+namespace
+{
+// ReHLDS iGetIndex and PF_find_Shared use case-insensitive field names,
+// exact string values and increasing edict indices, ending at world offset 0.
+edict_t worldSentinel{};
+edict_t* FindByString(edict_t* previous, const char* field, const char* value)
+{
+    if (!field || _stricmp(field, "classname") != 0 || !value)
+        throw std::invalid_argument("unexpected point fixture lookup");
+    auto& engine = *Engine::active;
+    ++engine.searches;
+    const int start = previous ? Engine::Offset(previous) : 0;
+    edict_t* found = &worldSentinel;
+    int best = 0;
+    for (const auto& [ed, index] : engine.indices)
+    {
+        if (index <= start || (best && index >= best) || ed->free || !ed->v.classname) continue;
+        if (std::strcmp(STRING(ed->v.classname), value)) continue;
+        best = index;
+        found = const_cast<edict_t*>(ed);
+    }
+    if (best) engine.calls.emplace_back(std::string("find:") + value + ":" + std::to_string(best));
+    else engine.calls.emplace_back(std::string("end:") + value);
+    return found;
+}
+}
+
 Engine::Engine()
 {
     if (active) throw std::runtime_error("nested fixture engine");
     active=this; gpGlobals=&globals; globals.pStringBase=strings.data();g_engfuncs={};
     g_engfuncs.pfnPvAllocEntPrivateData=Allocate;
     g_engfuncs.pfnIndexOfEdict=Index;
+    g_engfuncs.pfnFindEntityByString=FindByString;
     g_engfuncs.pfnEntOffsetOfPEntity=Offset;
     g_engfuncs.pfnPEntityOfEntOffset=FromOffset;
     g_engfuncs.pfnAllocString=AllocString;
@@ -36,7 +64,7 @@ void* Engine::Allocate(edict_t* ed,int32 size)
     return ed->pvPrivateData=std::calloc(1,static_cast<std::size_t>(size));
 }
 int Engine::Index(const edict_t* ed) {return active->indices.at(ed);}
-int Engine::Offset(const edict_t* ed) {return ed ? Index(ed):0;}
+int Engine::Offset(const edict_t* ed) {return ed && ed != &worldSentinel ? Index(ed) : 0;}
 edict_t* Engine::FromOffset(int index)
 {
     for(auto& [ed,id]:active->indices) if(id==index) return const_cast<edict_t*>(ed);

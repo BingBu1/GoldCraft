@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <algorithm>
+#include <cstddef>
+#include <cstring>
 #include <cstdlib>
 #include <functional>
 #include <set>
 #include <stdexcept>
 #include "../csol-scenario-point-manager/engine_fixture.h"
+#include "studio.h"
 #include "../../native/csol/server/scenario/monsters/scenario_monster_pool.h"
 
 extern "C" void monster_entity(entvars_t*);
@@ -18,6 +21,10 @@ struct PoolEngine : Engine
     struct ModelCall { edict_t* edict; std::string path; };
     std::vector<ModelCall> modelCalls;
     std::vector<std::string> precaches;
+    // The initial SET_MODEL is followed by RefreshTraceHull. This synthetic
+    // model only represents one non-shield box. A factory model replaces it.
+    struct InitialModel { studiohdr_t header{}; mstudiobbox_t body{}; } initial;
+    int modelReads{};
     int exports{};
     int initialFlags{}, initialSpawnFlags{};
     int failAt{};
@@ -33,6 +40,17 @@ struct PoolEngine : Engine
         g_engfuncs.pfnCreateNamedEntity = CreatePoolEntity;
         g_engfuncs.pfnPrecacheModel = Precache;
         g_engfuncs.pfnSetModel = SetModel;
+        initial.header.length = static_cast<int>(sizeof initial);
+        initial.header.numhitboxes = 1;
+        initial.header.hitboxindex = static_cast<int>(offsetof(InitialModel, body));
+        initial.body.group = HITGROUP_CHEST;
+        g_engfuncs.pfnGetModelPtr = [](edict_t* edict) -> void* {
+            if (!edict || edict->v.modelindex != 1 || !edict->v.model ||
+                std::strcmp(STRING(edict->v.model), "models/player/zombi_origin/zombi_origin.mdl"))
+                throw std::runtime_error("unexpected initial monster model query");
+            ++current->modelReads;
+            return &current->initial.header;
+        };
     }
     ~PoolEngine() { DestroyWorld(); current = nullptr; }
     static int Precache(const char* model)
