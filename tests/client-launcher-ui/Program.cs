@@ -95,7 +95,15 @@ internal static class Program
         Button start = Find<Button>("LaunchButton"), maintain = Find<Button>("InstallButton");
         bool Enabled() => start.IsEnabled;
         void Click(string buttonName) => Find<Button>(buttonName).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        void Visit(string tab) => Find<RadioButton>(tab).RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         Check(!Enabled(), "actual start button is disabled at construction");
+        Check(Find<OutbreakScene>("Scene").ShowPrint == !SystemParameters.ClientAreaAnimation,
+            "the first visit respects the Windows motion preference");
+        Visit("PrintNav");
+        await window.LaunchSelectedAsync();
+        Check(Find<OutbreakScene>("Scene").ShowPrint && !Enabled() && launchArgs.Count == 0,
+            "opening the static cover before initial verification never opens the gate");
+        Visit("PlayNav");
         await window.LaunchSelectedAsync();
         var probe = window.CheckComponentsAsync();
         await window.LaunchSelectedAsync();
@@ -146,9 +154,20 @@ internal static class Program
         Check(Find<TextBlock>("ServerEditorError").Visibility == Visibility.Visible && !Enabled(),
             "duplicate bookmark is refused without enabling launch");
         Click("CancelServerButton");
+        Visit("PrintNav");
         var reopened = new LauncherWindow(bundle, profile, game, () => true, (_, _) => throw new Exception("Unexpected process."));
         Check(((TextBlock)reopened.FindName("FooterServer")).Text == "测试服改名", "selected edited bookmark survives restart");
+        Check(((RadioButton)reopened.FindName("PrintNav")).IsChecked == true &&
+            ((OutbreakScene)reopened.FindName("Scene")).ShowPrint &&
+            ((Button)reopened.FindName("SceneToggle")).Visibility == Visibility.Collapsed &&
+            !((Button)reopened.FindName("LaunchButton")).IsEnabled,
+            "the saved print is restored with its own controls and a locked initial gate");
         reopened.Close();
+        Visit("PlayNav");
+        Check(!Find<OutbreakScene>("Scene").ShowPrint &&
+              JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)).ShowStreetPoster == false,
+            "returning to the film persists without overwriting the bookmark");
+        ServerPage();
         Check(ServerBookmarks.Parse(" 测试 ", " LOCALHOST:02108 ").Address == "localhost:2108",
             "bookmark normalizes whitespace, case and port");
         bool bad = false;
@@ -167,6 +186,12 @@ internal static class Program
         var allowManifest = endpoint.PauseNextManifest();
         var attempt = window.LaunchSelectedAsync();
         await allowManifest.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Visit("PrintNav");
+        await window.LaunchSelectedAsync();
+        Check(!Enabled() && !Find<ListBox>("ServerList").IsEnabled &&
+              launchArgs.Count == 0 && endpoint.ManifestRequests == 1,
+            "the print cannot start or change targets while the signed request is outstanding");
+        Visit("ServersNav");
         await window.LaunchSelectedAsync();
         Check(!Enabled() && launchArgs.Count == 0 && endpoint.ManifestRequests == 1,
             "real delayed update keeps launch disabled and ignores repeat requests");
@@ -213,7 +238,7 @@ internal static class Program
         Check(Find<RadioButton>("ServersNav").IsChecked == true && Find<ListBox>("ServerList").IsEnabled,
             "the bottom server control opens the real selection page");
         Find<RadioButton>("PlayNav").RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        foreach ((int w, int h) in new[] { (956, 634), (1248, 776), (1920, 790), (1920, 1080) })
+        foreach ((int w, int h) in new[] { (956, 634), (1248, 720), (1366, 768), (1536, 864), (1920, 790), (1920, 1080), (3440, 1440), (3840, 2160) })
         {
             var size = new Size(w, h);
             var surface = Arrange(window, size);
@@ -225,29 +250,66 @@ internal static class Program
             var status = At("LauncherStatus");
             var home = At("PlayPage");
             var filmArea = OutbreakScene.GetFilmBounds(picture.Size, 1440, 810);
-            var lead = new Point(picture.Left + filmArea.X + filmArea.Width * .42,
-                                 picture.Top + filmArea.Y + filmArea.Height * .29);
-            Check(picture == home && picture.Width >= w - 129 && picture.Bottom == h - 1 &&
-                  filmArea.Top <= 0 && filmArea.Bottom >= picture.Height &&
-                  filmArea.Right >= picture.Width - .05,
-                $"{w}x{h}: the art fills the content vertically and reaches its right edge");
-            Check(picture.Contains(mainTitle) && mainTitle.Width >= 200 &&
-                  (mainTitle.Right + 15 < lead.X || mainTitle.Bottom + 12 <= lead.Y),
-                $"{w}x{h}: the large headline clears the nearest special infected");
-            Check(picture.Contains(launch) && status.Right <= choice.Left && choice.Right < launch.Left &&
-                  launch.Bottom <= h - 18 && choice.Bottom < h,
-                $"{w}x{h}: launch, verify status and server UI remain inside the hero without overlap");
+            Point Stage(double x, double y) =>
+                new(picture.Left + filmArea.X + filmArea.Width * x / 1440,
+                    picture.Top + filmArea.Y + filmArea.Height * y / 810);
+            Check(picture == home && picture.Left == 76 && picture.Right == w &&
+                  picture.Top == 0 && picture.Bottom == h &&
+                  filmArea.Top <= .05 && filmArea.Bottom >= picture.Height - .05 &&
+                  filmArea.Left <= .05 && filmArea.Right >= picture.Width - .05,
+                $"{w}x{h}: the scene covers the right pane from the rail to all three outer edges");
+            Check(picture.Contains(mainTitle) && mainTitle.Width >= 263 &&
+                  mainTitle.Right < Stage(621, 0).X && mainTitle.Bottom < Stage(0, 336).Y,
+                $"{w}x{h}: the wordmark stays on the empty sky, separate from the fight");
+            foreach (var (actor, x, y) in new[] {
+                    ("helmet", 1225, 356), ("heavy", 925, 166), ("muzzle", 802, 502),
+                    ("runner", 450, 467) })
+            {
+                var face = Stage(x, y);
+                Check(picture.Contains(face) && !mainTitle.Contains(face) && !launch.Contains(face) &&
+                      !choice.Contains(face) && !At("FilmControls").Contains(face) && !status.Contains(face),
+                      $"{w}x{h}: {actor} keeps its own visible part of the stage");
+            }
+            Check(picture.Contains(launch) && picture.Contains(choice) && status.Right <= choice.Left &&
+                  choice.Bottom <= launch.Top && choice.Left >= launch.Left - 1 &&
+                  choice.Right <= launch.Right + 1 && launch.Bottom <= h - 18 && w - launch.Right <= 44,
+                $"{w}x{h}: status stays beside the vertical destination and launch stack");
+
+            Visit("PrintNav");
+            Arrange(window, size);
+            Rect paper = OutbreakScene.GetPrintBounds(picture.Size);
+            Point Cover(double x, double y) =>
+                new(picture.Left + paper.Left + x * paper.Width / 1536,
+                    picture.Top + paper.Top + y * paper.Height / 1024);
+            Check(paper.Left <= .05 && paper.Top <= .05 && paper.Right >= picture.Width - .05 &&
+                paper.Bottom >= picture.Height - .05 && Find<OutbreakScene>("Scene").ShowPrint &&
+                !Find<OutbreakScene>("Scene").IsAnimating && Enabled(),
+                $"{w}x{h}: the independent still fills the viewport and keeps launch available");
+            foreach (var (detail, left, top, right, bottom) in new[] {
+                    ("two speakers", 991, 218, 1141, 320),
+                    ("window", 1334, 331, 1379, 377),
+                    ("covered face", 1276, 445, 1360, 514),
+                    ("reptile jaws", 824, 577, 994, 681),
+                    ("soldier", 528, 584, 646, 654) })
+            {
+                Rect subject = new(Cover(left, top), Cover(right, bottom));
+                Check(picture.Contains(subject) && !At("MainTitle").IntersectsWith(subject) &&
+                    !At("FooterServerButton").IntersectsWith(subject) && !At("LaunchButton").IntersectsWith(subject) &&
+                    !At("FilmControls").IntersectsWith(subject) && !At("LauncherStatus").IntersectsWith(subject),
+                    $"{w}x{h}: the printed {detail} stays clear of lettering, status and controls");
+            }
+            Visit("PlayNav");
+            Arrange(window, size);
         }
-        var defaultSize = new Size(1248, 776);
+        var defaultSize = new Size(1248, 720);
         var sceneSurface = Arrange(window, defaultSize);
         var filmElement = Find<FrameworkElement>("FilmViewport");
         Rect originalFilm = Bounds(sceneSurface, filmElement);
         Click("SceneExpandButton");
         Arrange(window, defaultSize);
         Check(Find<StackPanel>("HeroCopy").Visibility == Visibility.Collapsed &&
-              Find<FrameworkElement>("HeroTreatment").Visibility == Visibility.Collapsed &&
               Bounds(sceneSurface, filmElement) == originalFilm && Enabled(),
-            "clean scene view hides only the headline and its scrim and preserves the launch gate");
+            "clean scene view hides only the headline and preserves the launch gate");
         Click("SceneExpandButton");
         Arrange(window, defaultSize);
         Check(Find<StackPanel>("HeroCopy").Visibility == Visibility.Visible &&
@@ -271,13 +333,40 @@ internal static class Program
             hashes.Add(Convert.ToHexString(SHA256.HashData(pixels)));
         }
         Check(hashes.Count == film.FrameCount, "every embedded frame decodes and is unique");
+        // Compare decoded content, independent of runtime timing or rendering metadata.
+        // Each window follows an isolated detail in the final cut, far from gun flash.
+        foreach (var (actor, x, y, width, height, poseA, poseB) in new[]
+        {
+            ("heavy's eye and jaw", 805, 71, 222, 197, 96, 131),
+            ("swinging glove", 493, 280, 251, 146, 62, 27),
+            ("charging runner", 317, 430, 265, 219, 18, 43),
+            ("guard", 1115, 217, 291, 246, 165, 113),
+            ("rifle flash and tracer", 585, 471, 213, 81, 8, 9)
+        })
+        {
+            film.Decode(poseA, pixels);
+            byte[] prior = pixels.ToArray();
+            film.Decode(poseB, pixels);
+            int changed = 0;
+            for (int py = y; py < y + height; ++py)
+                for (int px = x; px < x + width; ++px)
+                {
+                    int offset = py * film.Stride + px * 4;
+                    int delta = 0;
+                    for (int channel = 0; channel < 3; ++channel)
+                        delta += Math.Abs(prior[offset + channel] - pixels[offset + channel]);
+                    if (delta > 98) ++changed;
+                }
+            Check(changed > width * height / 9,
+                $"embedded {actor} changes substantially between poses {poseA} and {poseB} ({changed} pixels)");
+        }
         Find<RadioButton>("PlayNav").RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         var playbackScene = Find<OutbreakScene>("Scene");
         playbackScene.SetPreviewTime(14.0/24);
         Check(playbackScene.PresentedFrame == 14, "the real WPF scene selects the requested composited frame");
-        byte[] firstPreview = WindowPixels(window, 1248, 776);
+        byte[] firstPreview = WindowPixels(window, 1248, 720);
         playbackScene.SetPreviewTime(15.0/24);
-        Check(!firstPreview.AsSpan().SequenceEqual(WindowPixels(window, 1248, 776)),
+        Check(!firstPreview.AsSpan().SequenceEqual(WindowPixels(window, 1248, 720)),
             "offscreen WPF capture flushes the next frame to distinct pixels");
         playbackScene.UseStillFrame();
         Check(playbackScene.PresentedFrame == -1, "pausing replaces the current frame with the non-flashing poster");
@@ -300,17 +389,29 @@ internal static class Program
             var pictures = Path.Combine(root, "screens");
             Directory.CreateDirectory(pictures);
             playbackScene.SetPreviewTime(0.0 / film.Fps);
-            WritePicture(window, Path.Combine(pictures, "ready.png"), 1248, 776);
+            WritePicture(window, Path.Combine(pictures, "ready.png"), 1248, 720);
             WritePicture(window, Path.Combine(pictures, "ready-compact.png"), 956, 634);
             WritePicture(window, Path.Combine(pictures, "ready-wide.png"), 1920, 790);
+            WritePicture(window, Path.Combine(pictures, "native-wide.png"), 3440, 1440);
+            playbackScene.SetPreviewTime(10.0 / film.Fps);
+            WritePicture(window, Path.Combine(pictures, "tracer.png"), 1248, 720);
+            playbackScene.SetPreviewTime(18.0 / film.Fps);
+            WritePicture(window, Path.Combine(pictures, "burst.png"), 1248, 720);
             Click("SceneExpandButton");
-            WritePicture(window, Path.Combine(pictures, "expanded.png"), 1248, 776);
+            WritePicture(window, Path.Combine(pictures, "expanded.png"), 1248, 720);
+            Click("SceneExpandButton");
+            Visit("PrintNav");
+            WritePicture(window, Path.Combine(pictures, "poster.png"), 1248, 720);
+            WritePicture(window, Path.Combine(pictures, "poster-compact.png"), 956, 634);
+            WritePicture(window, Path.Combine(pictures, "poster-wide.png"), 1920, 790);
+            WritePicture(window, Path.Combine(pictures, "native-poster.png"), 3440, 1440);
+            Visit("PlayNav");
             Click("FooterServerButton");
             Click("AddServerButton");
             Find<TextBox>("ServerNameInput").Text = "测试服";
             Find<TextBox>("ServerAddressInput").Text = "192.0.2.16:27015";
             Click("SaveServerButton");
-            WritePicture(window, Path.Combine(pictures, "servers.png"), 1248, 776);
+            WritePicture(window, Path.Combine(pictures, "servers.png"), 1248, 720);
             Click("EditServerButton");
             WritePicture(window, Path.Combine(pictures, "server-editor-compact.png"), 956, 634);
             Click("CancelServerButton");
@@ -361,7 +462,7 @@ internal static class Program
     {
         RequireIsolatedDesktop();
         string prefsPath = SafeFiles.Under(profile, "preferences.json");
-        var prefs = JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)) with { AnimateBackground = true };
+        var prefs = JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)) with { AnimateBackground = true, ShowStreetPoster = false };
         File.WriteAllBytes(prefsPath, JsonData.Write(prefs));
         using var releaseCheck = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -370,7 +471,7 @@ internal static class Program
             path =>
             {
                 entered.TrySetResult();
-                if (!releaseCheck.Wait(TimeSpan.FromSeconds(25)))
+                if (!releaseCheck.Wait(TimeSpan.FromSeconds(35)))
                     throw new TimeoutException("Test never released component verification.");
                 return bundle.Installed(path);
             });
@@ -391,11 +492,19 @@ internal static class Program
             _ = SetActiveWindow(hwnd);
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(12));
             scene.FramePresented += Capture;
+            await WaitFor(() => timestamps.Count > 0);
+            check(timestamps[0].frame == 0, "the first visible frame is the start of the first volley");
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var cpuStart = process.TotalProcessorTime;
+            var allocated = GC.GetTotalAllocatedBytes();
             try { await Task.Delay(TimeSpan.FromSeconds(12.7)); }
             finally { scene.FramePresented -= Capture; }
+            var cpuSeconds = (process.TotalProcessorTime - cpuStart).TotalSeconds;
+            long managedBytes = GC.GetTotalAllocatedBytes() - allocated;
             File.WriteAllBytes(Path.Combine(root, "isolated-window-state.json"), JsonData.Write(new
             {
                 window.IsActive, window.IsLoaded, window.IsVisible, state = window.WindowState.ToString(),
+                cpuSeconds, managedBytes, presentedCount = timestamps.Count,
                 scene.IsAnimating, scene.PresentedFrame, scenePlaying = scene.Playing, animations = SystemParameters.ClientAreaAnimation,
                 activeHwnd = GetActiveWindow().ToInt64(), foregroundHwnd = GetForegroundWindow().ToInt64(), hwnd = hwnd.ToInt64(),
                 frames = timestamps.Select(row => new { frame = row.frame, time = row.seconds }).ToArray()
@@ -415,12 +524,32 @@ internal static class Program
                 "the real WPF scene passes the attack pose and loops back through frame zero");
             check(maximumGapSeconds < .4, "the isolated WPF playback did not stall for 400 milliseconds");
             check(!button.IsEnabled, "the real game button stays disabled while the film plays during MetaHook verification");
-            byte[] activeBefore = WindowPixels(window, 1248, 776);
+            byte[] activeBefore = WindowPixels(window, 1248, 720);
             await Task.Delay(240);
-            byte[] activeAfter = WindowPixels(window, 1248, 776);
+            byte[] activeAfter = WindowPixels(window, 1248, 720);
             check(!activeBefore.SequenceEqual(activeAfter),
                 "WPF renders distinct pixels while the real MetaHook check is still pending");
             check(!button.IsEnabled, "drawing multiple film frames does not admit a game launch");
+            var print = (RadioButton)window.FindName("PrintNav");
+            print.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+            await window.LaunchSelectedAsync();
+            byte[] still = WindowPixels(window, 1248, 720);
+            await Task.Delay(210);
+            check(scene.ShowPrint && !button.IsEnabled && !scene.IsAnimating && scene.PresentedFrame == -1 &&
+                still.SequenceEqual(WindowPixels(window, 1248, 720)),
+                "switching to the independent static print stops the decoder without admitting launch");
+            ((RadioButton)window.FindName("PlayNav")).RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+            await WaitFor(() => scene.PresentedFrame >= 0);
+            check(!scene.ShowPrint && scene.IsAnimating && !button.IsEnabled,
+                "resuming the street battle during verification still blocks launch");
+            for (int cycle = 0; cycle < 8; cycle++)
+            {
+                print.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+                ((RadioButton)window.FindName("PlayNav")).RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+            }
+            await WaitFor(() => scene.PresentedFrame >= 0);
+            check(scene.IsAnimating && !scene.ShowPrint && !button.IsEnabled,
+                "rapid switching resumes one decoder, still blocked by component inspection");
             var expansion = (Button)window.FindName("SceneExpandButton");
             var title = (StackPanel)window.FindName("HeroCopy");
             var viewport = (FrameworkElement)window.FindName("FilmViewport");
@@ -524,7 +653,7 @@ internal static class Program
 
     private static void RenderFrames(LauncherWindow window)
     {
-        const int width = 1248, height = 776;
+        const int width = 1248, height = 720;
         var film = OutbreakMovie.Embedded.Value;
         using var output = Console.OpenStandardOutput();
         var home = (RadioButton)window.FindName("PlayNav");

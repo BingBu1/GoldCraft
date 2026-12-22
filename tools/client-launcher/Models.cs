@@ -17,7 +17,7 @@ public sealed record InstallState(string BundleId, long Sequence, string Version
     SignedEnvelope? Publication = null);
 public sealed record SavedServer(string Name, string Address);
 public sealed record Preferences(string GameDirectory = "", SavedServer[]? Servers = null,
-    string? SelectedServer = null, bool? AnimateBackground = null);
+    string? SelectedServer = null, bool? AnimateBackground = null, bool? ShowStreetPoster = null);
 public static class JsonData
 {
     public static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };

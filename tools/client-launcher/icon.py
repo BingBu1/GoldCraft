@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
@@ -75,10 +75,42 @@ def painted_mark(source):
     return master
 
 
-def write_icon(output, source=None):
+def scream_mark(source):
+    """Trim the flat background but keep the black ink in the eye sockets and jaw."""
+    with Image.open(source) as original:
+        if original.size != (1024, 1024):
+            raise ValueError("Expected the square woodcut skull.")
+        im = original.convert("RGB")
+    # Follow the exterior of the print, including the notch at the broken crown.
+    edge = [(164,344),(211,351),(191,255),(212,158),(270,74),(387,11),(557,0),
+            (599,13),(523,74),(560,137),(620,125),(628,32),(731,102),(814,167),
+            (844,254),(825,376),(870,350),(842,469),(820,532),(743,602),(705,743),
+            (679,871),(608,972),(551,1024),(410,1010),(336,926),(287,804),(248,610),
+            (186,532),(159,435)]
+    mask = Image.new("L", im.size)
+    ImageDraw.Draw(mask).polygon(edge, fill=255)
+    result = Image.new("RGBA", (1096,1096))
+    # Increase the width of the face a little to fill the square at taskbar size.
+    im.putalpha(mask.filter(ImageFilter.GaussianBlur(1.6)))
+    result.alpha_composite(im.crop((150,0,876,1024)).resize((879,1024),Image.Resampling.LANCZOS),(109,34))
+    return result
+
+
+def write_icon(output, source=None, scream=False):
     output.parent.mkdir(parents=True, exist_ok=True)
-    master = painted_mark(source) if source else draw_mark()
-    frames=[resize(master,size) for size in SIZES]
+    if scream and source is None:
+        raise ValueError("--scream requires the woodcut plate via --source.")
+    master = scream_mark(source) if scream else painted_mark(source) if source else draw_mark()
+    frames = []
+    for size in SIZES:
+        ink = master
+        if scream and size <= 64:
+            ink = master.copy()
+            d = ImageDraw.Draw(ink)
+            d.polygon([(629,432),(742,361),(772,402),(713,441)],fill="#ff3417")
+            if size <= 32:
+                d.polygon([(611,429),(771,338),(800,430),(679,463)],fill="#ff3a1e")
+        frames.append(resize(ink,size))
     frames[-1].save(output,format="ICO",sizes=[im.size for im in frames],append_images=frames[:-1])
     frames[-1].save(output.with_suffix(".png"))
     with Image.open(output) as ico:
@@ -91,5 +123,6 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--source",type=Path,help="Optional transparent painted skull artwork.")
+    parser.add_argument("--scream", action="store_true", help="Prepare the red-eyed woodcut.")
     options = parser.parse_args()
-    write_icon(options.output, options.source)
+    write_icon(options.output, options.source, options.scream)

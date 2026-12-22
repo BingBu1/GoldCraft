@@ -27,13 +27,14 @@
     <EmbeddedResource Include="$(LauncherAssets)/bundle.json" LogicalName="bundle.json" />
     <EmbeddedResource Include="$(LauncherAssets)/payload.zip" LogicalName="payload.zip" />
     <EmbeddedResource Include="$(LauncherIcon)" LogicalName="launcher.ico" />
-    <EmbeddedResource Include="$(LauncherArtwork)/scene.frames;$(LauncherArtwork)/poster.jpg">
+    <EmbeddedResource Include="$(LauncherArtwork)/scene.frames;$(LauncherArtwork)/poster.jpg;$(LauncherArtwork)/street.jpg;$(LauncherArtwork)/masthead.png;$(LauncherArtwork)/section.jpg">
       <LogicalName>outbreak/%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
   <Target Name="CheckBundle" BeforeTargets="PrepareForBuild">
     <Error Condition="!Exists('$(LauncherAssets)/bundle.json')" Text="Run package.py and supply LauncherAssets." />
     <Error Condition="'$(LauncherArtwork)' == '' Or !Exists('$(LauncherArtwork)/scene.frames') Or !Exists('$(LauncherArtwork)/poster.jpg')" Text="Pack the film with cinematic/pack.py and supply LauncherArtwork." />
+    <Error Condition="!Exists('$(LauncherArtwork)/masthead.png') Or !Exists('$(LauncherArtwork)/section.jpg') Or !Exists('$(LauncherArtwork)/street.jpg')" Text="Use cinematic/lettering.py to render masthead.png, street.jpg and section.jpg before building." />
     <Error Condition="!Exists('$(LauncherIcon)')" Text="Provide the prepared multi-size launcher.ico." />
   </Target>
 </Project>

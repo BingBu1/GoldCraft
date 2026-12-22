@@ -1,5 +1,7 @@
 # 长期更新协议验证
 
+只更换界面和画面时，可用 `ManagedTests --extract-bundle <已核对的发行 EXE> <新目录>` 提取内嵌的 `bundle.json` 和 `payload.zip`。该模式使用 `ShippedBundle.Read` 读取单文件，要求输出目录尚不存在。重新打包后再提取一次，逐字节比较两个文件以确认安装基线未变。内部资源和连接配置留在本地，不随源码发布。
+
 ManagedTests 直接编译产品安装、下载、签名验证和事务代码。使用同一 bootstrap/bundle，
 在真实 loopback HTTP 上连续更新两轮 DLL、符号目录及 shader，新增和撤销一个插件；
 验证重复更新、腐坏修复、不退回内置旧 DLL、签名与路径限制、失败下载和事务中途失败回滚。

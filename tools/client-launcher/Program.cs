@@ -35,8 +35,8 @@ internal static class Program
             {
                 double seconds = double.TryParse(Option("--preview-time"), CultureInfo.InvariantCulture, out double parsed) && double.IsFinite(parsed)
                     ? Math.Clamp(parsed, 0, 3600) : 0;
-                int width = int.TryParse(Option("--preview-width"), out int w) ? Math.Clamp(w, 956, 1920) : 1248;
-                int height = int.TryParse(Option("--preview-height"), out int h) ? Math.Clamp(h, 634, 1080) : 776;
+                int width = int.TryParse(Option("--preview-width"), out int w) ? Math.Clamp(w, 956, 3840) : 1248;
+                int height = int.TryParse(Option("--preview-height"), out int h) ? Math.Clamp(h, 634, 2160) : 720;
                 window.RenderPreview(SafeFiles.Plain(preview), Option("--preview-page") ?? "play", seconds, width, height);
                 return 0;
             }

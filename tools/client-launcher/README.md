@@ -4,14 +4,16 @@ Windows 10/11 x64 启动器。WPF 界面、背景短片、MetaHook 安装资源�
 
 2026.11.08.2 起支持长期更新协议：同一个启动器自动获取核心 DLL、配套符号目录和 shader，以及新增插件的加载顺序。35 项协议/最终 EXE/旧记录迁移检查、15 项 WinPS 安装器、9 项发布预检及52项原回归通过；正式服入服仍单独验收。原游戏资产由服务器既有 FastDL 提供，Minecraft 整合包独立管理。
 
-左侧为总览、服务器和设置。总览用满铺右侧的二维动态画面，标题在左上，MetaHook 状态在左下，选服和启动按钮在右下。右上可暂停或隐藏标题，按 Esc 恢复标题。背景为 12 秒无声循环，自动播放默认沿用 Windows 的动画偏好，也能在启动器内单独开启。单 EXE 保留裂骨图标，由 `icon.py` 适配 16～256 像素共 9 个尺寸。
+[2026.12.22.2 街区版](../../docs/2026-12-22_交付-冰桑启动器街区版.md) 有两幅首页。左侧选「动态首页」看街区交火，选「特感海报」看四个特感的静态插画。两页共用右下角的服务器选择和启动按钮。右上角可隐藏标题，按 Esc 恢复。程序记住上次选中的首页和服务器。
+
+动态首页为 12 秒无声循环。首次打开遵循 Windows 动画偏好，关闭系统动画时默认进入海报页。要看动画，选「动态首页」并点右上角播放，也可在设置中打开「首页动画」。窗口失去焦点、最小化、切页、安装或准备启动时暂停。红眼骷髅图标由 `icon.py` 输出 16～256 像素共九个尺寸。
 
 ## 玩家使用
 
 1. 正常打开 Steam 并登录。
 2. 打开启动器等待 MetaHook 初检。未找到游戏时，进入设置并选择含有 `hl.exe`、`hw.dll`、`cstrike` 的目录，也可选择其 `cstrike` 子目录。
 3. 首次使用时在设置中安装 MetaHook。在初检、手动校验、安装、修复和启动前更新期间，启动入口全部锁定。
-4. 从服务器页选中目标，再点「启动游戏」。可新增、编辑或移除收藏。启动器先校验冰桑更新，修复或更新必要文件，再通过 MetaHook 连接所选服务器。
+4. 从服务器页选中目标，再点「启动游戏」。最多可收藏 24 个地址，支持编辑或移除收藏。启动器先校验冰桑更新，修复或更新必要文件，再通过 MetaHook 连接所选服务器。
 
 要使用新的界面和动画，直接替换启动器 EXE。现有组件仍沿用 2026.11.08.2 引入的更新协议。此后本协议下的 DLL、目录、shader 和新增插件更新继续通过同一个 EXE 获取。
 已安装且完整的 2026.11.08.1 组件可直接点击启动；更旧或缺文件的安装先点击“安装 MetaHook”修复。
@@ -81,7 +83,9 @@ gc_launcher_game_address "游戏服务器的公网域名:端口"
 
 使用 Windows Git Bash、.NET 10 SDK 和 Python 3.11+。制作动画还需要 Pillow、NumPy、OpenCV 和已核对的画稿。动画复现和鸣谢见 [短片制作说明](cinematic/README.md)。
 
-优先使用已发版单 EXE 中原样提取的 `bundle.json` 和 `payload.zip`。如需重新制作安装基线，应使用与待发布 DLL 匹配的隔离 CS 目录、资源包和同一签名体系的公钥。以下命令使用本机已设置的路径和连接变量。
+仅改界面时，优先用 `dotnet "$MANAGED_TESTS_DLL" --extract-bundle "$PREVIOUS_LAUNCHER" build/client-launcher-next/assets` 从已核对的发行版提取 `bundle.json` 和 `payload.zip`。测试工具见 [ManagedTests](../../tests/client-launcher-managed/README.md)。输出必须是新目录。复用原安装基线时直接运行下方第二段构建命令。
+
+只有重做安装基线才运行第一段。使用与待发布 DLL 匹配的隔离 CS 目录、资源包和同一签名体系的公钥。以下命令使用本机已设置的路径和连接变量。
 
 ```bash
 python tools/client-launcher/package.py \
@@ -91,12 +95,16 @@ python tools/client-launcher/package.py \
   --public-key "$LAUNCHER_PUBLIC_KEY" \
   --output build/client-launcher-next/assets \
   --server-url "$BINGSANG_DOWNLOAD_URL" --game-address "$BINGSANG_GAME_ADDRESS" --version 2026.11.19.1
+```
 
+准备好安装基线和[街区画面](cinematic/README.md)后，在 Git Bash 运行以下命令。
+
+```bash
 bash tools/client-launcher/Build.sh \
   --bundle build/client-launcher-next/assets \
   --artwork build/client-launcher-next/artwork \
   --intermediate build/client-launcher-next/compile \
-  --output build/client-launcher-next/publish --version 2026.12.20.4
+  --output build/client-launcher-next/publish --version 2026.12.22.2
 ```
 
 交付目录只放 `冰桑启动器.exe`。渲染帧、程序及组件构建输入、完整发布记录均保留在内部工作区。
@@ -106,7 +114,7 @@ bash tools/client-launcher/Build.sh \
 | 功能 | 源码 | 验证方式 |
 | --- | --- | --- |
 | 窗口、服务器和启动锁 | `LauncherWindow.xaml.cs`、`LauncherState.cs` | WPF 控件回归，启动调用由测试替身记录 |
-| 动画 | `OutbreakScene.cs`、`cinematic/living_poster.py` | WPF 逐帧预览、逐帧解码和隔离桌面播放 |
+| 两幅首页 | `OutbreakScene.cs`、`cinematic/breakwater.py`、`cinematic/lettering.py` | [WPF 窗口和逐帧回归](../../tests/client-launcher-ui/README.md)、独立海报与隔离桌面播放 |
 | 安装检查和游戏识别 | `Bundle.cs`、`SteamDiscovery.cs` | 安装资源 SHA-256、组件完整性、旧 CPU 别名和 DLL 搜索路径 |
 | 签名更新与回滚 | `Updates.cs`、`SafeFiles.cs` | 回环 HTTP、实际签名发行、路径与事务回归 |
 | 同端口服务 | `native/engine/launcher_http.cpp` | 原生 socket、路径限制及既有下载隔离回归 |

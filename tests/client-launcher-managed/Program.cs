@@ -5,6 +5,18 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 
+if (args is ["--extract-bundle", string shippedExe, string output])
+{
+    string destination = SafeFiles.Plain(output);
+    if (Directory.Exists(destination)) throw new IOException("Fresh asset directory required");
+    var extracted = ShippedBundle.Read(shippedExe);
+    Directory.CreateDirectory(destination);
+    File.WriteAllBytes(SafeFiles.Under(destination, "bundle.json"), extracted.config);
+    File.WriteAllBytes(SafeFiles.Under(destination, "payload.zip"), extracted.payload);
+    Console.WriteLine($"Recovered the unchanged installation contract and {extracted.bundle.Config.Files.Length} bundled file entries.");
+    return;
+}
+
 if(args.Length==5&&args[0]=="--live-endpoint"){
     await LiveEndpoint.Run(args[1],args[2],args[3],args[4]);return;
 }

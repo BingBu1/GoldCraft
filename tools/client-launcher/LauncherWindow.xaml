@@ -3,285 +3,263 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         xmlns:local="clr-namespace:GoldCraft.Launcher"
-        Title="冰桑启动器" Width="1248" Height="776" MinWidth="956" MinHeight="634"
+        Title="冰桑启动器" Width="1248" Height="720" MinWidth="956" MinHeight="634"
         WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanResize"
         FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="13" Language="zh-CN"
         TextOptions.TextFormattingMode="Display"
-        UseLayoutRounding="True" SnapsToDevicePixels="True" Background="#141412">
+        UseLayoutRounding="True" SnapsToDevicePixels="True" Background="#191A1C">
     <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="36" ResizeBorderThickness="6" GlassFrameThickness="0"
+        <shell:WindowChrome CaptionHeight="46" ResizeBorderThickness="6" GlassFrameThickness="0"
                             CornerRadius="0" UseAeroCaptionButtons="False"/>
     </shell:WindowChrome.WindowChrome>
     <Window.Resources>
         <ResourceDictionary Source="LauncherStyles.xaml"/>
     </Window.Resources>
-    <Border BorderBrush="{StaticResource Line}" BorderThickness="1" Background="{StaticResource Shell}">
-        <Grid>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="36"/><RowDefinition Height="*"/>
-            </Grid.RowDefinitions>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="126"/><ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
-
-            <Border Grid.ColumnSpan="2" Background="{StaticResource Shell}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
-                <DockPanel LastChildFill="True">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,0,2,0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-                        <Button Style="{StaticResource Chrome}" Click="Minimize_Click" AutomationProperties.Name="最小化" ToolTip="最小化">
-                            <Path Width="12" Height="10" Data="M0,8 L12,8" Stroke="{Binding RelativeSource={RelativeSource AncestorType=Button}, Path=Foreground}" StrokeThickness="1.4"/>
-                        </Button>
-                        <Button x:Name="MaximizeButton" Style="{StaticResource Chrome}" Click="Maximize_Click" AutomationProperties.Name="最大化" ToolTip="最大化">
-                            <Path x:Name="MaximizeGlyph" Width="13" Height="13" Data="M1,1 H11 V11 H1 Z" Stroke="{Binding RelativeSource={RelativeSource AncestorType=Button}, Path=Foreground}" StrokeThickness="1.2"/>
-                        </Button>
-                        <Button Style="{StaticResource CloseChrome}" Click="Close_Click" AutomationProperties.Name="关闭" ToolTip="关闭">
-                            <Path Width="13" Height="13" Data="M1,1 L11,11 M1,11 L11,1" Stroke="{Binding RelativeSource={RelativeSource AncestorType=Button}, Path=Foreground}" StrokeThickness="1.35"/>
-                        </Button>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="15,0,0,0" VerticalAlignment="Center">
-                        <Image x:Name="TitleIcon" Width="16" Height="16" Margin="0,0,9,0"/>
-                        <TextBlock Text="冰桑启动器" FontSize="11" Foreground="{StaticResource Muted}"/>
-                    </StackPanel>
-                </DockPanel>
-            </Border>
-
-            <Border Grid.Row="1" Background="{StaticResource Sidebar}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
-                <Grid Margin="10,30,10,18">
-                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                    <StackPanel>
-                        <StackPanel Margin="0,1,0,38" HorizontalAlignment="Center">
-                            <Image x:Name="BrandIcon" Width="47" Height="47" RenderOptions.BitmapScalingMode="HighQuality"/>
-                            <TextBlock HorizontalAlignment="Center" Text="冰桑" FontSize="23" FontWeight="Bold" Margin="0,4,0,1"/>
-                            <TextBlock HorizontalAlignment="Center" Text="BINGSANG" Foreground="{StaticResource Muted}"
-                                       FontFamily="{StaticResource Mono}" FontWeight="SemiBold" FontSize="10"/>
-                        </StackPanel>
-                        <RadioButton x:Name="PlayNav" GroupName="Navigation" Tag="play" IsChecked="True" Style="{StaticResource Nav}" Click="Navigate_Click" AutomationProperties.Name="游戏总览页面">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Style="{StaticResource NavIcon}" Text="&#xE80F;"/>
-                                <TextBlock Text="总览" Foreground="{Binding RelativeSource={RelativeSource AncestorType=RadioButton}, Path=Foreground}" Margin="9,0,0,0" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </RadioButton>
-                        <RadioButton x:Name="ServersNav" GroupName="Navigation" Tag="servers" Style="{StaticResource Nav}" Click="Navigate_Click" AutomationProperties.Name="服务器页面">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Style="{StaticResource NavIcon}" Text="&#xE968;"/>
-                                <TextBlock Text="服务器" Foreground="{Binding RelativeSource={RelativeSource AncestorType=RadioButton}, Path=Foreground}" Margin="9,0,0,0" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </RadioButton>
-                        <RadioButton x:Name="SettingsNav" GroupName="Navigation" Tag="settings" Style="{StaticResource Nav}" Click="Navigate_Click" AutomationProperties.Name="设置页面">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Style="{StaticResource NavIcon}" Text="&#xE713;"/>
-                                <TextBlock Text="设置" Foreground="{Binding RelativeSource={RelativeSource AncestorType=RadioButton}, Path=Foreground}" Margin="9,0,0,0" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </RadioButton>
-                    </StackPanel>
-                    <StackPanel Grid.Row="2" Margin="7,0,4,0">
-                        <Border Height="1" Background="{StaticResource Line}" Margin="0,0,0,12"/>
-                        <TextBlock x:Name="LauncherBuild" Text="冰桑启动器" Foreground="{StaticResource Ink}" FontFamily="{StaticResource Mono}" FontSize="10" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock Text="组件基线" Foreground="{StaticResource Muted}" FontSize="10" Margin="0,5,0,0"/>
-                        <TextBlock x:Name="ClientVersion" Foreground="{StaticResource Muted}" FontFamily="{StaticResource Mono}" FontSize="10" Margin="0,2,0,0"
-                                   ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=Text}" TextTrimming="CharacterEllipsis"/>
-                    </StackPanel>
-                </Grid>
-            </Border>
-
-            <Grid Grid.Row="1" Grid.Column="1">
-                <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-
-                <Grid x:Name="PlayPage" Grid.RowSpan="2" ClipToBounds="True" SizeChanged="PlayPage_SizeChanged">
-                    <Grid x:Name="FilmViewport" Background="{StaticResource FilmBlack}" ClipToBounds="True" IsHitTestVisible="False">
-                        <local:OutbreakScene x:Name="Scene"/>
-                    </Grid>
-                    <Rectangle x:Name="HeroTreatment" Fill="{StaticResource HeroLightFalloff}" IsHitTestVisible="False"/>
-                    <Rectangle VerticalAlignment="Bottom" Height="209" Fill="{StaticResource DockFalloff}" IsHitTestVisible="False"/>
-                    <Grid IsHitTestVisible="False">
-                        <Grid.RowDefinitions>
-                            <RowDefinition x:Name="HeroLead" Height="18*"/><RowDefinition Height="Auto"/><RowDefinition x:Name="HeroTail" Height="82*"/>
-                        </Grid.RowDefinitions>
-                        <StackPanel x:Name="HeroCopy" Grid.Row="1" HorizontalAlignment="Left" Margin="41,13,0,0">
-                            <StackPanel Orientation="Horizontal" Margin="6,0,0,5">
-                                <Path Fill="{StaticResource Accent}" Data="M 0,12 L 7,0 H 12 L 5,12 Z M 8,12 L 15,0 H 18 L 11,12 Z"
-                                      Margin="0,1,10,0" VerticalAlignment="Center"/>
-                                <TextBlock Text="COUNTER-STRIKE 1.6" Foreground="{StaticResource Ink}"
-                                           FontFamily="{StaticResource Mono}" FontSize="13" FontWeight="SemiBold"/>
-                            </StackPanel>
-                            <TextBlock x:Name="MainTitle" Text="大灾变" FontFamily="Microsoft YaHei, Microsoft YaHei UI"
-                                       FontSize="96" FontWeight="Bold" Foreground="{StaticResource TitleInk}"
-                                       RenderTransformOrigin="0,0.5" Margin="0,-3,0,-9"
-                                       AutomationProperties.HeadingLevel="Level1" AutomationProperties.Name="大灾变">
-                                <TextBlock.RenderTransform><SkewTransform AngleX="-7"/></TextBlock.RenderTransform>
-                            </TextBlock>
-                            <StackPanel Margin="7,1,0,0">
-                                <TextBlock Text="ZOMBIE SCENARIO" Foreground="{StaticResource Accent}" FontFamily="Bahnschrift SemiCondensed, Segoe UI"
-                                           FontSize="21" FontWeight="Bold"/>
-                                <TextBlock Text="组队守住防线，迎击尸潮。" Foreground="{StaticResource Ink}" FontSize="15"
-                                           FontWeight="SemiBold" Margin="0,8,0,0"/>
-                            </StackPanel>
-                        </StackPanel>
-                    </Grid>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,19,22,0">
-                        <Button x:Name="SceneToggle" Style="{StaticResource SceneControl}" Click="SceneToggle_Click"
-                                AutomationProperties.Name="暂停动态背景" ToolTip="暂停动态背景">
-                            <TextBlock x:Name="SceneToggleGlyph" Style="{StaticResource ButtonIcon}" Text="&#xE769;"/>
-                        </Button>
-                        <Button x:Name="SceneExpandButton" Style="{StaticResource SceneControl}" Click="SceneExpand_Click"
-                                AutomationProperties.Name="隐藏主标题" ToolTip="隐藏主标题" Margin="6,0,0,0">
-                            <TextBlock x:Name="SceneExpandGlyph" Style="{StaticResource ButtonIcon}" Text="&#xE740;"/>
-                        </Button>
-                    </StackPanel>
-                </Grid>
-
-                <Grid x:Name="ServersPage" Visibility="Collapsed" Margin="35,27,27,25" MaxWidth="1440">
-                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                    <Grid Margin="0,0,0,18">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <Grid Background="{StaticResource Shell}" TextElement.Foreground="{StaticResource Ink}">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Border Background="{StaticResource Sidebar}">
+            <Grid>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Image x:Name="BrandIcon" Width="52" Height="52" Margin="0,18,0,0" RenderOptions.BitmapScalingMode="HighQuality"
+                       AutomationProperties.Name="冰桑启动器" ToolTip="冰桑启动器"/>
+                <StackPanel Grid.Row="1" Margin="0,32,0,0">
+                    <RadioButton x:Name="PlayNav" GroupName="Navigation" Tag="play" IsChecked="True" Style="{StaticResource Nav}"
+                                 Click="Navigate_Click" AutomationProperties.Name="动态首页" ToolTip="街区交火">
                         <StackPanel>
-                            <TextBlock Text="服务器" Style="{StaticResource PageTitle}"/>
-                            <TextBlock Text="选中一台服务器，启动游戏时自动连接。" Style="{StaticResource MutedText}"/>
+                            <Path Style="{StaticResource NavGlyph}" Data="M3,10 L11,3 Q12,2 13,3 L21,10 V19 Q21,21 19,21 H5 Q3,21 3,19 Z M9,16 H15"/>
+                            <TextBlock Style="{StaticResource NavLabel}" Text="动态首页"/>
                         </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="RefreshButton" Style="{StaticResource Action}" Content="刷新默认服" Click="Refresh_Click" Margin="0,0,8,0"/>
-                            <Button x:Name="AddServerButton" Style="{StaticResource Action}" Content="添加服务器" Click="AddServer_Click"/>
+                    </RadioButton>
+                    <RadioButton x:Name="PrintNav" GroupName="Navigation" Tag="poster" Style="{StaticResource Nav}"
+                                 Click="Navigate_Click" AutomationProperties.Name="特感海报" ToolTip="特感海报 · 警笛头、笑魇、SCP-682、SCP-096">
+                        <StackPanel>
+                            <Path Style="{StaticResource NavGlyph}" Data="M 2,10 Q12,-4 22,10 Q12,24 2,10 Z M9,10 A3,3 0 1,0 15,10 A3,3 0 1,0 9,10 Z M 6,18 L4,21 M12,19 V22 M18,18 L20,21"/>
+                            <TextBlock Style="{StaticResource NavLabel}" Text="特感海报"/>
                         </StackPanel>
-                    </Grid>
-                    <Border Grid.Row="1" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,1" Background="{StaticResource Sidebar}">
-                        <Grid Height="35" Margin="14,0">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="185"/><ColumnDefinition Width="72"/></Grid.ColumnDefinitions>
-                            <TextBlock Text="服务器名称" Style="{StaticResource ListHeading}"/>
-                            <TextBlock Grid.Column="1" Text="状态 / 地图" Style="{StaticResource ListHeading}"/>
-                            <TextBlock Grid.Column="2" Text="人数" HorizontalAlignment="Right" Style="{StaticResource ListHeading}"/>
-                        </Grid>
-                    </Border>
-                    <ListBox x:Name="ServerList" Grid.Row="2" SelectionMode="Single" SelectionChanged="ServerList_SelectionChanged"
-                             AutomationProperties.Name="服务器列表" Style="{StaticResource ServerListControl}"
-                             Background="Transparent" BorderThickness="0" Padding="0"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                             ItemContainerStyle="{StaticResource ServerItem}">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <Grid>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="185"/><ColumnDefinition Width="72"/></Grid.ColumnDefinitions>
-                                    <Border Width="38" Height="38" CornerRadius="4" Background="{StaticResource HoverFill}" Margin="0,0,12,0">
-                                        <TextBlock Text="{Binding Mark}" Foreground="{StaticResource Accent}" FontFamily="{StaticResource Mono}"
-                                                   FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                    </Border>
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
-                                        <TextBlock Text="{Binding Name}" FontWeight="Bold" FontSize="15" TextTrimming="CharacterEllipsis"
-                                                   Foreground="{StaticResource Ink}"/>
-                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource MutedText}" FontSize="11" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
-                                        <TextBlock Text="{Binding Status}" FontSize="12" Foreground="{Binding StatusBrush}" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding Map}" Style="{StaticResource MutedText}" FontSize="11" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
-                                    </StackPanel>
-                                    <TextBlock Grid.Column="3" Text="{Binding Players}" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                               FontFamily="{StaticResource Mono}" Foreground="{StaticResource Muted}"/>
-                                </Grid>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                    <StackPanel Grid.Row="3" Margin="0,9,0,0">
-                        <Border x:Name="ServerEditor" Visibility="Collapsed" Background="{StaticResource Sidebar}" BorderBrush="{StaticResource Line}"
-                                BorderThickness="1" CornerRadius="4" Padding="12" Margin="0,0,0,8">
-                            <StackPanel>
-                                <Grid>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="1.2*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <StackPanel Margin="0,0,8,0">
-                                        <Label Target="{Binding ElementName=ServerNameInput}" Content="名称（可选）" Foreground="{StaticResource Muted}" Padding="0,0,0,5" FontSize="11"/>
-                                        <TextBox x:Name="ServerNameInput" Style="{StaticResource Input}" AutomationProperties.Name="服务器名称" MaxLength="48"/>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Margin="0,0,8,0">
-                                        <Label Target="{Binding ElementName=ServerAddressInput}" Content="IPv4 或域名及端口" Foreground="{StaticResource Muted}" Padding="0,0,0,5" FontSize="11"/>
-                                        <TextBox x:Name="ServerAddressInput" Style="{StaticResource Input}" AutomationProperties.Name="服务器地址" MaxLength="259"/>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">
-                                        <Button x:Name="SaveServerButton" Style="{StaticResource Action}" Content="保存" Click="SaveServer_Click" Margin="0,0,7,0"/>
-                                        <Button x:Name="CancelServerButton" Style="{StaticResource Action}" Content="取消" Click="CancelServer_Click"/>
-                                    </StackPanel>
-                                </Grid>
-                                <TextBlock x:Name="ServerEditorError" Foreground="{StaticResource Danger}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
-                            </StackPanel>
-                        </Border>
-                        <DockPanel LastChildFill="True">
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Button x:Name="EditServerButton" Style="{StaticResource Action}" Content="编辑" Click="EditServer_Click" Margin="8,0,7,0"/>
-                                <Button x:Name="RemoveServerButton" Style="{StaticResource Action}" Content="移除收藏" Click="RemoveServer_Click"/>
-                            </StackPanel>
-                            <TextBlock Text="自选地址只用于连接游戏。组件更新仍由冰桑签名渠道提供。"
-                                       Style="{StaticResource MutedText}" FontSize="11" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                        </DockPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="ServersNav" GroupName="Navigation" Tag="servers" Style="{StaticResource Nav}"
+                                 Click="Navigate_Click" AutomationProperties.Name="服务器">
+                        <StackPanel>
+                            <Path Style="{StaticResource NavGlyph}" Data="M4,3 H20 Q22,3 22,5 V9 Q22,11 20,11 H4 Q2,11 2,9 V5 Q2,3 4,3 Z M4,14 H20 Q22,14 22,16 V20 Q22,22 20,22 H4 Q2,22 2,20 V16 Q2,14 4,14 Z M6,7 H9 M6,18 H9 M17,7 H18 M17,18 H18"/>
+                            <TextBlock Style="{StaticResource NavLabel}" Text="服务器"/>
+                        </StackPanel>
+                    </RadioButton>
+                </StackPanel>
+                <RadioButton Grid.Row="2" x:Name="SettingsNav" GroupName="Navigation" Tag="settings" Style="{StaticResource Nav}" Margin="0,0,0,15"
+                             Click="Navigate_Click" AutomationProperties.Name="设置">
+                    <StackPanel>
+                        <Path Style="{StaticResource NavGlyph}" Data="M10,2 H14 L15,5 L17,6 L20,5 L22,9 L20,11 V13 L22,15 L20,19 L17,18 L15,19 L14,22 H10 L9,19 L7,18 L4,19 L2,15 L4,13 V11 L2,9 L4,5 L7,6 L9,5 Z M15.5,12 A3.5,3.5 0 1 1 8.5,12 A3.5,3.5 0 1 1 15.5,12 Z"/>
+                        <TextBlock Style="{StaticResource NavLabel}" Text="设置"/>
+                    </StackPanel>
+                </RadioButton>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Column="1" ClipToBounds="True">
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid x:Name="PlayPage" Grid.RowSpan="2" ClipToBounds="True" SizeChanged="PlayPage_SizeChanged">
+                <Grid x:Name="FilmViewport" Background="#EDE9DB" ClipToBounds="True" IsHitTestVisible="False">
+                    <local:OutbreakScene x:Name="Scene"/>
+                </Grid>
+                <Rectangle VerticalAlignment="Bottom" Height="174" Fill="{StaticResource DockFalloff}" IsHitTestVisible="False"/>
+                <Rectangle VerticalAlignment="Top" HorizontalAlignment="Right" Width="470" Height="109" Fill="{StaticResource EdgeShade}" IsHitTestVisible="False"/>
+                <Grid IsHitTestVisible="False">
+                    <Grid.RowDefinitions>
+                        <RowDefinition x:Name="HeroLead" Height="14*"/><RowDefinition Height="Auto"/><RowDefinition x:Name="HeroTail" Height="86*"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel x:Name="HeroCopy" Grid.Row="1" HorizontalAlignment="Left">
+                        <Image x:Name="MainTitle" Width="450" RenderOptions.BitmapScalingMode="HighQuality"
+                               Stretch="Uniform" AutomationProperties.HeadingLevel="Level1" AutomationProperties.Name="冰桑 · 大灾变 · Counter-Strike 1.6"/>
                     </StackPanel>
                 </Grid>
-
-                <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="35,27,27,25" MaxWidth="1440">
-                        <TextBlock Text="设置" Style="{StaticResource PageTitle}"/>
-                        <TextBlock Text="管理游戏目录、MetaHook 和动态背景。" Style="{StaticResource MutedText}" Margin="0,0,0,20"/>
-                        <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="4" Padding="16" Margin="0,0,0,10">
-                            <DockPanel LastChildFill="True">
-                                <Button x:Name="BrowseButton" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="更换目录"
-                                        Click="Browse_Click" Margin="14,0,0,0" VerticalAlignment="Center"/>
-                                <StackPanel>
-                                    <TextBlock Text="CS 1.6 游戏目录" FontSize="15" FontWeight="Bold" Margin="0,0,0,5"/>
-                                    <TextBlock x:Name="GamePathText" Text="正在查找 Steam 游戏目录…" Style="{StaticResource MutedText}" TextTrimming="CharacterEllipsis"
-                                               ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=Text}"/>
-                                </StackPanel>
-                            </DockPanel>
-                        </Border>
-                        <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="4" Padding="16" Margin="0,0,0,10">
-                            <DockPanel LastChildFill="True">
-                                <Button x:Name="InstallButton" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="安装 MetaHook"
-                                        Click="Install_Click" Margin="14,0,0,0" VerticalAlignment="Center"/>
-                                <StackPanel>
-                                    <TextBlock Text="MetaHook 组件" FontSize="15" FontWeight="Bold" Margin="0,0,0,5"/>
-                                    <TextBlock x:Name="ComponentText" Text="正在校验组件…" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
-                                </StackPanel>
-                            </DockPanel>
-                        </Border>
-                        <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="4" Padding="16">
-                            <DockPanel LastChildFill="True">
-                                <CheckBox x:Name="MotionToggle" DockPanel.Dock="Right" Style="{StaticResource Toggle}" Click="Motion_Click"
-                                          Content="启用" AutomationProperties.Name="启用动态背景" VerticalAlignment="Center" Margin="16,0,0,0"/>
-                                <StackPanel>
-                                    <TextBlock Text="动态背景" FontSize="15" FontWeight="Bold" Margin="0,0,0,5"/>
-                                    <TextBlock Text="默认跟随 Windows 动画偏好。切换页面、失焦、最小化或启动游戏时暂停。" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
-                                </StackPanel>
-                            </DockPanel>
-                        </Border>
+            </Grid>
+            <Image x:Name="SectionArt" Grid.RowSpan="2" VerticalAlignment="Top" HorizontalAlignment="Right"
+                   Width="865" Height="353" IsHitTestVisible="False" Stretch="Fill" Visibility="Collapsed"
+                   RenderOptions.BitmapScalingMode="HighQuality"/>
+            <Grid x:Name="ServersPage" Visibility="Collapsed" Margin="48,54,48,8" MaxWidth="1230">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Grid Margin="0,0,0,18">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="服务器" Style="{StaticResource PageTitle}"/>
+                        <TextBlock Text="启动游戏时自动连接选中的服务器。" Style="{StaticResource MutedText}"/>
                     </StackPanel>
-                </ScrollViewer>
-
-                <Border x:Name="DockBar" Grid.Row="1" Style="{StaticResource LaunchDock}">
-                    <Grid Margin="35,15,27,23">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <StackPanel x:Name="LauncherStatus" VerticalAlignment="Center" Margin="0,0,18,0">
-                            <StackPanel Orientation="Horizontal">
-                                <Ellipse x:Name="ComponentDot" Fill="{StaticResource Accent}" Width="7" Height="7" Margin="0,0,9,0"/>
-                                <TextBlock x:Name="GateBadge" Text="正在校验 MetaHook" FontSize="13" FontWeight="SemiBold"
-                                           AutomationProperties.LiveSetting="Polite"/>
-                            </StackPanel>
-                            <TextBlock x:Name="OperationText" Margin="16,5,0,0" Style="{StaticResource MutedText}" FontSize="12"
-                                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Text="校验通过后才可启动游戏。"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="SetupButton" Style="{StaticResource Action}" Content="打开设置" Click="OpenSettings_Click" Margin="0,0,13,0" Visibility="Collapsed"/>
-                            <Button x:Name="CancelButton" Style="{StaticResource Action}" Content="取消操作" Click="CancelWork_Click" Margin="0,0,13,0" Visibility="Collapsed"/>
-                        </StackPanel>
-                        <Button x:Name="FooterServerButton" Grid.Column="2" Style="{StaticResource ServerPicker}" Click="ChooseServers_Click"
-                                AutomationProperties.Name="切换服务器" Margin="0,0,10,0">
-                            <Grid Width="126">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <StackPanel>
-                                    <TextBlock Text="当前服务器" Style="{StaticResource MutedText}" FontSize="10"/>
-                                    <TextBlock x:Name="FooterServer" Text="冰桑大灾变" Margin="0,2,8,0" FontSize="13" FontWeight="SemiBold"
-                                               TextTrimming="CharacterEllipsis"/>
-                                </StackPanel>
-                                <TextBlock Grid.Column="1" Style="{StaticResource ButtonIcon}" Margin="4,0,0,0" Text="&#xE76C;" FontSize="10"/>
-                            </Grid>
-                        </Button>
-                        <Button x:Name="LaunchButton" Grid.Column="3" Style="{StaticResource Primary}" Content="启动游戏" IsEnabled="False"
-                                Click="Launch_Click" AutomationProperties.Name="启动游戏"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="RefreshButton" Style="{StaticResource Action}" Content="刷新状态" Click="Refresh_Click" Margin="0,0,8,0"/>
+                        <Button x:Name="AddServerButton" Style="{StaticResource Emphasis}" Content="＋  添加服务器" Click="AddServer_Click"/>
+                    </StackPanel>
+                </Grid>
+                <Border Grid.Row="1" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+                    <Grid Height="42" Margin="17,0,53,0">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="185"/><ColumnDefinition Width="72"/></Grid.ColumnDefinitions>
+                        <TextBlock Text="服务器名称" Style="{StaticResource ListHeading}"/>
+                        <TextBlock Grid.Column="1" Text="状态 / 地图" Style="{StaticResource ListHeading}"/>
+                        <TextBlock Grid.Column="2" Text="人数" HorizontalAlignment="Right" Style="{StaticResource ListHeading}"/>
                     </Grid>
                 </Border>
+                <ListBox x:Name="ServerList" Grid.Row="2" SelectionMode="Single" SelectionChanged="ServerList_SelectionChanged"
+                         AutomationProperties.Name="服务器列表" Style="{StaticResource ServerListControl}"
+                         Background="Transparent" BorderThickness="0" Padding="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         ItemContainerStyle="{StaticResource ServerItem}">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="185"/><ColumnDefinition Width="72"/></Grid.ColumnDefinitions>
+                                <Border Width="40" Height="40" CornerRadius="20" Background="{StaticResource Sidebar}" Margin="0,0,12,0">
+                                    <TextBlock Text="{Binding Mark}" Foreground="{StaticResource Paper}" FontFamily="{StaticResource IconFont}" FontSize="17"
+                                               FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                                    <TextBlock Text="{Binding Name}" FontWeight="Bold" FontSize="15" TextTrimming="CharacterEllipsis"
+                                               Foreground="{StaticResource Ink}"/>
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource MutedText}" FontSize="11" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="{Binding Status}" FontSize="12" Foreground="{Binding StatusBrush}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding Map}" Style="{StaticResource MutedText}" FontSize="11" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <TextBlock Grid.Column="3" Text="{Binding Players}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           FontFamily="{StaticResource Mono}" Foreground="{StaticResource Muted}"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <StackPanel Grid.Row="3" Margin="0,9,0,0">
+                    <Border x:Name="ServerEditor" Visibility="Collapsed" Background="{StaticResource Sidebar}" BorderBrush="{StaticResource Line}"
+                            BorderThickness="1" CornerRadius="12" Padding="12" Margin="0,0,0,8">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="1.2*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,8,0">
+                                    <Label Target="{Binding ElementName=ServerNameInput}" Content="名称（可选）" Foreground="{StaticResource Muted}" Padding="0,0,0,5" FontSize="11"/>
+                                    <TextBox x:Name="ServerNameInput" Style="{StaticResource Input}" AutomationProperties.Name="服务器名称" MaxLength="48"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                                    <Label Target="{Binding ElementName=ServerAddressInput}" Content="地址和端口（例如 server.example:27015）" Foreground="{StaticResource Muted}" Padding="0,0,0,5" FontSize="11"/>
+                                    <TextBox x:Name="ServerAddressInput" Style="{StaticResource Input}" AutomationProperties.Name="服务器地址" MaxLength="259"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">
+                                    <Button x:Name="SaveServerButton" Style="{StaticResource Emphasis}" Content="保存" Click="SaveServer_Click" Margin="0,0,7,0"/>
+                                    <Button x:Name="CancelServerButton" Style="{StaticResource Action}" Content="取消" Click="CancelServer_Click"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock x:Name="ServerEditorError" Foreground="{StaticResource Danger}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+                        </StackPanel>
+                    </Border>
+                    <DockPanel LastChildFill="True">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="EditServerButton" Style="{StaticResource Action}" Content="编辑" Click="EditServer_Click" Margin="8,0,7,0"/>
+                            <Button x:Name="RemoveServerButton" Style="{StaticResource Action}" Content="移除收藏" Click="RemoveServer_Click"/>
+                        </StackPanel>
+                        <TextBlock Text="收藏地址仅用于连接游戏，组件仍由冰桑提供签名更新。"
+                                   Style="{StaticResource MutedText}" FontSize="11" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    </DockPanel>
+                </StackPanel>
             </Grid>
+
+            <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed" Margin="0,44,0,0" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="48,10,48,12" MaxWidth="1230">
+                    <TextBlock Text="设置" Style="{StaticResource PageTitle}"/>
+                    <Border Background="{StaticResource Line}" Height="1" Margin="0,14,0,0"/>
+                    <Border Style="{StaticResource SettingsRow}">
+                        <DockPanel>
+                            <Button x:Name="BrowseButton" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="更换目录" MinWidth="136"
+                                    Click="Browse_Click" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="CS 1.6 游戏目录" Style="{StaticResource RowTitle}"/>
+                                <TextBlock x:Name="GamePathText" Text="正在查找 Steam 游戏目录…" Style="{StaticResource MutedText}" TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=Text}"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <Border Style="{StaticResource SettingsRow}">
+                        <DockPanel>
+                            <Button x:Name="InstallButton" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="安装 MetaHook" MinWidth="136"
+                                    Click="Install_Click" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="MetaHook 组件" Style="{StaticResource RowTitle}"/>
+                                <TextBlock x:Name="ComponentText" Text="正在校验组件…" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <Border Style="{StaticResource SettingsRow}">
+                        <DockPanel>
+                            <CheckBox x:Name="MotionToggle" DockPanel.Dock="Right" Style="{StaticResource Toggle}" Click="Motion_Click"
+                                      AutomationProperties.Name="启用动态背景" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="首页动画" Style="{StaticResource RowTitle}"/>
+                                <TextBlock Text="切换页面、离开窗口或启动游戏时自动暂停。" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <WrapPanel Margin="0,24,0,0">
+                        <Image x:Name="TitleIcon" Width="18" Height="18" Margin="0,0,8,0"/>
+                        <TextBlock Text="冰桑启动器" Style="{StaticResource MutedText}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="LauncherBuild" FontFamily="{StaticResource Mono}" Margin="10,1,30,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="组件基线" Style="{StaticResource MutedText}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="ClientVersion" FontFamily="{StaticResource Mono}" Margin="10,1,0,0" MaxWidth="390" VerticalAlignment="Center"
+                                   ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=Text}" TextTrimming="CharacterEllipsis"/>
+                    </WrapPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <Border x:Name="DockBar" Grid.Row="1">
+                <Grid Margin="42,5,40,31">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel x:Name="LauncherStatus" HorizontalAlignment="Left" MaxWidth="565" VerticalAlignment="Bottom" Margin="0,0,18,18">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="ComponentDot" Fill="{StaticResource Accent}" Width="7" Height="7" Margin="0,0,10,0"/>
+                            <TextBlock x:Name="GateBadge" Text="正在校验 MetaHook" FontSize="14" FontWeight="SemiBold"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                        <TextBlock x:Name="OperationText" Margin="17,6,0,0" Style="{StaticResource MutedText}" FontSize="12"
+                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Text="校验完成前无法启动游戏。"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,18,15">
+                        <Button x:Name="SetupButton" Style="{StaticResource Emphasis}" Content="打开设置" Click="OpenSettings_Click" Visibility="Collapsed"/>
+                        <Button x:Name="CancelButton" Style="{StaticResource Action}" Content="取消操作" Click="CancelWork_Click" Visibility="Collapsed"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Width="246" VerticalAlignment="Bottom">
+                        <Button x:Name="FooterServerButton" Style="{StaticResource ServerPicker}" Click="ChooseServers_Click"
+                                AutomationProperties.Name="切换服务器" Margin="0,0,0,7">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Width="16" Height="15" VerticalAlignment="Center" Stroke="{StaticResource Paper}" StrokeThickness="1.5" StrokeLineJoin="Round" Stretch="Uniform"
+                                      Data="M1,1 H17 V7 H1 Z M1,10 H17 V16 H1 Z M4,4 H6 M4,13 H6"/>
+                                <TextBlock x:Name="FooterServer" Text="冰桑大灾变" Margin="9,0,10,0" MaxWidth="158" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                <Path Width="10" Height="6" VerticalAlignment="Center" Stroke="{StaticResource Paper}" StrokeThickness="1.7" StrokeLineJoin="Round" Stretch="Fill" Data="M0,0 L5,5 L10,0"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="LaunchButton" Style="{StaticResource Primary}" Content="启动游戏" IsEnabled="False"
+                                Click="Launch_Click" AutomationProperties.Name="启动游戏"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,9,10,0"
+                        shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                <StackPanel x:Name="FilmControls" Orientation="Horizontal">
+                    <Button x:Name="SceneToggle" Style="{StaticResource Chrome}" Click="SceneToggle_Click"
+                            AutomationProperties.Name="暂停动态背景" ToolTip="暂停动态背景">
+                        <TextBlock x:Name="SceneToggleGlyph" Style="{StaticResource ButtonIcon}" Text="&#xE769;"/>
+                    </Button>
+                    <Button x:Name="SceneExpandButton" Style="{StaticResource Chrome}" Click="SceneExpand_Click"
+                            AutomationProperties.Name="隐藏主标题" ToolTip="隐藏主标题">
+                        <TextBlock x:Name="SceneExpandGlyph" Style="{StaticResource ButtonIcon}" Text="&#xE740;"/>
+                    </Button>
+                    <Border Width="1" Height="14" VerticalAlignment="Center" Background="#66FFFFFF" Margin="9,0"/>
+                </StackPanel>
+                <Button Style="{StaticResource Chrome}" Click="Minimize_Click" AutomationProperties.Name="最小化" ToolTip="最小化">
+                    <Path Width="13" Height="12" Data="M0,6 H13" Stroke="{StaticResource Ink}" StrokeThickness="1.45"/>
+                </Button>
+                <Button x:Name="MaximizeButton" Style="{StaticResource Chrome}" Click="Maximize_Click" AutomationProperties.Name="最大化" ToolTip="最大化">
+                    <Path x:Name="MaximizeGlyph" Width="13" Height="13" Data="M1,1 H12 V12 H1 Z" Stroke="{StaticResource Ink}" StrokeThickness="1.35"/>
+                </Button>
+                <Button Style="{StaticResource Chrome}" Click="Close_Click" AutomationProperties.Name="关闭" ToolTip="关闭">
+                    <Path Width="13" Height="13" Data="M1,1 L12,12 M1,12 L12,1" Stroke="{StaticResource Ink}" StrokeThickness="1.5"/>
+                </Button>
+            </StackPanel>
         </Grid>
-    </Border>
+    </Grid>
 </Window>

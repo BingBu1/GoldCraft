@@ -30,7 +30,7 @@ public partial class LauncherWindow : Window
     private bool initialized, started, refreshing, closeRequested, closed, replacingSelection;
     private LauncherStep currentStep;
     private bool? motionPreference;
-    private bool sceneExpanded;
+    private bool sceneExpanded, preferPrint, contentReady;
 
     public LauncherWindow(Bundle bundle, string data, string? initialGame)
         : this(bundle, data, initialGame, SteamRunning, GameLaunch.Start) { }
@@ -45,6 +45,13 @@ public partial class LauncherWindow : Window
         this.data = data;
         updateBase = bundle.Config.UpdateBase;
         InitializeComponent();
+        // Leave room for the taskbar on 720p desktops and on scaled displays.
+        Rect workArea = SystemParameters.WorkArea;
+        if (workArea.Width >= MinWidth && workArea.Height >= MinHeight)
+        {
+            Width = Math.Clamp(workArea.Width - 32, MinWidth, Width);
+            Height = Math.Clamp(workArea.Height - 32, MinHeight, Height);
+        }
         using (var image = typeof(LauncherWindow).Assembly.GetManifestResourceStream("launcher.ico"))
         {
             if (image != null)
@@ -56,6 +63,8 @@ public partial class LauncherWindow : Window
             }
         }
 
+        MainTitle.Source = OutbreakMovie.ReadArtwork("masthead.png");
+        SectionArt.Source = OutbreakMovie.ReadArtwork("section.jpg");
         var preferences = LoadPreferences();
         gameDirectory = initialGame ?? preferences.GameDirectory ?? "";
         var version = typeof(LauncherWindow).Assembly.GetName().Version;
@@ -70,7 +79,8 @@ public partial class LauncherWindow : Window
         ServerList.SelectedItem = servers.FirstOrDefault(row => row.Bookmark?.Address.Equals(
             preferences.SelectedServer, StringComparison.OrdinalIgnoreCase) == true) ?? official;
         initialized = true;
-        RenderState();
+        preferPrint = preferences.ShowStreetPoster ?? !AllowsMotion;
+        Navigate(preferPrint ? "poster" : "play");
         refreshTimer.Tick += async (_, _) => await RefreshServerAsync();
         Loaded += async (_, _) =>
         {
@@ -88,6 +98,11 @@ public partial class LauncherWindow : Window
             AutomationProperties.SetName(MaximizeButton, label);
             MaximizeButton.ToolTip = label;
             MaximizeGlyph.Data = Geometry.Parse(maximized ? "M1,4 H9 V12 H1 Z M4,4 V1 H12 V9 H9" : "M1,1 H11 V11 H1 Z");
+            UpdateMotion();
+        };
+        ContentRendered += (_, _) =>
+        {
+            contentReady = true;
             UpdateMotion();
         };
         Activated += (_, _) => UpdateMotion();
@@ -131,7 +146,16 @@ public partial class LauncherWindow : Window
         else SystemCommands.MaximizeWindow(this);
     }
     private void Close_Click(object sender, RoutedEventArgs e) => SystemCommands.CloseWindow(this);
-    private void Navigate_Click(object sender, RoutedEventArgs e) => Navigate((string)((RadioButton)sender).Tag);
+    private void Navigate_Click(object sender, RoutedEventArgs e)
+    {
+        string target = (string)((RadioButton)sender).Tag;
+        Navigate(target);
+        if (target is "play" or "poster")
+        {
+            preferPrint = target == "poster";
+            SavePreferences();
+        }
+    }
     private void ChooseServers_Click(object sender, RoutedEventArgs e)
     {
         Navigate("servers");
@@ -146,27 +170,48 @@ public partial class LauncherWindow : Window
     {
         page = target;
         if (target != "servers" && ServerEditor.Visibility == Visibility.Visible) HideEditor();
-        if (target != "play") SetSceneExpanded(false);
+        bool home = target is "play" or "poster";
+        if (!home) SetSceneExpanded(false);
+        if (home)
+        {
+            Scene.ShowPrint = target == "poster";
+            LayoutTitle(PlayPage.RenderSize);
+        }
+        PrintNav.IsChecked = target == "poster";
         PlayNav.IsChecked = target == "play";
         ServersNav.IsChecked = target == "servers";
         SettingsNav.IsChecked = target == "settings";
-        PlayPage.Visibility = Visible(target == "play");
+        PlayPage.Visibility = FilmControls.Visibility = Visible(home);
+        SceneToggle.Visibility = Visible(target == "play");
+        SectionArt.Visibility = Visible(!home);
         ServersPage.Visibility = Visible(target == "servers");
         SettingsPage.Visibility = Visible(target == "settings");
         RenderState();
     }
 
-    private void PlayPage_SizeChanged(object sender, SizeChangedEventArgs e)
+    private void PlayPage_SizeChanged(object sender, SizeChangedEventArgs e) => LayoutTitle(e.NewSize);
+
+    private void LayoutTitle(Size area)
     {
-        double width = e.NewSize.Width;
-        if (width <= 0) return;
-        double t = Math.Clamp((width - 825) / 298, 0, 1);
-        bool wide = width > 1360;
-        double lead = .074 + .104 * t + (wide ? .018 : 0);
-        HeroLead.Height = new GridLength(lead, GridUnitType.Star);
-        HeroTail.Height = new GridLength(1 - lead, GridUnitType.Star);
-        MainTitle.FontSize = 74 + 22 * t + Math.Clamp((width - 1360) * .031, 0, 13);
-        HeroCopy.Margin = new Thickness(33 + 8 * t + (wide ? 14 : 0), 13, 0, 0);
+        double width = area.Width, height = area.Height;
+        if (width <= 0 || height <= 0) return;
+        // Use the same art rectangle as the compositor. The two paintings have
+        // different vanishing points and independent clearances for the type.
+        bool print = Scene.ShowPrint;
+        Rect scene = print ? OutbreakScene.GetPrintBounds(area) : OutbreakScene.GetFilmBounds(area, 1440, 810);
+        double unit = scene.Width / (print ? 1536 : 1440);
+        double left = width * (print ? .055 : .046);
+        double limit = scene.Left + (print ? 943 : 544) * unit - left;
+        double maxWidth = Math.Min(width * (print ? .405 : .362), height * .675);
+        double markWidth = Math.Clamp(limit, Math.Min(264, maxWidth), maxWidth);
+        double wide = Math.Clamp((width / height - 1.85) / .48, 0, 1);
+        double top = height * (print ? .102 - .04 * wide : .073);
+        if (!print) top = Math.Max(34, Math.Min(top, scene.Top + 309 * unit - markWidth * 760 / 1560));
+        MainTitle.Width = markWidth;
+        HeroCopy.Margin = new Thickness(left, 0, 0, 0);
+        double ratio = Math.Clamp(top / (height - markWidth * 760 / 1560), .05, .24);
+        HeroLead.Height = new GridLength(ratio, GridUnitType.Star);
+        HeroTail.Height = new GridLength(1 - ratio, GridUnitType.Star);
     }
 
     private static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
@@ -187,6 +232,7 @@ public partial class LauncherWindow : Window
             _ => ("需要安装或修复 MetaHook", "Muted")
         };
         GateBadge.Text = label;
+        GateBadge.ToolTip = installed ? "启动时会校验签名更新，再连接所选服务器。" : null;
         ComponentDot.Fill = Brush(color);
         ComponentText.Text = installed ? $"校验通过 · {UserMessages.Clean(gate.Installed!.Version, updateBase)}" : label;
         ComponentText.Foreground = Brush(color);
@@ -197,7 +243,14 @@ public partial class LauncherWindow : Window
         SetupButton.Visibility = Visible(idle && !installed && page != "settings");
         CancelButton.Visibility = Visible(work != null && gate.Phase != LauncherPhase.Checking);
         LaunchButton.IsEnabled = gate.CanLaunch && !closeRequested && ServerEditor.Visibility != Visibility.Visible;
-        LaunchButton.Content = gate.Phase == LauncherPhase.Checking ? "校验中…" : gate.Phase == LauncherPhase.Launching ? "准备启动…" : "启动游戏";
+        LaunchButton.Content = gate.Phase switch
+        {
+            LauncherPhase.Checking => "校验中…",
+            LauncherPhase.Maintaining => currentStep == LauncherStep.Install ? "安装中…" : "更新中…",
+            LauncherPhase.Launching => "准备启动…",
+            _ => "启动游戏"
+        };
+        AutomationProperties.SetName(LaunchButton, (string)LaunchButton.Content);
         ServerList.IsEnabled = idle && ServerEditor.Visibility != Visibility.Visible;
         AddServerButton.IsEnabled = idle && servers.Count <= ServerBookmarks.Limit && ServerEditor.Visibility != Visibility.Visible;
         EditServerButton.IsEnabled = RemoveServerButton.IsEnabled = idle && Selection.Bookmark != null && ServerEditor.Visibility != Visibility.Visible;
@@ -217,7 +270,8 @@ public partial class LauncherWindow : Window
     private void SetStatus(string text, bool error = false)
     {
         OperationText.Text = UserMessages.Clean(text, updateBase);
-        OperationText.Foreground = Brush(error ? "Danger" : "Muted");
+        OperationText.Foreground = Brush(error ? "Danger" : "Ink");
+        OperationText.Visibility = Visible(OperationText.Text.Length > 0);
     }
     private bool AllowsMotion => motionPreference ?? SystemParameters.ClientAreaAnimation;
     private void UpdateMotion()
@@ -231,7 +285,7 @@ public partial class LauncherWindow : Window
         if (!animate)
             Scene.UseStillFrame();
         else
-            Scene.Playing = page == "play" && IsActive && WindowState != WindowState.Minimized
+            Scene.Playing = contentReady && page == "play" && IsActive && WindowState != WindowState.Minimized
                 && gate.Phase is LauncherPhase.Checking or LauncherPhase.Idle;
     }
 
@@ -253,7 +307,7 @@ public partial class LauncherWindow : Window
     {
         if (sceneExpanded == expanded) return;
         sceneExpanded = expanded;
-        HeroCopy.Visibility = HeroTreatment.Visibility = Visible(!expanded);
+        HeroCopy.Visibility = Visible(!expanded);
         SceneExpandGlyph.Text = expanded ? "\uE73F" : "\uE740";
         string label = expanded ? "恢复主标题（Esc）" : "隐藏主标题";
         SceneExpandButton.ToolTip = label;
@@ -280,7 +334,7 @@ public partial class LauncherWindow : Window
     internal async Task CheckComponentsAsync(bool discover = false, bool announce = true)
     {
         RenderState();
-        if (announce) SetStatus("校验通过后才可启动游戏。");
+        if (announce) SetStatus("校验完成前无法启动游戏。");
         string path = gameDirectory;
         InstallState? result = null;
         try
@@ -305,7 +359,7 @@ public partial class LauncherWindow : Window
         gameDirectory = path;
         gate.FinishCheck(result);
         if (announce)
-            SetStatus(result != null ? "启动前会检查冰桑签名更新，再连接所选服务器。"
+            SetStatus(result != null ? ""
                 : string.IsNullOrWhiteSpace(path) ? "请在设置中选择 CS 1.6 游戏目录。" : "请先安装或修复 MetaHook，校验通过后即可启动。");
         if (!closeRequested) SavePreferences();
         RenderState();
@@ -558,16 +612,16 @@ public partial class LauncherWindow : Window
         {
             SafeFiles.WriteAtomic(SafeFiles.Under(data, "preferences.json"), JsonData.Write(new Preferences(gameDirectory,
                 servers.Where(row => row.Bookmark != null).Select(row => row.Bookmark!).ToArray(),
-                Selection.Bookmark?.Address, motionPreference)));
+                Selection.Bookmark?.Address, motionPreference, preferPrint)));
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
 
-    internal void RenderPreview(string file, string previewPage, double seconds, int width = 1248, int height = 776)
+    internal void RenderPreview(string file, string previewPage, double seconds, int width = 1248, int height = 720)
     {
         // Render the app's own content without a window handle, Steam discovery, or network access.
-        Navigate(previewPage is "servers" or "settings" ? previewPage : "play");
+        Navigate(previewPage is "servers" or "settings" or "poster" ? previewPage : "play");
         RenderState();
         if (page == "play")
         {
@@ -590,7 +644,7 @@ public partial class LauncherWindow : Window
     {
         public SavedServer? Bookmark { get; } = bookmark;
         public string Name { get; private set; } = bookmark?.Name ?? "冰桑大灾变";
-        public string Mark => Bookmark == null ? "BS" : "CS";
+        public string Mark => Bookmark == null ? "\uE968" : "\uE735";
         public string Detail => Bookmark?.Address ?? "默认服务器";
         public string Status { get; private set; } = bookmark == null ? "正在获取状态…" : "收藏 · 直接连接";
         public string Map { get; private set; } = "—";

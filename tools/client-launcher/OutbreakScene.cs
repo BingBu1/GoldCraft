@@ -4,20 +4,22 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace GoldCraft.Launcher;
 
 public sealed class OutbreakScene : FrameworkElement
 {
-    private static readonly Brush LeftEdgeFade = MakeLeftEdgeFade();
     private readonly Stopwatch clock = new();
-    private readonly DispatcherTimer timer = new(DispatcherPriority.Background);
-    private BitmapSource? poster;
+    private readonly BitmapSource poster = OutbreakMovie.ReadArtwork("poster.jpg");
+    private BitmapSource? streetPrint;
+    private bool showPrint;
     private readonly WriteableBitmap?[] playback = new WriteableBitmap?[3];
     private int writeSlot;
     private BitmapSource? source;
     private OutbreakMovie? movie;
-    private Task<DecodedFrame>? pending;
+    private bool producerRunning;
+    private volatile int session;
     private byte[]? pixels;
     private double position;
     private bool playing, subscribed, failed;
@@ -26,7 +28,6 @@ public sealed class OutbreakScene : FrameworkElement
     {
         ClipToBounds = true;
         IsHitTestVisible = false;
-        timer.Tick += OnTick;
         IsVisibleChanged += (_, _) => SynchronizeClock();
         Loaded += (_, _) => SynchronizeClock();
         Unloaded += (_, _) => SynchronizeClock(loaded: false);
@@ -43,6 +44,20 @@ public sealed class OutbreakScene : FrameworkElement
         }
     }
 
+    internal bool ShowPrint
+    {
+        get => showPrint;
+        set
+        {
+            if (showPrint == value) return;
+            if (value) streetPrint ??= OutbreakMovie.ReadArtwork("street.jpg");
+            showPrint = value;
+            SynchronizeClock();
+            ShowPoster();
+            InvalidateVisual();
+        }
+    }
+
     internal int PresentedFrame { get; private set; } = -1;
     internal event Action<int>? FramePresented;
     internal bool IsAnimating => subscribed;
@@ -50,44 +65,40 @@ public sealed class OutbreakScene : FrameworkElement
     protected override void OnRender(DrawingContext context)
     {
         base.OnRender(context);
-        poster ??= OutbreakMovie.ReadPoster();
-        source ??= poster;
         if (RenderSize.Width <= 0 || RenderSize.Height <= 0) return;
-        Rect draw = GetFilmBounds(RenderSize, source.PixelWidth, source.PixelHeight);
-        if (draw.X > 0.5)
-            context.PushOpacityMask(LeftEdgeFade);
-        context.DrawImage(source, draw);
-        if (draw.X > 0.5)
-            context.Pop();
+        if (showPrint)
+        {
+            context.DrawImage(streetPrint, GetPrintBounds(RenderSize));
+            return;
+        }
+        var picture = source ?? poster;
+        context.DrawImage(picture, GetFilmBounds(RenderSize, picture.PixelWidth, picture.PixelHeight));
     }
 
     internal static Rect GetFilmBounds(Size viewport, double sourceWidth, double sourceHeight)
     {
-        // Anchor the actors to the right. On unusually wide windows reserve some
-        // horizontal room on the title side before cutting off the monster or foreground.
-        double widthScale = viewport.Width / sourceWidth;
-        double heightScale = viewport.Height / sourceHeight;
-        double scale = Math.Clamp(widthScale, heightScale, heightScale * 1.19);
-        double w = sourceWidth * scale, h = sourceHeight * scale;
-        double x = viewport.Width - w;
-        if (x < 0)
-            x *= .73;
-        return new Rect(x, (viewport.Height - h) * .22, w, h);
+        // Preserve the charging crowd and the guard's eye line on compact monitors.
+        double scale = Math.Max(viewport.Width / sourceWidth, viewport.Height / sourceHeight);
+        double width = sourceWidth * scale, height = sourceHeight * scale;
+        double top = Math.Max((viewport.Height - height) * .21, -height * .052);
+        return new Rect((viewport.Width - width) * .58, top, width, height);
     }
 
-    private static Brush MakeLeftEdgeFade()
+    internal static Rect GetPrintBounds(Size viewport)
     {
-        var fade = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, .5), EndPoint = new Point(.09, .5),
-            GradientStops = [new(Colors.Transparent, 0), new(Colors.White, 1)]
-        };
-        fade.Freeze();
-        return fade;
+        // Coordinates are expressed on the 1536 x 1024 composition guide.
+        // More room on the left is available as the window grows wider.
+        double scale = Math.Max(Math.Min(viewport.Width / 1040, viewport.Height / 688),
+                                Math.Max(viewport.Width / 1536, viewport.Height / 1024));
+        double width = scale * 1536, height = scale * 1024;
+        double left = Math.Clamp(viewport.Width - 1474 * scale, viewport.Width - width, 0);
+        double top = Math.Clamp(viewport.Height * .09 - 218 * scale, viewport.Height - height, 0);
+        return new Rect(left, top, width, height);
     }
 
     internal void SetPreviewTime(double seconds)
     {
+        if (showPrint) throw new InvalidOperationException("A still print has no timeline.");
         Playing = false;
         var film = movie ??= OutbreakMovie.Embedded.Value;
         int frame = film.FrameAt(seconds);
@@ -120,77 +131,113 @@ public sealed class OutbreakScene : FrameworkElement
 
     private void SynchronizeClock(bool loaded = true)
     {
-        bool active = playing && loaded && !failed && IsLoaded && IsVisible;
+        bool active = playing && !showPrint && loaded && !failed && IsLoaded && IsVisible;
         if (active == subscribed) return;
         subscribed = active;
+        session++;
         if (active)
         {
             clock.Restart();
-            Queue(movie?.FrameAt(position) ?? 0);
-            timer.Interval = TimeSpan.FromMilliseconds(9);
-            timer.Start();
+            if (!producerRunning) StartPlayback();
         }
         else
         {
-            timer.Stop();
             position += clock.Elapsed.TotalSeconds;
             if (movie != null) position %= movie.Duration;
             clock.Reset();
-            // Showing the poster ensures a paused launcher cannot hold a bright flash.
+            // Pausing or losing focus cannot leave a flash on the screen.
             ShowPoster();
         }
     }
 
-    private void OnTick(object? sender, EventArgs args)
+    private async void StartPlayback()
     {
-        double timeline = position + clock.Elapsed.TotalSeconds;
-        if (pending?.IsCompleted == true)
+        producerRunning = true;
+        try
         {
-            if (!pending.IsCompletedSuccessfully)
+            // A rapid pause/resume can invalidate the previous worker before its
+            // pending frame is presented. Wait asynchronously before reusing its buffer.
+            while (subscribed)
             {
-                Debug.WriteLine(pending.Exception);
-                pending = null;
-                failed = true;
-                SynchronizeClock();
-                return;
-            }
-
-            var ready = pending.Result;
-            movie = ready.Movie;
-            int target = movie.FrameAt(timeline);
-            int elapsedFrames = (target + movie.FrameCount - ready.Number) % movie.FrameCount;
-            // A ready frame can stay in the staging buffer until its scheduled time.
-            if (elapsedFrames != movie.FrameCount - 1)
-            {
-                pending = null;
-                if (elapsedFrames <= 1) PresentPlaybackFrame(movie, ready.Number, ready.Pixels);
+                int current = session;
+                double start = position + clock.Elapsed.TotalSeconds;
+                long origin = Stopwatch.GetTimestamp();
+                await Task.Factory.StartNew(() => PlayFrames(current, start, origin),
+                    CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
         }
-        if (movie != null)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            int target = movie.FrameAt(timeline);
-            if (pending == null)
-                Queue(PresentedFrame < 0 ? target : (target + 1) % movie.FrameCount);
-            double at = (position + clock.Elapsed.TotalSeconds) * movie.Fps;
-            double untilNext = (Math.Floor(at) + 1 - at) / movie.Fps;
-            timer.Interval = TimeSpan.FromSeconds(Math.Max(.007, untilNext));
+            Debug.WriteLine(ex);
+            failed = true;
+            SynchronizeClock();
         }
+        finally { producerRunning = false; }
     }
 
-    private void Queue(int frame)
+    private void PlayFrames(int current, double start, long origin)
     {
-        if (pending != null) return;
-        pending = Task.Run(() =>
+        var film = OutbreakMovie.Embedded.Value;
+        var buffer = pixels ??= GC.AllocateUninitializedArray<byte>(film.BufferLength);
+        using var timer = new FrameTimer();
+        long number = (long)(start * film.Fps);
+        int frame = 0;
+        double Time() => start + Stopwatch.GetElapsedTime(origin).TotalSeconds;
+        void Present()
         {
-            var film = OutbreakMovie.Embedded.Value;
-            // At most one decoder task owns the staging array. The UI copies it before
-            // scheduling the next task, so the film costs one persistent pixel buffer.
-            var buffer = pixels ??= GC.AllocateUninitializedArray<byte>(film.BufferLength);
+            if (session != current) return;
+            movie = film;
+            PresentPlaybackFrame(film, frame, buffer);
+        }
+        Action publish = Present;
+        while (current == session && !Dispatcher.HasShutdownStarted)
+        {
+            // Skip work only if a full frame has already passed. Decode one frame
+            // ahead, then sleep to its absolute position on the looping timeline.
+            number = Math.Max(number, (long)(Time() * film.Fps));
+            frame = (int)(number % film.FrameCount);
             film.Decode(frame, buffer);
-            return new DecodedFrame(film, frame, buffer);
-        });
+            if (current != session) return;
+            double due = number / (double)film.Fps;
+            timer.Delay(due - Time());
+            if (current != session) return;
+            // Only the decoder waits for the UI. At most one presentation is queued.
+            // Never write the next frame over pixels still in use by the compositor.
+            Dispatcher.Invoke(publish, DispatcherPriority.Background);
+            number++;
+        }
     }
 
+    private sealed class FrameTimer : WaitHandle
+    {
+        private const uint HighResolution = 2, SynchronizeAndModify = 0x00100002;
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern SafeWaitHandle CreateWaitableTimerExW(nint attributes, nint name,
+            uint flags, uint access);
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetWaitableTimer(SafeWaitHandle timer, in long due, int period,
+            nint callback, nint context, [MarshalAs(UnmanagedType.Bool)] bool resume);
+
+        internal FrameTimer()
+        {
+            SafeWaitHandle = CreateWaitableTimerExW(0, 0, HighResolution, SynchronizeAndModify);
+        }
+
+        internal void Delay(double seconds)
+        {
+            if (seconds <= 0) return;
+            long due = -Math.Max(1L, (long)(seconds * TimeSpan.TicksPerSecond));
+            // Fallback keeps older Windows releases playable without changing any
+            // global timer resolution or spinning while waiting for the next frame.
+            if (!SafeWaitHandle.IsInvalid && SetWaitableTimer(SafeWaitHandle, in due, 0, 0, 0, false))
+                WaitOne();
+            else
+                Thread.Sleep(TimeSpan.FromSeconds(seconds));
+        }
+    }
 
     private void PresentPlaybackFrame(OutbreakMovie film, int frame, byte[] buffer)
     {
@@ -230,7 +277,6 @@ public sealed class OutbreakScene : FrameworkElement
         FramePresented?.Invoke(frame);
     }
 
-    private readonly record struct DecodedFrame(OutbreakMovie Movie, int Number, byte[] Pixels);
 }
 
 internal sealed class OutbreakMovie
@@ -289,9 +335,9 @@ internal sealed class OutbreakMovie
         typeof(OutbreakScene).Assembly.GetManifestResourceStream("outbreak/" + name) ??
         throw new FileNotFoundException("Launcher background is incomplete.", name);
 
-    internal static BitmapSource ReadPoster()
+    internal static BitmapSource ReadArtwork(string name)
     {
-        using var stream = ReadResource("poster.jpg");
+        using var stream = ReadResource(name);
         var bitmap = BitmapFrame.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
         bitmap.Freeze();
         return bitmap;
@@ -308,8 +354,8 @@ internal sealed class OutbreakMovie
             resource.Position = offset;
             resource.ReadExactly(compressed.AsSpan(0, length));
             using var stream = new MemoryStream(compressed, 0, length, writable: false);
-            var decoder = new JpegBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat,
-                BitmapCacheOption.OnLoad);
+            var decoder = new JpegBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat |
+                BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
             var jpeg = decoder.Frames[0];
             if (jpeg.PixelWidth != Width || jpeg.PixelHeight != Height)
                 throw new InvalidDataException("Incorrect background frame dimensions.");
