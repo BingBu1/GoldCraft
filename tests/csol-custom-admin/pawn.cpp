@@ -31,6 +31,7 @@ struct State : Context
     std::vector<std::string> notices, commands;
     std::vector<std::string> consoleLines;
     std::map<int,std::map<int,std::string>> menuNames;
+    std::map<int, std::string> menuRegistrationTitles;
     struct Dispatch {int player;std::string command,arg1,arg2;bool menuDestroyed;};
     std::vector<Dispatch> engineCommands;
     std::map<int,std::string> tasks;
@@ -98,10 +99,18 @@ cell AMX_NATIVE_CALL ConsoleNotice(AMX* amx,cell* p)
     {const auto value=Read(amx,p[argument++]);text.replace(at,2,value);at+=value.size();}
     state->consoleLines.push_back(std::move(text));return 1;
 }
+cell AMX_NATIVE_CALL Clamp(AMX*,cell* p){return std::clamp(p[1],p[2],p[3]);}
 cell AMX_NATIVE_CALL Minimum(AMX*,cell* p){return std::min(p[1],p[2]);}
+cell AMX_NATIVE_CALL Create(AMX* amx, cell* params)
+{
+    const cell handle = MenuCreate(amx, params);
+    state->menuRegistrationTitles.emplace(handle, state->menus.at(handle).title);
+    return handle;
+}
 cell AMX_NATIVE_CALL Property(AMX* amx,cell* p)
 {
     if(p[2]>=2&&p[2]<=4)state->menuNames[p[1]][p[2]]=Read(amx,p[3]);
+    if (p[2] == 5) state->menus.at(p[1]).title = Read(amx, p[3]); // MPROP_TITLE
     return MenuProperty(amx,p);
 }
 cell AMX_NATIVE_CALL EngineCommand(AMX* amx,cell* p)
@@ -170,13 +179,14 @@ cell AMX_NATIVE_CALL Edit(AMX*,cell* p)
 const AMX_NATIVE_INFO overrides[]{
     {"get_xvar_id",BallotStateId},{"get_xvar_num",BallotState},{"is_plugin_loaded",Absent},
     {"amxclient_cmd",EngineCommand},
-    {"get_user_userid",Userid},{"client_print",Notice},{"console_print",ConsoleNotice},{"min",Minimum},
+    {"get_user_userid",Userid},{"client_print",Notice},{"console_print",ConsoleNotice},{"min",Minimum},{"clamp",Clamp},
     {"get_cvar_pointer",CustomCvarPointer},{"get_pcvar_float",CvarFloat},
+    {"menu_create",Create},
     {"menu_setprop",Property},{"client_cmd",Command},{"engclient_cmd",EngineCommand},{"formatex",Format},
     {"set_task",Task},{"remove_task",RemoveTask},{"float",Float},{"floatround",FloatRound},{"str_to_float",FloatString},
     {"floatcmp",FloatCmp},{"floatadd",FloatAdd},{"floatsub",FloatSub},{"floatmul",FloatMul},{"floatdiv",FloatDiv},
     {"read_args",Args},{"remove_quotes",Quotes},{"trim",Trim},{"parse",ParsePurchaseOffer},
-    {"csol_custom_api_version",One},{"csol_custom_info",Info},{"csol_custom_read",Entry},{"csol_custom_edit",Edit},
+    {"csol_admin_weapon_api_version",One},{"csol_custom_api_version",One},{"csol_custom_info",Info},{"csol_custom_read",Entry},{"csol_custom_edit",Edit},
     {nullptr,nullptr}};
 struct VM
 {
@@ -247,8 +257,8 @@ void RootCases()
         v.Call("PlayerMenuHandler",{1,root,0});
         const int purchase = v.s.shown;
         Check(v.s.menus.at(root).destroyed && v.s.engineCommands.empty() &&
-            v.s.menus.at(purchase).items.empty(), "disabled offers leave only the close action");
-        v.Call("PurchaseMenuHandler", {1, purchase, 0});
+            v.s.menus.at(purchase).items.size() == 2, "weapon shop and mystery box remain when optional services are disabled");
+        v.Call("PurchaseMenuHandler", {1, purchase, 2});
         Check(v.s.engineCommands.empty(), "an absent ordinary purchase entry cannot dispatch buy");
         Check(v.s.commands.empty()&&v.s.edits==0&&v.s.requests==0&&v.s.replays==0&&v.s.votes==0,
             "purchase root cannot mutate saved settings or submit administrative actions");
@@ -256,7 +266,8 @@ void RootCases()
     }
     {VM v;v.Call("CommandChooseTeam",{1});const int root=v.s.shown;v.Call("PlayerMenuHandler",{1,root,1});
         const auto& menu=v.s.menus.at(v.s.shown);
-        Check(menu.handler=="FinishMenuHandler"&&menu.items.size()==9,"admin second item opens all8 original actions plus settings");
+        Check(menu.handler=="FinishMenuHandler" && menu.items.size()==10 && menu.items.back().second=="weapon_give",
+            "the management menu retains the original actions, settings and grant");
         Check(menu.items[5].first.find("立即重玩")!=std::string::npos&&menu.items[7].first.find("立即发起选图投票")!=std::string::npos&&
             menu.items[8].first.find("持久玩法设置")!=std::string::npos,"admin legacy replay/vote and persistent settings stay in place");}
     for(int variant=0;variant<5;++variant)
@@ -275,39 +286,46 @@ void RootCases()
     {VM v;v.Call("CommandChooseTeam",{1});const int old=v.s.shown;v.Call("CommandChooseTeam",{1});const int fresh=v.s.shown;
         const auto destroys=v.s.destroys;v.Call("PlayerMenuHandler",{1,old,0});
         Check(v.s.engineCommands.empty()&&v.s.shown==fresh&&v.s.destroys==destroys,"old root handler cannot close newer root or dispatch a command");}
-    for (int item = 0; item < 5; ++item)
+    for (int item : {0, 1})
+    for (int variant : {0, 1, 2})
     {
         VM v;
         v.s.flags = 0;
-        v.s.blindBoxCvars[0] = 1;
+        v.s.blindBoxCvars[0] = variant ? 1.0f : 0.0f;
+        if (variant == 2) v.s.blindBoxCvars[1] = v.s.blindBoxCvars[2];
         v.Call("CommandChooseTeam", {1});
         v.Call("PlayerMenuHandler", {1, v.s.shown, 0});
-        const auto purchase = v.s.shown;
+        const int purchase = v.s.shown;
         const auto& menu = v.s.menus.at(purchase);
-        Check(menu.handler == "PurchaseMenuHandler" && menu.items.size() == 5 && v.s.engineCommands.empty(),
-            "ordinary player sees all five supply offers");
-        const std::array<std::string_view, 5> keys{"cof", "cs16", "csol", "pistol", "melee"};
-        const std::array<std::string_view, 5> quotes{"3000", "6000", "16000", "2500", "9550"};
-        v.s.blindBoxCvars[1] = 3500;
+        Check(v.s.menuRegistrationTitles.at(purchase) == "大灾变\n购买系统" &&
+            menu.title == "\n大灾变    购买系统", "the displayed purchase title keeps a stable menu registration");
+        Check(menu.handler == "PurchaseMenuHandler" && menu.items.size() == 2 &&
+            menu.items.at(0).first == "武器商店（购买区内按难度解锁 CSOL 枪械）" &&
+            menu.items.at(1).first == "神秘盲盒  200 战利品金币（奖池暂未开放）" && v.s.engineCommands.empty(),
+            "only the new offers appear regardless of legacy switch and price order");
         v.Call("PurchaseMenuHandler", {1, purchase, item});
         const auto& command = v.s.engineCommands.at(0);
-        Check(command.command == "csol_blindbox" && command.arg1 == keys[item] &&
-            command.arg2 == quotes[item] && command.menuDestroyed,
-            "purchase menu sends the fixed category and displayed quote after closing the menu");
+        Check(command.player == 1 && command.command == (item ? "csol_mystery_box" : "csol_weapon_shop") &&
+            command.arg1.empty() && command.arg2.empty() && command.menuDestroyed && !v.s.edits,
+            "the selection dispatches one command without a legacy price or category");
         v.Call("PurchaseMenuHandler", {1, purchase, item});
-        Check(v.s.engineCommands.size() == 1, "duplicate selection cannot charge twice");
+        Check(v.s.engineCommands.size() == 1, "a duplicate menu callback cannot buy twice");
     }
+    for (int variant : {0, 1, 2, 3})
     {
         VM v;
-        v.s.blindBoxCvars = {1, 3000, 3000, 16000};
         v.Call("CommandChooseTeam", {1});
         v.Call("PlayerMenuHandler", {1, v.s.shown, 0});
-        Check(v.s.menus.at(v.s.shown).items.size() == 2, "invalid tier prices still allow both fixed-price supplies");
-        v.Call("PurchaseMenuHandler", {1, v.s.shown, 0});
-        Check(v.s.engineCommands.size() == 1 && v.s.engineCommands.front().arg1 == "pistol",
-            "pistol supply is independent of tier price ordering");
+        const int menu = v.s.shown;
+        if (variant == 0) ++v.s.userid;
+        if (variant == 1) v.s.joining = 1;
+        if (variant == 2) v.s.mode = 1;
+        if (variant == 3) v.s.connected = false;
+        v.Call("PurchaseMenuHandler", {1, menu, 1});
+        Check(v.s.menus.at(menu).destroyed && v.s.engineCommands.empty(),
+            "a stale mystery selection cannot submit on a changed player or mode");
     }
-    for (int item : {5, -3})
+    for (int item : {2, -3})
     {
         VM v;
         v.s.flags = 0;
@@ -318,11 +336,11 @@ void RootCases()
         v.Call("PlayerMenuHandler", {1, v.s.shown, 0});
         const int purchase = v.s.shown;
         const auto& menu = v.s.menus.at(purchase);
-        Check(menu.items.size() == 7 && menu.perPage == 0 && menu.exitMode == 2 &&
+        Check(menu.items.size() == 4 && menu.perPage == 0 && menu.exitMode == 2 &&
             v.s.menuNames.at(purchase).at(4) == "关闭" &&
-            menu.items.at(5).first == "补满主副武器弹药  $2000" &&
-            menu.items.at(6).first == "永夜照明装备",
-            "all seven entries and the forced close action share one purchase page");
+            menu.items.at(2).first == "补满主副武器弹药  $2000" &&
+            menu.items.at(3).first == "夜晚照明装备",
+            "all four entries and the forced close action share one purchase page");
         v.s.ammoRefillCvars[1] = 2500;
         v.Call("PurchaseMenuHandler", {1, purchase, item});
         if (item >= 0)
@@ -345,8 +363,8 @@ void RootCases()
         v.Call("CommandChooseTeam", {1});
         v.Call("PlayerMenuHandler", {1, v.s.shown, 0});
         const int purchase = v.s.shown;
-        Check(v.s.menus.at(purchase).items.at(5).first == "永夜照明装备", "the ordinary player can open the lighting shop");
-        v.Call("PurchaseMenuHandler", {1, purchase, 5});
+        Check(v.s.menus.at(purchase).items.at(2).first == "夜晚照明装备", "the ordinary player can open the lighting shop");
+        v.Call("PurchaseMenuHandler", {1, purchase, 2});
         const int lighting = v.s.shown;
         const auto& menu = v.s.menus.at(lighting);
         Check(menu.items.size() == 3 && menu.items.at(0).first == "提灯  $1500" &&
@@ -364,7 +382,7 @@ void RootCases()
         }
         else
             Check(v.s.engineCommands.empty() && v.s.shown != lighting &&
-                v.s.menus.at(v.s.shown).items.front().second == "cof 3000", "lighting back returns to the purchase page");
+                v.s.menus.at(v.s.shown).items.front().second == "weapons", "lighting back returns to the purchase page");
     }
 }
 bool CompleteUtf8(std::string_view text)
@@ -396,10 +414,21 @@ void LayoutCases(const char* catalog)
     if (!featureCount || featureCount >= v.s.fields.size() || refundIndex < 0)
         throw std::runtime_error("incomplete JSON catalog fixture");
     const int index=v.Settings();const auto& menu=v.s.menus.at(index);
-    Check(menu.perPage==5&&menu.items.size()==v.s.fields.size(),"actual Pawn keeps all fields with five rows per page");
+    std::vector<int> visible;
+    for (int i = 0; i < static_cast<int>(v.s.fields.size()); ++i)
+    {
+        const auto& field = v.s.fields[i].key;
+        if (field != "blind_box" && field != "blind_box_price_1" &&
+            field != "blind_box_price_2" && field != "blind_box_price_3")
+            visible.push_back(i);
+    }
+    Check(menu.perPage==5 && menu.items.size()==visible.size(), "only retired fields disappear from the five-row settings list");
+    for (std::size_t i = 0; i < visible.size(); ++i)
+        Check(menu.items.at(i).second == std::to_string(visible[i]), "visible setting preserves its native provider index");
+    const int refundRow = static_cast<int>(std::find(visible.begin(),visible.end(),refundIndex)-visible.begin());
     Check(menu.title.size()<255&&CompleteUtf8(menu.title),"actual AMXX255-byte title remains complete UTF8");
     Check(menu.items[0].first.find("范围踢击")!=std::string::npos&&
-        menu.items.at(refundIndex).first.find("单怪伤害返金上限")!=std::string::npos,
+        menu.items.at(refundRow).first.find("单怪伤害返金上限")!=std::string::npos,
         "settings reordered by JSON feature still map to short Chinese labels");
     for(const auto& entry:menu.items)
         Check(entry.first.size()<96&&CompleteUtf8(entry.first)&&entry.first.find('_')==std::string::npos&&
@@ -420,7 +449,7 @@ void LayoutCases(const char* catalog)
         maximum=std::max(maximum,payload.size());
         Check(payload.size()<=511&&CompleteUtf8(payload),"all menu rows and footer fit conservative native transport budget");
     }
-    v.Call("CustomSettingsHandler",{1,index,refundIndex});
+    v.Call("CustomSettingsHandler",{1,index,refundRow});
     const auto& detail=v.s.menus.at(v.s.shown);
     Check(detail.title.size()<192&&detail.items.size()==1&&detail.title.find(explanation.substr(0,12))==std::string::npos,
         "detail menu keeps input control visible and moves full explanation out of title");
@@ -440,17 +469,63 @@ void Cases()
         const auto& menu=v.s.menus.at(v.s.shown);Check(menu.items.size()==1&&menu.handler=="PlayerMenuHandler","ordinary homepage has player actions and no server management");
         v.Call("PlayerMenuHandler", {1, v.s.shown, 0});
         v.Call("PurchaseMenuHandler", {1, v.s.shown, 0});
-        Check(v.s.edits == 0 && v.s.engineCommands.empty(),
-            "the removed ordinary purchase action cannot dispatch a native command");}
+        Check(v.s.edits == 0 && v.s.engineCommands.size() == 1 &&
+            v.s.engineCommands.front().command == "csol_weapon_shop",
+            "the ordinary purchase action opens the difficulty-gated shop");}
     for(int mode=0;mode!=3;++mode){VM v;if(mode==0)v.s.joining=1;else if(mode==1)v.s.mode=1;else v.s.connected=false;
         Check(v.Call("CommandChooseTeam",{1})==0&&v.s.shown==-1,"initial selection other mode and disconnect retain native M");}
     {VM v;v.Call("CommandChooseTeam",{1});const int menu=v.s.shown;
         Check(v.s.menus.at(menu).items.size()==2,"administrator homepage adds management branch");
         v.Call("PlayerMenuHandler",{1,menu,1});const auto& management=v.s.menus.at(v.s.shown);
-        Check(management.items.size()==9&&management.items[5].first.find("立即重玩")!=std::string::npos&&management.items[7].first.find("立即发起选图投票")!=std::string::npos,
+        Check(management.items.size()==10&&management.items[5].first.find("立即重玩")!=std::string::npos&&management.items[7].first.find("立即发起选图投票")!=std::string::npos,
             "management preserves all eight legacy actions and adds persistent settings");}
     {VM v;const int menu=v.Management();v.Call("FinishMenuHandler",{1,menu,5});Check(v.s.replays==1,"legacy same-map replay still reaches actual plugin submission");}
     {VM v;const int menu=v.Management();v.Call("FinishMenuHandler",{1,menu,7});Check(v.s.votes==1,"legacy immediate vote still reaches actual plugin submission");}
+    {
+        VM v;
+        for (const auto* key : {"blind_box", "blind_box_price_1", "blind_box_price_2", "blind_box_price_3"})
+            v.s.fields.push_back({key,"",0,1,0,1});
+        v.s.fields.push_back({"time_cycle","",0,1,0,1});
+        v.s.fields.push_back({"loot_coins","",0,1,0,1});
+        v.Choose(4);
+        Check(v.s.edits == 1 && v.s.editIndex == 8 && v.s.menuPage == 0,
+            "the first page still targets the correct field after skipping the four old controls");
+        v.s.Finish(true);
+        v.Poll();
+        Check(v.s.menuPage == 0 && v.s.menus.at(v.s.shown).items.at(4).first.find("[关闭]") != std::string::npos,
+            "a completed save preserves the visible page and updates the chosen field");
+        v.Choose(5);
+        Check(v.s.edits == 2 && v.s.editIndex == 9 && v.s.menuPage == 1,
+            "the following item opens the second visible page");
+    }
+    {
+        VM v;
+        v.s.fields = {{"blind_box","",0,1,0,1}, {"blind_box_price_1","",1,3000,0,32000}};
+        v.Settings();
+        Check(v.s.menus.at(v.s.shown).destroyed && !v.s.edits && v.s.engineCommands.empty(),
+            "a settings list with no visible controls never displays an empty page");
+        Check(std::all_of(v.s.menus.begin(), v.s.menus.end(), [](const auto& m){ return m.second.destroyed; }),
+            "an empty filtered list leaves no open handles");
+    }
+    for (const char* value : {"", "12.5", "99999", "301"})
+    {
+        VM v;
+        for (const auto* key : {"blind_box", "blind_box_price_1", "blind_box_price_2", "blind_box_price_3"})
+            v.s.fields.push_back({key,"",0,1,0,1});
+        for (const auto* key : {"time_cycle", "loot_coins", "blood"})
+            v.s.fields.push_back({key,"",0,1,0,1});
+        v.s.fields.push_back({"night_flare_price","",1,300,1,32000});
+        v.Choose(7);
+        auto detail = v.s.shown;
+        Check(v.s.menus.at(detail).items.at(0).second == "11", "a later detail carries the provider index");
+        v.Call("CustomEntryHandler", {1, detail, *value ? 0 : -3});
+        if (*value) v.Input(value);
+        const bool valid = std::string_view(value) == "301";
+        Check(v.s.edits == int(valid) && (!valid || (v.s.editIndex == 11 && v.s.editValue == 301)),
+            "only valid numeric input changes the selected control");
+        Check(v.s.menuPage == 1 && v.s.menus.at(v.s.shown).handler == "CustomSettingsHandler",
+            "back, invalid input and save each return to the original visible settings page");
+    }
     {VM v;const int menu=v.Settings();Check(v.s.menus.at(menu).items.size()==4,"settings enumerate actual native catalog");
         v.Call("CustomSettingsHandler",{1,menu,0});Check(v.s.edits==1&&v.s.busy&&v.s.fields[0].value==1&&v.s.editValue==0,
             "boolean toggle queues typed false without changing saved value prematurely");

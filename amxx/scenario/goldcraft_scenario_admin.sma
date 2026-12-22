@@ -10,19 +10,12 @@
 
 new g_FinishAction;
 new g_NextMap;
-new g_BlindBoxEnabled;
-new g_BlindBoxPrices[3];
 new g_AmmoRefillEnabled, g_AmmoRefillPrice;
 new g_NightEquipmentEnabled, g_NightEquipmentPrices[2];
 new const g_NightEquipmentAliases[][] = { "cof_lantern", "cof_flare" };
 new const g_NightEquipmentNames[][] = { "提灯", "照明弹" };
 new const g_NightEquipmentPriceCvars[][] = {
     "csol_custom_night_lantern_price", "csol_custom_night_flare_price"
-};
-new const g_BlindBoxKeys[][] = { "cof", "cs16", "csol", "pistol", "melee" };
-new const g_BlindBoxNames[][] = { "CoF 武器补给", "CS1.6 武器补给", "CSOL 武器补给", "手枪补给", "近战补给" };
-new const g_BlindBoxPriceCvars[][] = {
-    "csol_custom_blind_box_price_1", "csol_custom_blind_box_price_2", "csol_custom_blind_box_price_3"
 };
 const CustomItemsPerPage = 5;
 new g_Menu[33];
@@ -143,11 +136,11 @@ new const g_CustomNames[][] = {
     "体力与奔跑",
     "模型血迹",
     "黄昏强化",
-    "永夜强化",
+    "夜晚强化",
     "僵尸数量",
     "随机尸潮",
     "伤害返金限制",
-    "永夜随身照明",
+    "夜晚随身照明",
     "僵尸爆尸",
     "血迹清洗",
     "一次武器选购",
@@ -155,7 +148,7 @@ new const g_CustomNames[][] = {
     "僵尸移速限制",
     "普通僵尸击杀奖励限制",
     "战利品金币",
-    "永夜照明装备",
+    "夜晚照明装备",
     "补满弹药",
     "正午时长",
     "黄昏时长",
@@ -181,25 +174,25 @@ new const g_CustomNames[][] = {
     "黄昏恢复倍率",
     "黄昏移速倍率",
     "黄昏每秒回血",
-    "永夜伤害倍率",
-    "永夜移速倍率",
-    "永夜每秒回血",
+    "夜晚伤害倍率",
+    "夜晚移速倍率",
+    "夜晚每秒回血",
     "正午基础怪量",
     "黄昏基础怪量",
-    "永夜基础怪量",
+    "夜晚基础怪量",
     "每人增加怪量",
     "尸潮抽样间隔",
     "尸潮触发概率",
     "尸潮持续时长",
     "单怪伤害返金上限",
     "黄昏光照档位",
-    "永夜光照档位",
+    "夜晚光照档位",
     "变暗步进间隔",
-    "永夜雾密度",
-    "永夜雾颜色",
-    "永夜雾起始距离",
-    "永夜雾结束距离",
-    "永夜天空盒雾",
+    "夜晚雾密度",
+    "夜晚雾颜色",
+    "夜晚雾起始距离",
+    "夜晚雾结束距离",
+    "夜晚天空盒雾",
     "奔跑每单位耗体力",
     "随身光半径",
     "随身光亮度",
@@ -213,7 +206,7 @@ new const g_CustomNames[][] = {
     "开局备弹下限",
     "开局备弹上限",
     "基础僵尸移速上限",
-    "永夜僵尸移速上限",
+    "夜晚僵尸移速上限",
     "入门难度普通僵尸击杀金钱上限",
     "入门金币下限",
     "入门金币上限",
@@ -232,7 +225,7 @@ new const g_CustomNames[][] = {
     "提灯价格",
     "照明弹价格",
     "补满弹药价格",
-    "黄昏和永夜步行倍率"
+    "黄昏和夜晚步行倍率"
 };
 
 new g_BallotState = -1;
@@ -252,14 +245,11 @@ public plugin_init()
     register_clcmd("csol_custom_value", "CommandCustomValue", -1, "", 0);
     g_FinishAction = get_cvar_pointer("csol_scenario_finish_action");
     g_NextMap = get_cvar_pointer("csol_scenario_nextmap");
-    g_BlindBoxEnabled = get_cvar_pointer("csol_custom_blind_box");
     g_NightEquipmentEnabled = get_cvar_pointer("csol_custom_night_equipment");
     g_AmmoRefillEnabled = get_cvar_pointer("csol_custom_ammo_refill");
     g_AmmoRefillPrice = get_cvar_pointer("csol_custom_ammo_refill_price");
     for (new i; i < sizeof g_NightEquipmentPrices; i++)
         g_NightEquipmentPrices[i] = get_cvar_pointer(g_NightEquipmentPriceCvars[i]);
-    for (new i; i < sizeof g_BlindBoxPrices; i++)
-        g_BlindBoxPrices[i] = get_cvar_pointer(g_BlindBoxPriceCvars[i]);
     if (!g_FinishAction || !g_NextMap || csol_scenario_admin_api_version() != 1 ||
         csol_scenario_replay_api_version() != 1 || csol_scenario_map_vote_api_version() != 1 ||
         csol_custom_api_version() != 1 || csol_admin_weapon_api_version() != 1)
@@ -371,20 +361,6 @@ ReadPurchasePrice(cvar)
     return float(price) == value ? price : -1;
 }
 
-bool:ReadBlindBoxPrices(prices[3])
-{
-    if (!g_BlindBoxEnabled || get_pcvar_float(g_BlindBoxEnabled) != 1.0) return false;
-    new previous = -1;
-    for (new i; i < sizeof g_BlindBoxPrices; i++)
-    {
-        new price = ReadPurchasePrice(g_BlindBoxPrices[i]);
-        if (price <= previous) return false;
-        prices[i] = price;
-        previous = price;
-    }
-    return true;
-}
-
 AddPurchaseOffer(menu, const name[], const offer[], price)
 {
     new label[80], info[32];
@@ -395,20 +371,12 @@ AddPurchaseOffer(menu, const name[], const offer[], price)
 
 ShowPurchaseMenu(id)
 {
-    new prices[3];
-    new bool:blindBoxes = ReadBlindBoxPrices(prices);
     new menu = menu_create("大灾变^n购买系统", "PurchaseMenuHandler");
     g_Menu[id] = menu;
     g_MenuUserid[id] = get_user_userid(id);
-    if (blindBoxes)
-        for (new i; i < sizeof g_BlindBoxPrices; i++)
-            AddPurchaseOffer(menu, g_BlindBoxNames[i], g_BlindBoxKeys[i], prices[i]);
-
-    if (g_BlindBoxEnabled && get_pcvar_float(g_BlindBoxEnabled) == 1.0)
-    {
-        AddPurchaseOffer(menu, g_BlindBoxNames[3], g_BlindBoxKeys[3], 2500);
-        AddPurchaseOffer(menu, g_BlindBoxNames[4], g_BlindBoxKeys[4], 9550);
-    }
+    menu_setprop(menu, MPROP_TITLE, "^n大灾变    购买系统");
+    menu_additem(menu, "武器商店（购买区内按难度解锁 CSOL 枪械）", "weapons");
+    menu_additem(menu, "神秘盲盒  200 战利品金币（奖池暂未开放）", "mystery");
 
     if (g_AmmoRefillEnabled && get_pcvar_float(g_AmmoRefillEnabled) == 1.0)
     {
@@ -416,7 +384,7 @@ ShowPurchaseMenu(id)
         if (price >= 0) AddPurchaseOffer(menu, "补满主副武器弹药", "csol_ammo_refill", price);
     }
     if (g_NightEquipmentEnabled && get_pcvar_float(g_NightEquipmentEnabled) == 1.0)
-        menu_additem(menu, "永夜照明装备", "lighting");
+        menu_additem(menu, "夜晚照明装备", "lighting");
     menu_setprop(menu, MPROP_PERPAGE, 0);
     menu_setprop(menu, MPROP_EXIT, MEXIT_FORCE);
     menu_setprop(menu, MPROP_EXITNAME, "关闭");
@@ -425,7 +393,7 @@ ShowPurchaseMenu(id)
 
 ShowNightEquipmentMenu(id)
 {
-    new menu = menu_create("大灾变^n永夜照明装备", "PurchaseMenuHandler");
+    new menu = menu_create("大灾变^n夜晚照明装备", "PurchaseMenuHandler");
     g_Menu[id] = menu;
     g_MenuUserid[id] = get_user_userid(id);
     for (new i; i < sizeof g_NightEquipmentAliases; i++)
@@ -446,6 +414,11 @@ public PurchaseMenuHandler(id, menu, item)
     g_Menu[id] = -1;
     menu_destroy(menu);
     if (!hasItem || !ScenarioJoined(id) || get_user_userid(id) != userid) return PLUGIN_HANDLED;
+    if (equal(info, "weapons") || equal(info, "mystery"))
+    {
+        engclient_cmd(id, equal(info, "weapons") ? "csol_weapon_shop" : "csol_mystery_box");
+        return PLUGIN_HANDLED;
+    }
     if (equal(info, "lighting"))
     {
         if (g_NightEquipmentEnabled && get_pcvar_float(g_NightEquipmentEnabled) == 1.0)
@@ -468,12 +441,6 @@ public PurchaseMenuHandler(id, menu, item)
         if (equal(offer, g_NightEquipmentAliases[i]))
         {
             engclient_cmd(id, "csol_light", offer, quote);
-            return PLUGIN_HANDLED;
-        }
-    for (new i; i < sizeof g_BlindBoxKeys; i++)
-        if (equal(offer, g_BlindBoxKeys[i]))
-        {
-            engclient_cmd(id, "csol_blindbox", offer, quote);
             return PLUGIN_HANDLED;
         }
     return PLUGIN_HANDLED;
@@ -975,7 +942,15 @@ CustomExplain(id, const key[], const comment[])
     }
 }
 
-ShowCustomSettings(id, page = 0)
+// Keep the historical JSON keys and provider indices for existing servers.
+// The retired supply tables no longer have a purchase command.
+bool:RetiredSupplySetting(const key[])
+{
+    return equal(key, "blind_box") || equal(key, "blind_box_price_1") ||
+        equal(key, "blind_box_price_2") || equal(key, "blind_box_price_3");
+}
+
+ShowCustomSettings(id, page = 0, focusIndex = -1)
 {
     if (!Administrator(id)) return;
     ClearCustomInput(id);
@@ -995,7 +970,7 @@ ShowCustomSettings(id, page = 0)
     g_MenuUserid[id] = userid;
     g_MenuRevision[id] = revision;
     new key[64], comment[512], type, nextMap, available, Float:value, Float:minimum, Float:maximum;
-    new label[96], name[40], number[12];
+    new label[96], name[40], number[12], visibleCount;
     for (new index; index < count; index++)
     {
         if (!csol_custom_read(index, key, charsmax(key), comment, charsmax(comment), type, value, minimum, maximum, nextMap, available) ||
@@ -1004,6 +979,9 @@ ShowCustomSettings(id, page = 0)
             CloseFinishMenu(id);
             return;
         }
+        if (RetiredSupplySetting(key)) continue;
+        if (index == focusIndex) page = visibleCount / CustomItemsPerPage;
+        ++visibleCount;
         CustomName(index, key, name, charsmax(name));
         if (type == CSOL_CUSTOM_BOOLEAN)
             formatex(label, charsmax(label), "[%s] %s%s", value == 0.0 ? "关闭" : "开启", name, nextMap ? " *" : "");
@@ -1025,6 +1003,12 @@ ShowCustomSettings(id, page = 0)
     menu_setprop(menu, MPROP_PERPAGE, CustomItemsPerPage);
     menu_setprop(menu, MPROP_BACKNAME, "上一页");
     menu_setprop(menu, MPROP_NEXTNAME, "下一页");
+    if (!visibleCount)
+    {
+        CloseFinishMenu(id);
+        return;
+    }
+    page = clamp(page, 0, (visibleCount - 1) / CustomItemsPerPage);
     g_ShowingSettings[id] = true;
     menu_display(id, menu, page);
 }
@@ -1032,6 +1016,7 @@ ShowCustomSettings(id, page = 0)
 public CustomSettingsHandler(id, menu, item)
 {
     if (id < 1 || id > 32 || g_Menu[id] != menu) return PLUGIN_HANDLED;
+    g_ShowingSettings[id] = false;
     new userid = g_MenuUserid[id], revision = g_MenuRevision[id];
     new number[12], access, callback;
     new bool:hasItem = item >= 0 && menu_item_getinfo(menu, item, access, number, charsmax(number), _, _, callback);
@@ -1089,20 +1074,21 @@ ShowCustomEntry(id, index, expectedRevision)
 public CustomEntryHandler(id, menu, item)
 {
     if (id < 1 || id > 32 || g_Menu[id] != menu) return PLUGIN_HANDLED;
-    g_ShowingSettings[id] = false;
     new userid = g_MenuUserid[id], revision = g_MenuRevision[id];
     new number[12], access, callback;
-    new bool:hasItem = item >= 0 && menu_item_getinfo(menu, item, access, number, charsmax(number), _, _, callback);
+    // The only detail row carries the provider index even when Back was selected.
+    new bool:hasEntry = menu_item_getinfo(menu, 0, access, number, charsmax(number), _, _, callback) != 0;
     g_Menu[id] = -1;
     menu_destroy(menu);
     if (!Administrator(id, userid)) return PLUGIN_HANDLED;
-    if (!hasItem) { ShowCustomSettings(id); return PLUGIN_HANDLED; }
-    new currentRevision, count, busy, result, error[256], index = str_to_num(number);
+    new index = hasEntry ? str_to_num(number) : -1;
+    if (!hasEntry || item != 0) { ShowCustomSettings(id, 0, index); return PLUGIN_HANDLED; }
+    new currentRevision, count, busy, result, error[256];
     if (!CustomInfo(currentRevision, count, busy, result, error, charsmax(error)) || currentRevision != revision ||
         index < 0 || index >= count || busy)
     {
         client_print(id, print_chat, "[大灾变] 当前设置正在保存或菜单已过时，请重新选择。");
-        ShowCustomSettings(id);
+        ShowCustomSettings(id, 0, index);
         return PLUGIN_HANDLED;
     }
     new key[64], comment[512], type, nextMap, available, Float:value, Float:minimum, Float:maximum;
@@ -1157,7 +1143,7 @@ public CommandCustomValue(id)
     if (!CustomNumber(text, type, value))
     {
         client_print(id, print_chat, "[大灾变] 数值无效：只允许非负整数/普通小数；整数不可超范围或被Float舍入。");
-        ShowCustomSettings(id);
+        ShowCustomSettings(id, 0, index);
         return PLUGIN_HANDLED;
     }
     new currentRevision, count, busy, result, error[256];
@@ -1165,7 +1151,7 @@ public CommandCustomValue(id)
         index < 0 || index >= count || busy)
     {
         client_print(id, print_chat, "[大灾变] 输入已过时或服务器正在保存，没有提交更改。");
-        ShowCustomSettings(id);
+        ShowCustomSettings(id, 0, index);
         return PLUGIN_HANDLED;
     }
     new key[64], comment[512], currentType, nextMap, available, Float:current, Float:minimum, Float:maximum;
@@ -1174,7 +1160,7 @@ public CommandCustomValue(id)
     if (!(value >= minimum && value <= maximum))
     {
         client_print(id, print_chat, "[大灾变] 数值不在当前允许范围，没有提交更改。");
-        ShowCustomSettings(id);
+        ShowCustomSettings(id, 0, index);
         return PLUGIN_HANDLED;
     }
     SubmitCustomEdit(id, userid, revision, index, value);
@@ -1200,7 +1186,7 @@ SubmitCustomEdit(id, userid, revision, index, Float:value)
         CustomInfo(currentRevision, count, busy, status, error, charsmax(error));
         client_print(id, print_chat, "[大灾变] 更改未提交（%d）：%s", result, error);
     }
-    if (Administrator(id, userid)) ShowCustomSettings(id, index / CustomItemsPerPage);
+    if (Administrator(id, userid)) ShowCustomSettings(id, 0, index);
 }
 
 public PollCustomSave(task)
