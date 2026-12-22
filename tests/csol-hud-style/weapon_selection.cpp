@@ -114,6 +114,18 @@ int main()
     Draw();ConstrainHudStyle(true,false,true);Check(!selectionHudOwner,"native ownership constraint preserves fallback menu");
     Delete(selectionCards.at(725).selectedImage);files.erase(catalog.weapons.at("weapon_extra").selected);selectionCards.at(725).selectedRetryAfter=0;preparedSelection=0;prepare();Draw();
     Check(!selectionHudOwner&&!selectionReady&&HudStyleWeaponVisible(),"missing selected silhouette keeps native selection and current ammo usable");
+    selectionPending=0;
+    state.id=29;state.kind=csol::hud_style::AmmoKind::None;
+    auto& alternate=catalog.weapons["weapon_giantknife"];
+    alternate.title="Alternate";
+    alternate.weapon="resource/csol/hud/v1/weapon_giantknife.tga";
+    files[alternate.weapon]=Tga(170,45);
+    equippedKnifeOverride=29;prepare();Draw();
+    Check(weaponImage.id && weaponImage.id==giantKnifeCard.image.id &&
+        weaponImage.id!=selectionCards.at(29).image.id,"equipped knife override uses its own card");
+    equippedKnifeOverride=0;Draw();
+    Check(weaponImage.id && weaponImage.id==selectionCards.at(29).image.id,
+        "clearing equipped override restores the ordinary card");
     ResetHudStyle();Check(!selectionHudOwner&&selectionRows.empty(),"session reset closes pending visual rows");
     HudStyleVideoInit();Check(selectionCards.empty()&&capture.live.empty(),"video/resource retirement releases every cached list texture");
     privateFont=nullptr;extension=nullptr;surface=nullptr;schemes=nullptr;

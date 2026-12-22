@@ -28,6 +28,7 @@ const csol::WeaponDefinition* titleDefinition{};
 std::map<int,csol::WeaponDefinition> selectionDefinitions;
 std::vector<int> selectionItems;
 int selectionPending{};
+int equippedKnifeOverride{};
 bool selectionHudOwner{};
 std::map<int,int> selectionReserve;
 std::set<int> selectionEmpty;
@@ -542,6 +543,7 @@ int WeaponReserveAmmo(int type){const auto it=fixture::selectionReserve.find(typ
 const WeaponDefinition* FindWeaponTitleDefinition(int id)
 {return fixture::titleDefinition?fixture::titleDefinition:FindWeaponDefinition(id);}
 #endif
+int AtAttackKnifeHudId(){return fixture::equippedKnifeOverride;}
 hud_style::WeaponState CurrentWeaponHudState(){return fixture::state;}
 const Character* ViewCharacter(){return fixture::haveCharacter?&fixture::character:nullptr;}
 int ScenarioHudLevel(){return fixture::scenarioLevel;}

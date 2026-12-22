@@ -124,6 +124,60 @@ void Confirm(int slot,const std::string& label)
     Check(!(cmd.buttons&IN_ATTACK)&&(cmd.buttons&IN_JUMP),label+" consumes attack only");
     Check(Selection()==0,label+" closes selection");
 }
+int attackDownCalls{},attackUpCalls{};
+std::string attackKey;
+void NativeAttackDown(){++attackDownCalls;}
+void NativeAttackUp(){++attackUpCalls;}
+void ConfirmationHoldChecks()
+{
+    const auto press=[](const char* key){
+        attackKey=key;const auto before=attackDownCalls;commands.at("+attack")();
+        Check(attackDownCalls==before+1,"forward +attack exactly once");
+    };
+    const auto release=[](const char* key){
+        attackKey=key;const auto before=attackUpCalls;commands.at("-attack")();
+        Check(attackUpCalls==before+1,"forward -attack exactly once");
+    };
+    const auto attack=[](){
+        usercmd_t cmd{};cmd.buttons=IN_ATTACK|IN_ATTACK2|IN_JUMP;
+        WeaponInventoryCreateMove(.01f,&cmd,1);
+        Check((cmd.buttons&~IN_ATTACK)==(IN_ATTACK2|IN_JUMP),"keep secondary attack and jump");
+        return (cmd.buttons&IN_ATTACK)!=0;
+    };
+    for(const auto* key:{"241",""})
+    {
+        Reset(0);Slot(2);press(key);
+        Check(!attack()&&sent==std::vector{std::string(names[2])},"confirm through the real selection path");
+        for(int i=0;i<12;++i)Check(!attack(),"held confirmation cannot fire a later command");
+        press(key);
+        Check(!attack()&&sent.size()==1,"repeat of a held key does not rearm or resend");
+        release(key);press(key);
+        Check(attack(),"release and new press in one frame rearm immediately");
+        release(key);
+    }
+    Reset(0);Slot(4);press("241");
+    Check(!attack()&&!attack()&&sent.empty(),"empty slot also consumes the hold");
+    press("73");Check(attack(),"a different binding creates a new press");
+    release("73");release("241");
+    Reset(0);press("241");press("73");Slot(0);
+    Check(!attack(),"two held keys confirm once");
+    press("74");Check(!attack(),"third binding cannot replace an occupied key");
+    release("74");release("241");
+    Check(!attack(),"releasing one key does not rearm the other");
+    press("241");Check(attack(),"a released binding can rearm while the other stays down");
+    release("");
+    Reset(0);Slot(1);press("241");release("241");
+    Check(!attack(),"a tap released before CreateMove still confirms");
+    press("241");Check(attack(),"a later tap has no stale confirmation");release("241");
+    Reset(0);Slot(1);commands.at("cancelselect")();press("241");
+    Check(attack()&&sent.empty(),"cancel never consumes a later press");release("241");
+    Reset(1);Slot(0);press("241");
+    Check(attack()&&sent.size()==1,"fast switch has no confirmation hold");release("241");
+    Reset(0);Slot(1);press("241");Check(!attack(),"confirmation before reset");
+    ResetWeaponInventory(true);
+    Check(attack(),"session reset releases input state");
+    Slot(0);Check(attack()&&!Selection(),"ordinary server keeps native primary attack");release("241");
+}
 void CancelChecks()
 {
     for(float mode:{0.f,1.f})for(int slot=0;slot<4;++slot)
@@ -272,8 +326,12 @@ void SoundAndEmptySlotChecks()
 int main()
 {
     metahook_api_t hooks{};api=&hooks;
+    commands["+attack"]=NativeAttackDown;commands["-attack"]=NativeAttackUp;
+    engine.Cmd_Argv=[](int index)->char* {return index==1 ? attackKey.data() : nullptr;};
     hooks.HookCmd=[](const char* name,xcommand_t callback)->xcommand_t{
         commands[name]=callback;
+        if(!std::strcmp(name,"+attack"))return NativeAttackDown;
+        if(!std::strcmp(name,"-attack"))return NativeAttackUp;
         if(!std::strcmp(name,"cancelselect"))return NativeCancel;
         constexpr std::array<xcommand_t,10> slots{NativeSlot<0>,NativeSlot<1>,NativeSlot<2>,NativeSlot<3>,NativeSlot<4>,
             NativeSlot<5>,NativeSlot<6>,NativeSlot<7>,NativeSlot<8>,NativeSlot<9>};
@@ -291,7 +349,7 @@ int main()
     engine.pfnGetScreenInfo=[](SCREENINFO* screen)->int{screen->iWidth=1280;screen->iHeight=720;return 1;};
     engine.pfnSPR_GetList=[](char*,int* count)->client_sprite_t*{*count=0;return nullptr;};
     InitializeWeaponInventory();
-    CancelChecks();MenuChecks();SelectionViewChecks();StockOnlyChecks();SoundAndEmptySlotChecks();
+    ConfirmationHoldChecks();CancelChecks();MenuChecks();SelectionViewChecks();StockOnlyChecks();SoundAndEmptySlotChecks();
     std::cout<<"weapon menu "<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }

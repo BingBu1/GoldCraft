@@ -10,6 +10,7 @@
 #include "../scenario/core/scenario_abilities.hpp"
 #include "../scenario/core/scenario_respawn_ui.hpp"
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <in_buttons.h>
 #include <set>
@@ -53,6 +54,53 @@ int guardSprite{},guardDraws{};
 std::array<xcommand_t,10> originalSlots{};
 xcommand_t originalNext{}, originalPrevious{}, originalCancel{};
 pfnUserMsgHook oldShowMenu{};
+xcommand_t originalAttackDown{}, originalAttackUp{};
+
+// Client 02A296AD -> 02A8E6D8 -> 02A97888 clears the attack state but
+// preserves its two binding slots. The host exports commands, not in_attack.
+struct AttackConfirmation
+{
+    int keys[2]{};
+    bool consumed{};
+
+    void Press(int key)
+    {
+        if (!key || keys[0]==key || keys[1]==key || (keys[0] && keys[1])) return;
+        keys[keys[0]!=0]=key;
+        consumed=false;
+    }
+    void Release(int key)
+    {
+        if (!key) { *this={}; return; }
+        for (int& held : keys)
+            if (held==key) held=0;
+        if (!keys[0] && !keys[1]) consumed=false;
+    }
+    void Consume() { consumed=keys[0] || keys[1]; }
+};
+AttackConfirmation confirmation;
+
+int AttackKey(int unbound)
+{
+    const char* arg=engine.Cmd_Argv(1);
+    if (!arg || !*arg) return unbound;
+    int key{};
+    const auto* end=arg+std::strlen(arg);
+    const auto result=std::from_chars(arg,end,key);
+    return result.ec==std::errc{} && result.ptr==end ? key : 0;
+}
+void AttackDown()
+{
+    if (available && originalAttackDown && originalAttackUp && engine.Cmd_Argv)
+        confirmation.Press(AttackKey(-1));
+    if (originalAttackDown) originalAttackDown();
+}
+void AttackUp()
+{
+    if (available && originalAttackDown && originalAttackUp && engine.Cmd_Argv)
+        confirmation.Release(AttackKey(0));
+    if (originalAttackUp) originalAttackUp();
+}
 
 std::span<const std::byte> Bytes(int size,void* data)
 {
@@ -273,6 +321,8 @@ void InitializeWeaponInventory()
     engine.pfnHookUserMsg(WeaponCurrentMessage,Current);
     engine.pfnHookUserMsg(WeaponPickupMessage,Pickup);
     engine.pfnHookUserMsg("CSOGuard",Guard);
+    InstallChainedCommand("+attack",AttackDown,originalAttackDown);
+    InstallChainedCommand("-attack",AttackUp,originalAttackUp);
     InstallChainedCommand("slot1",SlotCommand<0>,originalSlots[0]);
     InstallChainedCommand("slot2",SlotCommand<1>,originalSlots[1]);
     InstallChainedCommand("slot3",SlotCommand<2>,originalSlots[2]);
@@ -290,6 +340,7 @@ void InitializeWeaponInventory()
 }
 void ResetWeaponInventory(bool forgetDefinitions)
 {
+    confirmation={};
     selectionHudVisible=selectionHudAvailable=false;extendedOwnershipDirty=true;extendedOwned=false;++selectionRevision;
     inventory.Reset();slotHeads={};slotHeadsDirty=true;current={};currentReceived=false;selected=0;textMenu=false;menuSlots=0;
     animationSyncWeapon=0;++animationSyncGeneration;
@@ -316,9 +367,15 @@ void WeaponInventoryCreateMove(float frame,usercmd_t* cmd,int active)
 {
     if(downstream.CL_CreateMove)downstream.CL_CreateMove(frame,cmd,active);
     if(!cmd || !active)return;
+    if(confirmation.consumed)cmd->buttons&=~IN_ATTACK;
     if(selected && ((selected>0 && !inventory.Owned()[selected]) || !ManageSelection()))selected=0;
     if(selected && (cmd->buttons&IN_ATTACK))
-    {Select(selected);cmd->buttons&=~IN_ATTACK;SelectionSound("common/wpn_select.wav");}
+    {
+        confirmation.Consume();
+        Select(selected);
+        cmd->buttons&=~IN_ATTACK;
+        SelectionSound("common/wpn_select.wav");
+    }
     // Extended IDs are selected by their validated classname command. The
     // unchanged engine usercmd ABI only has an eight-bit weaponselect field.
 }
