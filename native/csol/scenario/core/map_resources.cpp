@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "map_resources.hpp"
 #include "map_catalog.hpp"
+#include "classic_survival.hpp"
 #include "../monsters/difficulty_monsters.hpp"
 
 #include <algorithm>
@@ -41,15 +42,33 @@ bool ReadFile(const std::string& path, ResourceFileApi files,
 
 bool MapResources::BeginMapFromCatalog(std::string_view mapName, ResourceFileApi files, ResourceError& error)
 {
+    return BeginCatalogImpl(mapName, files, error, {});
+}
+
+bool MapResources::BeginMapFromCatalog(RulesProfile profile, std::string_view mapName,
+    ResourceFileApi files, ResourceError& error, std::optional<int> selectedMapId)
+{
+    return BeginCatalogImpl(mapName, files, error, profile, selectedMapId);
+}
+
+bool MapResources::BeginCatalogImpl(std::string_view mapName, ResourceFileApi files,
+    ResourceError& error, std::optional<RulesProfile> profile, std::optional<int> selectedMapId)
+{
     std::string nextMap(mapName);
     Clear();
     error = {};
+    if (profile && !OriginalServiceMode(*profile))
+    {
+        error.detail.message = "unsupported original scenario rules profile";
+        return false;
+    }
     if (!MapNameValid(nextMap))
     {
         error.detail.message = "scenario map name must contain 1..63 ASCII letters, digits, underscores or hyphens";
         return false;
     }
     mapName_ = std::move(nextMap);
+    rulesProfile_ = profile;
     constexpr const char* path = "resource/maplist.csv";
     if (!files.load || !files.release)
     {
@@ -72,9 +91,18 @@ bool MapResources::BeginMapFromCatalog(std::string_view mapName, ResourceFileApi
             return false;
         }
         ConfigError detail;
-        if (!ReadMapCatalog(std::string_view(reinterpret_cast<const char*>(bytes.get()),
-            static_cast<std::size_t>(length)), catalog, detail) ||
-            !catalog.ResolveScenarioType(mapName_, scenarioType, detail))
+        const bool read = ReadMapCatalog(std::string_view(reinterpret_cast<const char*>(bytes.get()),
+            static_cast<std::size_t>(length)), catalog, detail);
+        // A numeric selection applies only to the file it names. A value left
+        // over from an earlier map falls back to the unique-name lookup.
+        const auto* variant = FindSurvivalMapVariant(selectedMapId.value_or(0));
+        const auto* selectedRow = read && selectedMapId
+            ? catalog.Find(variant ? variant->mapId : *selectedMapId) : nullptr;
+        if (variant && mapName_ != variant->bsp) selectedRow = nullptr;
+        if (selectedRow && selectedRow->fileName != mapName_) selectedRow = nullptr;
+        if (!selectedRow) selectedMapId.reset();
+        if (selectedRow) scenarioType = selectedRow->scenarioType;
+        else if (!read || !catalog.ResolveScenarioType(mapName_, scenarioType, detail))
         {
             error = {path, std::move(detail)};
             return false;
@@ -83,11 +111,13 @@ bool MapResources::BeginMapFromCatalog(std::string_view mapName, ResourceFileApi
     // Free the catalog buffer before requesting the map's table files.
     scenarioType_ = scenarioType;
     mapId_ = catalog.UniqueMapId(mapName_);
+    if (selectedMapId) mapId_ = *selectedMapId; // validated against this file above
     if (mapId_)
     {
         int limit{};
         ConfigError detail;
-        if (!catalog.DifficultyLimit(*mapId_, limit, detail))
+        const auto* variant = FindSurvivalMapVariant(*mapId_);
+        if (!catalog.DifficultyLimit(variant ? variant->mapId : *mapId_, limit, detail))
         { error = {path, std::move(detail)}; return false; }
         difficultyLimit_ = limit;
     }
@@ -97,16 +127,34 @@ bool MapResources::BeginMapFromCatalog(std::string_view mapName, ResourceFileApi
 bool MapResources::BeginMap(std::string_view mapName, ResourceFileApi files, ResourceError& error,
     int scenarioType, std::optional<int> selectedMapId)
 {
+    return BeginMapImpl(mapName, files, error, scenarioType, selectedMapId, {});
+}
+
+bool MapResources::BeginMap(RulesProfile profile, std::string_view mapName,
+    ResourceFileApi files, ResourceError& error, int scenarioType, std::optional<int> selectedMapId)
+{
+    return BeginMapImpl(mapName, files, error, scenarioType, selectedMapId, profile);
+}
+
+bool MapResources::BeginMapImpl(std::string_view mapName, ResourceFileApi files, ResourceError& error,
+    int scenarioType, std::optional<int> selectedMapId, std::optional<RulesProfile> profile)
+{
     // The caller may pass MapName() when restarting the same map.
     std::string nextMap(mapName);
     Clear();
     error = {};
+    if (profile && !OriginalServiceMode(*profile))
+    {
+        error.detail.message = "unsupported original scenario rules profile";
+        return false;
+    }
     if (!MapNameValid(nextMap))
     {
         error.detail.message = "scenario map name must contain 1..63 ASCII letters, digits, underscores or hyphens";
         return false;
     }
     mapName_ = std::move(nextMap);
+    rulesProfile_ = profile;
     if (selectedMapId && *selectedMapId <= 0)
     {
         error.detail.message = "scenario numeric map selection must be positive";
@@ -138,13 +186,31 @@ bool MapResources::Reload(ResourceFileApi files, ResourceError& error)
     MapTables candidate;
     candidate.mapName = mapName_;
     candidate.scenarioType = *scenarioType_;
-    candidate.mapId = mapId_;
+    const auto* variant = FindSurvivalMapVariant(mapId_.value_or(0));
+    if (variant && mapName_ != variant->bsp)
+    {
+        error.detail.message = "survival ruleset does not match this BSP";
+        return false;
+    }
+    const std::string tableName = variant ? variant->tableName : mapName_;
+    candidate.mapId = variant ? std::optional<int>(variant->mapId) : mapId_;
     candidate.difficultyLimit = difficultyLimit_;
-    if (!ReadFile("maps/zbs_wave_" + mapName_ + ".cso", files,
+    candidate.rulesProfile = rulesProfile_;
+    const auto readRounds = [profile = rulesProfile_](std::span<const std::byte> encoded,
+        RoundTable& table, ConfigError& detail)
+    {
+        // Absence is the separately selected legacy API, never the result of
+        // a missing/invalid production rules selection (rejected at Begin).
+        if (!profile) return ReadRoundResource(encoded, table, detail);
+        const auto mode = OriginalServiceMode(*profile);
+        if (!mode) { detail.message = "unsupported original scenario rules profile"; return false; }
+        return ReadPositionalRoundResource(encoded, *mode, table, detail);
+    };
+    if (!ReadFile("maps/zbs_wave_" + tableName + ".cso", files,
         candidate.waves, ReadWaveResource, error) ||
-        !ReadFile("maps/zbs_" + mapName_ + ".cso", files,
-        candidate.rounds, ReadRoundResource, error) ||
-        !ReadFile("maps/ZBS_ZT_" + mapName_ + ".cso", files,
+        !ReadFile("maps/zbs_" + tableName + ".cso", files,
+        candidate.rounds, readRounds, error) ||
+        !ReadFile("maps/ZBS_ZT_" + tableName + ".cso", files,
         candidate.monsterTypes, ReadMonsterTypeResource, error)) return false;
     if (scenarioType_ == 1 || scenarioType_ == 3 || scenarioType_ == 4 || scenarioType_ == 10)
     {
@@ -208,6 +274,7 @@ void MapResources::Clear()
     scenarioType_.reset();
     mapId_.reset();
     difficultyLimit_.reset();
+    rulesProfile_.reset();
     baseMonsterTypes_ = {};
     appliedDifficulty_.reset();
 }

@@ -10,7 +10,7 @@ def main():
     raw=a.adapter.read_bytes();text=raw.decode('utf-8-sig')
     signatures=['bool CSOL_PrecacheScenarioMapVote(', 'bool CSOL_StartScenarioMapVote(', 'void CSOL_ResetScenarioMapVote(']
     parts=[extract(text,signature) for signature in signatures]
-    candidates=re.search(r'^constexpr std::array<.*> seasonOne\{\{', text, re.MULTILINE)
+    candidates=re.search(r'^constexpr std::array<.*> (?:voteMaps|seasonOne)\{\{', text, re.MULTILINE)
     if not candidates:
         raise ValueError('Missing map-vote candidate table')
     start=candidates.start()

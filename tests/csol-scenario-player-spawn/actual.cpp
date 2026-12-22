@@ -67,7 +67,7 @@ void ActualCases(const char* common,const char* pointPath,const char* volumePath
     }
     Require(nav.Done(),"NAV geometry bytes consumed exactly");
     CCSOLScenarioMap map; Events events;
-    Require(map.BeginMap("zs_deadend") && map.CollectEntities(),"actual catalog/four resources and SDK entities collected");
+    Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "zs_deadend") && map.CollectEntities(),"actual catalog/four resources and SDK entities collected");
     Check(map.Tables()->rounds.rows.size()==2 && map.SpawnPoints().Points().Players().size()==2,"actual two-round two-player-group source");
     auto& player=e.Client(1,Vector(99999,99999,99999));
     CCSOLMonsterPool pool; Require(pool.Initialize(),"actual combination pool"); Deaths deaths; CCSOLScenarioOccupancy space(pool,deaths);

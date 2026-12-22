@@ -54,7 +54,7 @@ struct Case {
             Require(scope.Current() && runtime, "real registered runtime");
         }
         session = runtime->session;
-        bool ok=session->Precache("map_session_test",1,CSOLScenarioResourceScope::Selection);
+        bool ok=session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Selection);
         if(!ok){std::cerr<<"PRECACHE "<<session->Error().path<<' '<<session->Error().detail.message<<'\n';for(const auto& event:e.events)std::cerr<<event<<'\n';}
         Require(ok,"real selection resource preparation");
         for(const char* name:{"playerspawn","zombiespawn","zbstrigger"})for(int id:{1,2,30}) {

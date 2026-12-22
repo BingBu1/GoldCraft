@@ -133,7 +133,7 @@ struct Fixture
             Require(engine.api.pfnSpawn(ed)==0,"real SDK marker DispatchSpawn");
             ed->v.mins=Vector(-8,-8,-8);ed->v.maxs=Vector(8,8,8);
         }
-        Require(map.BeginMap("map_session_test")&&map.CollectEntities()&&map.BeginRound(0,10,0,events),
+        Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test")&&map.CollectEntities()&&map.BeginRound(0,10,0,events),
             "real Map/TRG owns a live round generation");
         Require(pool.BindEntityAccess(map.EntityAccess())&&pool.Initialize(),"actual wave pool shares map access");
         type.id=30200;type.skill=1002;type.appearance="zbs_bossL_big02";type.priority=2;

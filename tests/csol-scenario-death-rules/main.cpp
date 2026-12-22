@@ -261,20 +261,20 @@ void SdkMap()
 {
     FileEngine engine; engine.BaseFiles(); CCSOLScenarioMap map;
     engine.files[std::string(DeathPath)] = Hex(death_fixtures::good);
-    Require(map.BeginMap("map_session_test"), "actual SDK BeginMap accepts optional valid rule table");
+    Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "actual SDK BeginMap accepts optional valid rule table");
     Check(map.State() == CSOLScenarioMapState::ResourcesLoaded && map.DeathRules().Find(500) &&
         map.DeathRules().rows.size() == 1 && map.Error().detail.message.empty(), "SDK owner publishes valid death rules");
     Check(engine.loads.size() == 6 && engine.loads.back() == DeathPath && engine.frees.size() == 6,
         "SDK owner loads optional death rules after five required resources");
     const auto previousName = std::string_view(map.Tables()->mapName);
-    Check(map.BeginMap(previousName) && map.DeathRules().Find(500), "SDK map handles own aliased map name");
+    Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, previousName) && map.DeathRules().Find(500), "SDK map handles own aliased map name");
     engine.files.erase(std::string(DeathPath));
-    Check(map.BeginMap("map_session_test") && map.DeathRules().rows.empty() &&
+    Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.DeathRules().rows.empty() &&
         map.State() == CSOLScenarioMapState::ResourcesLoaded, "SDK missing optional table clears previous death rules");
     engine.files[std::string(DeathPath)] = Hex(death_fixtures::good);
-    Require(map.BeginMap("map_session_test"), "restore previous SDK table before corrupt replacement");
+    Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "restore previous SDK table before corrupt replacement");
     engine.files[std::string(DeathPath)] = Hex(death_fixtures::missingColumn);
-    Check(!map.BeginMap("map_session_test") && map.State() == CSOLScenarioMapState::Failed &&
+    Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.State() == CSOLScenarioMapState::Failed &&
         map.DeathRules().rows.empty() && map.Error().path == DeathPath && engine.allocations.empty(),
         "SDK malformed optional file explicitly fails and cannot retain old rules");
     Check(!map.CollectEntities(), "failed SDK resource session cannot collect entities");
@@ -287,13 +287,13 @@ void SdkMap()
         const auto reenter = [&](std::string_view path)
         {
             const auto loads = engine.loads.size();
-            Check(!map.BeginMap("nested") && !map.EndMap() && !map.CollectEntities() && engine.loads.size() == loads,
+            Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "nested") && !map.EndMap() && !map.CollectEntities() && engine.loads.size() == loads,
                 "actual SDK callbacks reject nested begin end and collect");
             if (path == DeathPath) Check(map.State() == CSOLScenarioMapState::Empty && map.DeathRules().rows.empty(),
                 "actual SDK optional callback never observes partially published death table");
         };
         engine.onLoad = reenter; engine.onFree = reenter;
-        Check(map.BeginMap("map_session_test") == valid, "actual SDK outer load retains result after callback reentry");
+        Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") == valid, "actual SDK outer load retains result after callback reentry");
         Check(valid ? map.Error().detail.message.empty() : map.Error().detail.message.find("three columns") != std::string::npos,
             "actual SDK owner retains its own final parse diagnostic");
         engine.onLoad = {}; engine.onFree = {};
@@ -301,11 +301,11 @@ void SdkMap()
     for (bool missingBase : {false, true})
     {
         engine.BaseFiles(); engine.files[std::string(DeathPath)] = Hex(death_fixtures::good);
-        Require(map.BeginMap("map_session_test"), "seed SDK rules before prerequisite refusal");
+        Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "seed SDK rules before prerequisite refusal");
         if (missingBase) engine.files.erase("maps/zbs_wave_map_session_test.cso");
         else engine.files["resource/maplist.csv"] = Catalog(0);
         const auto before = std::count(engine.loads.begin(), engine.loads.end(), std::string(DeathPath));
-        Check(!map.BeginMap("map_session_test") && map.State() == CSOLScenarioMapState::Failed && map.DeathRules().rows.empty(),
+        Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.State() == CSOLScenarioMapState::Failed && map.DeathRules().rows.empty(),
             "SDK prerequisite failure clears previous death rules");
         Check(std::count(engine.loads.begin(), engine.loads.end(), std::string(DeathPath)) == before,
             "SDK death resource is not loaded after required-resource or subtype failure");

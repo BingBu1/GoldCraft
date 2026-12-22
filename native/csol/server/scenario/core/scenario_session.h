@@ -52,7 +52,7 @@ class CCSOLScenarioSession
 {
 public:
     ~CCSOLScenarioSession();
-    bool Precache(std::string_view mapName, std::uint16_t difficulty = 1,
+    bool Precache(csol::scenario::RulesProfile profile, std::string_view mapName, std::uint16_t difficulty = 1,
         CSOLScenarioResourceScope scope = CSOLScenarioResourceScope::Combat);
     // Called after ServerActivate has populated the classname hash table.
     bool Activate();

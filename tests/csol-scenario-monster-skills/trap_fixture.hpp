@@ -152,7 +152,7 @@ struct Fixture
         session = runtime->session;
         engine.onTrace = [](edict_t*, TraceResult& trace)
         { trace.flFraction = .5f; trace.vecEndPos = Vector(0, 0, 0); };
-        const bool precached = session->Precache("map_session_test", 1, CSOLScenarioResourceScope::Combat);
+        const bool precached = session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, CSOLScenarioResourceScope::Combat);
         if (!precached) std::cerr << "SESSION " << session->Error().path << " " << session->Error().detail.message << '\n';
         Require(precached, "real session loads authored trap fixture resources");
         for (const char* name : {"playerspawn", "zombiespawn", "zbstrigger"})

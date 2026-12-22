@@ -161,7 +161,7 @@ struct FrameFixture
     }
     void Start(float now = 0, float freeze = 0)
     {
-        if (!map.BeginMap("map_session_test") || !map.CollectEntities() ||
+        if (!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") || !map.CollectEntities() ||
             !map.BeginRound(0, now, freeze, events)) throw std::runtime_error("frame fixture setup failed");
         events.Clear(); engine.slots.clear();
     }

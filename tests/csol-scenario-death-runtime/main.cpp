@@ -158,7 +158,7 @@ struct Fixture
         if (resources) resources(e.files);
         g_pGameRules = InstallGameRules(); Require(g_pGameRules && !CSOL_RulesRejected(), "real native rules host consumer cases");
         e.onTrace = [](edict_t*, TraceResult& trace) { trace.flFraction = 0.5f; trace.vecEndPos = Vector(0, 0, 0); };
-        RequireSession(session->Precache("map_session_test", 1, scope));
+        RequireSession(session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, scope));
         if (onPrecached) onPrecached(session);
         Markers(); RequireSession(session->Activate());
         players = std::make_shared<CCSOLScenarioPlayerRuntime>(session);
@@ -389,7 +389,7 @@ void SourcePhaseIsolation(Engine& engine)
     // actual Map while both owners live. It is an API ownership test, not a
     // supported two-map server. No fabricated Current() or access token.
     CCSOLScenarioMap foreign;
-    Require(foreign.BeginMap("map_session_test"), "foreign map loads actual authored resources");
+    Require(foreign.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "foreign map loads actual authored resources");
     f.Markers(); Require(foreign.CollectEntities(), "foreign map collects actual engine markers");
     Require(foreign.BeginRound(0, engine.globals.time, 0, f.waves), "foreign map starts real round state");
     CSOLMonsterDeathArguments args; args.attacker = f.player; args.inflictor = source;
@@ -3790,7 +3790,7 @@ void ClassModSessionResourceCases(Engine& engine)
         engine.Clear(); engine.files = Resources(); engine.files.erase("resource/buff/ClassMod.csv"); engine.Prepare("0");
         g_pGameRules = InstallGameRules(); auto session = std::make_shared<CCSOLScenarioSession>();
         const auto firstEvent = engine.events.size();
-        const bool loaded = session->Precache("map_session_test",1,combat ? CSOLScenarioResourceScope::Combat : CSOLScenarioResourceScope::Selection);
+        const bool loaded = session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,combat ? CSOLScenarioResourceScope::Combat : CSOLScenarioResourceScope::Selection);
         const auto loads = std::count(engine.events.begin() + firstEvent, engine.events.end(), "load:resource/buff/ClassMod.csv");
         Check(loaded == !combat && loads == int(combat) && !session->ClassMods() &&
             (!combat || session->Error().path == "resource/buff/ClassMod.csv"),
@@ -3936,7 +3936,7 @@ void PresetSessionScopeAndCancellation(Engine& engine)
     {
         engine.Clear(); engine.files=Resources(); engine.files.erase(missing); engine.Prepare("0");
         g_pGameRules=InstallGameRules(); auto session=std::make_shared<CCSOLScenarioSession>(); const auto start=engine.events.size();
-        const bool loaded=session->Precache("map_session_test",1,combat?CSOLScenarioResourceScope::Combat:CSOLScenarioResourceScope::Selection);
+        const bool loaded=session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,combat?CSOLScenarioResourceScope::Combat:CSOLScenarioResourceScope::Selection);
         const auto count=[&](const char* path)
         { return std::count(engine.events.begin()+start,engine.events.end(),std::string("load:")+path); };
         Check(loaded==!combat && !session->ClassModPresets() && count("resource/buff/ClassModConfig.json")==int(combat) &&
@@ -3948,7 +3948,7 @@ void PresetSessionScopeAndCancellation(Engine& engine)
     auto session=std::make_shared<CCSOLScenarioSession>(); const auto start=engine.events.size();
     {
         PresetFileRetirement boundary(*session);
-        Check(!session->Precache("map_session_test",1,CSOLScenarioResourceScope::Combat) && boundary.retired==1 &&
+        Check(!session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat) && boundary.retired==1 &&
             !session->Map().EntityAccessAllowed() && !session->ClassModPresets() && session->Error().detail.message.empty() &&
             std::count(engine.events.begin()+start,engine.events.end(),"load:resource/buff/ClassModPreset.csv")==0 && engine.buffers.empty(),
             "actual config-file release revokes session access; loader releases its buffer and stops before the second file or snapshot publish");

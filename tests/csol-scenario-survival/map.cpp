@@ -52,7 +52,7 @@ int main(int argc,char** argv)
             entity->pev->angles=Vector(point.pitch,point.yaw,point.roll);
         }
         CCSOLScenarioMap map;FrameEvents events;FrameRules rules;
-        check(map.BeginMap("zs_lostcity"),"actual type0 catalog and resources load without TRG");
+        check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "zs_lostcity"),"actual type0 catalog and resources load without TRG");
         check(map.CollectEntities(),"actual native player start plus zombie markers collect without zbstrigger");
         check(map.SpawnPoints().PlayerPointCount(2,0)==15,"actual native fallback has15 CT spawn points");
         check(map.SpawnPoints().Points().Monsters().size()==58,"all58 source monster points collected");
@@ -86,7 +86,7 @@ int main(int argc,char** argv)
         check(calls>0,"actual SDK frame dispatched source rows");
         const auto generation=map.RoundGeneration();
         check(!map.BeginRound(5,9999,20,events)&&map.RoundGeneration()==generation,"past-final round rejected without reviving old callbacks");
-        check(map.EndMap()&&map.BeginMap("zs_lostcity"),"same-map load invalidates previous round identity");
+        check(map.EndMap()&&map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "zs_lostcity"),"same-map load invalidates previous round identity");
     }
     catch(const std::exception& error){++failures;std::cerr<<error.what()<<'\n';}
     std::cout<<"survival actual SDK map: "<<checks<<" checks, "<<failures<<" failures\n";

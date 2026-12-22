@@ -600,7 +600,7 @@ void MapDeathProgress(Engine& e)
         trigger->m_iId=id;ed->v.model=Engine::String("*1");
         Require(e.api.pfnSpawn(ed)==0,"progress fixture dispatches real trigger marker");
     }
-    Require(map.BeginMap("map_session_test")&&map.CollectEntities()&&map.BeginRound(0,e.globals.time,0,events),
+    Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test")&&map.CollectEntities()&&map.BeginRound(0,e.globals.time,0,events),
         "independent production Map loads actual parser resources and starts its own round without changing GameRules Ready");
     const auto round=map.RoundGeneration();
     Check(map.ClearPoint()==-1&&map.AddMonsterClearPoint(100,reached)&&!reached&&map.ClearPoint()==99,

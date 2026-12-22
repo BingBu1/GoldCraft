@@ -57,14 +57,14 @@ void SessionCases()
 {
     {
         SessionHost host;CCSOLScenarioSession session;
-        Require(session.Precache("map_session_test",1),"real Session precaches existing resources plus NAV before monsters");
+        Require(session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1),"real Session precaches existing resources plus NAV before monsters");
         auto old=session.Navigation();Require(old&&old->World().Ready(),"session retains ready NAV lease");
         std::weak_ptr<const CCSOLMonsterNavigation> weak=old;
         Check(host.enumerations==0&&session.State()==CSOLScenarioSessionState::Precached,"precache does not enumerate func_ladder before map activation");
         auto concrete=std::dynamic_pointer_cast<const CCSOLScenarioNavigation>(old);
         Check(concrete&&concrete->BspSizeMismatch(),"session continues through BSP mismatch diagnostic");concrete.reset();
         host.Markers();host.onEnumerate=[&]
-        {Check(!session.Precache("map_session_test")&&!session.Deactivate()&&!session.Activate(),"actual ladder callback cannot reenter busy Session");};
+        {Check(!session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test")&&!session.Deactivate()&&!session.Activate(),"actual ladder callback cannot reenter busy Session");};
         Require(session.Activate()&&session.State()==CSOLScenarioSessionState::Active,"real Session activates map and ladder graph");host.onEnumerate={};
         Check(host.enumerations==1,"one actual ladder enumeration at activation");
         Require(session.Deactivate(),"session invalidates NAV before pool and map release");
@@ -77,7 +77,7 @@ void SessionCases()
         if(failure==0)host.files.contents.erase("maps/map_session_test.nav");
         if(failure==1)host.files.contents["maps/map_session_test.nav"]="broken";
         if(failure==2){NavigationFile empty;host.files.contents["maps/map_session_test.nav"]=Encode(empty);}
-        const bool precached=session.Precache("map_session_test",1);
+        const bool precached=session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1);
         if(failure<2)Check(!precached&&session.State()==CSOLScenarioSessionState::Failed&&host.creates==0,"missing or corrupt NAV prevents pool construction");
         else
         {

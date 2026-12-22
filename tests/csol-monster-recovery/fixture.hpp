@@ -153,7 +153,7 @@ struct Fixture
         const auto names=csol::scenario::MonsterSequenceNames();
         for(std::size_t i=0;i<names.size();++i){auto& s=model.sequence[i];std::snprintf(s.label,sizeof(s.label),"%s",names[i].data());s.fps=10;s.numframes=11;s.flags=STUDIO_LOOPING;}
         g_engfuncs.pfnGetModelPtr=[](edict_t*)->void*{return &active->model;};
-        if(selectionOnly)loadOk=session->Precache("zs_deadend",1,CSOLScenarioResourceScope::Selection);
+        if(selectionOnly)loadOk=session->Precache(csol::scenario::RulesProfile::StandardVer2, "zs_deadend",1,CSOLScenarioResourceScope::Selection);
         else{CSOL_PrecacheGameRules();loadOk=!CSOL_RulesRejected()&&session->State()==CSOLScenarioSessionState::Precached;}
         if(expectLoad&&!loadOk)std::cerr<<"SESSION "<<session->Error().path<<" "<<session->Error().detail.message<<" RULES "<<CSOL_RulesRejectionReason()<<'\n';
         if(expectLoad)Require(loadOk,"actual Session accepted explicit resources");

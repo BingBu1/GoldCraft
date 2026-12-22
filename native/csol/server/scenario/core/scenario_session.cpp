@@ -62,14 +62,14 @@ bool CCSOLScenarioSession::Fail(csol::scenario::ResourceError error)
     return false;
 }
 
-bool CCSOLScenarioSession::Precache(std::string_view mapName, std::uint16_t difficulty,
+bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::string_view mapName, std::uint16_t difficulty,
     CSOLScenarioResourceScope scope)
 {
     if (m_busy || m_state != CSOLScenarioSessionState::Empty) return false;
     SessionOperation operation(m_busy);
     m_error = {};
     m_scope = scope;
-    if (!m_map.BeginMap(mapName)) return Fail(m_map.Error());
+    if (!m_map.BeginMap(profile, mapName)) return Fail(m_map.Error());
     // NextMapSession: settings edits and replay never repin this map's policy.
     const auto customSettings = CSOL_CustomSettings();
     if (customSettings && customSettings->Enabled(csol::scenario::custom::Feature::DamageRefundCap))

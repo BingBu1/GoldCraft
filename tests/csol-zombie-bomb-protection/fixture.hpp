@@ -60,7 +60,7 @@ struct Fixture
         player->m_pActiveItem=guns[0];player->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]=guns[0];
         player->m_rgpPlayerItems[PISTOL_SLOT]=guns[1];player->m_rgpPlayerItems[KNIFE_SLOT]=guns[2];
         player->m_rgpPlayerItems[GRENADE_SLOT]=guns[3];
-        session=std::make_shared<CCSOLScenarioSession>();Require(session->Precache("fixture"),"controlled resource admission");
+        session=std::make_shared<CCSOLScenarioSession>();Require(session->Precache(csol::scenario::RulesProfile::StandardVer2, "fixture"),"controlled resource admission");
         weapons=session->Weapons();players=std::make_shared<CCSOLScenarioPlayerRuntime>(session);
         Require(players->Activate()&&players->SetProfile(*player,{}),"controlled registry admits actual SDK player");
     }

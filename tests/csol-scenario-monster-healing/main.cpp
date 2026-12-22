@@ -25,7 +25,7 @@ struct Fixture
     Fixture()
     {
         engine.Markers();
-        Require(map.BeginMap("map_session_test") && map.CollectEntities() &&
+        Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities() &&
             map.BeginRound(0,0,0,events), "healing uses real active map");
         Require(pool.BindEntityAccess(map.EntityAccess()) && pool.Initialize(),
             "pool and call share current map access");

@@ -37,7 +37,7 @@ struct Fixture {
         e.Prepare("2");g_pGameRules=InstallGameRules();Require(g_pGameRules&&!CSOL_RulesRejected(),"registered actual scenario rules");
         {CSOLScenarioSdkScope scope;runtime=CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());Require(scope.Current()&&runtime,"actual runtime registry");}
         session=runtime->session;
-        const bool loaded=session->Precache("map_session_test",1,CSOLScenarioResourceScope::Selection);
+        const bool loaded=session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Selection);
         if(!loaded)std::cerr<<"PRECACHE "<<session->Error().path<<' '<<session->Error().detail.message<<'\n';
         Require(loaded,"actual Selection resource parsing");
         for(const char* name:{"playerspawn","zombiespawn","zbstrigger"})for(int number:{1,2,30}){

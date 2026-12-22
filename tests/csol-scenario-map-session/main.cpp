@@ -150,7 +150,7 @@ void DenyAll(CCSOLScenarioMap& map, Events& events)
 {
     const auto state = map.State(); const auto* tables = map.Tables(); const auto index = map.RoundIndex();
     const auto error = map.Error().detail.message;
-    Check(!map.BeginMap("map_session_test") && !map.EndMap() && !map.CollectEntities() && !map.BeginRound(0, 0, 0, events), "busy owner denies all four lifecycle operations");
+    Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !map.EndMap() && !map.CollectEntities() && !map.BeginRound(0, 0, 0, events), "busy owner denies all four lifecycle operations");
     Check(map.State() == state && map.Tables() == tables && map.RoundIndex() == index && map.Error().detail.message == error, "rejected nested operations preserve caller state tables index and error");
 }
 void ResourceAndLifecycle()
@@ -160,7 +160,7 @@ void ResourceAndLifecycle()
     Check(!map.CollectEntities() && !map.BeginRound(0, 1, 0, events), "owner cannot collect or start before resource session");
     int fileReentries = 0;
     engine.onLoad = [&] { ++fileReentries; DenyAll(map, events); }; engine.onFree = engine.onLoad;
-    Check(map.BeginMap("map_session_test") && map.State() == CSOLScenarioMapState::ResourcesLoaded, "owner loads subtype1 through real SDK engine function table");
+    Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.State() == CSOLScenarioMapState::ResourcesLoaded, "owner loads subtype1 through real SDK engine function table");
     engine.onLoad = {}; engine.onFree = {};
     Check(engine.loads == Paths("map_session_test") && engine.frees == engine.loads && fileReentries == 10 && engine.allocations.empty(), "exact catalog plus four resource order and each allocation released once");
     Check(map.Tables()->scenarioType == 1 && map.Tables()->rounds.rows.size() == 2 && !map.BeginRound(0, 0, 0, events), "resources alone do not permit round start");
@@ -204,7 +204,7 @@ void ResourceAndLifecycle()
     const auto dispatch = [](void* p, const WaveRow&, RowClock&) { auto& c = *static_cast<Context*>(p); ++c.calls; DenyAll(*c.map, *c.events); };
     Check(map.Round().Waves().Tick(0, dispatch, &context).valid && context.calls == 1, "wave callback cannot reset map ownership mid-dispatch");
     const std::string_view aliased = map.Tables()->mapName; const auto removed = engine.removes;
-    Check(map.BeginMap(aliased) && map.State() == CSOLScenarioMapState::ResourcesLoaded && !map.RoundIndex() && map.PlayerScan().NextPlayerSlot() == 1 && map.Round().Triggers().Arrivals() == 0, "same-map begin safely copies aliased name and resets map-owned lifecycle");
+    Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, aliased) && map.State() == CSOLScenarioMapState::ResourcesLoaded && !map.RoundIndex() && map.PlayerScan().NextPlayerSlot() == 1 && map.Round().Triggers().Arrivals() == 0, "same-map begin safely copies aliased name and resets map-owned lifecycle");
     Check(map.SpawnPoints().Points().Players().empty() && map.TriggerVolumes().Volumes().Volumes().empty() && engine.removes == removed, "new session clears snapshots without touching former marker edicts");
     Check(!map.CollectEntities() && map.State() == CSOLScenarioMapState::Failed && !map.BeginRound(0, 0, 0, events), "same-map without newly loaded edicts does not falsely become playable");
     engine.ClearWorld(); const auto calls = engine.calls.size();
@@ -215,7 +215,7 @@ void CommittedRoundCancellation()
     for (bool diagnostic : {false, true})
     {
         MapEngine engine; engine.SyntheticFiles(); engine.Markers(); CCSOLScenarioMap map; Events events(map);
-        Check(map.BeginMap("map_session_test") && map.CollectEntities() && map.BeginRound(0, 100, 1, events),
+        Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities() && map.BeginRound(0, 100, 1, events),
             "actual Map begins the first phase before callback cancellation");
         const auto generation = map.RoundGeneration();
         Check(map.SpawnPoints().Points().ConsumePointQuota(1, 1), "actual Map quota is consumed before attempted transition");
@@ -241,7 +241,7 @@ void CommittedRoundCancellation()
     }
     {
         MapEngine engine; engine.SyntheticFiles(); engine.Markers(); CCSOLScenarioMap map; Events events(map);
-        Check(map.BeginMap("map_session_test") && map.CollectEntities() && map.BeginRound(0, 100, 1, events),
+        Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities() && map.BeginRound(0, 100, 1, events),
             "actual Map entry-cancel baseline is active");
         const auto generation = map.RoundGeneration(); const auto* runner = map.Round().Waves().FindWave(7);
         events.observerValid = false; events.tags.clear();
@@ -256,42 +256,42 @@ void Failures()
     for (const auto& path : Paths("map_session_test"))
     {
         MapEngine engine; engine.SyntheticFiles(); engine.Markers(); CCSOLScenarioMap map; Events events(map);
-        Check(map.BeginMap("map_session_test") && map.CollectEntities() && map.BeginRound(0, 0, 0, events), "old live session exists before file failure");
-        engine.files.erase(path); Check(!map.BeginMap("map_session_test") && map.State() == CSOLScenarioMapState::Failed && !map.Tables(), "missing catalog or required table clears old map atomically");
+        Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities() && map.BeginRound(0, 0, 0, events), "old live session exists before file failure");
+        engine.files.erase(path); Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.State() == CSOLScenarioMapState::Failed && !map.Tables(), "missing catalog or required table clears old map atomically");
         Check(!map.RoundIndex() && !map.Round().Group() && map.PlayerScan().NextPlayerSlot() == 1 && map.SpawnPoints().Points().Players().empty() && map.TriggerVolumes().Volumes().Volumes().empty(), "failed new map cannot retain old resources entities round or scanner");
         Check(map.Error().path == path && !map.Error().detail.message.empty() && engine.allocations.empty() && !map.CollectEntities() && !map.BeginRound(0, 0, 0, events), "file failure identifies exact engine path and disables dependent lifecycle");
     }
     for (int subtype : {0, 3, 4, 10})
     {
         MapEngine engine; engine.SyntheticFiles(); engine.files["resource/maplist.csv"] = Catalog(subtype); CCSOLScenarioMap map; Events events(map);
-        Check(!map.BeginMap("map_session_test") && map.State() == CSOLScenarioMapState::Failed && !map.CollectEntities() && !map.BeginRound(0, 0, 0, events), "owner explicitly refuses all unsupported subtype profiles");
+        Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.State() == CSOLScenarioMapState::Failed && !map.CollectEntities() && !map.BeginRound(0, 0, 0, events), "owner explicitly refuses all unsupported subtype profiles");
         Check(!map.Error().detail.message.empty() && map.Round().Group() == std::nullopt, "unsupported subtype never creates a usable round");
     }
     {
         MapEngine engine; engine.SyntheticFiles(); CCSOLScenarioMap map; Events events(map);
         const auto api = g_engfuncs.pfnFreeFile; g_engfuncs.pfnFreeFile = nullptr;
-        Check(!map.BeginMap("map_session_test") && map.State() == CSOLScenarioMapState::Failed && engine.loads.empty(), "missing engine release API is rejected before any load"); g_engfuncs.pfnFreeFile = api;
-        Check(!map.BeginMap("../zs_deadend") && engine.loads.empty(), "invalid map name is rejected before engine callbacks");
+        Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.State() == CSOLScenarioMapState::Failed && engine.loads.empty(), "missing engine release API is rejected before any load"); g_engfuncs.pfnFreeFile = api;
+        Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "../zs_deadend") && engine.loads.empty(), "invalid map name is rejected before engine callbacks");
         engine.files[Paths("map_session_test")[2]] = Hex(fixtures::emptyRounds);
-        Check(!map.BeginMap("map_session_test") && map.State() == CSOLScenarioMapState::Failed && !map.BeginRound(0, 0, 0, events), "empty round table never becomes an active scenario");
+        Check(!map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.State() == CSOLScenarioMapState::Failed && !map.BeginRound(0, 0, 0, events), "empty round table never becomes an active scenario");
     }
     for (int kind = 0; kind < 2; ++kind)
     {
         MapEngine engine; engine.SyntheticFiles(); engine.Markers(kind != 0, kind != 1); CCSOLScenarioMap map; Events events(map);
-        Check(map.BeginMap("map_session_test") && !map.CollectEntities() && map.State() == CSOLScenarioMapState::Failed, "all-empty SP or MAP_TRG fallback is explicit failure");
+        Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !map.CollectEntities() && map.State() == CSOLScenarioMapState::Failed, "all-empty SP or MAP_TRG fallback is explicit failure");
         Check(map.Error().detail.message.find(kind == 0 ? "SP spawn-file" : "MAP_TRG") != std::string::npos && !map.BeginRound(0, 0, 0, events), "unsupported fallback reason is surfaced instead of Ready");
         const auto searches = engine.searches; Check(!map.CollectEntities() && engine.searches == searches, "failed fallback does not repeatedly consume markers");
     }
     {
         MapEngine engine; engine.SyntheticFiles(); engine.Markers(); engine.createFailure = Engine::CreateFailure::Null;
-        CCSOLScenarioMap map; Events events(map); Check(map.BeginMap("map_session_test"), "proxy retry map loads");
+        CCSOLScenarioMap map; Events events(map); Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "proxy retry map loads");
         Check(!map.CollectEntities() && map.State() == CSOLScenarioMapState::ResourcesLoaded && engine.removes == 0 && !map.BeginRound(0, 0, 0, events), "proxy creation failure retains resources and all markers for retry");
         engine.createFailure = Engine::CreateFailure::None;
         Check(map.CollectEntities() && map.State() == CSOLScenarioMapState::EntitiesCollected && map.Error().detail.message.empty() && map.BeginRound(0, 0, 0, events), "corrected proxy service recovers collection and formal start");
     }
     {
         MapEngine engine; engine.SyntheticFiles(); engine.files[Paths("map_session_test")[4]] = Hex(fixtures::unsupported); engine.Markers();
-        CCSOLScenarioMap map; Events events(map); Check(map.BeginMap("map_session_test") && map.CollectEntities(), "unknown trigger command resource can be inspected before execution");
+        CCSOLScenarioMap map; Events events(map); Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities(), "unknown trigger command resource can be inspected before execution");
         Check(!map.BeginRound(0, 0, 0, events) && map.State() == CSOLScenarioMapState::EntitiesCollected && !map.RoundIndex() && events.tags.empty(), "unsupported command rejects first round without claiming RoundActive");
     }
 }
@@ -338,7 +338,7 @@ void Actual(const char* common, const char* pointPath, const char* volumePath)
     }
     Check(tr.Done(), "trigger fixture consumed exactly");
     CCSOLScenarioMap map; Events events(map);
-    Check(map.BeginMap("zs_deadend") && map.State() == CSOLScenarioMapState::ResourcesLoaded && engine.loads == Paths("zs_deadend") && engine.frees == engine.loads, "actual owner resolves catalog and reads four encrypted map resources through SDK callbacks");
+    Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "zs_deadend") && map.State() == CSOLScenarioMapState::ResourcesLoaded && engine.loads == Paths("zs_deadend") && engine.frees == engine.loads, "actual owner resolves catalog and reads four encrypted map resources through SDK callbacks");
     Check(map.Tables()->waves.rows.size() == 288 && map.Tables()->rounds.rows.size() == 2 && map.Tables()->monsterTypes.rows.size() == 38 && map.Tables()->triggerRules->rows.size() == 29, "actual owner owns 288/2/38/29 table data after engine frees");
     Check(map.CollectEntities() && engine.removed == expectedRemoval && engine.removes == 214 && engine.creates == 1, "actual owner consumes 184 point and 30 brush markers with one proxy");
     const auto& points = map.SpawnPoints().Points(); Check(points.Monsters().size() == 164 && points.Players().size() == 2 && map.TriggerVolumes().Volumes().Volumes().size() == 29, "actual duplicate IDs and player groups retained");
@@ -392,12 +392,12 @@ void Observer()
 {
     {
         MapEngine engine; engine.SyntheticFiles(); engine.Markers(); CCSOLScenarioMap map; Events events(map);
-        Check(map.BeginMap("map_session_test") && map.CollectEntities(), "observer fixture has collected map resources");
+        Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities(), "observer fixture has collected map resources");
         ObserverSequence(map, events);
     }
     {
         MapEngine engine; engine.SyntheticFiles(); engine.files[Paths("map_session_test")[4]] = Hex(fixtures::unsupported); engine.Markers();
-        CCSOLScenarioMap map; Events events(map); Check(map.BeginMap("map_session_test") && map.CollectEntities(), "unsupported-trigger rollback fixture loaded");
+        CCSOLScenarioMap map; Events events(map); Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities(), "unsupported-trigger rollback fixture loaded");
         Check(!map.BeginRound(0, 0, 0, events) && map.State() == CSOLScenarioMapState::EntitiesCollected && !map.RoundIndex() && !map.Round().Group() && events.tags.empty(), "unsupported first group restores EntitiesCollected/no index without notification");
         int callbacks = 0;
         events.callback = [&](char)
@@ -424,7 +424,7 @@ void ManagerState()
         Check(!map.EnableMonsterClearPoint(5) && !map.ScheduleMonsterDrain(20, 1) &&
             !map.AdvanceMonsterDrain(20, due) && !due,
             "manager rejects work before a round and clears caller due output");
-        require(map.BeginMap("map_session_test"), "manager fixture loads real map resources");
+        require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "manager fixture loads real map resources");
         Check(!map.EnableMonsterClearPoint(5) && !map.ScheduleMonsterDrain(20, 1),
             "loaded resources alone do not enable manager work");
         require(map.CollectEntities(), "manager fixture collects actual marker entities");
@@ -514,7 +514,7 @@ void ManagerState()
     {
         MapEngine engine; engine.SyntheticFiles(); engine.files[Paths("map_session_test")[4]] = Hex(fixtures::unsupported); engine.Markers();
         CCSOLScenarioMap map; Events events(map);
-        require(map.BeginMap("map_session_test") && map.CollectEntities() && map.BeginRound(1, 10, 0, events),
+        require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities() && map.BeginRound(1, 10, 0, events),
             "unsupported-group fixture starts its valid phase");
         require(map.EnableMonsterClearPoint(9) && map.ScheduleMonsterDrain(45, 2) && map.StopWaveDispatch(),
             "unsupported-group fixture has active manager state");
@@ -537,7 +537,7 @@ void TeamKills()
         Check(map.TeamMonsterKills(1) == 0 && map.TeamMonsterKills(2) == 0 &&
             !map.RecordTeamMonsterKill(1) && !map.RecordTeamMonsterKill(2),
             "new manager has no kills and rejects attribution before a resource session");
-        require(map.BeginMap("map_session_test"), "team-kill fixture loads the real map tables");
+        require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "team-kill fixture loads the real map tables");
         Check(!map.RecordTeamMonsterKill(1) && !map.RecordTeamMonsterKill(2),
             "loaded resources alone do not permit team-kill mutation");
         require(map.CollectEntities(), "team-kill fixture collects actual markers");
@@ -606,10 +606,10 @@ void TeamKills()
     }
     {
         MapEngine engine; engine.SyntheticFiles(); engine.Markers(); CCSOLScenarioMap map; Events events(map);
-        require(map.BeginMap("map_session_test") && map.CollectEntities() && map.BeginRound(0, 10, 0, events) &&
+        require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities() && map.BeginRound(0, 10, 0, events) &&
             map.RecordTeamMonsterKill(1) && map.RecordTeamMonsterKill(2),
             "map-replacement fixture has real active counts before a new resource session");
-        require(map.BeginMap("map_session_test"), "same-map BeginMap replaces the complete manager session");
+        require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "same-map BeginMap replaces the complete manager session");
         Check(map.State() == CSOLScenarioMapState::ResourcesLoaded && map.TeamMonsterKills(1) == 0 &&
             map.TeamMonsterKills(2) == 0 && !map.RecordTeamMonsterKill(1) && !map.RecordTeamMonsterKill(2),
             "new resource session clears both old counters and stays inactive until new marker collection and round start");
@@ -640,7 +640,7 @@ void ActualObserver(const char* common, const char* pointPath, const char* volum
     }
     Check(sp.Done() && tr.Done(), "actual observer consumes prior independent point/volume fixtures exactly");
     CCSOLScenarioMap map; Events events(map);
-    Check(map.BeginMap("zs_deadend") && map.CollectEntities() && map.Tables()->rounds.rows.size() == 2, "actual observer fixture resolves real two-stage map");
+    Check(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "zs_deadend") && map.CollectEntities() && map.Tables()->rounds.rows.size() == 2, "actual observer fixture resolves real two-stage map");
     ObserverSequence(map, events);
 }
 }

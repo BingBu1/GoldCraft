@@ -3,6 +3,7 @@
 // objects, controlled engine callbacks and read-only server filesystem.
 #include "../../native/csol/scenario/core/map_resources.hpp"
 #include "../../native/csol/scenario/core/map_catalog.hpp"
+#include "../../native/csol/scenario/core/classic_survival.hpp"
 #include "../../native/csol/scenario/core/map_support.hpp"
 #include "../../native/csol/scenario/core/map_vote.hpp"
 #include "../../native/csol/scenario/core/map_vote_presentation.hpp"
@@ -20,6 +21,7 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -29,12 +31,31 @@ using namespace csol::scenario::map_vote;
 unsigned checks{}, failures{}, allocations{}, releases{}, registrations{};
 void Check(bool ok, const char* label)
 { ++checks; if (!ok) { ++failures; std::cerr << "FAIL " << label << '\n'; } }
-std::filesystem::path root;
+std::filesystem::path root, variantResources;
+// An optional test-only list can reference original files in place. A missing
+// mapped file is an error, never a reason to substitute the server's copy.
+std::map<std::string, std::filesystem::path> originals;
+std::string AssetName(std::string path)
+{
+    for (char& c : path)
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return path;
+}
+bool ReadOriginals(const char* list)
+{
+    std::ifstream input(list);
+    std::string line;
+    while (std::getline(input, line)) {
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos || !tab || tab + 1 == line.size()) return false;
+        const auto file = std::filesystem::u8path(line.substr(tab + 1));
+        if (!std::filesystem::is_regular_file(file) ||
+            !originals.emplace(AssetName(line.substr(0, tab)), file).second) return false;
+    }
+    return input.eof() && !originals.empty();
+}
 std::string mapName, missingFile, blockedMap, onlyMap;
 std::function<void(std::string&)> editPresentation;
-// The public lifecycle currently admits two maps. A larger verified local
-// deployment can explicitly run the original three-map acceptance matrix.
-bool threeMaps{};
 std::vector<std::string> advertised, requested;
 int registration{66};
 std::function<void()> loadHook, precacheHook, validHook;
@@ -45,7 +66,12 @@ unsigned char* Load(const char* path, int* length)
     if (loadHook) { auto hook=std::move(loadHook); hook(); }
     *length=0;
     if (missingFile==path) return nullptr;
-    std::ifstream stream(root/path,std::ios::binary);
+    const auto original = originals.find(AssetName(path));
+    const auto primary = original != originals.end() ? original->second :
+        (variantResources.empty() ? root / path : variantResources / path);
+    std::ifstream stream(primary,std::ios::binary);
+    if (!stream && original == originals.end() && !variantResources.empty())
+        stream.open(root/path,std::ios::binary);
     if (!stream) return nullptr;
     std::string data((std::istreambuf_iterator<char>(stream)),{});
     if (editPresentation && std::string_view(path) == PresentationResource) editPresentation(data);
@@ -95,7 +121,7 @@ std::uint64_t epoch{1};
 int message{};
 bool busy{},sending{};
 std::bitset<MaxChoices> availableCards;
-struct Recipient {std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};};
+struct Recipient {std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};bool expanded{};};
 std::array<Recipient,MaxPlayers> recipients{};
 #include "actual_startup.inc"
 
@@ -114,15 +140,14 @@ bool HasChoice(const Snapshot& value,unsigned id)
 void RealFiles()
 {
     for (const auto* current : {"zs_deadend","zs_2gate","zs_lostcity"}) {
-        if(!threeMaps&&std::string_view(current)=="zs_2gate")continue;
         Reset(current);Check(CSOL_PrecacheScenarioMapVote(),"real presentation closure precaches");
         Check(availableCards.any()&&message==66&&registrations==1&&!advertised.empty(),"ready only after complete closure and registration");
         const bool started=Start();const auto snapshot=vote.View(0,0,globals.time);
         std::cout<<current<<" start="<<started<<" candidates="<<unsigned(snapshot.count)<<'\n';
         Check(started,"completed implemented map can start a ballot");
-        Check(snapshot.count==(threeMaps?3:2),"real installation retains exactly the supported validated destinations");
+        Check(snapshot.count==3,"real three-map installation retains all three validated destinations");
         for (const auto& pair : std::array{std::pair{74,"zs_lostcity"},std::pair{75,"zs_2gate"},std::pair{98,"zs_deadend"}})
-            Check(HasChoice(snapshot,pair.first)==(pair.first!=75||threeMaps),"current and supported maps retained, unadmitted map excluded");
+            Check(HasChoice(snapshot,pair.first),"current map and both other implemented maps retained");
         Check(!HasChoice(snapshot,85)&&!HasChoice(snapshot,101),"unimplemented chaos/nightmare remain excluded");
         Check(!HasChoice(snapshot,76)&&!HasChoice(snapshot,77),"absent BSP/resource destinations remain excluded");
         if(started) {
@@ -159,12 +184,12 @@ void Failures()
     Check(!Start()&&vote.State()==Phase::Idle,"missing real catalog blocks start");
     Reset("zs_deadend");Check(CSOL_PrecacheScenarioMapVote(),"prepare missing-bsp case");blockedMap="zs_lostcity";
     const bool started=Start();const auto snapshot=vote.View(0,0,globals.time);
-    Check(started&&snapshot.count==(threeMaps?2:1)&&HasChoice(snapshot,75)==threeMaps&&HasChoice(snapshot,98)&&!HasChoice(snapshot,74),
+    Check(started&&snapshot.count==2&&HasChoice(snapshot,75)&&HasChoice(snapshot,98)&&!HasChoice(snapshot,74),
         "engine BSP rejection removes only the missing destination and retains the current map");
     Reset("zs_2gate");Check(CSOL_PrecacheScenarioMapVote(),"prepare data-load failure case");
     missingFile="maps/zbs_wave_zs_deadend.cso";
     const bool loaded=Start();const auto data=vote.View(0,0,globals.time);
-    Check(loaded&&data.count==(threeMaps?2:1)&&HasChoice(data,74)&&HasChoice(data,75)==threeMaps&&!HasChoice(data,98),
+    Check(loaded&&data.count==2&&HasChoice(data,74)&&HasChoice(data,75)&&!HasChoice(data,98),
         "actual MapResources rejection removes missing-table destination and retains current map");
     Reset("zs_deadend");g_engfuncs.pfnPrecacheGeneric=nullptr;
     Check(!CSOL_PrecacheScenarioMapVote()&&!Start(),"missing engine precache service cannot enable vote");
@@ -193,7 +218,7 @@ void ChangeCard(std::optional<std::string_view> fileName)
     };
 }
 
-void CardClosure()
+void CardClosure(bool classics)
 {
     const auto twoMaps = [](char* name) {
         const std::string_view map = name;
@@ -203,7 +228,9 @@ void CardClosure()
     g_engfuncs.pfnIsMapValid = twoMaps;
     Check(CSOL_PrecacheScenarioMapVote() && Start(), "two maps with matching cards can start");
     const auto initial = vote.View(0, 0, globals.time);
-    Check(initial.count == 2 && HasChoice(initial, 98) && HasChoice(initial, 74),
+    const auto lostCityVariants = unsigned(HasChoice(initial, 16086)) + unsigned(HasChoice(initial, 16079));
+    Check(initial.count == (classics ? 3 : 2) + lostCityVariants && HasChoice(initial, 98) && HasChoice(initial, 74) &&
+        HasChoice(initial, 16074) == classics,
         "both validated cards enter the real server ballot");
 
     for (const auto name : {std::optional<std::string_view>{}, std::optional<std::string_view>{"wrong_map"}}) {
@@ -212,7 +239,11 @@ void CardClosure()
         ChangeCard(name);
         Check(CSOL_PrecacheScenarioMapVote() && Start(), "another complete card can still start a ballot");
         const auto ballot = vote.View(0, 0, globals.time);
-        Check(ballot.count == 1 && HasChoice(ballot, 74) && !HasChoice(ballot, 98),
+        // An ID with a different table name cannot share one presentation
+        // with the original catalog. Safely fall back to the base catalog.
+        const unsigned compatibleVariants = name ? 0 : lostCityVariants;
+        Check(ballot.count == (classics ? 2 : 1) + compatibleVariants && HasChoice(ballot, 74) && !HasChoice(ballot, 98) &&
+            HasChoice(ballot, 16074) == classics,
             name ? "same ID on a different map is excluded" : "missing card is excluded");
         Check(std::none_of(requested.begin(), requested.end(),
             [](const auto& path) { return path.ends_with("zs_deadend.cso"); }),
@@ -226,6 +257,139 @@ void CardClosure()
         "a map reset drops the cached card and no invisible map can enter a ballot");
 }
 
+void ClassicSurvival()
+{
+    const ResourceFileApi files{Load, Release};
+    const auto profile = RulesProfile::StandardVer2;
+    ResourceError error;
+    MapResources resources;
+    for (const auto& map : ClassicSurvivalMaps) {
+        const auto rounds = map.mapId == 75 ? 20 : 50;
+        for (const bool classic : {true, false}) {
+            Reset(map.bsp);
+            Check(CSOL_PrecacheScenarioMapVote() && Start(), "complete classic installation starts a ballot");
+            const auto snapshot = vote.View(0, 0, globals.time);
+            const auto id = classic ? map.voteId : std::uint16_t(map.mapId);
+            Check(HasChoice(snapshot, map.mapId) && HasChoice(snapshot, map.voteId),
+                "both versions on the same BSP have distinct ballot entries");
+            Check(vote.Connect(1, 101) && vote.Cast(1, 101, generation, id, globals.time) == Ballot::Accepted,
+                "vote accepts either version");
+            const auto winner = vote.Finish(globals.time + DefaultSeconds, 0);
+            Check(winner && winner->id == id && winner->mapName == (classic ? map.tableName : map.bsp),
+                "winner retains the chosen version");
+            const bool loaded = resources.BeginMapFromCatalog(profile, map.bsp, files, error, id);
+            Check(loaded, "selected rules load from the real installation");
+            if (!loaded) { std::cerr << error.path << ' ' << error.detail.message << '\n'; continue; }
+            const auto& tables = *resources.Tables();
+            const auto total = classic ? rounds : 5;
+            Check(tables.mapId == map.mapId && tables.mapName == map.bsp && tables.difficultyLimit.has_value(),
+                "combat and difficulty retain the physical map identity");
+            Check(tables.rounds.rows.size() == total, "correct number of playable rounds");
+            for (std::size_t i = 0; i < tables.rounds.rows.size(); ++i) {
+                const auto& row = tables.rounds.rows[i];
+                Check(tables.rounds.source.records.at(row.recordIndex).fields.at(0) == std::to_string(i + 1),
+                    "positional loader points each playable round at its original record");
+            }
+            Check(tables.rounds.source.records.at(1).fields.at(1) ==
+                (classic && map.mapId == 76 ? "120" : "180"), "original round duration");
+            Check(resources.Reload(files, error) && resources.Tables()->rounds.rows.size() == total,
+                "in-map reload retains the chosen version");
+        }
+        for (const auto* prefix : {"maps/zbs_", "maps/zbs_wave_", "maps/ZBS_ZT_"}) {
+            Reset(map.bsp);
+            missingFile = std::string(prefix) + map.tableName + ".cso";
+            Check(CSOL_PrecacheScenarioMapVote() && Start(), "another version remains votable with a missing classic table");
+            const auto snapshot = vote.View(0, 0, globals.time);
+            Check(!HasChoice(snapshot, map.voteId) && HasChoice(snapshot, map.mapId),
+                "a missing classic table excludes only that card");
+        }
+    }
+    Reset("zs_trap");
+    Check(resources.BeginMapFromCatalog(profile, "zs_trap", files, error, 16074) &&
+        resources.Tables()->mapId == 76 && resources.Tables()->rounds.rows.size() == 5,
+        "stale classic selection for another BSP falls back to the current physical map");
+}
+
+void LegacyDifficulty()
+{
+    ResourceError error;
+    const ResourceFileApi files{Load, Release};
+    Reset(LegacyDifficultyMaps[0].bsp);
+    missingFile = ExpandedPresentationResource;
+    Check(CSOL_PrecacheScenarioMapVote() && Start(), "missing expanded art keeps the base vote available");
+    const auto baseOnly = vote.View(0, 0, globals.time);
+    Check(HasChoice(baseOnly, LegacyDifficultyMaps[0].mapId) &&
+        std::none_of(std::begin(LegacyDifficultyMaps), std::end(LegacyDifficultyMaps),
+            [&](const auto& variant) { return HasChoice(baseOnly, variant.voteId); }),
+        "missing expanded art never exposes legacy difficulty cards");
+    Reset("zs_lostcity");
+    missingFile="gfx/csol/mapvote/v1/map-zs_2gate_hard.tga";
+    Check(CSOL_PrecacheScenarioMapVote() && Start(),"a missing optional texture retains the base vote");
+    const auto missingArt=vote.View(0,0,globals.time);
+    Check(HasChoice(missingArt,74) && HasChoice(missingArt,75) &&
+        std::none_of(std::begin(LegacyDifficultyMaps),std::end(LegacyDifficultyMaps),
+            [&](const auto& v){return HasChoice(missingArt,v.voteId);}) &&
+        std::find(advertised.begin(),advertised.end(),ExpandedPresentationResource)==advertised.end(),
+        "an incomplete expansion neither advertises v2 nor exposes a hidden winner");
+    Reset("zs_lostcity");
+    Check(CSOL_PrecacheScenarioMapVote(),"valid pair of manifests is accepted");
+    Check(!CSOL_StartScenarioMapVote(static_cast<RulesProfile>(0),DefaultSeconds) &&
+        vote.State()==Phase::Idle,"unsupported profile fails before vote generation");
+    for (const auto& variant : LegacyDifficultyMaps) {
+        Reset(variant.bsp);
+        Check(CSOL_PrecacheScenarioMapVote() && Start(), "legacy difficulty closes real asset precache and vote startup");
+        const auto ballot = vote.View(0, 0, globals.time);
+        Check(HasChoice(ballot, variant.voteId) && HasChoice(ballot, variant.mapId),
+            "legacy difficulty and current map have independent choices");
+        Check(!std::filesystem::exists(root / "maps" / (std::string(variant.tableName) + ".bsp")),
+            "variant does not require the old placeholder BSP");
+        Check(vote.Connect(1, 101) && vote.Cast(1, 101, generation, variant.voteId, globals.time) == Ballot::Accepted,
+            "authoritative ballot accepts the legacy difficulty ID");
+        const auto winner = vote.Finish(globals.time + DefaultSeconds, 0);
+        Check(winner && winner->id == variant.voteId && winner->mapName == variant.tableName,
+            "the winning choice retains the requested ruleset");
+        MapResources resources;
+        const bool loaded = resources.BeginMapFromCatalog(RulesProfile::StandardVer2, variant.bsp, files, error, variant.voteId);
+        Check(loaded, "real positional loaders accept the variant");
+        if (!loaded) { std::cerr << error.path << ' ' << error.detail.message << '\n'; continue; }
+        const auto& tables = *resources.Tables();
+        Check(tables.monsterTypes.source.records.front().fields.size()==17 &&
+            !tables.monsterTypes.rows.empty() && std::all_of(tables.monsterTypes.rows.begin(),
+                tables.monsterTypes.rows.end(),[](const auto& monster){return monster.experience==0;}),
+            "real legacy monster tables lack exp and use the requested zero reward");
+        Check(tables.rulesProfile==RulesProfile::StandardVer2 && tables.rounds.headerRecord==6 &&
+            tables.rounds.rows.size()==20 && tables.rounds.rows.front().recordIndex==7 &&
+            tables.rounds.rows.back().recordIndex==26,"variant uses the original positional mode and row offsets");
+        Check(tables.mapId == variant.mapId && tables.mapName == variant.bsp,
+            "base BSP and combat identity remain intact");
+        Check(tables.rounds.rows.size() == 20 && tables.rounds.source.records.at(1).fields.at(1) == "180",
+            "legacy variant retains the twenty original 180-second rounds");
+        Check(resources.Reload(files, error) && resources.Tables()->rounds.rows.size() == 20,
+            "same-map replay keeps the selected variant");
+        const auto* prior=resources.Tables();
+        missingFile="maps/zbs_"+std::string(variant.tableName)+".cso";
+        Check(!resources.Reload(files,error) && resources.Tables()==prior &&
+            resources.Tables()->rounds.rows.size()==20 && error.path==missingFile,
+            "failed reload preserves the active twenty-round variant");
+        missingFile.clear();
+        const bool left=variant.mapId==74;
+        Check(resources.BeginMapFromCatalog(RulesProfile::StandardVer2,left?"zs_2gate":"zs_lostcity",files,error,variant.voteId) &&
+            resources.Tables()->mapId==(left?75:74) && resources.Tables()->rounds.rows.size()==5,
+            "a stale variant cannot switch the rules on a different BSP");
+        Check(!resources.BeginMapFromCatalog(static_cast<RulesProfile>(0),variant.bsp,files,error,variant.voteId) &&
+            !resources.Tables(),"unsupported profile clears the old map and never guesses a rule");
+        for(const auto* prefix:{"maps/zbs_","maps/zbs_wave_","maps/ZBS_ZT_"}){
+            Reset(variant.bsp);
+            missingFile = prefix + std::string(variant.tableName) + ".cso";
+            Check(CSOL_PrecacheScenarioMapVote() && Start(), "missing variant table does not block other ballots");
+            const auto incomplete = vote.View(0, 0, globals.time);
+            Check(!HasChoice(incomplete, variant.voteId) && HasChoice(incomplete, variant.mapId) &&
+                std::all_of(std::begin(LegacyDifficultyMaps),std::end(LegacyDifficultyMaps),
+                    [&](const auto& other){return variant.voteId==other.voteId || HasChoice(incomplete,other.voteId);}),
+                "missing table hides its legacy card only");
+        }
+    }
+}
 void SingleCurrentMap()
 {
     Reset("zs_deadend");onlyMap="zs_deadend";
@@ -252,13 +416,20 @@ void SingleCurrentMap()
 }
 int main(int argc,char** argv)
 {
-    if (argc < 2 || argc > 3) return 2;
+    if (argc < 2 || argc > 5) return 2;
     root = argv[1];
-    const std::string_view mode = argc == 3 ? argv[2] : "";
-    if (!mode.empty() && mode != "three-maps" && mode != "--cards-only") return 2;
-    threeMaps = mode == "three-maps";
-    CardClosure();
-    if (mode != "--cards-only") { RealFiles(); Failures(); SingleCurrentMap(); }
+    const auto mode = argc >= 3 ? std::string_view(argv[2]) : std::string_view{};
+    const bool cardsOnly = mode == "--cards-only";
+    const bool classic = mode == "--classic";
+    const bool legacy = mode == "--legacy-difficulty";
+    if (legacy != (argc >= 4) || (argc >= 3 && !legacy && !classic && !cardsOnly)) return 2;
+    if (legacy) variantResources = argv[3];
+    if (argc == 5 && !ReadOriginals(argv[4])) return 2;
+    CardClosure(std::filesystem::is_regular_file(root / "maps/zbs_zs_lostcity_classic.cso"));
+    if (legacy) { LegacyDifficulty(); ClassicSurvival(); SingleCurrentMap(); }
+    else if (classic) ClassicSurvival();
+    else if (!cardsOnly) { RealFiles(); Failures(); SingleCurrentMap(); }
+    Check(allocations == releases, "last actual resource loads released");
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }

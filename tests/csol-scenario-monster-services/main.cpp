@@ -340,7 +340,7 @@ void LateRegistriesAndBossCases(Engine& engine)
     Check(!f.services->CreateBoss(call, 183, error) && error.message.find("183") != std::string::npos,
         "unsupported Boss retains its requested record in the diagnostic");
     CCSOLScenarioMap foreign;
-    Require(foreign.BeginMap("zs_deadend"), "foreign actual Map reads the same authored tables");
+    Require(foreign.BeginMap(csol::scenario::RulesProfile::StandardVer2, "zs_deadend"), "foreign actual Map reads the same authored tables");
     Markers(engine); // The first Session consumed its own BSP markers.
     Require(foreign.CollectEntities() &&
         foreign.BeginRound(0, engine.globals.time, 0, f.waves), "foreign actual Map can hold its own round");

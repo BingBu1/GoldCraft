@@ -2,6 +2,7 @@
 // Actual server adapter methods; engine identities, callbacks and transport
 // are controlled. No actual clients, network channel or GameRules is claimed.
 #include "../../native/csol/scenario/core/map_vote.hpp"
+#include "../../native/csol/scenario/core/classic_survival.hpp"
 #include <algorithm>
 #include <bitset>
 #include <charconv>
@@ -13,6 +14,8 @@
 #include <string>
 #include <vector>
 using namespace csol::scenario::map_vote;
+using csol::scenario::IsLegacyDifficultyVoteId;
+using csol::scenario::LegacyDifficultyMaps;
 unsigned checks{},failures{},transportViolations{};
 void Check(bool ok,const char* label){++checks;if(!ok){++failures;std::cerr<<"FAIL "<<label<<'\n';}}
 constexpr int FL_CLIENT=1,FL_FAKECLIENT=2,FL_PROXY=4,FL_KILLME=8,MSG_ONE=1;
@@ -53,17 +56,17 @@ std::uint64_t epoch{1};
 int message{100};
 bool busy{},sending{};
 std::bitset<MaxChoices> availableCards;
-struct Recipient {std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};};
+struct Recipient {std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};bool expanded{};};
 std::array<Recipient,MaxPlayers> recipients{};
 #include "actual_server.inc"
 
 const std::array choices{Choice{74,"zs_lostcity"},Choice{77,"zs_lastclue"},Choice{98,"zs_deadend"}};
-void Reset(unsigned humans=1)
+void Reset(unsigned humans=1,std::span<const Choice> slate=choices)
 {
     CSOL_ResetScenarioMapVote();message=100;globals.time=0;packets.clear();beginHook={};packetOpen=false;busy=sending=false;
     arguments={};tieValue=0;
     for(unsigned i=1;i<=32;++i){entities[i]={false,{i<=humans?FL_CLIENT:0},int(100+i),int(i),&players[i]};players[i].has_disconnected=false;}
-    Check(vote.Begin(++generation,choices,"zs_trap",0,10),"test slate starts without changing production map allowlist");
+    Check(vote.Begin(++generation,slate,"zs_trap",0,10),"test slate starts without changing production map allowlist");
 }
 Snapshot Last(unsigned slot)
 {
@@ -121,4 +124,41 @@ void InvalidCommands()
     Check(!CSOL_ScenarioMapVoteCommand(&entities[1],"buy"),"unrelated command retains native dispatcher");
     busy=true;Command(1,74);busy=false;Check(vote.Revision()==revision,"nested command rejected while sender owns state");
 }
-int main(){Network();Completion();InvalidCommands();Check(transportViolations==0,"all32 recipients and callback reset preserve message boundaries");std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}
+void MixedClients()
+{
+    const auto& map=LegacyDifficultyMaps[1];
+    const std::array slate{choices[0],choices[1],Choice{map.voteId,map.tableName}};
+    Reset(3,slate);
+    CSOL_UpdateScenarioMapVote();
+    Check(Last(1).count==2&&Last(2).count==2,"legacy clients begin with a usable slate");
+    const auto negotiate=[&](unsigned slot,std::uint32_t nonce) {
+        arguments={ExpandedVoteCommand,std::to_string(nonce)};
+        Check(CSOL_ScenarioMapVoteCommand(&entities[slot],ExpandedVoteCommand),"v2 command consumed");
+    };
+    negotiate(2,generation-1);Command(2,map.voteId);
+    globals.time=.25f;CSOL_UpdateScenarioMapVote();
+    Check(Last(2).count==2&&Last(2).selection==0,"stale negotiation and hidden choice cannot cast");
+    negotiate(2,generation);CSOL_UpdateScenarioMapVote();
+    const auto expanded=Last(2);
+    Check(expanded.count==3&&expanded.choices[2].id==map.voteId,"current connection immediately receives expanded slate");
+    Command(1,74);Command(2,map.voteId);negotiate(3,generation);Command(3,map.voteId);
+    globals.time=.5f;CSOL_UpdateScenarioMapVote();
+    const auto legacy=Last(1), current=Last(2);
+    Check(legacy.count==2&&legacy.selection==74&&legacy.choices[0].votes==1&&legacy.eligible==3,
+          "legacy vote appears in the shared tally");
+    Check(current.count==3&&current.selection==map.voteId&&current.choices[0].votes==1&&current.choices[2].votes==2,
+          "new and old clients vote in one election");
+    globals.time=10;const auto winner=CSOL_UpdateScenarioMapVote();
+    Check(winner&&winner->id==map.voteId&&winner->mapName==map.tableName,"winning variant retains distinct ruleset identity");
+    Check(Last(1).phase==Phase::Cancelled&&!Last(1).winner&&Last(1).count==2,
+          "legacy client closes without an unsupported winner");
+    Check(Last(2).phase==Phase::Finished&&Last(2).winner==map.voteId,"new client sees the actual winner");
+
+    Reset(2,slate);CSOL_UpdateScenarioMapVote();negotiate(2,generation);Command(2,map.voteId);
+    ++entities[2].userid;Command(2,map.voteId);
+    globals.time=.25f;CSOL_UpdateScenarioMapVote();
+    Check(Last(2).count==2&&Last(2).selection==0,"reused slot loses negotiation and previous ballot");
+    negotiate(2,generation);CSOL_UpdateScenarioMapVote();
+    Check(Last(2).count==3&&Last(2).choices[2].votes==0,"old identity cannot donate a vote to the new connection");
+}
+int main(){Network();Completion();InvalidCommands();MixedClients();Check(transportViolations==0,"all32 recipients and callback reset preserve message boundaries");std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}

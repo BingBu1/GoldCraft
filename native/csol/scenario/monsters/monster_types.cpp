@@ -137,7 +137,7 @@ const MonsterType* MonsterTypeTable::Find(std::int32_t id) const
 }
 
 bool ReadMonsterTypeRecord(const CsvRecord& record, std::size_t recordIndex,
-    MonsterType& output, ConfigError& error)
+    MonsterType& output, ConfigError& error, bool experienceColumn)
 {
     error = {};
     const auto fail = [&](const CsvRecord& source, std::string message)
@@ -148,7 +148,8 @@ bool ReadMonsterTypeRecord(const CsvRecord& record, std::size_t recordIndex,
     // Original scalar int/float getters do not write on absent/empty data.
     // Their caller leaves these fields uninitialized; reject that input.
     for (const auto column : {0u, 1u, 4u, 5u, 6u, 11u, 15u, 17u})
-        if (Field(record, column).empty()) return fail(record, "missing core monster type field");
+        if ((column != 17 || experienceColumn) && Field(record, column).empty())
+            return fail(record, "missing core monster type field");
     MonsterType row;
     row.recordIndex = recordIndex;
     row.appearance = Field(record, 1);
@@ -168,7 +169,7 @@ bool ReadMonsterTypeRecord(const CsvRecord& record, std::size_t recordIndex,
         !NarrowInteger(record, 14, row.propensity) ||
         !Float(Field(record, 15), row.clearPoint) ||
         !DropItems(Field(record, 16), row.dropItems) ||
-        !Integer(Field(record, 17), row.experience))
+        (experienceColumn && !Integer(Field(record, 17), row.experience)))
         return fail(record, "invalid monster type value");
     std::int32_t enabled{};
     if (!DefaultInteger(record, 18, 0, enabled) ||
@@ -200,9 +201,12 @@ bool ReadMonsterTypes(std::string_view bytes, MonsterTypeTable& output, ConfigEr
         "attackInterval", "health", "armor", "speed", "bonusMoney", "priority", "skill",
         "color", "Killtype", "EventClass", "propensity", "clearpoint", "dropItem", "exp"};
     const auto& header = candidate.source.records.front();
-    if (header.fields.size() < std::size(columns))
-        return fail(header, "monster type header requires 18 columns");
-    for (std::size_t i = 0; i < std::size(columns); ++i)
+    // MP11390E41 reads index 17 for mode 15. Historical survival tables and
+    // zs_trace end at dropItem. Only the entire absent column may default to zero.
+    const bool experienceColumn = header.fields.size() >= std::size(columns);
+    if (header.fields.size() < std::size(columns) - 1)
+        return fail(header, "monster type header requires at least 17 columns through dropItem");
+    for (std::size_t i = 0; i < std::size(columns) - (experienceColumn ? 0 : 1); ++i)
         if (header.fields[i] != columns[i])
             return fail(header, "unexpected monster type column: " + std::string(columns[i]));
 
@@ -212,7 +216,7 @@ bool ReadMonsterTypes(std::string_view bytes, MonsterTypeTable& output, ConfigEr
         if (std::all_of(record.fields.begin(), record.fields.end(),
             [](const auto& value) { return LeadingSpace(value).empty(); })) continue;
         MonsterType row;
-        if (!ReadMonsterTypeRecord(record, i, row, error)) return false;
+        if (!ReadMonsterTypeRecord(record, i, row, error, experienceColumn)) return false;
         candidate.byId[row.Key()] = candidate.rows.size();
         candidate.rows.push_back(std::move(row));
     }

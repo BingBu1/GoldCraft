@@ -88,7 +88,7 @@ struct SessionEngine : PoolEngine
 void DenyReentry(CCSOLScenarioSession& session)
 {
     const auto state = session.State(); const auto* tables = session.Map().Tables();
-    Check(!session.Precache("map_session_test") && !session.Activate() && !session.Deactivate(), "busy session rejects nested lifecycle");
+    Check(!session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !session.Activate() && !session.Deactivate(), "busy session rejects nested lifecycle");
     Check(state == session.State() && tables == session.Map().Tables(), "nested rejection preserves state and tables");
 }
 void Lifecycle()
@@ -97,12 +97,12 @@ void Lifecycle()
     Check(s.State() == CSOLScenarioSessionState::Empty && !s.Activate(), "empty cannot activate");
     Check(s.Deactivate() && s.Deactivate(), "empty repeated deactivate");
     int reentries{}; e.callback = [&] { ++reentries; DenyReentry(s); };
-    Check(s.Precache("map_session_test"), "precache real five resources and pool"); e.callback = {};
+    Check(s.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "precache real five resources and pool"); e.callback = {};
     Check(reentries > CCSOLMonsterPool::Capacity && e.creates == CCSOLMonsterPool::Capacity && e.dispatches == CCSOLMonsterPool::Capacity, "load and creation callbacks exercised with one dispatch per slot");
     Check(s.State() == CSOLScenarioSessionState::Precached && s.Monsters().AvailableCount() == CCSOLMonsterPool::Capacity && s.Models().Ready(), "precache commits state and resources");
     auto model = std::find(e.order.begin(), e.order.end(), "model"), message = std::find(e.order.begin(), e.order.end(), "message"), pool = std::find(e.order.begin(), e.order.end(), "pool");
     Check(model != e.order.end() && model < message && message < pool, "models before message before pool");
-    Check(!s.Precache("map_session_test"), "duplicate precache rejected"); e.Markers();
+    Check(!s.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "duplicate precache rejected"); e.Markers();
     e.onRemove = [&](CBaseEntity&) { DenyReentry(s); };
     Check(s.Activate(), "activate collects exported markers"); e.onRemove = {};
     const auto removes = e.removes, creates = e.creates, searches = e.searches;
@@ -125,7 +125,7 @@ void Lifecycle()
     Check(stats.destroyed == 1 && s.State() == CSOLScenarioSessionState::Empty && !s.Map().Tables() && !s.Models().Ready(), "clear occurs after behavior destruction");
     const auto after = e.removes; Check(s.Deactivate() && e.removes == after, "second deactivate performs no removals");
     Check(!s.Messages().SendWaveEvent(std::array<std::uint8_t,4>{0x1b,7,1,0}), "deactivate invalidates message ID");
-    Check(s.Precache("map_session_test") && s.Deactivate(), "same owner can load again after complete cleanup");
+    Check(s.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && s.Deactivate(), "same owner can load again after complete cleanup");
 }
 void Failures()
 {
@@ -136,13 +136,13 @@ void Failures()
         if (fault == 1) e.modelFailureAt = 1;
         if (fault == 2) e.messageId = 63;
         if (fault >= 3) { e.failAt = fault == 3 ? 1 : fault == 4 ? 22 : static_cast<int>(CCSOLMonsterPool::Capacity); e.createFault = Engine::CreateFailure::Null; }
-        Check(!s.Precache("map_session_test") && s.State() == CSOLScenarioSessionState::Failed, "precache stage failure is explicit");
+        Check(!s.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && s.State() == CSOLScenarioSessionState::Failed, "precache stage failure is explicit");
         const auto error = s.Error().detail.message; Check(!error.empty(), "failure records error");
-        Check(!s.Activate() && !s.Precache("map_session_test") && s.Error().detail.message == error, "failed state cannot continue or lose original error");
+        Check(!s.Activate() && !s.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && s.Error().detail.message == error, "failed state cannot continue or lose original error");
         Check(s.Deactivate() && s.Deactivate() && !s.Map().Tables() && !s.Models().Ready(), "partial acquisition cleans up repeatedly");
     }
     SessionEngine e;
-    { CCSOLScenarioSession s; Check(s.Precache("map_session_test"), "destructor case owns live pool"); }
+    { CCSOLScenarioSession s; Check(s.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "destructor case owns live pool"); }
     for (const auto& ed : e.edicts)
         if (auto* monster = dynamic_cast<CCSOLScenarioMonster*>(static_cast<CBaseEntity*>(ed->pvPrivateData)))
             Check(monster->Pool() == nullptr && (ed->v.flags & FL_KILLME), "destructor detaches pool while edicts live");

@@ -120,7 +120,7 @@ struct Fixture
         e.Clear(); e.files = Resources(); e.globals.time = 10; e.Prepare("0");
         g_pGameRules = InstallGameRules(); Require(g_pGameRules && !CSOL_RulesRejected(), "native rules host an independent real Runtime");
         e.onTrace = [](edict_t*, TraceResult& trace) { trace.flFraction = 0.5f; trace.vecEndPos = Vector(0, 0, 0); };
-        Require(session->Precache("map_session_test", 1, CSOLScenarioResourceScope::Combat), "real Combat resources prepare component cases");
+        Require(session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, CSOLScenarioResourceScope::Combat), "real Combat resources prepare component cases");
         deaths = runtime->deathServices = std::make_shared<CCSOLScenarioDeathServices>(runtime);
         ResourceError error;
         Require(deaths->Precache({Engine::Load, Engine::Free}, error), "concrete provider reads actual missing Golden resource");
@@ -473,7 +473,7 @@ void ProviderGateAndLifecycle(Engine& engine)
     }
     {
         Fixture f(engine); CCSOLScenarioMap foreign;
-        Require(foreign.BeginMap("map_session_test"), "foreign actual Map reads authored input");
+        Require(foreign.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "foreign actual Map reads authored input");
         Markers(engine); Require(foreign.CollectEntities(), "foreign actual Map collects markers");
         Require(foreign.BeginRound(0, engine.globals.time, 0, f.waves), "foreign actual Map owns a live round");
         CSOLMonsterDeathArguments args; args.attacker = f.player;
@@ -566,7 +566,7 @@ void ProviderPrecacheCancellation(Engine& engine)
     {
         engine.Clear(); engine.files = Resources(); engine.Prepare("0"); g_pGameRules = InstallGameRules();
         auto runtime = std::make_shared<CCSOLScenarioRuntime>();
-        Require(runtime->session->Precache("map_session_test", 1, CSOLScenarioResourceScope::Combat), "actual precached Combat session owns provider resource load");
+        Require(runtime->session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, CSOLScenarioResourceScope::Combat), "actual precached Combat session owns provider resource load");
         auto deaths = runtime->deathServices = std::make_shared<CCSOLScenarioDeathServices>(runtime);
         GoldenFile file(std::string("{}")); ResourceError error;
         file.onRelease = [&]
@@ -1043,7 +1043,7 @@ void ShutdownArchiveDuringPrecache(Engine& engine)
         }
         return data;
     };
-    Check(!runtime->session->Precache("map_session_test", 1, CSOLScenarioResourceScope::Combat) && guard.entered,
+    Check(!runtime->session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, CSOLScenarioResourceScope::Combat) && guard.entered,
         "actual Precache unwinds the request-close callback instead of claiming a complete map");
     Check(runtime->ReadyForArchive() && !runtime->session->Busy() && engine.buffers.empty() &&
         !std::filesystem::exists(guard.root), "busy archive attempt does not write disk or abandon its file allocation");
@@ -1862,7 +1862,7 @@ void SessionModelFiles(Engine& engine)
         }
         const int allocations = engine.allocations;
         const auto privateBlocks = engine.privateBlocks.size();
-        const bool loaded = f.session.Precache("map_session_test", 1, CSOLScenarioResourceScope::Combat);
+        const bool loaded = f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, CSOLScenarioResourceScope::Combat);
         Check(engine.buffers.empty(), "model-file gate releases all preceding resource buffers");
         std::vector<std::string> expectedOrder = fixedPath ?
             std::vector<std::string>{std::string("size:") + host, std::string("size:") + origin} :
@@ -1952,11 +1952,11 @@ void SessionBossSkills(Engine& engine)
         {
             const auto state = f.session.State();
             Check(!f.session.BossSkills() && f.session.Busy() &&
-                !f.session.Precache("map_session_test") && !f.session.Activate() && !f.session.Deactivate() &&
+                !f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !f.session.Activate() && !f.session.Deactivate() &&
                 f.session.State() == state, "real Session remains busy and exposes no SK snapshot through load/release callbacks");
             busyObserved = true;
         };
-        const bool loaded = f.session.Precache("map_session_test",1,
+        const bool loaded = f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,
             selection ? CSOLScenarioResourceScope::Selection : CSOLScenarioResourceScope::Combat);
         edges.edge = {};
         Check(loaded == (variant != 4) && edges.loads == (selection ? 0 : 1) &&
@@ -1990,7 +1990,7 @@ void SessionBossSkills(Engine& engine)
                 Check(cleared && !f.session.BossSkills() && skills->State(0)->cooldownDeadline == 13 &&
                     skills->State(0)->sequence == 7,
                     "Deactivate clears SK publication while explicit old snapshot remains accessible");
-                Require(f.session.Precache("map_session_test",1,CSOLScenarioResourceScope::Combat),
+                Require(f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat),
                     "same Session can load a fresh SK map generation after orderly teardown");
                 Check(f.session.BossSkills() != skills && f.session.BossSkills()->State(0)->sequence == -1 &&
                     f.session.BossSkills()->State(0)->cooldownDeadline == 0,
@@ -2010,7 +2010,7 @@ void SessionBossSkills(Engine& engine)
             Check(!f.session.Map().EntityAccessAllowed() && f.session.Busy() && !f.session.Deactivate(),
                 "actual SK callback revokes Session access immediately while orderly cleanup stays busy");
         };
-        Check(!f.session.Precache("map_session_test",1,CSOLScenarioResourceScope::Combat) &&
+        Check(!f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat) &&
             cancellations == 1 && edges.loads == 1 && edges.frees == 1 && engine.buffers.empty() &&
             !f.session.BossSkills() && f.session.Monsters().RegisteredCount() == 0 &&
             f.session.Error().detail.message.empty(),

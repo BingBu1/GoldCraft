@@ -10,7 +10,11 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source',type=Path);parser.add_argument('output',type=Path)
     args=parser.parse_args();raw=args.source.read_bytes();text=raw.decode('utf-8-sig')
-    parts=[extract(text,s) for s in SIGNATURES]
+    parts = []
+    for signature in SIGNATURES:
+        start = text.index(signature)
+        body = text.index('\n    {', start)
+        parts.append(text[start:body] + extract(text[body:], '\n    {'))
     args.output.mkdir(parents=True,exist_ok=True)
     with (args.output/'actual_rules.inc').open('x',encoding='utf8') as f:f.write('\n\n'.join(parts)+'\n')
     with (args.output/'rules-extracted.json').open('x',encoding='utf8') as f:json.dump(dict(

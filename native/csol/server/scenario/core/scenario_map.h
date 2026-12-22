@@ -42,7 +42,7 @@ struct CSOLActiveWave
 class CCSOLScenarioMap
 {
 public:
-    bool BeginMap(std::string_view mapName);
+    bool BeginMap(csol::scenario::RulesProfile profile, std::string_view mapName);
     bool EndMap();
     // ServerDeactivate is a notification, not a veto of engine destruction.
     // Revoke immediately even while EndMap cannot clear an active callback.

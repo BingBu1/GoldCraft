@@ -62,8 +62,11 @@ bool ReadMonsterTypes(std::string_view bytes, MonsterTypeTable& output, ConfigEr
 // The champion table embeds the same first 18 fields after its schedule.
 // Exposed at the row boundary so both loaders retain identical narrowing,
 // digit-run colors and list handling without serializing a second CSV.
+// experienceColumn=false: the table has no col17 "exp" (legacy survival or zs_trace). The
+// original leaves that int32 uninitialized; by the user's decision (2026-11-05)
+// it is 0, a documented deviation, so those kills grant no experience.
 bool ReadMonsterTypeRecord(const CsvRecord& record, std::size_t recordIndex,
-    MonsterType& output, ConfigError& error);
+    MonsterType& output, ConfigError& error, bool experienceColumn = true);
 bool ReadMonsterTypeResource(std::span<const std::byte> encoded,
     MonsterTypeTable& output, ConfigError& error);
 }

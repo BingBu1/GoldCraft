@@ -113,15 +113,6 @@ bool CSOL_RequestedScenarioDifficulty(std::uint16_t& output)
     return true;
 }
 
-bool CSOL_RequestedScenarioShortFinalDelay(bool& output)
-{
-    if (!registered || !shortFinalDelay.string) return false;
-    const std::string_view text(shortFinalDelay.string);
-    if (text != "0" && text != "1") return false;
-    output = text == "1";
-    return true;
-}
-
 bool CSOL_RequestedScenarioMapId(std::optional<int>& output)
 {
     if (!registered || !scenarioMapId.string) return false;

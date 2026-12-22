@@ -239,7 +239,7 @@ struct Fixture
         if (drainRule) engine.files["maps/ZBS_DIE_EVENT_map_session_test.cso"] =
             death_events_test::EventEngine::Hex("a0442f2bc137e6f410ee49cd6223a87f846930e12cf37f4b438904d7e8cd199f09ef547f546be6313976e95009f378af6a97499d031ea2f8");
         engine.Markers();
-        Require(map.BeginMap("map_session_test") && map.CollectEntities() &&
+        Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities() &&
             map.BeginRound(0, 0, 0, events), "owner fixture initializes real map");
         Require(pool.Initialize() && messages.Register(), "owner fixture initializes real pool and messages");
         Check(engine.trace.size() >= 3 && engine.trace[engine.trace.size() - 3].name == "MPToCL" &&

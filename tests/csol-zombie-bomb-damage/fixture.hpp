@@ -124,7 +124,7 @@ struct Fixture
         case 3:++edicts[1].serialnumber;break;
         case 4:player->pev->flags|=FL_KILLME;break;
         case 5:player->pev->flags|=FL_DORMANT;break;
-        case 6:session->Map().BeginMap("controlled-next-round");break;
+        case 6:session->Map().BeginMap(csol::scenario::RulesProfile::StandardVer2, "controlled-next-round");break;
         case 7:session->RevokeEntityAccess();break;
         case 8:runtime->session=std::make_shared<CCSOLScenarioSession>();break;
         case 9:runtime->players.reset();break;

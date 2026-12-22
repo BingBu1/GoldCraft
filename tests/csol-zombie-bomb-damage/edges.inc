@@ -5,7 +5,12 @@ CCSOLScenarioRuntime::CCSOLScenarioRuntime()=default;
 void CCSOLScenarioRuntime::RequestClose(){m_closing=true;}
 CCSOLScenarioSession::~CCSOLScenarioSession()=default;
 CCSOLMonsterPool::~CCSOLMonsterPool()=default;
-bool CCSOLScenarioMap::BeginMap(std::string_view){++m_roundGeneration;return true;}
+bool CCSOLScenarioMap::BeginMap(csol::scenario::RulesProfile profile, std::string_view)
+{
+    if (!csol::scenario::OriginalServiceMode(profile)) return false;
+    ++m_roundGeneration;
+    return true;
+}
 CSOLScenarioSdkScope::CSOLScenarioSdkScope(CGameRules* rules):m_rules(rules){}
 CSOLScenarioSdkScope::~CSOLScenarioSdkScope()=default;
 bool CSOLScenarioSdkScope::Current()const{return bomb_damage_test::sdkCurrent;}

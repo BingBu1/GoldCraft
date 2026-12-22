@@ -48,7 +48,7 @@ void Boundary(bool generic)
     if (mode <= 18)
     {
         Expect(current->Busy(), "resource callback sees busy Session owner");
-        Expect(!current->Precache("zs_deadend", 1, CSOLScenarioResourceScope::Combat), "recursive Precache is refused");
+        Expect(!current->Precache(csol::scenario::RulesProfile::StandardVer2, "zs_deadend", 1, CSOLScenarioResourceScope::Combat), "recursive Precache is refused");
         Expect(!current->Activate(), "busy Session cannot activate during a resource callback");
         Expect(!current->Deactivate(), "busy Session cannot destroy its borrowed resource tables");
     }
@@ -111,7 +111,7 @@ void Run()
     current = runtime->session;
     Require(bool(current), "registered runtime owns Session");
     const auto scope = mode == 16 ? CSOLScenarioResourceScope::Selection : CSOLScenarioResourceScope::Combat;
-    const bool ready = current->Precache("zs_deadend", 1, scope);
+    const bool ready = current->Precache(csol::scenario::RulesProfile::StandardVer2, "zs_deadend", 1, scope);
     if (!ready) std::cout << "SESSION\t" << current->Error().path << '\t' << current->Error().detail.message << '\n';
     if (mode >= 0 && mode < 16)
     {
@@ -122,7 +122,7 @@ void Run()
         Expect(current->Weapons() && !current->Weapons()->Current(), "failed Session invalidates its weapon owner");
         const auto beforeQueries = queries, beforeRegistrations = registrations;
         Expect(!current->Activate(), "failed Session cannot activate");
-        Expect(!current->Precache("zs_deadend", 1, scope), "failed Session cannot silently retry");
+        Expect(!current->Precache(csol::scenario::RulesProfile::StandardVer2, "zs_deadend", 1, scope), "failed Session cannot silently retry");
         Expect(queries == beforeQueries && registrations == beforeRegistrations, "failed-state calls do not advertise additional resources");
         // Already advertised earlier assets are an irreversible engine side
         // effect; this test deliberately does not assert a fictitious rollback.
@@ -145,7 +145,7 @@ void Run()
         if (mode == 16) Expect(bossQueries == 0, "Selection never checks Combat BOSS resources");
         if (mode == 17 || mode == 18) Expect(callbackSeen, "actual resource boundary exercised reentrant calls");
         const auto beforeQueries = queries, beforeRegistrations = registrations;
-        Expect(!current->Precache("zs_deadend", 1, scope), "already precached Session rejects repeated Precache");
+        Expect(!current->Precache(csol::scenario::RulesProfile::StandardVer2, "zs_deadend", 1, scope), "already precached Session rejects repeated Precache");
         Expect(queries == beforeQueries && registrations == beforeRegistrations, "repeated Precache cannot duplicate downloads");
     }
     Expect(engine->buffers.empty(), "every file load released before returning");
@@ -155,7 +155,7 @@ void Run()
         Expect(current->Deactivate() && current->State() == CSOLScenarioSessionState::Empty, "orderly shutdown restores Empty state");
         Expect(weapons && !weapons->Current(), "prior map weapon owner remains invalidated");
         advertised.clear(); observed.clear();
-        Expect(current->Precache("zs_deadend", 1, scope), "new map precaches after orderly shutdown");
+        Expect(current->Precache(csol::scenario::RulesProfile::StandardVer2, "zs_deadend", 1, scope), "new map precaches after orderly shutdown");
         for (const auto& path : expected) Expect(advertised[path] == 1, "new map independently advertises every BOSS resource once");
         Expect(engine->buffers.empty(), "new map also releases every file buffer");
     }

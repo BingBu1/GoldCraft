@@ -113,7 +113,7 @@ void Run(int mode)
     }
     auto session = runtime->session;
     Require(bool(session), "registered runtime has a session");
-    const bool precached = session->Precache("zs_deadend", 1, CSOLScenarioResourceScope::Combat);
+    const bool precached = session->Precache(csol::scenario::RulesProfile::StandardVer2, "zs_deadend", 1, CSOLScenarioResourceScope::Combat);
     if (!precached) std::cerr << "SESSION " << session->Error().path << ' ' << session->Error().detail.message << '\n';
     Require(precached, "actual Combat session precaches before skill host");
     Require(session && session->Map().Tables(), "actual map tables loaded");

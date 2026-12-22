@@ -68,7 +68,7 @@ struct Case {
                 ed->v.mins=Vector(-8,-8,-8); ed->v.maxs=Vector(8,8,8);
             }
         }
-        Require(map.BeginMap("map_session_test"),"actual Map resource load");
+        Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"),"actual Map resource load");
         Require(map.CollectEntities(),"actual marker collector");
         Require(map.BeginRound(0,100,0,waves),"actual round identity");
         Require(pool.Initialize(),"actual full SDK pool allocation");

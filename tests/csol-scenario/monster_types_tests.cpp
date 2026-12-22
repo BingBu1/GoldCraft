@@ -250,6 +250,26 @@ void InvalidInput()
     fields = Base(); fields.resize(23); fields[20] = "2147483648";
     Reject(header + Csv(fields), header.size(), "override key overflow rejected");
 }
+void MissingExperience()
+{
+    // zs_trace ends at dropItem. The original leaves exp uninitialized; the
+    // user chose 0 (documented deviation) for a table without that column.
+    const std::string shortHeader = header.substr(0, header.size() - std::string(",exp\r\n").size()) + "\r\n";
+    auto fields = Base(); fields.resize(17);
+    MonsterTypeTable table; ConfigError error;
+    Check(ReadMonsterTypes(shortHeader + Csv(fields), table, error) && table.rows.size() == 1 &&
+        table.rows.front().experience == 0 && table.rows.front().dropItems == std::vector<std::int32_t>{1},
+        "17-column table without exp loads with experience 0");
+    fields.push_back("999");
+    Check(ReadMonsterTypes(shortHeader + Csv(fields), table, error) && table.rows.front().experience == 0,
+        "without the exp header a stray 18th cell is not read as experience");
+    auto wrong = shortHeader; wrong.replace(wrong.find("dropItem"), 8, "dropItam");
+    fields.resize(17);
+    Check(!ReadMonsterTypes(wrong + Csv(fields), table, error), "short header still checks every remaining name");
+    const std::string tooShort = shortHeader.substr(0, shortHeader.find(",dropItem")) + "\r\n";
+    fields.resize(16);
+    Check(!ReadMonsterTypes(tooShort + Csv(fields), table, error), "16-column header is still rejected");
+}
 void ResourceFailures()
 {
     MonsterTypeTable table; ConfigError error;
@@ -283,7 +303,7 @@ int main(int argc, char** argv)
 {
     if (argc == 3 && (std::string_view(argv[1]) == "--inspect-decoded" || std::string_view(argv[1]) == "--inspect-resource"))
         return Inspect(argv[1], argv[2]);
-    Values(); FloatingPoint(); IdentityAndOwnership(); InvalidInput(); ResourceFailures();
+    Values(); FloatingPoint(); IdentityAndOwnership(); InvalidInput(); MissingExperience(); ResourceFailures();
     std::cout << "CSOL scenario monster types: " << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

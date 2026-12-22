@@ -170,7 +170,7 @@ struct Fixture
             "63a4682c3efd918316a4fe1ed6785f2acf8b064baef95e16ce4104ab4f2bae9465d878c73fbc8d243dae9a6acaa7c6fd"
             "79288059cf7914a7f6ea22a69ebbe9c48d125dd2a445e0770e92aa59d83614035de1f704ea68945f473fb1e34a5ac3c5b"
             "0eaf7bb5754ad97f7477e7a22920f1edfc4cfe2fe22d51c1082fc6685d346ce1082fc6685d346ce4606ebbba67a8401");
-        engine.Markers(); Require(map.BeginMap("zs_deadend") && map.CollectEntities(), "real zs_deadend map setup");
+        engine.Markers(); Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "zs_deadend") && map.CollectEntities(), "real zs_deadend map setup");
         auto& tables = const_cast<csol::scenario::MapTables&>(*map.Tables());
         Require(tables.rounds.headerRecord == 6 && tables.rounds.rows.size() == 2 &&
             tables.rounds.rows[0].recordIndex == 7 && tables.rounds.rows[1].recordIndex == 8,

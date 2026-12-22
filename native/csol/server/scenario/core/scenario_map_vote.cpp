@@ -3,6 +3,7 @@
 #include "scenario_map_vote.h"
 #include "scenario_gameplay.h"
 #include "../../../scenario/core/map_catalog.hpp"
+#include "../../../scenario/core/classic_survival.hpp"
 #include "../../../scenario/core/map_vote_presentation.hpp"
 #include <algorithm>
 #include <bitset>
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 
 namespace {
 using namespace csol::scenario;
@@ -22,12 +24,22 @@ std::uint64_t epoch{1};
 int message{};
 bool busy{},sending{};
 std::bitset<MaxChoices> availableCards;
-struct Recipient { std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1}; };
+struct Recipient { std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};bool expanded{}; };
 std::array<Recipient,MaxPlayers> recipients{};
-constexpr std::array<std::pair<std::uint16_t,const char*>,7> seasonOne{{
+// Candidates also require a matching presentation card, BSP and scenario tables.
+constexpr std::array<std::pair<std::uint16_t,const char*>,18> voteMaps{{
     {74,"zs_lostcity"},{75,"zs_2gate"},{76,"zs_trap"},{77,"zs_lastclue"},
-    {85,"zs_chaos"},{98,"zs_deadend"},{101,"zs_nightmare"}}};
-static_assert(seasonOne.size() <= MaxChoices);
+    {85,"zs_chaos"},{98,"zs_deadend"},{101,"zs_nightmare"},{106,"zs_trace"},{113,"zs_decoy"},
+    // Season 5 chapter 1; chapters 2/3 follow through trigger_nextmap.
+    {146,"zs_evacuate1"},{255,"at_attack"},
+    {ClassicSurvivalMaps[0].voteId, ClassicSurvivalMaps[0].tableName},
+    {ClassicSurvivalMaps[1].voteId, ClassicSurvivalMaps[1].tableName},
+    {ClassicSurvivalMaps[2].voteId, ClassicSurvivalMaps[2].tableName},
+    {LegacyDifficultyMaps[0].voteId, LegacyDifficultyMaps[0].tableName},
+    {LegacyDifficultyMaps[1].voteId, LegacyDifficultyMaps[1].tableName},
+    {LegacyDifficultyMaps[2].voteId, LegacyDifficultyMaps[2].tableName},
+    {LegacyDifficultyMaps[3].voteId, LegacyDifficultyMaps[3].tableName}}};
+static_assert(voteMaps.size() <= MaxChoices);
 
 std::uint32_t Identity(edict_t* entity)
 {
@@ -69,30 +81,62 @@ bool CSOL_PrecacheScenarioMapVote()
     const auto startEpoch=epoch;
     struct Guard { Guard(){busy=true;}~Guard(){busy=false;} }guard;
     availableCards.reset();
-    const auto release=g_engfuncs.pfnFreeFile;int length{};
-    std::unique_ptr<unsigned char,decltype(release)> bytes(
-        g_engfuncs.pfnLoadFileForMe(PresentationResource,&length),release);
-    if(epoch!=startEpoch||!bytes||length<=0||length>1024*1024)return false;
+    const auto release=g_engfuncs.pfnFreeFile;
+    const auto read = [&](const char* path) -> Presentation {
+        int length{};
+        std::unique_ptr<unsigned char,decltype(release)> bytes(
+            g_engfuncs.pfnLoadFileForMe(path,&length),release);
+        if(epoch!=startEpoch||!bytes||length<=0||length>1024*1024)
+            throw std::runtime_error("unavailable map-vote catalog");
+        return ParsePresentation({reinterpret_cast<const char*>(bytes.get()),std::size_t(length)});
+    };
+    const auto complete = [&](const std::vector<std::string>& files) {
+        for(const auto& path:files){
+            int size{};std::unique_ptr<unsigned char,decltype(release)> item(
+                g_engfuncs.pfnLoadFileForMe(path.c_str(),&size),release);
+            if(epoch!=startEpoch||!item||size<=0)return false;
+        }
+        return epoch==startEpoch;
+    };
     std::bitset<MaxChoices> cards;
     std::vector<std::string> resources;
     try {
-        const auto presentation = ParsePresentation(
-            {reinterpret_cast<const char*>(bytes.get()), std::size_t(length)});
-        for (std::size_t index = 0; index < seasonOne.size(); ++index) {
-            const auto& [id, name] = seasonOne[index];
-            const auto* card = presentation.Find(id);
-            if (card && card->mapName == name) cards.set(index);
+        const auto base=read(PresentationResource);
+        if(base.maps.size()>16)return false;
+        for (std::size_t index=0;index<voteMaps.size();++index) {
+            const auto& [id,name]=voteMaps[index];
+            const auto* card=base.Find(id);
+            if (!IsLegacyDifficultyVoteId(id) && card && card->mapName==name) cards.set(index);
         }
         if (cards.none()) return false;
-        resources = Resources(presentation);
+        resources=Resources(base);
+        if(!complete(resources))return false;
+        // Only admit an expanded slate with all of the existing cards and a
+        // complete asset closure. Legacy clients must get the original catalog.
+        try {
+            const auto expanded=read(ExpandedPresentationResource);
+            bool compatible = true;
+            for (const auto& old : base.maps) {
+                const auto* card=expanded.Find(old.id);
+                if (!card || card->mapName!=old.mapName) { compatible=false; break; }
+            }
+            if(compatible) {
+                auto expansion=Resources(expanded,ExpandedPresentationResource);
+                if(complete(expansion)) {
+                    for(std::size_t index=0;index<voteMaps.size();++index) {
+                        const auto& [id,name]=voteMaps[index];
+                        const auto* card=expanded.Find(id);
+                        if(IsLegacyDifficultyVoteId(id)&&card&&card->mapName==name)cards.set(index);
+                    }
+                    resources.insert(resources.end(),expansion.begin(),expansion.end());
+                    std::sort(resources.begin(),resources.end());
+                    resources.erase(std::unique(resources.begin(),resources.end()),resources.end());
+                }
+            }
+        } catch(const std::exception&) { /* A server can still use the complete base catalog. */ }
     }
     catch(const std::exception&){return false;}
-    // Validate the complete closure before adding it to the download list.
-    for(const auto& path:resources){
-        int size{};std::unique_ptr<unsigned char,decltype(release)> item(
-            g_engfuncs.pfnLoadFileForMe(path.c_str(),&size),release);
-        if(epoch!=startEpoch||!item||size<=0)return false;
-    }
+    if(epoch!=startEpoch)return false;
     for(const auto& path:resources){
         PRECACHE_GENERIC(const_cast<char*>(path.c_str()));if(epoch!=startEpoch)return false;
     }
@@ -102,8 +146,9 @@ bool CSOL_PrecacheScenarioMapVote()
     message = registered;
     return true;
 }
-bool CSOL_StartScenarioMapVote(unsigned seconds)
+bool CSOL_StartScenarioMapVote(RulesProfile profile, unsigned seconds)
 {
+    if (!OriginalServiceMode(profile)) return false;
     if (busy || availableCards.none() || vote.State()==Phase::Open || !gpGlobals || generation==UINT32_MAX ||
         !g_engfuncs.pfnLoadFileForMe || !g_engfuncs.pfnFreeFile ||
         !g_engfuncs.pfnIsMapValid || message<64 || message>255) return false;
@@ -119,25 +164,29 @@ bool CSOL_StartScenarioMapVote(unsigned seconds)
     MapCatalog catalog;ConfigError error;
     if (!ReadMapCatalog({reinterpret_cast<const char*>(bytes.get()),std::size_t(length)},catalog,error)) return false;
     std::vector<Choice> candidates;
-    for (std::size_t index = 0; index < seasonOne.size(); ++index)
+    for (std::size_t index = 0; index < voteMaps.size(); ++index)
     {
         if (!availableCards.test(index)) continue;
-        const auto& [id, name] = seasonOne[index];
-        const auto* entry=catalog.Find(id);
-        int subtype{};
-        if (!entry || entry->fileName!=name || catalog.UniqueMapId(name)!=id ||
-            !catalog.ResolveScenarioType(name,subtype,error) ||
-            !CCSOLScenarioGameplay::SupportsMap(name,subtype)) continue;
-        const bool exists=IS_MAP_VALID(const_cast<char*>(name))!=FALSE;
+        const auto& [id, name] = voteMaps[index];
+        const auto* variant = FindSurvivalMapVariant(id);
+        const char* bsp = variant ? variant->bsp : name;
+        const auto* entry=catalog.Find(variant ? variant->mapId : id);
+        // The vote selects a row by numeric ID (the winner carries it to the
+        // level change), so a file name listed twice is still selectable.
+        if (!entry || entry->fileName!=bsp) continue;
+        const int subtype=entry->scenarioType;
+        if (!CCSOLScenarioGameplay::SupportsMap(bsp,subtype)) continue;
+        const bool exists=IS_MAP_VALID(const_cast<char*>(bsp))!=FALSE;
         if (epoch!=startEpoch) return false;
         if (!exists) continue;
         MapResources map;ResourceError loadError;
-        const bool loaded=map.BeginMapFromCatalog(name,
-            {g_engfuncs.pfnLoadFileForMe,g_engfuncs.pfnFreeFile},loadError);
+        const bool loaded=map.BeginMapFromCatalog(profile,bsp,
+            {g_engfuncs.pfnLoadFileForMe,g_engfuncs.pfnFreeFile},loadError,id);
         if (epoch!=startEpoch) return false;
         if (loaded) candidates.push_back({id,name});
     }
-    if (candidates.empty()) return false;
+    if (std::none_of(candidates.begin(),candidates.end(),
+        [](const Choice& choice){return !IsLegacyDifficultyVoteId(choice.id);})) return false;
     if (!vote.Begin(generation+1,candidates,currentMap,gpGlobals->time,seconds)) return false;
     ++generation;recipients={};
     return true;
@@ -183,7 +232,7 @@ std::optional<Choice> CSOL_UpdateScenarioMapVote()
         auto* entity=INDEXENT(slot);const auto token=Identity(entity);
         if (epoch!=activeEpoch) return {};
         if (token!=recipient.token) continue;
-        if (Send(entity,snapshot))
+        if (Send(entity,recipient.expanded?snapshot:LegacyView(snapshot)))
         {
             if (epoch!=activeEpoch) return {};
             recipient.revision=snapshot.revision;recipient.seconds=snapshot.seconds;recipient.sentAt=now;
@@ -194,15 +243,27 @@ std::optional<Choice> CSOL_UpdateScenarioMapVote()
 
 bool CSOL_ScenarioMapVoteCommand(edict_t* entity,const char* command)
 {
-    if (!command || std::strcmp(command,CommandName)) return false;
-    if (busy || !gpGlobals || CMD_ARGC()!=3) return true;
+    if (!command) return false;
+    const bool negotiation = !std::strcmp(command,ExpandedVoteCommand);
+    if (!negotiation && std::strcmp(command,CommandName)) return false;
+    if (busy || !gpGlobals || CMD_ARGC()!=(negotiation?2:3)) return true;
     const auto activeEpoch=epoch;
     std::uint32_t nonce{};std::uint16_t id{};
-    if (!Number(CMD_ARGV(1),nonce) || !Number(CMD_ARGV(2),id)) return true;
+    if (!Number(CMD_ARGV(1),nonce) || (!negotiation && !Number(CMD_ARGV(2),id))) return true;
     const auto token=Identity(entity);
     if (!token || epoch!=activeEpoch) return true;
     const int slot=ENTINDEX(entity);
-    if (slot<1 || slot>int(MaxPlayers)) return true;
+    if (slot<1 || slot>int(MaxPlayers) || epoch!=activeEpoch) return true;
+    auto& recipient=recipients[slot-1];
+    if (negotiation) {
+        if (recipient.token==token && !recipient.expanded && vote.State()==Phase::Open &&
+            nonce==vote.Generation() && vote.View(0,0,gpGlobals->time).seconds) {
+            recipient.expanded=true;
+            recipient.revision=0;recipient.sentAt=-1;
+        }
+        return true;
+    }
+    if (IsLegacyDifficultyVoteId(id) && (recipient.token!=token || !recipient.expanded)) return true;
     vote.Connect(unsigned(slot),token);
     vote.Cast(unsigned(slot),token,nonce,id,gpGlobals->time);
     return true;

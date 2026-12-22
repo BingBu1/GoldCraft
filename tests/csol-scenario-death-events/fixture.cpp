@@ -196,7 +196,7 @@ std::vector<int> EventEngine::Recipients() const
 Fixture::Fixture()
 {
     engine.Markers();
-    Require(map.BeginMap("map_session_test") && map.CollectEntities() && map.BeginRound(0, 0, 0, events), "real map begins with matched proxy layout");
+    Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities() && map.BeginRound(0, 0, 0, events), "real map begins with matched proxy layout");
     Require(pool.Initialize(), "real monster pool initialized");
     Require(messages.Register(), "real message registration"); engine.ClearCapture();
 }

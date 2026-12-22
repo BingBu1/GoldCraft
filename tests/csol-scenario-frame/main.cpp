@@ -24,7 +24,7 @@ void Gates()
     {
         FrameFixture fixture(false);
         Check(!fixture.Frame(0, 0).valid && fixture.engine.slots.empty(), "empty owner rejects frame without client lookup");
-        Check(fixture.map.BeginMap("map_session_test"), "resource-only session begins");
+        Check(fixture.map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "resource-only session begins");
         Check(!fixture.Frame(0, 0).valid, "resource-only owner rejects frame");
         Check(fixture.map.CollectEntities() && !fixture.Frame(0, 0).valid, "collected owner still requires formal round");
         Check(fixture.map.BeginRound(0, 0, 0, fixture.events), "formal round enables frame");
@@ -343,7 +343,7 @@ void ReentryAndReset()
         const auto index = fixture.map.RoundIndex();
         Check(!fixture.map.UpdateFrame(fixture.rules, 0, 4, fixture.Dispatch, &fixture, fixture.events).valid,
             "nested frame rejected while owner operation is active");
-        Check(!fixture.map.EndMap() && !fixture.map.BeginMap("map_session_test") && !fixture.map.CollectEntities() &&
+        Check(!fixture.map.EndMap() && !fixture.map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !fixture.map.CollectEntities() &&
             !fixture.map.BeginRound(1, 0, 0, fixture.events), "frame callbacks cannot mutate owner lifecycle");
         Check(fixture.map.State() == state && fixture.map.PlayerScan().NextPlayerSlot() == slot && fixture.map.RoundIndex() == index,
             "rejected reentry preserves caller state cursor and phase");

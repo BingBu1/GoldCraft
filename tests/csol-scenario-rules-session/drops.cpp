@@ -88,7 +88,7 @@ void SessionDamageDisplayModes(Engine& engine)
             R"({"FLOATING_DMG_STYLE":{"MODE":"15"}})");
         else engine.files.erase(csol::scenario::DamageDisplayModesPath);
         const auto firstEvent=engine.events.size();
-        Check(!f.session.Precache("map_session_test",1,CSOLScenarioResourceScope::Combat),
+        Check(!f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat),
             "Combat rejects missing or malformed floating damage modes");
         Check(f.session.State()==CSOLScenarioSessionState::Failed&&
             f.session.Error().path==csol::scenario::DamageDisplayModesPath&&
@@ -106,7 +106,7 @@ void SessionDamageDisplayModes(Engine& engine)
         if(malformed)engine.files[csol::scenario::DamageDisplayModesPath]="invalid";
         else engine.files.erase(csol::scenario::DamageDisplayModesPath);
         const auto firstEvent=engine.events.size();
-        const bool loaded=f.session.Precache("map_session_test",1,CSOLScenarioResourceScope::Selection);
+        const bool loaded=f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Selection);
         Require(loaded,f.session.Error().detail.message.c_str());
         Check(f.session.State()==CSOLScenarioSessionState::Precached&&
             f.session.ResourceScope()==CSOLScenarioResourceScope::Selection&&
@@ -116,7 +116,7 @@ void SessionDamageDisplayModes(Engine& engine)
     }
     {
         PrecacheFixture f(engine);const auto firstEvent=engine.events.size();
-        const bool loaded=f.session.Precache("map_session_test",1,CSOLScenarioResourceScope::Combat);
+        const bool loaded=f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat);
         Require(loaded,f.session.Error().detail.message.c_str());
         auto retained=f.session.DamageDisplayModes();
         Require(bool(retained),"successful Combat publishes a modes snapshot");
@@ -133,7 +133,7 @@ void SessionDamageDisplayModes(Engine& engine)
         // Finish actual engine/private cleanup before reusing the same Session.
         engine.Clear();engine.Prepare("0");g_pGameRules=InstallGameRules();
         Require(g_pGameRules&&!CSOL_RulesRejected(),"native SDK rules host reloaded Session");
-        const bool reloaded=f.session.Precache("map_session_test",1,CSOLScenarioResourceScope::Combat);
+        const bool reloaded=f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat);
         Require(reloaded,f.session.Error().detail.message.c_str());
         auto replacement=f.session.DamageDisplayModes();
         Require(bool(replacement),"reloaded Combat publishes replacement modes");
@@ -192,7 +192,7 @@ struct Fixture
         g_pGameRules=InstallGameRules();Require(g_pGameRules&&!CSOL_RulesRejected(),"native SDK rules host component test");
         // A finite floor is an explicit engine test boundary, not BSP physics.
         engine.onTrace=[](edict_t*,TraceResult& trace){trace.flFraction=0.5f;trace.vecEndPos=Vector(0,0,0);};
-        RequireSession(session->Precache("map_session_test",1,CSOLScenarioResourceScope::Combat));
+        RequireSession(session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat));
         Marker("playerspawn",1);Marker("zombiespawn",1);
         for(int id:{1,2,30})Marker("zbstrigger",id);
         RequireSession(session->Activate());
@@ -521,7 +521,7 @@ void RawFreeOwnership(Engine& engine)
 void BusyMapRevocation(Engine& engine)
 {
     Fixture f(engine);CCSOLScenarioMap map;
-    Require(map.BeginMap("map_session_test"),"independent actual map loads authored tables");
+    Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"),"independent actual map loads authored tables");
     const auto oldAccess=map.EntityAccess();const auto* tables=map.Tables();
     Require(tables&&tables->monsterTypes.Find(1),"busy map retains a real parsed type table");
     auto* marker=f.Marker("playerspawn",11);EdictReadGuard guard;int callbacks{};
@@ -537,7 +537,7 @@ void BusyMapRevocation(Engine& engine)
     const bool collected=map.CollectEntities();guard.Restore();
     Check(!collected&&callbacks==1&&map.Tables()==tables,"cancelled collection neither reads old storage nor clears its table");
     Require(map.EndMap()&&map.Tables()==nullptr,"unwound map can finally clear its tables");
-    Require(map.BeginMap("map_session_test"),"next map creates new access authority");
+    Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test"),"next map creates new access authority");
     const auto newAccess=map.EntityAccess();
     Check(newAccess!=oldAccess&&newAccess->Allowed()&&!oldAccess->Allowed(),"new map cannot reopen retained old token");
     int forbiddenLookups{};engine.onFind=[&](edict_t*,const char*,const char*){++forbiddenLookups;};

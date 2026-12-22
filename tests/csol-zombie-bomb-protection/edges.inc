@@ -13,8 +13,10 @@ bool CCSOLScenarioPlayerRuntime::SetProfile(CBasePlayer& player,CSOLScenarioPlay
 bool CCSOLScenarioPlayerRuntime::PublishLabels(const std::shared_ptr<CSOLScenarioPlayerRuntimeState>&,float){return true;}
 bool CCSOLScenarioPlayerRuntime::RemoveProtectionAt(CSOLScenarioPlayerRuntimeState&,CBasePlayer&,std::size_t)
 {throw std::runtime_error("unrelated stat buff expiration");}
-bool CCSOLScenarioSession::Precache(std::string_view,std::uint16_t,CSOLScenarioResourceScope)
+bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::string_view,
+    std::uint16_t, CSOLScenarioResourceScope)
 {
+    if (!csol::scenario::OriginalServiceMode(profile)) return false;
     m_weapons=std::make_shared<CCSOLScenarioWeaponState>();csol::scenario::ResourceError error;
     return m_weapons->Load({},error)&&m_equipmentResources.Load({},error);
 }

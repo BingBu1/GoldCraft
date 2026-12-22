@@ -56,6 +56,7 @@
 #include "../../../scenario/core/automatic_respawn.hpp"
 #include "../../../scenario/core/continuation.hpp"
 #include "../../../scenario/core/map_catalog.hpp"
+#include "../../../scenario/core/classic_survival.hpp"
 #include "../../../scenario/core/player_defense.hpp"
 #include "interface.h"
 #include "../../../../include/goldcraft/csol_scenario_admin_api.hpp"
@@ -411,6 +412,12 @@ public:
             CSOL_RejectGameRules("Scenario time resources or matching engine lightstyle service are unavailable.");
             return;
         }
+        const auto profile = m_runtime->RuleProfile();
+        if (!profile || !csol::scenario::OriginalServiceMode(*profile))
+        {
+            CSOL_RejectGameRules("Scenario rules profile is missing or unsupported.");
+            return;
+        }
         CSOL_ResetScenarioMapVote();
         const bool voteResourcesReady = CSOL_PrecacheScenarioMapVote();
         if (!OwnsRules()) return;
@@ -443,7 +450,7 @@ public:
         }
         const auto scope = m_runtime->monsterDamageServices && m_runtime->waveEvents ? CSOLScenarioResourceScope::Combat :
             CSOLScenarioResourceScope::Selection;
-        if (!m_runtime->session->Precache(STRING(gpGlobals->mapname), difficulty, scope))
+        if (!m_runtime->session->Precache(*profile, STRING(gpGlobals->mapname), difficulty, scope))
         {
             FailSession();
             return;
@@ -2022,7 +2029,8 @@ private:
     {
         if (!Ready() || m_bGameOver || !name || !csol::scenario::map_vote::ValidMapName(name) ||
             !g_engfuncs.pfnLoadFileForMe || !g_engfuncs.pfnFreeFile ||
-            !g_engfuncs.pfnIsMapValid || !g_engfuncs.pfnChangeLevel) return false;
+            !g_engfuncs.pfnIsMapValid || !g_engfuncs.pfnCVarSetString ||
+            !g_engfuncs.pfnChangeLevel) return false;
         const auto runtime = m_runtime;
         const auto session = runtime->session;
         const auto gameplay = runtime->gameplay;
@@ -2041,22 +2049,20 @@ private:
         if (!current() || !bytes || length <= 0 || length > 8 * 1024 * 1024) return false;
         csol::scenario::MapCatalog catalog;
         csol::scenario::ConfigError error;
-        int subtype{};
-        const bool read = csol::scenario::ReadMapCatalog(
-            std::string_view(reinterpret_cast<const char*>(bytes.get()), length), catalog, error);
-        if (!read) return false;
-        if (selectedId)
-        {
-            const auto* row = catalog.Find(*selectedId);
-            if (!row || row->fileName != name) return false;
-            subtype = row->scenarioType;
-        }
-        else if (!catalog.ResolveScenarioType(name, subtype, error) || !catalog.UniqueMapId(name)) return false;
-        if (!CCSOLScenarioGameplay::SupportsMap(name, subtype)) return false;
-        const auto mapId = selectedId ? *selectedId : *catalog.UniqueMapId(name);
+        if (!csol::scenario::ReadMapCatalog(
+            std::string_view(reinterpret_cast<const char*>(bytes.get()), length), catalog, error))
+            return false;
+        const auto mapId = selectedId ? selectedId : catalog.UniqueMapId(name);
+        if (!mapId) return false;
+        const auto* variant = csol::scenario::FindSurvivalMapVariant(*mapId);
+        if (variant && std::string_view(name) != variant->tableName) return false;
+        const char* bsp = variant ? variant->bsp : name;
+        const auto* row = catalog.Find(variant ? variant->mapId : *mapId);
+        if (!row || row->fileName != bsp || !CCSOLScenarioGameplay::SupportsMap(bsp, row->scenarioType))
+            return false;
         bytes.reset();
         if (!current()) return false;
-        const bool exists = IS_MAP_VALID(const_cast<char*>(name)) != FALSE;
+        const bool exists = IS_MAP_VALID(const_cast<char*>(bsp)) != FALSE;
         if (!current() || !exists) return false;
         // Consume the request before entering the engine, which can invoke
         // hooks and retire these rules. A void return is not map-load success.
@@ -2064,8 +2070,9 @@ private:
         m_flRestartRoundTime = 0;
         m_bGameOver = true;
         // The next map's catalog lookup reads this selection.
-        CVAR_SET_STRING("csol_scenario_map_id", std::to_string(mapId).c_str());
-        CHANGE_LEVEL(const_cast<char*>(name), nullptr);
+        CVAR_SET_STRING("csol_scenario_map_id", std::to_string(*mapId).c_str());
+        if (!current()) return false;
+        CHANGE_LEVEL(const_cast<char*>(bsp), nullptr);
         return true;
     }
     bool UpdateAdminMapVote()
@@ -2087,7 +2094,8 @@ private:
         struct FinishScope { bool& flag; ~FinishScope() { flag = false; } } scope{m_applyingFinish};
         if (m_adminMapVote == AdminMapVote::Requested)
         {
-            const bool started = CSOL_StartScenarioMapVote();
+            const auto profile = runtime->RuleProfile();
+            const bool started = profile && CSOL_StartScenarioMapVote(*profile);
             if (!current()) return false;
             m_adminMapVote = started ? AdminMapVote::Open : AdminMapVote::Idle;
             if (!started)
@@ -2103,7 +2111,7 @@ private:
         m_adminMapVote = AdminMapVote::Idle;
         if (winner)
         {
-            if (ChangeScenarioMap(winner->mapName.c_str()) || !current()) return false;
+            if (ChangeScenarioMap(winner->mapName.c_str(), winner->id) || !current()) return false;
             UTIL_ClientPrintAll(HUD_PRINTTALK,
                 "[大灾变] 投票选中的地图已不可用，继续当前地图。\n");
         }
@@ -2129,13 +2137,15 @@ private:
         m_phase = Phase::Complete;
         m_flRestartRoundTime = 0;
         CSOLScenarioFinishPolicy policy;
+        std::optional<int> votedMapId;
         const char* warning{};
         bool policyValid = CSOL_RequestedScenarioFinishPolicy(policy);
         if (policyValid && policy.action == CSOLScenarioFinishAction::Vote)
         {
             if (!m_mapVoteStarted)
             {
-                m_mapVoteStarted = CSOL_StartScenarioMapVote();
+                const auto profile = m_runtime->RuleProfile();
+                m_mapVoteStarted = profile && CSOL_StartScenarioMapVote(*profile);
                 if (!current()) return;
             }
             if (m_mapVoteStarted)
@@ -2156,6 +2166,7 @@ private:
                     if (winner)
                     {
                         policy.action = CSOLScenarioFinishAction::ChangeMap;
+                        votedMapId = winner->id;
                         std::copy(winner->mapName.begin(), winner->mapName.end(), policy.nextMap.begin());
                     }
                     else policy.action = CSOLScenarioFinishAction::FreePlay;
@@ -2195,7 +2206,7 @@ private:
         }
         else if (policy.action == CSOLScenarioFinishAction::ChangeMap)
         {
-            if (ChangeScenarioMap(policy.nextMap.data()) || !current()) return;
+            if (ChangeScenarioMap(policy.nextMap.data(), votedMapId) || !current()) return;
             warning = "Next scenario map is unavailable or unsupported; retaining this map for free play.";
         }
         if (!current()) return;

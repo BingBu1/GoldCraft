@@ -149,7 +149,7 @@ struct Fixture
     Fixture()
     {
         engine.Markers();
-        Require(map.BeginMap("map_session_test") && map.CollectEntities() && map.BeginRound(0, 0, 0, events), "real map and round initialize");
+        Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && map.CollectEntities() && map.BeginRound(0, 0, 0, events), "real map and round initialize");
         Require(pool.Initialize(), "real wave pool initializes"); events.Clear();
     }
     ~Fixture()

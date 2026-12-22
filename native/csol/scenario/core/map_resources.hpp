@@ -5,6 +5,7 @@
 #include "../monsters/monster_types.hpp"
 #include "trigger_rules.hpp"
 #include "chaos_routes.hpp"
+#include "rules_profile.hpp"
 
 #include <optional>
 
@@ -44,6 +45,9 @@ struct MapTables
     // Captured with the catalog identity, retained across table reloads.
     // Direct subtype-only callers have no catalog authority for a menu.
     std::optional<int> difficultyLimit;
+    // Selected by the owning rules, independently of the catalog subtype.
+    // The legacy named-column reader has no original rule identity.
+    std::optional<RulesProfile> rulesProfile;
 };
 
 // Own one map session. BeginMap always drops the old session, even when the
@@ -59,11 +63,17 @@ public:
     // is an explicit positive numeric selection; omission leaves it unknown.
     bool BeginMap(std::string_view mapName, ResourceFileApi files, ResourceError& error,
         int scenarioType = 0, std::optional<int> selectedMapId = {});
+    // Production CSO path: a valid explicit rule profile selects the original
+    // positional table reader. Invalid profiles never fall back to names.
+    bool BeginMap(RulesProfile profile, std::string_view mapName, ResourceFileApi files,
+        ResourceError& error, int scenarioType, std::optional<int> selectedMapId = {});
     // Resolve the subtype from resource/maplist.csv on each new map session.
     // No archive scan or stale previous-map fallback. Reload keeps that session's
     // resolved subtype and optional numeric ID; explicit numeric selection
     // can use BeginMap above. Reload never re-reads a changed map catalog.
     bool BeginMapFromCatalog(std::string_view mapName, ResourceFileApi files, ResourceError& error);
+    bool BeginMapFromCatalog(RulesProfile profile, std::string_view mapName,
+        ResourceFileApi files, ResourceError& error, std::optional<int> selectedMapId = {});
     bool Reload(ResourceFileApi files, ResourceError& error);
     // Recalculate from immutable source attributes, never from a previous
     // difficulty's scaled values. Call only after old monsters are retired.
@@ -75,10 +85,15 @@ public:
     const MapTables* Tables() const { return tables_ ? &*tables_ : nullptr; }
 
 private:
+    bool BeginMapImpl(std::string_view mapName, ResourceFileApi files, ResourceError& error,
+        int scenarioType, std::optional<int> selectedMapId, std::optional<RulesProfile> profile);
+    bool BeginCatalogImpl(std::string_view mapName, ResourceFileApi files, ResourceError& error,
+        std::optional<RulesProfile> profile, std::optional<int> selectedMapId = {});
     std::string mapName_;
     std::optional<int> scenarioType_;
     std::optional<int> mapId_;
     std::optional<int> difficultyLimit_;
+    std::optional<RulesProfile> rulesProfile_;
     std::optional<MapTables> tables_;
     MonsterTypeTable baseMonsterTypes_;
     std::optional<std::uint16_t> appliedDifficulty_;

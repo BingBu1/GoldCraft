@@ -9,6 +9,8 @@ namespace csol::scenario
 constexpr bool HasMapGameplay(std::string_view name, int subtype)
 {
     return (name == "zs_deadend" && subtype == 1) ||
-        (name == "zs_lostcity" && subtype == 0);
+        (name == "zs_lostcity" && subtype == 0) ||
+        (name == "zs_trap" && subtype == 0) ||
+        (name == "zs_2gate" && subtype == 0);
 }
 }

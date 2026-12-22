@@ -125,7 +125,7 @@ struct Fixture {
   engine.files=trap_test::Resources(0);configure(engine.files);engine.Prepare("2");LinkUserMessages();
   g_pGameRules=InstallGameRules();Require(g_pGameRules&&!CSOL_RulesRejected(),"actual scenario rules registered");
   {CSOLScenarioSdkScope scope;runtime=CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());Require(scope.Current()&&runtime,"actual registered runtime");}
-  session=runtime->session;Require(session->Precache("map_session_test",1,CSOLScenarioResourceScope::Selection),"actual selection resources");
+  session=runtime->session;Require(session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Selection),"actual selection resources");
   for(const char* name:{"playerspawn","zombiespawn","zbstrigger"})for(int id:{1,2,30}){
    if(std::strcmp(name,"zbstrigger")&&id!=1)continue;
    auto* ed=Engine::Create(Engine::String(name));auto* base=CBaseEntity::Instance(ed);

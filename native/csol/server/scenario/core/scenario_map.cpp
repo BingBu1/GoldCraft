@@ -2,6 +2,8 @@
 #include "precompiled.h"
 #include "scenario_map.h"
 #include "../../../scenario/core/difficulty.hpp"
+#include "../../../scenario/core/classic_survival.hpp"
+#include "../../game_mode.h"
 
 #include <algorithm>
 #include <cmath>
@@ -105,7 +107,7 @@ bool CCSOLScenarioMap::EndMap()
     return true;
 }
 
-bool CCSOLScenarioMap::BeginMap(std::string_view mapName)
+bool CCSOLScenarioMap::BeginMap(csol::scenario::RulesProfile profile, std::string_view mapName)
 {
     if (Busy()) return false;
     // The name may refer to the previous Tables()->mapName.
@@ -118,12 +120,23 @@ bool CCSOLScenarioMap::BeginMap(std::string_view mapName)
     m_volumes.BindEntityAccess(m_entityAccess);
     const csol::scenario::ResourceFileApi files{
         g_engfuncs.pfnLoadFileForMe, g_engfuncs.pfnFreeFile};
-    if (!m_resources.BeginMapFromCatalog(nextMap, files, m_error))
+    std::optional<int> selectedMapId;
+    if (!CSOL_RequestedScenarioMapId(selectedMapId))
+        return Fail("Invalid csol_scenario_map_id; expected 0 or a maplist ID");
+    if (!m_resources.BeginMapFromCatalog(profile, nextMap, files, m_error, selectedMapId))
     {
         m_state = CSOLScenarioMapState::Failed;
         return false;
     }
     if (!EntityAccessAllowed()) return false;
+    // The tables already own this vote selection for the whole challenge,
+    // including replay. A later console changelevel starts a fresh selection.
+    if (csol::scenario::FindSurvivalMapVariant(selectedMapId.value_or(0)))
+    {
+        const auto* loaded = m_resources.Tables();
+        CVAR_SET_STRING("csol_scenario_map_id", std::to_string(loaded->mapId.value_or(0)).c_str());
+        if (!EntityAccessAllowed()) return false;
+    }
     const auto* tables = m_resources.Tables();
     if (tables->scenarioType != 0 && tables->scenarioType != 1)
         return Fail("scenario map lifecycle currently supports subtypes 0 and 1 only");

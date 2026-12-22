@@ -88,8 +88,8 @@ void Actual(const std::filesystem::path& root)
     events.allowed=false;
     Check(!round.BeginOrdinary(waves,duplicate,6000,20,points,events,error),"retired callback owner cannot start round");
     Check(!respawn::TimedSubtype(0)&&respawn::TimedSubtype(1),"original type0 waits for next round; type1 retains timed revival");
-    Check(HasMapGameplay("zs_lostcity",0)&&HasMapGameplay("zs_deadend",1),"implemented manual map identities");
-    Check(!HasMapGameplay("zs_lostcity",1)&&!HasMapGameplay("zs_trap",0),"wrong subtype and unimplemented map rejected");
+    Check(HasMapGameplay("zs_lostcity",0)&&HasMapGameplay("zs_deadend",1)&&HasMapGameplay("zs_trap",0)&&HasMapGameplay("zs_2gate",0),"implemented manual map identities");
+    Check(!HasMapGameplay("zs_lostcity",1)&&!HasMapGameplay("zs_trap",1)&&!HasMapGameplay("zs_2gate",1)&&!HasMapGameplay("zs_trace",0)&&!HasMapGameplay("zs_decoy",0),"wrong map subtypes rejected");
     auto invalid=rounds;invalid.source.records[1].fields[1]="2147483648";seconds=180;
     Check(!ReadRoundTime(invalid,seconds,error)&&seconds==180,"overflowing duration cannot replace old metadata");
     invalid.source.records[1].fields[1].clear();

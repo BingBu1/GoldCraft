@@ -74,7 +74,7 @@ void SpawnEngine::Markers()
 }
 SelectionFixture::SelectionFixture()
 {
-    engine.Markers(); Require(map.BeginMap("spawn_test") && map.CollectEntities() &&
+    engine.Markers(); Require(map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "spawn_test") && map.CollectEntities() &&
         map.BeginRound(0,0,0,events),"initialize real SDK map/round/point owner");
     player=&engine.Client(1,Vector(999,999,999)); Require(selector.BeginMap(),"initialize selector deadline");
     Points({Point(0),Point(200)});

@@ -121,7 +121,7 @@ void FailureGates()
             if(operation==1) Require(f.map.BeginRound(1,0,0,f.events),"refresh callback changes round");
             if(operation==2)
             {
-                Require(f.map.EndMap() && f.map.BeginMap("spawn_test"),"end/reopen same map");
+                Require(f.map.EndMap() && f.map.BeginMap(csol::scenario::RulesProfile::StandardVer2, "spawn_test"),"end/reopen same map");
                 f.engine.Markers(); Require(f.map.CollectEntities() && f.map.BeginRound(0,0,0,f.events),"same-round ABA fully reactivated");
             }
         };

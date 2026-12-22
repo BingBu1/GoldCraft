@@ -110,11 +110,11 @@ void Session()
     int callbacks{};
     auto callback=[&](std::string_view) {
         ++callbacks;Request("1");const auto before=e.files.order.size();
-        Check(!session.Precache("other",1)&&!session.Activate()&&!session.Deactivate()&&!session.BeginRound(0,0,0,events),"all session mutations denied inside file load/release");
+        Check(!session.Precache(csol::scenario::RulesProfile::StandardVer2, "other",1)&&!session.Activate()&&!session.Deactivate()&&!session.BeginRound(0,0,0,events),"all session mutations denied inside file load/release");
         Check(e.files.order.size()==before,"reentry does not reach another file callback");
     };
     e.files.onLoad=callback;e.files.onFree=callback;
-    Require(session.Precache("map_session_test",selected),"real changed Session precaches map drops difficulty models message pool");
+    Require(session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",selected),"real changed Session precaches map drops difficulty models message pool");
     e.files.onLoad={};e.files.onFree={};
     Check(callbacks>10&&session.Difficulty().SelectedRow()==2&&session.DropRules().difficulty==2,"load callback CVAR edits do not split snapshot between tables");
     Check(session.DropRules().Find(1).size()==2&&session.DropRules().Find(1)[1].rewardId==12,"session drop merge used selected two");
@@ -147,7 +147,7 @@ void Session()
     events.callback={};Require(session.Deactivate(),"session teardown");
     Check(session.Difficulty().State()==DifficultyState::Empty&&session.DropRules().rows.empty()&&!session.Map().Tables(),"teardown clears both tables and map");
     Require(CSOL_RequestedScenarioDifficulty(selected)&&selected==1,"pending one applies on next complete session");
-    Require(session.Precache("map_session_test",selected),"new complete session uses new selection");
+    Require(session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",selected),"new complete session uses new selection");
     Check(session.Difficulty().SelectedRow()==1&&session.DropRules().difficulty==1,"new session pair matches pending setting");
     Require(session.Deactivate(),"final explicit detach before fixture destruction");
 }
@@ -159,7 +159,7 @@ void Failures()
         if(kind==1)e.files.contents[DefaultPath]="bad";
         if(kind==2)e.files.contents[DropPath]="bad";
         const std::uint16_t selected=kind==3?0:kind==4?3:1;
-        Check(!s.Precache("map_session_test",selected)&&s.State()==CSOLScenarioSessionState::Failed,"missing corrupt or unavailable selected resources fail session");
+        Check(!s.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",selected)&&s.State()==CSOLScenarioSessionState::Failed,"missing corrupt or unavailable selected resources fail session");
         Check(!s.Activate()&&e.creates==0&&!s.Error().detail.message.empty(),"failed resource stage cannot create pool or activate gameplay");
         Require(s.Deactivate(),"failed partial session cleans owned resources");
         Check(!s.Map().Tables()&&s.Difficulty().State()==DifficultyState::Empty&&s.DropRules().rows.empty(),"failure cleanup removes stale difficulty and drops");
