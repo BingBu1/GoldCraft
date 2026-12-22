@@ -125,9 +125,18 @@ void NativeActor(Case& c,bool rex=false)
     // die before its two-second transition can be observed.
     c.player.pev->origin=Vector(1000,1000,128);
 }
-void Flow(bool enabled,bool join=false,bool rex=false)
+void Flow(bool enabled,bool join=false,bool rex=false,bool legacy=false)
 {
     Settings(enabled);Case c(MusicResources);NativeActor(c,rex);
+    if (!legacy)
+    {
+        g_engfuncs.pfnGetInfoKeyBuffer=[](edict_t*) -> char* { return const_cast<char*>("phase-client"); };
+        g_engfuncs.pfnInfoKeyValue=[](char*,const char* key) -> char*
+        {
+            return const_cast<char*>(!std::strcmp(key, "csol_protocol") ||
+                !std::strcmp(key, custom::PhaseCycleCapability) ? "1" : "");
+        };
+    }
     custom::ChallengePhaseView absent{{custom::Phase::Night,77},false,88};
     Expect(!CSOL_ReadChallengePhase(c.f.runtime,absent) && absent.challenge==88,
         "uncommitted stage never invents a running clock or alters caller output");
@@ -160,7 +169,7 @@ void Flow(bool enabled,bool join=false,bool rex=false)
         for(auto p=c.packets.rbegin();p!=c.packets.rend();++p)if(p->id==message->second)
         {
             const auto snapshot=custom::DecodePhase(p->bytes);
-            Require(snapshot&&p->destination==MSG_ALL&&p->receiver==0,"actual broadcast uses exact valid19-byte phase payload");
+            Require(snapshot&&p->destination==MSG_ONE&&p->receiver==c.player.entindex(),"actual phase update uses the current recipient and exact 19-byte payload");
             return *snapshot;
         }
         throw std::runtime_error("no authoritative phase message");
@@ -191,9 +200,9 @@ void Flow(bool enabled,bool join=false,bool rex=false)
     const auto stamina=CSOL_ActionStaminaView(c.f.runtime,c.player);
     Expect(stamina && !stamina->infinite && stamina->maximum==150,"actual kick stamina switches to enhanced finite dusk");
     Tick(c,125);view=Read(c);
-    Expect(view.time.phase==custom::Phase::Night && view.time.remaining==0,"night has no fabricated countdown");
-    Expect(countMessages()==4&&latestMessage().phase==custom::Phase::Night&&latestMessage().remaining==0,
-        "night publishes no fabricated expiry");
+    Expect(view.time.phase==custom::Phase::Night && view.time.remaining==270,"night has a four-and-a-half-minute countdown");
+    Expect(countMessages()==4&&latestMessage().phase==custom::Phase::Night&&latestMessage().remaining==(legacy?0:270)&&
+        latestMessage().nightEntry==!legacy,"night entry publishes the countdown and one tip");
     Require(countNight()==1,"actual night transition publishes one original night track");
     const auto nightPacket=std::find_if(c.packets.rbegin(),c.packets.rend(),[&](const auto& p){return p.id==musicMessage->second;});
     const auto nightMusic=csol::music::Decode(nightPacket->bytes);
@@ -208,7 +217,7 @@ void Flow(bool enabled,bool join=false,bool rex=false)
     const auto challenge=view.challenge;
     Restart(c);view=Read(c);
     Expect(!view.preparing && view.time.phase==custom::Phase::Night && view.challenge==challenge,
-        "ordinary real stage restart does not reset eternal night");
+        "ordinary real stage restart does not reset night");
     Expect(countNight()==1,"ordinary stage restart does not replay the night cue");
     if(join)
     {
@@ -222,7 +231,7 @@ void Flow(bool enabled,bool join=false,bool rex=false)
         Expect(countMessages()==before+1,"late InitHUD replays exactly one phase message");
         const auto p=std::find_if(c.packets.rbegin(),c.packets.rend(),[&](const auto& value){return value.id==message->second;});
         const auto snapshot=p!=c.packets.rend()?custom::DecodePhase(p->bytes):std::nullopt;
-        Expect(snapshot&&snapshot->phase==custom::Phase::Night&&snapshot->challenge==challenge&&
+        Expect(snapshot&&snapshot->phase==custom::Phase::Night&&!snapshot->nightEntry&&snapshot->challenge==challenge&&
             p->destination==MSG_ONE&&p->receiver==c.player.entindex(),
             "joining client receives only its own current authoritative night snapshot");
         const auto musicPacket=std::find_if(c.packets.rbegin(),c.packets.rend(),[&](const auto& packet){return packet.id==musicMessage->second;});
@@ -232,6 +241,40 @@ void Flow(bool enabled,bool join=false,bool rex=false)
             musicPacket->destination==MSG_ONE&&musicPacket->receiver==c.player.entindex(),
             "late InitHUD replays the same night cue only to its joining client");
     }
+    const auto firstOwner=latestMessage().challenge;
+    Tick(c,395);
+    Expect(Read(c).time.phase==custom::Phase::Dawn && Read(c).time.remaining==30 &&
+        latestMessage().phase==(legacy?custom::Phase::Ended:custom::Phase::Dawn) &&
+        latestMessage().remaining==(legacy?0:30) && !latestMessage().nightEntry,
+        "actual phase wire displays dawn or safely ends the legacy night");
+    Tick(c,425);
+    Expect(Read(c).time.phase==custom::Phase::Noon && Read(c).time.cycle==1 &&
+        Read(c).challenge==challenge && latestMessage().challenge>firstOwner,
+        "next noon preserves challenge gameplay and starts a fresh display owner");
+    Tick(c,430);
+    Expect(latestMessage().nightEntry==!legacy && latestMessage().phase==custom::Phase::Night &&
+        Read(c).time.cycle==1, "first observed frame of the next night publishes a new tip to capable clients");
+    Tick(c,700);
+    Expect(Read(c).time.phase==custom::Phase::Dawn && countNight()==(join?3:2),
+        "two complete night windows start two tracks with only the requested join replay");
+    Tick(c,730);
+    Expect(Read(c).time.phase==custom::Phase::Noon && Read(c).time.cycle==2,
+        "second dawn returns to noon without a restart");
+    custom::PhasePresentation presentation;
+    double stamp{};
+    unsigned tips{};
+    for(const auto& packet:c.packets)
+        if(packet.id==message->second)
+        {
+            const auto decoded=custom::DecodePhase(packet.bytes);
+            Expect(presentation.Receive(packet.bytes,++stamp) && decoded.has_value(),
+                "each real phase packet remains monotonic through two cycles and join replay");
+            if(decoded && decoded->nightEntry)++tips;
+            if(legacy)Expect(decoded && decoded->phase<=custom::Phase::Ended &&
+                (decoded->phase<custom::Phase::Night || !decoded->remaining),
+                "legacy transport never sends an unsupported phase value or countdown");
+        }
+    Expect(tips==(legacy?0:2), "one tip per actual night, no tip on the join replay");
     const auto foreign=std::make_shared<CCSOLScenarioRuntime>();
     Expect(!CSOL_ReadChallengePhase(foreign,absent),"foreign runtime cannot read another rules clock");
     c.f.runtime->RequestClose();
@@ -872,6 +915,7 @@ void Run(std::string_view group)
 {
     if(group=="enabled"||group=="disabled")Flow(group=="enabled");
     else if(group=="join")Flow(true,true);
+    else if(group=="legacy")Flow(true,true,false,true);
     else if(group=="rex"||group=="rex-join")Flow(true,group=="rex-join",true);
     else if(group=="failed"||group=="replay")FailureAndReplay(group=="replay");
     else if(group=="night-failed"||group=="night-replay")FailureAndReplay(group=="night-replay",true);

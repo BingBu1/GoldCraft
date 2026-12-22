@@ -41,7 +41,7 @@ inline std::optional<NightLightingConfig> ReadNightLighting(const Snapshot& sett
 inline std::optional<std::array<std::byte, NightLightingMessageSize>> EncodeNightLighting(
     const NightLightingSnapshot& value) noexcept
 {
-    if (!Valid(value.config) || value.phase > Phase::Ended || !value.owner || !value.revision) return {};
+    if (!Valid(value.config) || PhaseOrder(value.phase) > PhaseOrder(Phase::Ended) || !value.owner || !value.revision) return {};
     std::array<std::byte, NightLightingMessageSize> bytes{};
     bytes[0] = std::byte{1}; bytes[1] = std::byte(value.config.enabled);
     bytes[2] = std::byte(value.phase); bytes[3] = std::byte(value.config.brightness);
@@ -55,7 +55,7 @@ inline std::optional<std::array<std::byte, NightLightingMessageSize>> EncodeNigh
 inline std::optional<NightLightingSnapshot> DecodeNightLighting(std::span<const std::byte> bytes) noexcept
 {
     if (bytes.size() != NightLightingMessageSize || bytes[0] != std::byte{1} ||
-        std::to_integer<unsigned>(bytes[1]) > 1 || std::to_integer<unsigned>(bytes[2]) > unsigned(Phase::Ended)) return {};
+        std::to_integer<unsigned>(bytes[1]) > 1 || std::to_integer<unsigned>(bytes[2]) > unsigned(Phase::Dawn)) return {};
     const auto word = [&](unsigned offset)
     {
         std::uint32_t result{};
@@ -78,7 +78,7 @@ public:
         if (!value || (known_ && (value->owner < value_.owner ||
             !std::uint32_t(value->revision - value_.revision) ||
             std::uint32_t(value->revision - value_.revision) >= 0x80000000u ||
-            (value->owner == value_.owner && value->phase < value_.phase)))) return false;
+            (value->owner == value_.owner && PhaseOrder(value->phase) < PhaseOrder(value_.phase))))) return false;
         value_ = *value; known_ = true; return true;
     }
     const NightLightingSnapshot* View() const noexcept { return known_ ? &value_ : nullptr; }

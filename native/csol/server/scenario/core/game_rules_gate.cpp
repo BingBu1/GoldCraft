@@ -822,22 +822,27 @@ public:
             return false;
         }
         const auto runtime = m_runtime;
-        const auto monsterPhase = combat && !ended ? value->time.phase : custom::Phase::Ended;
+        const auto phase = value->time.phase;
+        const auto monsterPhase = combat && !ended ? phase : custom::Phase::Ended;
         runtime->session->Map().SetMonsterPhaseBuff(monsterPhase, CSOL_ReadMonsterPhaseBuff(monsterPhase), gpGlobals->time);
-        runtime->gameplay->SetPopulationPhase(value->time.phase);
+        runtime->gameplay->SetPopulationPhase(phase, value->time.cycle);
         const auto environment = runtime->environment;
         const bool environmentUpdated = environment && environment->Update(runtime,
-            value->challenge, value->time.phase, gpGlobals->time);
+            value->challenge, value->time, gpGlobals->time);
         if (!Ready() || m_runtime != runtime || runtime->session->Map().RoundGeneration() != round) return false;
         if (!environmentUpdated)
         {
             CSOL_RejectGameRules("Scenario environment lost its current challenge or map lightstyle owner.");
             return false;
         }
-        if (m_timePublishedRound != round || m_timePublishedPhase != value->time.phase)
+        const auto cycle = value->time.cycle;
+        const bool night = phase == custom::Phase::Night;
+        const bool nightEntry = night && (m_timeMusicChallenge != value->challenge || m_timeMusicCycle != cycle);
+        if (m_timePublishedRound != round || m_timePublishedPhase != phase || m_timePublishedCycle != cycle)
         {
-            const bool active = value->time.phase != custom::Phase::Ended;
-            if (!CSOL_SetChallengeStaminaPhase(m_runtime, active ? value->time.phase : custom::Phase::Night, active))
+            const bool active = custom::TimedPhase(phase);
+            const auto staminaPhase = custom::Daytime(phase) ? custom::Phase::Noon : phase;
+            if (!CSOL_SetChallengeStaminaPhase(m_runtime, active ? staminaPhase : custom::Phase::Night, active))
             {
                 CSOL_RejectGameRules("Scenario custom challenge phase could not reach stamina authority.");
                 return false;
@@ -845,15 +850,28 @@ public:
             const auto runtime=m_runtime;
             const auto session=runtime->session;
             const auto music=session->Music();
-            const bool night=value->time.phase==custom::Phase::Night;
-            if(night&&m_timeMusicChallenge!=value->challenge)
+            // A stalled server can skip both Dawn and Noon. Retire the last
+            // cycle's music owner before selecting the new Dusk or Night.
+            if (m_timePublishedCycle != cycle && (night || phase == custom::Phase::Dusk))
+            {
+                const bool cleared = music && music->SetNight(value->challenge, false);
+                if (!Ready() || m_runtime != runtime || runtime->session != session ||
+                    session->Map().RoundGeneration() != round) return false;
+                if (!cleared)
+                {
+                    CSOL_RejectGameRules("Scenario challenge could not retire its previous cycle music.");
+                    return false;
+                }
+            }
+            if (nightEntry)
             {
                 const auto choice=RANDOM_LONG(0,1);
                 if(!Ready()||m_runtime!=runtime||runtime->session!=session||session->Map().RoundGeneration()!=round)
                     return false;
                 if(choice<0||choice>1)
                 {CSOL_RejectGameRules("Scenario night music random choice is invalid.");return false;}
-                m_timeMusicChallenge=value->challenge;m_timeMusicChoice=static_cast<csol::music::NightChoice>(choice);
+                m_timeMusicChallenge=value->challenge;m_timeMusicCycle=cycle;
+                m_timeMusicChoice=static_cast<csol::music::NightChoice>(choice);
             }
             const bool selected=music&&(value->time.phase==custom::Phase::Dusk?
                 music->SetDusk(value->challenge):music->SetNight(value->challenge,night,m_timeMusicChoice));
@@ -864,41 +882,72 @@ public:
                 CSOL_RejectGameRules("Scenario challenge night music could not reach its current owner.");
                 return false;
             }
-            m_timePublishedRound = round; m_timePublishedPhase = value->time.phase;
+            m_timePublishedRound = round; m_timePublishedPhase = phase; m_timePublishedCycle = cycle;
         }
-        if (m_timeSentRound==round && m_timeSentPhase==value->time.phase && m_timeSentPreparing==value->preparing)
+        if (m_timeSentRound==round && m_timeSentPhase==phase && m_timeSentCycle==cycle && m_timeSentPreparing==value->preparing)
             return true;
-        if (!PublishCustomTime())
+        if (!PublishCustomTime(nullptr, nightEntry))
         {
             if (Ready()) CSOL_RejectGameRules("Scenario custom challenge phase could not be published.");
             return false;
         }
-        m_timeSentRound=round;m_timeSentPhase=value->time.phase;m_timeSentPreparing=value->preparing;
+        m_timeSentRound=round;m_timeSentPhase=phase;m_timeSentCycle=cycle;m_timeSentPreparing=value->preparing;
         return true;
     }
-    bool PublishCustomTime(CBasePlayer* recipient=nullptr)
+    bool PublishCustomTime(CBasePlayer* recipient=nullptr, bool nightEntry=false)
     {
         namespace custom=csol::scenario::custom;
         custom::ChallengePhaseView value;
         if (!ReadCustomTime(value)) return !m_timeControls.enabled || !m_timeRound;
         if (m_timeSending || m_timeMessage<64 || m_timeMessage>255 || m_timeRevision==UINT32_MAX) return false;
-        if (recipient && (recipient->has_disconnected || (recipient->pev->flags&(FL_FAKECLIENT|FL_DORMANT|FL_KILLME))))
-            return true;
         const auto runtime=m_runtime;
         const auto session=runtime->session;
         const auto access=session->Map().EntityAccess();
         const auto round=session->Map().RoundGeneration();
-        const auto bytes=custom::EncodePhase({value.time.phase,value.preparing,++m_timeRevision,
-            value.challenge,value.time.remaining});
-        if (!bytes) return false;
+        const auto current=[&]
+        {
+            return Ready() && m_runtime==runtime && runtime->session==session && access->Allowed() &&
+                session->Map().EntityAccess()==access && session->Map().RoundGeneration()==round;
+        };
+        if (!m_timeDisplayOwner.Advance(value.challenge, value.time.cycle)) return false;
+        const custom::PhaseSnapshot snapshot{value.time.phase, value.preparing, ++m_timeRevision,
+            m_timeDisplayOwner.Get(), value.time.remaining, nightEntry && !recipient};
+        const auto modern=custom::EncodePhase(snapshot);
+        const auto legacy=custom::EncodePhase(custom::LegacyPhase(snapshot));
+        if (!modern || !legacy) return false;
         m_timeSending=true;
         struct Sending {bool& value;~Sending(){value=false;}} sending{m_timeSending};
-        if (recipient) MESSAGE_BEGIN(MSG_ONE,m_timeMessage,nullptr,recipient->pev);
-        else MESSAGE_BEGIN(MSG_ALL,m_timeMessage);
-        for (const auto byte:*bytes) WRITE_BYTE(std::to_integer<unsigned>(byte));
-        MESSAGE_END();
-        return Ready() && m_runtime==runtime && runtime->session==session && access->Allowed() &&
-            session->Map().EntityAccess()==access && session->Map().RoundGeneration()==round;
+        const auto send=[&](CBasePlayer* player)
+        {
+            if (!player || player->has_disconnected || !player->pev ||
+                (player->pev->flags & (FL_FAKECLIENT | FL_DORMANT | FL_KILLME))) return current();
+            const EHANDLE handle(player);
+            bool cycleAware = false;
+            if (g_engfuncs.pfnGetInfoKeyBuffer && g_engfuncs.pfnInfoKeyValue)
+            {
+                auto* info = GET_INFO_BUFFER(player->edict());
+                if (!current()) return false;
+                if (handle.Get<CBasePlayer>() != player || player->has_disconnected) return true;
+                const char* capability = info ? GET_KEY_VALUE(info, custom::PhaseCycleCapability) : nullptr;
+                cycleAware = capability && !Q_strcmp(capability, "1");
+                if (!current()) return false;
+                if (handle.Get<CBasePlayer>() != player || player->has_disconnected) return true;
+            }
+            MESSAGE_BEGIN(MSG_ONE, m_timeMessage, nullptr, player->pev);
+            for (const auto byte : (cycleAware ? *modern : *legacy)) WRITE_BYTE(std::to_integer<unsigned>(byte));
+            MESSAGE_END();
+            return current();
+        };
+        if (recipient) return send(recipient);
+        for (int index=1; index<=gpGlobals->maxClients; ++index)
+        {
+            auto* entity=INDEXENT(index);
+            if (!current()) return false;
+            if (!entity || entity->free || (entity->v.flags & (FL_FAKECLIENT | FL_DORMANT | FL_KILLME))) continue;
+            auto* player=dynamic_cast<CBasePlayer*>(CBaseEntity::Instance(entity));
+            if (!send(player)) return false;
+        }
+        return current();
     }
     void CheckSurvivalTimeout()
     {
@@ -2428,14 +2477,15 @@ private:
     csol::scenario::custom::SnapshotPtr m_timeSettings;
     csol::scenario::custom::TimeCycleControls m_timeControls;
     csol::scenario::custom::ChallengeCycle m_timeCycle;
-    std::uint64_t m_timeRound{}, m_timePublishedRound{};
+    std::uint64_t m_timeRound{}, m_timePublishedRound{}, m_timePublishedCycle{};
     csol::scenario::custom::Phase m_timePublishedPhase{csol::scenario::custom::Phase::Ended};
     int m_timeMessage{};
     std::uint32_t m_timeRevision{};
-    std::uint64_t m_timeSentRound{};
+    csol::scenario::custom::PhaseDisplayOwner m_timeDisplayOwner;
+    std::uint64_t m_timeSentRound{}, m_timeSentCycle{};
     csol::scenario::custom::Phase m_timeSentPhase{csol::scenario::custom::Phase::Ended};
     bool m_timeSentPreparing{},m_timeSending{},m_timePrepared{},m_timeUpdating{},m_timeInvalidReported{},m_timeUnavailableReported{};
-    std::uint64_t m_timeMusicChallenge{};
+    std::uint64_t m_timeMusicChallenge{}, m_timeMusicCycle{};
     csol::music::NightChoice m_timeMusicChoice{};
     float m_damageScale{1.0f}, m_damageScaleAt{};
     bool m_restarting{}, m_completionLocked{}, m_completing{}, m_applyingFinish{};

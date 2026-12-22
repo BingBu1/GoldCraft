@@ -353,7 +353,7 @@ std::optional<custom::MonsterPopulationControls> CSOL_ReadMonsterPopulation(cust
     if (phase == custom::Phase::Ended || !CSOL_CustomFeatureEnabled(custom::Feature::ZombiePopulation))
         return {};
     using Setting = custom::Setting;
-    const auto base = LiveNumber(phase == custom::Phase::Noon ? Setting::MiddayZombieBase :
+    const auto base = LiveNumber(custom::Daytime(phase) ? Setting::MiddayZombieBase :
         phase == custom::Phase::Dusk ? Setting::DuskZombieBase : Setting::NightZombieBase);
     const auto perPlayer = LiveNumber(Setting::ZombiesPerPlayer);
     if (!base || !perPlayer) return {};

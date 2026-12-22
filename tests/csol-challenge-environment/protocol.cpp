@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../native/csol/scenario/custom/environment_config.hpp"
 #include "../../native/csol/scenario/custom/fog_owner.hpp"
+#include "../../native/csol/scenario/custom/phase_snapshot.hpp"
 #include "../../native/csol/scenario/custom/sky_lighting.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -43,9 +44,41 @@ int main()
         Check(fade.Advance(1, custom::Phase::Night, now)->level == level, "bounded original light sequence reaches terminal level");
     const auto final = fade.Advance(1, custom::Phase::Night, 1015);
     Check(final->level == 'b' && final->fog, "requested darker terminal level owns fog");
-    Check(fade.Advance(1, custom::Phase::Ended, 1020) == custom::EnvironmentView{}, "end restores map presentation");
-    Check(!fade.Advance(1, custom::Phase::Night, 1021), "ended owner cannot restart");
-    Check(fade.Begin(2, *config) && fade.Advance(2, custom::Phase::Noon, 1021) == custom::EnvironmentView{}, "committed replay gets a fresh noon");
+    Check(fade.Advance(1, custom::Phase::Dawn, 1020) == custom::EnvironmentView{true, false, 'b'},
+        "dawn retains the last light level and releases fog immediately");
+    Check(fade.Advance(1, custom::Phase::Dawn, 1022.51f) == custom::EnvironmentView{true, false, 'c'},
+        "dawn lifts one light level per accepted step");
+    Check(fade.Advance(1, custom::Phase::Ended, 1030) == custom::EnvironmentView{}, "end restores map presentation");
+    Check(!fade.Advance(1, custom::Phase::Night, 1031), "ended owner cannot restart");
+    Check(fade.Begin(2, *config) && fade.Advance(2, custom::Phase::Noon, 1031) == custom::EnvironmentView{},
+        "next cycle restores noon with a new environment owner");
+    Check(fade.Advance(2, custom::Phase::Dawn, 1100) == custom::EnvironmentView{true, false, 'b'},
+        "skipping unobserved night still starts dawn at the dark level");
+    custom::PhaseDisplayOwner displayOwner;
+    custom::PhasePresentation current, legacy;
+    std::uint32_t revision{};
+    for(std::uint64_t cycle=0;cycle<2;++cycle)
+    {
+        Check(displayOwner.Advance(7,cycle) && displayOwner.Get()==cycle+1,"each loop has a fresh monotonic wire owner");
+        for(const auto phase:{custom::Phase::Noon,custom::Phase::Dusk,custom::Phase::Night,custom::Phase::Dawn})
+        {
+            const custom::PhaseSnapshot message{phase,false,++revision,displayOwner.Get(),30,phase==custom::Phase::Night};
+            const auto currentBytes=custom::EncodePhase(message);
+            const auto oldBytes=custom::EncodePhase(custom::LegacyPhase(message));
+            Check(currentBytes && current.Receive(*currentBytes,revision) && current.Sample(revision)->phase==phase,
+                "current client accepts all four ordered phases");
+            const auto expected=phase==custom::Phase::Dawn?custom::Phase::Ended:phase;
+            Check(oldBytes && legacy.Receive(*oldBytes,revision) && legacy.Sample(revision)->phase==expected &&
+                !legacy.Sample(revision)->nightEntry &&
+                (phase<custom::Phase::Night || !legacy.Sample(revision)->remaining),
+                "legacy stream only contains phases and countdown values accepted by its decoder");
+        }
+        const auto rewind=custom::EncodePhase({custom::Phase::Noon,false,++revision,displayOwner.Get(),180,false});
+        Check(rewind && !current.Receive(*rewind,revision) && !legacy.Receive(*rewind,revision),
+            "both display streams reject a same-owner rewind");
+    }
+    Check(!displayOwner.Advance(7,0) && displayOwner.Advance(8,0) && displayOwner.Get()==3,
+        "stale loop is rejected and legitimate challenge replay gets a new wire owner");
     auto malformed = *config; malformed.stepSeconds = std::numeric_limits<float>::quiet_NaN();
     Check(!fade.Begin(3, malformed), "invalid config preserves prior owner");
     custom::EnvironmentSnapshot snapshot{{true, true, 'c'}, config->fog, 8, 3};

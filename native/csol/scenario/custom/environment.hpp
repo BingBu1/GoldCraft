@@ -56,7 +56,8 @@ public:
     }
     std::optional<EnvironmentView> Advance(std::uint64_t challenge, Phase phase, float now) noexcept
     {
-        if (!challenge_ || challenge != challenge_ || phase > Phase::Ended || phase < phase_ ||
+        if (!challenge_ || challenge != challenge_ || PhaseOrder(phase) > PhaseOrder(Phase::Ended) ||
+            PhaseOrder(phase) < PhaseOrder(phase_) ||
             !std::isfinite(now) || (sampled_ && now < last_)) return {};
         auto value = view_;
         auto next = next_;
@@ -64,17 +65,21 @@ public:
         else if (phase != phase_)
         {
             value = {true, false, config_.dusk};
-            if (phase == Phase::Night)
+            if (phase == Phase::Dawn)
+                value.level = phase_ == Phase::Night ? view_.level : config_.night;
+            if (phase == Phase::Night || phase == Phase::Dawn)
             {
                 next = now + config_.stepSeconds;
                 if (!std::isfinite(next) || next <= now) return {};
             }
         }
-        else if (phase == Phase::Night && value.level > config_.night && now > next)
+        else if (now > next && ((phase == Phase::Night && value.level > config_.night) ||
+            (phase == Phase::Dawn && value.level < config_.dusk)))
         {
             next = now + config_.stepSeconds;
             if (!std::isfinite(next) || next <= now) return {};
-            --value.level;
+            if (phase == Phase::Dawn) ++value.level;
+            else --value.level;
         }
         value.fog = phase == Phase::Night && value.level == config_.night && config_.fog.density > 0;
         phase_ = phase; last_ = now; sampled_ = true; next_ = next; view_ = value;

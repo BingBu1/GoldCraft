@@ -94,10 +94,11 @@ bool CCSOLScenarioGameplay::BeginRound(std::size_t roundIndex, float now, float 
     return Active() && generation == m_generation;
 }
 
-void CCSOLScenarioGameplay::SetPopulationPhase(csol::scenario::custom::Phase phase) noexcept
+void CCSOLScenarioGameplay::SetPopulationPhase(csol::scenario::custom::Phase phase, std::uint64_t cycle) noexcept
 {
-    if (m_populationPhase == phase) return;
+    if (m_populationPhase == phase && m_populationCycle == cycle) return;
     m_populationPhase = phase;
+    m_populationCycle = cycle;
     m_hordeCooldownFrom.reset();
     m_hordeStartedAt.reset();
 }

@@ -36,11 +36,12 @@ vgui::HFont font{};
 HANDLE privateFont{};
 pfnUserMsgHook previous{},previousInit{},previousHide{};
 cvar_t* hudDraw{};
-std::array<int,2> textures{};
+constexpr std::array StaticPhases{custom::Phase::Noon, custom::Phase::Dusk, custom::Phase::Dawn};
+std::array<int,StaticPhases.size()> textures{};
 int nightTexture{};
 unsigned nightFrame{};
 ULONGLONG animationStart{};
-std::array<int,3> labelWidth{},labelHeight{};
+std::array<int,4> labelWidth{},labelHeight{};
 std::array<wchar_t,32> timeText{};
 int timeWidth{},timeHeight{},seconds=-1,screenWidth{},screenHeight{};
 custom::Phase lastPhase{custom::Phase::Ended};
@@ -49,7 +50,14 @@ int hidden{};
 DWORD ownerThread{};
 ULONGLONG retryAfter{};
 std::uint64_t accepted{},rejected{},draws{};
-constexpr std::array<const wchar_t*,3> Names{L"正午",L"黄昏",L"永夜"};
+constexpr std::array<const wchar_t*,4> Names{L"正午",L"黄昏",L"夜晚",L"黎明"};
+constexpr std::array<std::wstring_view,3> NightTips{
+    L"天黑了。刚才说不用买灯的，站前面。",
+    L"僵尸开始上夜班了。猜猜谁不用领加班费？",
+    L"再撑四分半。后面那位，别把队友当路灯。"
+};
+double tipUntil{};
+unsigned tipIndex{};
 bool Owner(){return ownerThread&&ownerThread==GetCurrentThreadId();}
 double Now(){return double(GetTickCount64())*.001;}
 void Release()
@@ -73,7 +81,7 @@ void Prepare(int width,int height)
     {
         for(unsigned i=0;i<textures.size();++i)if(!textures[i])
         {
-            const auto pixels=custom::MakePhaseIcon(custom::Phase(i));
+            const auto pixels=custom::MakePhaseIcon(StaticPhases[i]);
             const int texture=surface->CreateNewTextureID(true);
             if(!texture)throw std::runtime_error("cannot create challenge phase icon");
             surface->DrawSetTextureRGBA(texture,pixels.data(),custom::PhaseIconSize,custom::PhaseIconSize,1,true);
@@ -110,15 +118,17 @@ void Text(const wchar_t* text,int count,int x,int y)
 void Paint()
 {
     if(!requested)return;requested=false;
-    if(!prepared||!known||display.phase>=custom::Phase::Ended||gameUI||console||
+    if(!prepared||!known||!custom::TimedPhase(display.phase)||gameUI||console||
         BuyMenuVisible()||CharacterMenuVisible()||ScenarioMapVoteVisible()||(hidden&4)||(hudDraw&&hudDraw->value==0))return;
     const auto root=surface->GetEmbeddedPanel();if(!root)return;
-    const auto& p=layout;const unsigned phase=unsigned(display.phase);
+    const auto& p=layout;const unsigned phase=custom::PhaseOrder(display.phase);
+    const bool night=display.phase==custom::Phase::Night;
     surface->PushMakeCurrent(root,false);
     surface->DrawSetColor(13,19,28,205);surface->DrawFilledRect(p.x,p.y,p.x+p.width,p.y+p.height);
-    surface->DrawSetColor(255,255,255,255);surface->DrawSetTexture(phase==unsigned(custom::Phase::Night)?nightTexture:textures[phase]);
+    surface->DrawSetColor(255,255,255,255);
+    surface->DrawSetTexture(night ? nightTexture : textures[display.phase==custom::Phase::Dawn ? 2 : phase]);
     const int iconX=p.x+p.padding/2,iconY=p.y+(p.height-p.icon)/2;
-    if(phase==unsigned(custom::Phase::Night))
+    if(night)
     {
         const unsigned col=nightFrame%custom::NightAnimationColumns,row=nightFrame/custom::NightAnimationColumns;
         const float u0=(col*custom::PhaseIconSize+.5f)/custom::NightAnimationWidth;
@@ -134,15 +144,33 @@ void Paint()
     const int textX=iconX+p.icon+p.padding/2;
     Text(Names[phase],2,textX,p.y+p.height/2-labelHeight[phase]);
     surface->DrawSetTextColor(169,188,207,255);
-    if (phase == unsigned(custom::Phase::Night) && view.health > 0 && !view.spectator &&
+    Text(timeText.data(),int(std::wcslen(timeText.data())),textX,p.y+p.height/2);
+    if (night && view.health > 0 && !view.spectator &&
         (OwnsLantern() || NightFlashlightSlotAvailable()))
     {
         const std::wstring_view hint = OwnsLantern() ? L"[5] 提灯" :
             NightFlashlightHeld() ? L"[F] 开关" : L"[5] 手电筒";
-        Text(hint.data(), int(hint.size()), textX, p.y + p.height / 2);
+        Text(hint.data(), int(hint.size()), textX + timeWidth + p.padding/2, p.y + p.height / 2);
     }
-    else
-        Text(timeText.data(),int(std::wcslen(timeText.data())),textX,p.y+p.height/2);
+    if (night && tipUntil > Now())
+    {
+        const auto tip = NightTips[tipIndex];
+        constexpr wchar_t tag[] = L"TIPS";
+        int tipWidth{}, tipHeight{}, tagWidth{}, tagHeight{};
+        surface->GetTextSize(font, tip.data(), tipWidth, tipHeight);
+        surface->GetTextSize(font, tag, tagWidth, tagHeight);
+        const int x = (screenWidth - tagWidth - p.padding - tipWidth) / 2;
+        const int y = p.y + p.height + p.padding;
+        if (x >= p.padding && y + tipHeight + p.padding <= screenHeight)
+        {
+            surface->DrawSetColor(13,19,28,225);
+            surface->DrawFilledRect(x-p.padding,y-p.padding/2,
+                x+tagWidth+tipWidth+2*p.padding,y+std::max(tipHeight,tagHeight)+p.padding/2);
+            surface->DrawSetTextColor(255,195,132,255); Text(tag,4,x,y);
+            surface->DrawSetTextColor(239,244,251,255);
+            Text(tip.data(),int(tip.size()),x+tagWidth+p.padding,y);
+        }
+    }
     surface->DrawFlushText();surface->PopMakeCurrent(root);++draws;
 }
 class Overlay final:public IVGUI2Extension_BaseUICallbacks
@@ -170,8 +198,18 @@ int Receive(const char* name,int size,void* bytes)
 {
     if(!Owner())return previous?previous(name,size,bytes):1;
     SynchronizeSession();
-    if(!bytes||size<0||!state.Receive({static_cast<const std::byte*>(bytes),std::size_t(size)},Now()))++rejected;
-    else ++accepted;
+    const double now = Now();
+    if(!bytes||size<0||!state.Receive({static_cast<const std::byte*>(bytes),std::size_t(size)},now))++rejected;
+    else
+    {
+        ++accepted;
+        if (const auto value = state.Sample(now); value && value->nightEntry)
+        {
+            tipIndex = (tipIndex + 1) % NightTips.size();
+            tipUntil = now + 6;
+        }
+        else if (value && value->phase != custom::Phase::Night) tipUntil = 0;
+    }
     return previous?previous(name,size,bytes):1;
 }
 int Init(const char* name,int size,void* bytes)
@@ -182,6 +220,8 @@ int Hide(const char* name,int size,void* bytes)
 void InitializeChallengePhase()
 {
     if(ownerThread&&!Owner())return;ownerThread=GetCurrentThreadId();
+    // GoldSrc registration alone leaves this key absent from the connect userinfo.
+    if (engine.pfnClientCmd) engine.pfnClientCmd("setinfo csol_time2 1\n");
     InstallChainedUserMessage(custom::PhaseMessage,Receive,previous);
     InstallChainedUserMessage("InitHUD",Init,previousInit);InstallChainedUserMessage("HideWeapon",Hide,previousHide);
     hudDraw=engine.pfnGetCvarPointer?engine.pfnGetCvarPointer("hud_draw"):nullptr;
@@ -200,7 +240,7 @@ void ChallengePhaseFrame()
     const auto value=state.Sample(Now());known=value.has_value();
     if(!value){requested=false;return;}
     display=*value;
-    if(display.phase>=custom::Phase::Ended){requested=false;return;}
+    if(!custom::TimedPhase(display.phase)){requested=false;return;}
     int width{},height{};if(surface)surface->GetScreenSize(width,height);Prepare(width,height);
     if(!prepared)return;
     const auto now=GetTickCount64();
@@ -214,14 +254,15 @@ void ChallengePhaseFrame()
     if(nextSeconds==seconds&&lastPhase==display.phase&&lastPreparing==display.preparing)return;
     seconds=nextSeconds;lastPhase=display.phase;lastPreparing=display.preparing;
     if(display.preparing)std::swprintf(timeText.data(),timeText.size(),L"准备中");
-    else if(display.phase==custom::Phase::Night)std::swprintf(timeText.data(),timeText.size(),L"持续至本局结束");
+    else if(display.phase==custom::Phase::Night && display.remaining==0 && !seconds)
+        std::swprintf(timeText.data(),timeText.size(),L"00:00");
     else std::swprintf(timeText.data(),timeText.size(),L"%02d:%02d",seconds/60,seconds%60);
     surface->GetTextSize(font,timeText.data(),timeWidth,timeHeight);
 }
-void ResetChallengePhase(){if(!Owner())return;state.Reset();known=requested=false;hidden=0;seconds=-1;lastPhase=custom::Phase::Ended;animationStart=0;nightFrame=0;}
+void ResetChallengePhase(){if(!Owner())return;state.Reset();known=requested=false;hidden=0;seconds=-1;lastPhase=custom::Phase::Ended;animationStart=0;nightFrame=0;tipUntil=0;tipIndex=unsigned(NightTips.size()-1);}
 void ChallengePhaseVideoInit(){if(Owner())Release();}
 void InvalidateChallengePhaseResources(){ChallengePhaseVideoInit();}
-void DrawChallengePhase(int intermission){requested=Owner()&&!intermission&&prepared&&known&&display.phase<custom::Phase::Ended;}
+void DrawChallengePhase(int intermission){requested=Owner()&&!intermission&&prepared&&known&&custom::TimedPhase(display.phase);}
 void ShutdownChallengePhase()
 {
     if(!Owner())return;ResetChallengePhase();Release();

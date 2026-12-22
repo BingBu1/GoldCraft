@@ -63,32 +63,34 @@ bool CCSOLChallengeEnvironment::Precache(const csol::scenario::custom::Snapshot&
     config_ = *config; prepared_ = true; return true;
 }
 bool CCSOLChallengeEnvironment::Update(const Runtime& runtime, std::uint64_t challenge,
-    csol::scenario::custom::Phase phase, float now)
+    csol::scenario::custom::PhaseView time, float now)
 {
     namespace custom = csol::scenario::custom;
-    if (!prepared_ || revoked_ || busy_ || !runtime) return false;
+    if (!prepared_ || revoked_ || busy_ || !runtime || !challenge) return false;
+    const auto phase = time.phase;
     const auto generation = runtime->Generation();
     if (!Current(runtime, generation)) return false;
     Busy busy(busy_);
-    if (challenge_ != challenge)
+    if (challenge_ != challenge || cycle_ != time.cycle)
     {
-        if ((challenge_ && (runtime_.lock() != runtime || challenge <= challenge_)) ||
+        if ((challenge_ && (runtime_.lock() != runtime || challenge < challenge_ ||
+             (challenge == challenge_ && time.cycle < cycle_))) ||
             environmentSerial == UINT64_MAX) return false;
         if (lightOwner_)
         {
             const auto token = lightOwner_; lightOwner_ = 0;
             if (!lights_->Release(token) || revoked_ || !Current(runtime, generation)) return false;
         }
-        if (!fade_.Begin(challenge, config_)) return false;
+        if (!fade_.Begin(environmentSerial + 1, config_)) return false;
         if (NightFlashlightsAvailable()) ClearNightFlashlights(true);
         if (revoked_ || !Current(runtime, generation)) return false;
-        challenge_ = challenge; runtime_ = runtime;
+        challenge_ = challenge; cycle_ = time.cycle; runtime_ = runtime;
         snapshot_ = {}; snapshot_.owner = ++environmentSerial; snapshot_.profile = config_.fog;
         night_.owner = snapshot_.owner; nightKnown_ = false;
         known_ = false;
     }
     else if (runtime_.lock() != runtime) return false;
-    const auto value = fade_.Advance(challenge, phase, now);
+    const auto value = fade_.Advance(snapshot_.owner, phase, now);
     if (!value) return false;
     // Read registered numeric CVARs, including temporary console overrides.
     // No JSON parsing, string lookup or player/light list runs on this path.
@@ -162,7 +164,11 @@ bool CCSOLChallengeEnvironment::PublishNight(const Runtime& runtime, CBasePlayer
     if (player && (player->has_disconnected || !player->pev ||
         (player->pev->flags & (FL_FAKECLIENT | FL_KILLME | FL_DORMANT)))) return true;
     ++night_.revision;
-    const auto bytes = custom::EncodeNightLighting(night_);
+    // Player lights only operate at night. Older clients already accept
+    // Ended as a teardown, and the next cycle always has a fresh owner.
+    auto display = night_;
+    if (display.phase == custom::Phase::Dawn) display.phase = custom::Phase::Ended;
+    const auto bytes = custom::EncodeNightLighting(display);
     if (!bytes) return false;
     if (player) MESSAGE_BEGIN(MSG_ONE, nightMessage_, nullptr, player->pev);
     else MESSAGE_BEGIN(MSG_ALL, nightMessage_);

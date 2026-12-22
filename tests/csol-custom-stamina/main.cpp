@@ -36,12 +36,22 @@ void Phases()
     Equal(clock.Sample(Round, 190)->remaining, 120, "dusk receives exactly 120 seconds");
     Check(clock.Sample(Round, 309.99f)->phase == Phase::Dusk, "dusk holds until night");
     Check(clock.Sample(Round, 310)->phase == Phase::Night, "exact 300-second boundary starts night");
-    Check(clock.Sample(Round, 100000)->phase == Phase::Night, "night does not cycle back to day");
+    Equal(clock.Sample(Round, 310)->remaining, 270, "night lasts exactly four and a half minutes");
+    Check(clock.Sample(Round, 579.99f)->phase == Phase::Night, "night holds up to dawn");
+    const auto dawn = clock.Sample(Round, 580);
+    Check(dawn->phase == Phase::Dawn && dawn->cycle == 0, "night ends at dawn in the same cycle");
+    Equal(dawn->remaining, 30, "dawn fades for half a minute");
+    Check(clock.Sample(Round, 610)->phase == Phase::Noon && clock.Sample(Round, 610)->cycle == 1,
+        "noon starts the second cycle");
+    Check(clock.Sample(Round, 910)->phase == Phase::Night && clock.Sample(Round, 910)->cycle == 1,
+        "the second night keeps its distinct cycle identity");
+    Check(clock.Sample(Round, 60190)->phase == Phase::Dusk && clock.Sample(Round, 60190)->cycle == 100,
+        "a long gap skips complete cycles without losing an exact boundary");
     Check(!clock.Sample({12, 7}, 310) && !clock.Sample({11, 8}, 310), "foreign session or round rejected");
     Check(!clock.Sample(Round, 9) && !clock.Sample(Round, std::numeric_limits<float>::quiet_NaN()),
         "invalid time cannot manufacture a phase");
     Check(!clock.End({11, 8}) && clock.End(Round), "only current round ends clock");
-    Check(clock.Sample(Round, 400)->phase == Phase::Ended, "round end terminates eternal night");
+    Check(clock.Sample(Round, 400)->phase == Phase::Ended, "round end terminates the cycle");
     clock.Reset(); Check(!clock.Sample(Round, 400), "map reset retires phase owner");
     Check(!clock.Begin({}, 0) && !clock.Begin(Round, 0, {0, 120}) &&
         !clock.Begin(Round, std::numeric_limits<float>::max()), "invalid duration or lost float deadline rejected");
@@ -69,9 +79,13 @@ void ChallengeStages()
     Check(nextPrepare && !nextPrepare->preparing && nextPrepare->time.phase==Phase::Dusk && nextPrepare->challenge==1,
         "intermediate Boss preparation retains the original challenge clock");
     Equal(nextPrepare->time.remaining,110,"stage progression never grants another180 seconds");
-    Check(clock.Advance(next,420,true,false)->time.phase==Phase::Night,"300 combat seconds enter eternal night");
-    Check(clock.Advance(next,10000,true,false)->time.phase==Phase::Night,"night has no fabricated loop");
-    Check(!clock.Advance(next,9999,true,false),"backward engine clock cannot restore an old phase");
+    Check(clock.Advance(next,420,true,false)->time.phase==Phase::Night,"300 elapsed seconds enter night");
+    Check(clock.Advance(next,690,true,false)->time.phase==Phase::Dawn,"dawn is timed across wave changes");
+    Check(clock.Advance(next,720,true,false)->time.phase==Phase::Noon,"the challenge reaches noon again");
+    const auto secondNight=clock.Advance(next,1020,true,false);
+    Check(secondNight->time.phase==Phase::Night && secondNight->time.cycle==1 &&
+        secondNight->challenge==waiting->challenge,"second night does not replace the challenge");
+    Check(!clock.Advance(next,1019,true,false),"backward engine clock cannot restore an old phase");
     Check(clock.Advance(next,10000,false,true)->time.phase==Phase::Ended,"final result ends the challenge once");
     Check(clock.Advance(next,10001,true,false)->time.phase==Phase::Ended,"late combat callback cannot restart final-result time");
     const RoundKey replay{Round.session,Round.round+2};

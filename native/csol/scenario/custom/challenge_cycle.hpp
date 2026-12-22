@@ -88,7 +88,7 @@ public:
             ended_ = true;
         }
         auto next = view_;
-        if (ended_) next = {{Phase::Ended, 0}, false, challenge_};
+        if (ended_) next = {{Phase::Ended, 0, view_.time.cycle}, false, challenge_};
         else if (begun_)
         {
             const auto value = clock_.Sample({key.session, challenge_}, now);

@@ -25,9 +25,9 @@ using PhaseIcon=std::array<std::uint8_t,PhaseIconSize*PhaseIconSize*4>;
 inline PhaseIcon MakePhaseIcon(Phase phase) noexcept
 {
     PhaseIcon out{};
-    constexpr std::array<std::array<std::uint8_t,3>,3> colors{{{255,213,90},{255,142,73},{163,208,255}}};
-    if(phase>=Phase::Ended)return out;
-    const auto color=colors[unsigned(phase)];
+    constexpr std::array<std::array<std::uint8_t,3>,4> colors{{{255,213,90},{255,142,73},{163,208,255},{255,195,161}}};
+    if(!TimedPhase(phase))return out;
+    const auto color=colors[PhaseOrder(phase)];
     for(unsigned y=0;y<PhaseIconSize;++y)for(unsigned x=0;x<PhaseIconSize;++x)
     {
         unsigned coverage{};
@@ -47,6 +47,11 @@ inline PhaseIcon MakePhaseIcon(Phase phase) noexcept
                 filled=(a*a+(b-.18f)*(b-.18f)<.26f&&b<.12f)||
                     (std::abs(a)<.85f&&std::abs(b-.23f)<.045f)||
                     (std::abs(a)<.62f&&std::abs(b-.47f)<.035f);
+            else if(phase==Phase::Dawn)
+                filled=(a*a+(b-.14f)*(b-.14f)<.22f&&b<.16f)||
+                    (std::abs(a)<.82f&&std::abs(b-.28f)<.04f)||
+                    (std::abs(a)<.04f&&b<-.50f&&b>-.82f)||
+                    (std::abs(a)>.42f&&std::abs(a)<.66f&&std::abs(b+.82f-std::abs(a))<.055f);
             else
                 filled=((a+.12f)*(a+.12f)+b*b<.46f&&
                     (a-.22f)*(a-.22f)+(b+.20f)*(b+.20f)>.37f)||

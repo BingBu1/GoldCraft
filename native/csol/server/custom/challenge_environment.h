@@ -16,7 +16,7 @@ class CCSOLChallengeEnvironment final
 public:
     bool Precache(const csol::scenario::custom::Snapshot& settings);
     bool Update(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
-        std::uint64_t challenge, csol::scenario::custom::Phase phase, float now);
+        std::uint64_t challenge, csol::scenario::custom::PhaseView phase, float now);
     bool Replay(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CBasePlayer& player);
     bool NightFlashlightsAvailable() const noexcept;
     bool HoldsNightFlashlight(CBasePlayer& player) const;
@@ -37,7 +37,7 @@ private:
     std::weak_ptr<CCSOLScenarioRuntime> runtime_;
     std::array<EHANDLE, 32> nightFlashlights_{};
     string_t flashlightView_{}, flashlightPlayer_{};
-    std::uint64_t challenge_{}, lightOwner_{};
+    std::uint64_t challenge_{}, cycle_{}, lightOwner_{};
     std::uint32_t revision_{};
     int message_{}, nightMessage_{};
     bool nightKnown_{};

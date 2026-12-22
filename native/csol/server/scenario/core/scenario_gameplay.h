@@ -29,7 +29,7 @@ public:
         csol::scenario::TriggerWaveEvents& events, CCSOLScenarioReplaySettings* replay = nullptr);
     bool Update(CHalfLifeMultiplay& rules, float thinkTime, int aliveCtCount,
         csol::scenario::TriggerWaveEvents& events);
-    void SetPopulationPhase(csol::scenario::custom::Phase phase) noexcept;
+    void SetPopulationPhase(csol::scenario::custom::Phase phase, std::uint64_t cycle = 0) noexcept;
     // Enter through the complete gameplay update so pending end-round deaths
     // run before the native rule checks a restart/final-result deadline.
     bool ScheduleRoundDrain(float now);
@@ -68,6 +68,7 @@ private:
     std::uint64_t m_generation{};
     bool m_active{}, m_updating{}, m_resetting{}, m_selecting{};
     csol::scenario::custom::Phase m_populationPhase{csol::scenario::custom::Phase::Ended};
+    std::uint64_t m_populationCycle{};
     std::optional<double> m_hordeCooldownFrom, m_hordeStartedAt;
     std::optional<std::size_t> m_ordinaryWaveLimit;
     bool m_ordinaryWaveLimitRead{};

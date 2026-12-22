@@ -50,7 +50,7 @@ void Protocol()
     for(const unsigned index:{0u,1u,2u}){auto bad=good;bad[index]=std::byte{255};Check(!DecodePhase(bad),"bad version/phase/boolean cannot enter state");}
     noon.remaining=std::numeric_limits<float>::quiet_NaN();Check(!EncodePhase(noon),"nonfinite duration rejected");
     noon.remaining=86401;Check(!EncodePhase(noon),"duration bound matches configuration");
-    night.remaining=1;Check(!EncodePhase(night),"night cannot advertise a timer");
+    night.remaining=1;Check(EncodePhase(night).has_value(),"current timed night can publish its remaining duration");
     ended.preparing=true;Check(!EncodePhase(ended),"ended message cannot be preparing");
     // Serial arithmetic remains valid across revision wrap; map/challenge
     // monotonicity is checked independently of the transport counter.
