@@ -18,7 +18,7 @@ inline constexpr float StepSeconds(unsigned msec)
 }
 
 template<class Data>
-void PackTimers(Data& w, float primary, float endRemaining, bool haveEnd)
+void PackPrimary(Data& w, float primary)
 {
     // delta.lst truncates primary to ms. A positive residual indistinguishable
     // from zero can cause an extra shot. Each half survives factor 1000.
@@ -26,6 +26,12 @@ void PackTimers(Data& w, float primary, float endRemaining, bool haveEnd)
     w.m_flPumpTime = float(bits & 65535u) / 64.f;
     w.m_fNextAimBonus = float(bits >> 16) / 64.f;
     w.m_iWeaponState |= PrecisePrimary;
+}
+
+template<class Data>
+void PackTimers(Data& w, float primary, float endRemaining, bool haveEnd)
+{
+    PackPrimary(w,primary);
     if (haveEnd && std::isfinite(endRemaining) && endRemaining <= 6.f)
     {
         // A 22-bit signed timer at factor 1000 has space for 6s * 256.
@@ -37,12 +43,10 @@ void PackTimers(Data& w, float primary, float endRemaining, bool haveEnd)
 template<class Data>
 bool UnpackTimers(Data& w)
 {
-    if (!(w.m_iWeaponState & PrecisePrimary)) return false;
-    // Only the wire snapshot holds the sidecars. Predicted descendants
-    // already carry full precision and must not restore the old cooldown.
-    w.m_iWeaponState &= ~PrecisePrimary;
+    // Deltas can refresh the command-end clock without resending the
+    // primary timer flag. Each clock is valid independently.
     const auto half = [](float v) { return v >= 0 && v <= 65535.f / 64.f; };
-    if (half(w.m_flPumpTime) && half(w.m_fNextAimBonus))
+    if ((w.m_iWeaponState & PrecisePrimary) && half(w.m_flPumpTime) && half(w.m_fNextAimBonus))
     {
         const auto lo = static_cast<std::uint32_t>(w.m_flPumpTime * 64.f + .5f);
         const auto hi = static_cast<std::uint32_t>(w.m_fNextAimBonus * 64.f + .5f);
@@ -53,6 +57,15 @@ bool UnpackTimers(Data& w)
     if ((w.m_iWeaponState & CommandEndSpin) && w.m_flNextReload >= 0 && w.m_flNextReload <= 1536.f)
         w.fuser3 = w.m_flNextReload / 256.f;
     else w.m_iWeaponState &= ~CommandEndSpin;
-    return true;
+    return (w.m_iWeaponState & (PrecisePrimary | CommandEndSpin)) != 0;
+}
+
+template<class Data>
+void StorePredictedTimers(Data& w)
+{
+    // A descendant can become the base for another command or a delta.
+    // Keep the advertised fields in sync, without upgrading legacy states.
+    if (w.m_iWeaponState & PrecisePrimary) PackPrimary(w,w.m_flNextPrimaryAttack);
+    if (w.m_iWeaponState & CommandEndSpin) w.m_flNextReload = std::max(0.f,w.fuser3) * 256.f;
 }
 }

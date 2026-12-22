@@ -411,6 +411,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         if (!anchored) step(weapon.fuser3);
         step(to->client.m_flNextAttack);
         weapon.iuser1 = static_cast<int>(sequence);
+        mg::StorePredictedTimers(weapon);
     }
     to->weapondata[ActiveWeaponSlot] = weapon;
     return true;

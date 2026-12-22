@@ -331,6 +331,80 @@ void Replay(const Gun& g)
         p=Step(snapshot(0,0),0,10);
         Check(p.weapondata[0].iuser1==7 && p.weapondata[0].fuser3==1,"release starts at command end");
     }
+    // A delta may change the timer without repeating the state word.
+    // Check descendants as well as a fresh, independently replayed root.
+    {
+        auto root=snapshot(.026f,.08473047f);
+        auto& w=root.weapondata[0];
+        w.m_fReloadTime=3;
+        w.m_iWeaponState|=mg::WeaponStateDirection;
+        auto s=Step(root,IN_ATTACK,13,0);
+        auto next=s.weapondata[0];
+        const float primary=next.m_flNextPrimaryAttack;
+        const float remaining=next.fuser3;
+        Check((next.m_iWeaponState & mg::PrecisePrimary) && (next.m_iWeaponState & mg::WeaponStateDirection) &&
+            next.m_fReloadTime==3,"preserve primary capability, direction and mastery");
+        Check(mg::UnpackTimers(next) && next.m_flNextPrimaryAttack==primary &&
+            next.fuser3==remaining,"precision fields describe the predicted descendant");
+        auto t=Step(s,IN_ATTACK,13,0);
+        Check(t.weapondata[0].m_flNextPrimaryAttack==.026f-.013f-.013f && t.weapondata[0].m_iClip==200,
+            "successor consumes advanced primary time");
+        Check(Step(t,IN_ATTACK,1,0).weapondata[0].m_iClip==(g.rotary ? 200 : 199),
+            "elapsed primary and rotary clocks remain independent");
+    }
+    if (g.rotary)
+    {
+        // live-wire1, ordinary M134. From 3185 to 3190 the 74 ms of input
+        // exceeds the coarse field but not the command-end deadline.
+        auto start=snapshot(-.001f,.084732f);
+        auto& w=start.weapondata[0];
+        w.m_iWeaponState&=~mg::PrecisePrimary;
+        w.fuser3=.0703125f;
+        const float anchored=w.m_flNextReload / 256.f;
+        for(int pass=0;pass<2;++pass)
+        {
+            auto s=start;
+            float remaining=anchored;
+            for(int step:{23,15,11,13,12})
+            {
+                s=Step(s,IN_ATTACK,step,0);
+                remaining-=mg::StepSeconds(step);
+                const auto& z=s.weapondata[0];
+                Check(z.m_iClip==200 && z.iuser1==3 && z.fuser3==remaining &&
+                    z.m_flNextReload==remaining*256.f,"3186-3190 consume command-end time exactly once");
+            }
+            s=Step(s,IN_ATTACK,36,0);
+            Check(s.weapondata[0].m_iClip==199 && s.weapondata[0].iuser1==4,
+                "3191 first half reaches firing");
+            s=Step(s,IN_ATTACK,36,0);
+            Check(s.weapondata[0].m_iClip==199 && s.weapondata[0].m_flNextPrimaryAttack<0,
+                "3191 second half advances the primary timer");
+            Check(Step(s,IN_ATTACK,17,0).weapondata[0].m_iClip==198,"3192 next real round");
+        }
+        const auto cancelled=Step(start,0,10,0);
+        const auto restart=Step(cancelled,IN_ATTACK,10,0);
+        Check(cancelled.weapondata[0].iuser1==7 && cancelled.weapondata[0].fuser3==1.f &&
+            restart.weapondata[0].iuser1==3 && restart.weapondata[0].fuser3==1.f,
+            "abort and restart set new end-of-command deadlines");
+        const auto down=Step(Step(atBoundary,IN_ATTACK,10,0),0,50,0);
+        auto again=Step(down,IN_ATTACK,10,0);
+        Check(down.weapondata[0].iuser1==5 && again.weapondata[0].iuser1==6 &&
+            again.weapondata[0].fuser3==.75f,"restarting after a full shot has its own deadline");
+        auto legacy=start;
+        legacy.weapondata[0].m_iWeaponState=0;
+        legacy.weapondata[0].fuser3=.011f;
+        Check(Step(legacy,IN_ATTACK,12,0).weapondata[0].m_iClip==200,
+            "legacy clock still compares before decrement");
+        for(float invalid:{-1.f,1537.f,std::numeric_limits<float>::quiet_NaN()})
+        {
+            auto bad=start;
+            bad.weapondata[0].m_flNextReload=invalid;
+            const auto z=Step(bad,IN_ATTACK,10,0).weapondata[0];
+            Check(z.m_iClip==200 && !(z.m_iWeaponState & mg::CommandEndSpin) &&
+                z.fuser3==w.fuser3-mg::StepSeconds(10),"invalid independent spin timer falls back safely");
+        }
+        Check(soundCalls==before,"silent replays have no firing effects");
+    }
     const auto first=Step(atBoundary,IN_ATTACK,10);
     const auto rerun=Step(atBoundary,IN_ATTACK,10,0);
     const auto next=Step(rerun,IN_ATTACK,10);
