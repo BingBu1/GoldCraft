@@ -377,6 +377,33 @@ void Prediction(const Gun& g)
     empty.weapondata[0].fuser3=empty.client.m_flNextAttack=0;
     const auto partial=Step(empty,0);
     Check(partial.weapondata[0].m_iClip==7 && partial.client.vuser4[1]==0,"partial supply cannot overfill");
+    // The reserve ran out with two spaces still free in a nonempty magazine.
+    auto shortSupply=State(g,189,9);
+    for (int pass=0;pass<2;++pass)
+    {
+        if (pass) shortSupply.client.vuser4[1]=30;
+        const int clip=pass ? 198 : 189, reserve=pass ? 30 : 9;
+        const int amount=pass ? 2 : 9;
+        const auto pending=Step(shortSupply,IN_RELOAD);
+        Check(pending.weapondata[0].m_fInReload && pending.weapondata[0].m_iClip==clip &&
+            pending.client.vuser4[1]==reserve,"nonempty reload waits for transfer");
+        const auto locked=Step(pending,0,20);
+        Check(locked.weapondata[0].m_iClip==clip && locked.client.vuser4[1]==reserve,
+            "no premature transfer during reload");
+        auto ready=locked;
+        ready.client.m_flNextAttack=ready.weapondata[0].fuser3=0;
+        ready.weapondata[0].m_flNextPrimaryAttack=ready.weapondata[0].m_flNextSecondaryAttack=-.001f;
+        const auto replayed=Step(ready,0,10,0);
+        shortSupply=Step(ready,0,10);
+        Check(!shortSupply.weapondata[0].m_fInReload && shortSupply.weapondata[0].m_iClip==clip+amount &&
+            shortSupply.client.vuser4[1]==reserve-amount && module->predictedClip()==clip+amount &&
+            module->predictedReserve()==reserve-amount,"limited reserve followed by a second top-up");
+        Check(replayed.weapondata[0].m_iClip==clip+amount && replayed.client.vuser4[1]==reserve-amount,
+            "reload replay yields the same transfer");
+        shortSupply=Step(shortSupply,0,10);
+        Check(shortSupply.weapondata[0].m_iClip==clip+amount && shortSupply.client.vuser4[1]==reserve-amount,
+            "completed reload cannot transfer twice");
+    }
     const auto noAmmo=Step(State(g,0,0),IN_ATTACK);
     Check(!noAmmo.weapondata[0].m_iClip && !noAmmo.weapondata[0].m_fInReload && !noAmmo.weapondata[0].iuser1,
         "empty gun with no reserve");
@@ -626,6 +653,78 @@ void CorrectedSpin(const Gun& g)
     }
     Select(g);
 }
+// With cl_lw off the host can provide no active prediction slot at all.
+// Current-weapon messages still carry changing ammunition between events.
+void AuthoritativeBurst(const Gun& g)
+{
+    Select(g);
+    prediction.value=0;
+    const auto* module=FindWeaponModule(id);
+    const auto receive=[](WeaponCurrent state)
+    {
+        current=state;
+        selected=state.state ? state.id : 0;
+        for (const auto* m:WeaponModules()) if (m->receive) m->receive(state);
+    };
+    event_args_t e{};
+    e.entindex=1;
+    const auto fire=g.rotary ? m134Fire : mg3Fire;
+    receive({id,1,200});
+    const auto anim=animations, sounds=soundCalls, shells=tempCalls, calls=nativeCalls;
+    const int rounds=g.rotary ? 12 : 5;
+    bool recoil=true;
+    for (int i=0;i<rounds;++i)
+    {
+        clockTime=10.f+i*(g.rotary ? .06f : .09f);
+        fire(&e);
+        receive({id,1,199-i});
+        recoil &= module->crosshairShot() && !module->crosshairShot();
+    }
+    Check(animations==anim+(g.rotary ? 1 : rounds),"clip updates preserve the firing animation clock");
+    Check(recoil,"same-weapon ammunition cannot discard an unconsumed shot");
+    Check(soundCalls==sounds+rounds && tempCalls==shells+rounds*(g.rotary ? 2 : 1),
+        "every authoritative event retains its sound and brass");
+    Check(nativeCalls==calls && module->predictedClip()==-1 && module->predictedReserve()==-1,
+        "event processing does not invent predicted ammunition");
+    if (!g.rotary) return;
+
+    e.entindex=2;
+    stop(&e);
+    e.entindex=1;
+    receive({id,1,188,30});
+    const auto before=animations;
+    clockTime=11;
+    fire(&e);
+    Check(animations==before,"reserve update and remote stop preserve the exact one-second boundary");
+    clockTime=11.125f;
+    fire(&e);
+    Check(animations==before+1,"long burst renews after the boundary");
+    stop(&e);
+    fire(&e);
+    Check(animations==before+2,"local stop opens a new firing sequence");
+
+    const int other=g.seasonal ? 59 : 76;
+    for (WeaponCurrent change : {WeaponCurrent{other,1,200}, WeaponCurrent{}})
+    {
+        const auto previous=animations;
+        receive(change);
+        Check(!module->crosshairShot(),"switch or inactive state clears pending recoil");
+        receive({id,1,200});
+        fire(&e);
+        Check(animations==previous+1,"new selection cannot inherit the previous firing clock");
+    }
+    for (const auto* m:WeaponModules()) if (m->nativeWeaponChanged) m->nativeWeaponChanged(28);
+    receive({id,1,200});
+    const auto switched=animations;
+    fire(&e);
+    Check(animations==switched+1,"native selection clears the event-only clock");
+    prediction.value=1;
+    auto s=State(g);
+    s.weapondata[0].iuser1=4;
+    const auto resumed=Step(s,IN_ATTACK);
+    Check(animations==switched+2 && resumed.weapondata[0].m_iClip==199 && module->predictedClip()==199,
+        "prediction resumes with an independent firing clock");
+}
 void Events(const Gun& g)
 {
     Select(g);
@@ -813,6 +912,7 @@ int main()
         fixture::Replay(g);
         fixture::CorrectedSpin(g);
         fixture::Events(g);
+        fixture::AuthoritativeBurst(g);
         fixture::MovementSpread(g);
         fixture::WireAccuracy(g);
         std::cout << g.classname << " checks=" << fixture::checks-start << '\n';

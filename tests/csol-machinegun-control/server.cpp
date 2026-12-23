@@ -381,6 +381,32 @@ void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& ed
     Check(!w.m_fInReload && w.m_iClip == 200 && CSOL_AmmoCount(p,1) == 100 - (200-partial),
         "actual SDK post frame transfers only missing rounds");
     Check(Pack(w).iuser1 == 0,"idle state after transfer");
+    // A partial magazine can exhaust the reserve before reaching capacity.
+    // The next ammo pack must fill only the remaining two spaces.
+    w.m_iClip = 189;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        const int clip = pass ? 198 : 189;
+        const int reserve = pass ? 30 : 9;
+        const int amount = pass ? 2 : 9;
+        CSOL_SetAmmoCount(p,1,reserve);
+        w.Reload();
+        Require(w.m_fInReload && w.m_iClip == clip && CSOL_AmmoCount(p,1) == reserve,
+            "start from a nonempty magazine without transferring ammunition");
+        const auto deadline = gpGlobals->time + p.m_flNextAttack;
+        w.ItemPostFrame();
+        Check(w.m_fInReload && w.m_iClip == clip && CSOL_AmmoCount(p,1) == reserve,
+            "early post frame cannot transfer ammunition");
+        gpGlobals->time = deadline;
+        p.m_flNextAttack = w.m_flNextPrimaryAttack = w.m_flNextSecondaryAttack = 0;
+        w.m_flTimeWeaponIdle = .5f;
+        w.ItemPostFrame();
+        Check(!w.m_fInReload && w.m_iClip == clip + amount && CSOL_AmmoCount(p,1) == reserve - amount &&
+            Pack(w).iuser1 == 0, "transfer the lesser of reserve and missing rounds");
+        w.ItemPostFrame();
+        Check(w.m_iClip == clip + amount && CSOL_AmmoCount(p,1) == reserve - amount,
+            "a completed reload cannot transfer twice");
+    }
     w.Holster();
     Check(!w.m_fInReload && Pack(w).iuser1 == 0 && Pack(w).fuser3 <= 0, "holster clears clocks");
     Require(w.Deploy(),"redeploy");

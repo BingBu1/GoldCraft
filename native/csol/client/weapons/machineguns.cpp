@@ -71,6 +71,7 @@ struct FirstPerson
     unsigned heldSeed{};
     CorrectedRound corrected;
     bool predict{}, shot{};
+    int eventWeapon{};
     double rotaryAnimationTime{-1.0};
 };
 FirstPerson first;
@@ -166,6 +167,9 @@ void Fire(const event_args_t& args,mg::Family family,double time,int predictedId
     if (model)
     {
         model->curstate.effects |= EF_MUZZLEFLASH;
+        // With cl_lw off the server event may be the only view owner.
+        // Keep this separate from the prediction slot and its ammunition.
+        if (!first.id) first.eventWeapon = viewId;
         first.shot = true;
         // client 0259AABA and 0259AD75. Firing is a one second sequence.
         if (rotary)
@@ -249,7 +253,10 @@ void Initialize()
 }
 void Receive(const WeaponCurrent& state)
 {
-    if (!state.state || state.id != first.id) Reset();
+    // A clip update during the same burst must not restart sequence 4
+    // or discard a shot that the crosshair has yet to consume.
+    if (state.state && first.eventWeapon && state.id == first.eventWeapon) return;
+    if (!state.state || !state.id || state.id != first.id) Reset();
     else
     {
         // CSOWpnCur is reliable. A late predicted snapshot may still refer
