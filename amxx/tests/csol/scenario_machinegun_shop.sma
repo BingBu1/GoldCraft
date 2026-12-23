@@ -279,7 +279,8 @@ public Check()
         server_print("GUN current=%d animation=%d reload=%d ammo=%d buttons=%d attackFrames=%d canShoot=%d freeze=%d next=%d nextPrimary=%d",
             activeWeapon == entity, pev(1, pev_weaponanim), get_member(entity, m_Weapon_fInReload), ammo,
             pev(1, pev_button), attackFrames, get_member(1, m_bCanShoot), get_member_game(m_bFreezePeriod),
-            floatround(1000.0 * get_member(1, m_flNextAttack)), floatround(1000.0 * get_member(entity, m_Weapon_flNextPrimaryAttack)));
+            floatround(1000.0 * Float:get_member(1, m_flNextAttack)),
+            floatround(1000.0 * Float:get_member(entity, m_Weapon_flNextPrimaryAttack)));
     }
     if (textSerial) server_print("NOTICE %s",notices);
     return PLUGIN_HANDLED;
