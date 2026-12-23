@@ -1,6 +1,9 @@
 {
   "format": 1,
   "files": [
+    "amxx/tests/csol/scenario_boss_field.sma",
+    "amxx/tests/csol/trap_full_clock.sma",
+    "docs/2026-12-22_大灾变首领与活动图验收.md",
     "amxx/tests/csol/scenario_machinegun_commands.sma",
     "amxx/tests/csol/scenario_machinegun_motion.sma",
     "amxx/tests/csol/scenario_machinegun_shop.sma",
