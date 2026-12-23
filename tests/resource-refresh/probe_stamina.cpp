@@ -64,8 +64,13 @@ int main(int argc,char** argv)
     const auto size=in.tellg();test_stamina::fontBytes.resize(size);in.seekg(0);in.read(reinterpret_cast<char*>(test_stamina::fontBytes.data()),size);Check(bool(in),"font fully read");
     test_stamina::Surface fake;surface=&fake;ownerThread=GetCurrentThreadId();view.health=100;
     engine.Key_LookupBinding=test_stamina::SprintBinding;
-    auto send=[&](custom::StaminaSnapshot value)
-    {const auto bytes=custom::EncodeStamina(value);Check(bool(bytes),"valid test message");Receive(custom::StaminaMessage,int(bytes->size()),const_cast<std::byte*>(bytes->data()));StaminaHudFrame();};
+    auto receive=[&](custom::StaminaSnapshot value)
+    {
+        const auto bytes=custom::EncodeStamina(value);
+        Check(bool(bytes),"valid test message");
+        Receive(custom::StaminaMessage,int(bytes->size()),const_cast<std::byte*>(bytes->data()));
+    };
+    auto send=[&](custom::StaminaSnapshot value){receive(value);StaminaHudFrame();};
     send({1,1,37.5f,100,true,false,false});Check(prepared&&accepted==1&&display.amount==37.5f&&display.maximum==100,"actual owner retains exact authority");
     DrawStaminaHud(0);Paint();Check(fake.fills==3&&fake.texts==1,"actual HUD draws background, track, exact fill and label");
     Check(fill==int(float(layout.width-2*layout.padding)*.375f),"bar ratio uses server amount rather than a local timer");
@@ -116,6 +121,23 @@ int main(int argc,char** argv)
     Check(fake.fills==prior,"menus suppress stamina HUD");view.health=0;DrawStaminaHud(0);Paint();Check(fake.fills==prior,"death suppresses immediately even before retire packet");view.health=100;
     InvalidateStaminaHudResources();StaminaHudFrame();Check(prepared&&display.life==2&&sprintHintLength>0&&test_stamina::reads==1,"resource refresh keeps authority and font owner");
     send({2,7,0,0,false,false,false});DrawStaminaHud(0);Paint();Check(fake.fills==prior&&!killTipLength&&!display.visible&&!sprintHintLength,"retire snapshot hides bar and sprint hint");
+    // Several reliable balances can arrive before one client HUD frame.
+    receive({3,1,31,100,true,false,false});
+    receive({3,2,54,100,true,false,false,23});
+    const auto pendingExpiry=killTipUntil;
+    receive({3,3,55,100,true,false,false});
+    StaminaHudFrame();DrawStaminaHud(0);Paint();
+    Check(display.life==3&&display.amount==55&&std::wstring_view(fake.lastText.data())==L"击杀回体 +23"&&
+        killTipUntil==pendingExpiry,"a balance in the same batch preserves the new life's kill tip");
+    receive({4,1,100,100,true,false,false,31});
+    DrawStaminaHud(0);Paint();
+    Check(std::wstring_view(fake.lastText.data())==sprintHint.data(),"a pending life cannot paint over the old balance");
+    receive({3,4,90,100,true,false,false,29});
+    StaminaHudFrame();DrawStaminaHud(0);Paint();
+    Check(display.life==4&&std::wstring_view(fake.lastText.data())==L"击杀 · 体力已满",
+        "a stale kill cannot overwrite the latest life's pending tip");
+    send({5,1,100,100,true,false,false});DrawStaminaHud(0);Paint();
+    Check(!killTipLength&&std::wstring_view(fake.lastText.data())==sprintHint.data(),"a fresh life inherits no prior tip");
     Init("InitHUD",0,nullptr);Check(!state.Sample(),"new connection clears old stamina");ShutdownStaminaHud();Check(!privateFont&&SnapshotResourceFonts().empty(),"shutdown releases actual GDI font registry");
     return fixture::Passed();
 }
