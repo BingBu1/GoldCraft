@@ -9,6 +9,7 @@
 #include "skull_ballistics.h"
 #include "weapon_call_guard.h"
 #include "weapon_damage_mode.h"
+#include "../scenario/core/game_rules_gate.h"
 #include "weapon_service.h"
 #include "weapon_slots.h"
 #include "weapons.h"
@@ -346,7 +347,7 @@ void CMachinegunWeapon::PrimaryAttack()
     const auto motion = m_pPlayer->pev->velocity;
     const float speedSquared = motion.x * motion.x + motion.y * motion.y;
     const bool grounded = (m_pPlayer->pev->flags & FL_ONGROUND) != 0;
-    const float spread = mg::Spread(m_variant, m_flAccuracy, grounded, speedSquared);
+    const float accuracy = m_flAccuracy;
     if (rotary)
     {
         const auto action = mg::Trigger(m_sequence, gpGlobals->time >= m_deadline, m_iClip > 0);
@@ -384,6 +385,7 @@ void CMachinegunWeapon::PrimaryAttack()
     if (!call.Current()) return;
     const auto mode = CSOL_CurrentWeaponDamageMode(CSOL_ZombieMode() ?
         CSOLWeaponDamageMode::Zombie : CSOLWeaponDamageMode::Normal);
+    const float spread = mg::Spread(m_variant, accuracy, grounded, speedSquared, mode == CSOLWeaponDamageMode::Scenario);
     const auto direction = CSOL_FireBullet25(*m_pPlayer, source, gpGlobals->v_forward, spread,
         m_variant.damage[mode == CSOLWeaponDamageMode::Scenario ? 2 : mode == CSOLWeaponDamageMode::Zombie ? 1 : 0],
         mg::RangeModifier(m_variant), m_pPlayer->random_seed);
@@ -445,6 +447,8 @@ void CMachinegunWeapon::Pack(weapon_data_s& data) const
     data.iuser1 = static_cast<int>(m_sequence);
     data.m_fInZoom = m_iShotsFired;
     data.m_iWeaponState = (m_bDelayFire ? mg::WeaponStateDelay : 0) | (m_iDirection ? mg::WeaponStateDirection : 0);
+    // Standard Ver2 forces moving shot on both MG3 variants at spawn.
+    if (!mg::Rotary(m_variant) && CSOL_UsesScenarioRules()) data.m_iWeaponState |= mg::WeaponStateMovingShot;
     double end{};
     const bool anchored = mg::Rotary(m_variant) && m_pPlayer && m_pPlayer->m_pActiveItem == this &&
         CSOL_ReadRecipientCommandEnd(m_pPlayer->edict(), end);

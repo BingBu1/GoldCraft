@@ -25,6 +25,8 @@ std::vector<Packet> spin;
 std::vector<int> playback;
 int spinId{}, activeMessage{}, deploys{}, reloads{}, attacks{}, rays{};
 CBasePlayer* owner{};
+float eventX{}, eventY{};
+Vector rayEnd;
 const mg::Variant* current{};
 bool cancelSpin{}, cancelShot{}, rejectDeploy{};
 
@@ -112,11 +114,13 @@ void Hooks(Engine& e)
         Check(flags == FEV_NOTHOST && from == owner->edict() && delay == 0,"owner and prediction exclusion");
         Check(std::isfinite(x) && std::isfinite(y), "finite event spread");
         Check(!bparam1 && !bparam2, "original firing and stop events have both booleans clear");
+        eventX = x; eventY = y;
         playback.push_back(event);
         if (cancelShot) owner->m_pActiveItem = nullptr;
     };
     e.onTrace = [](edict_t* ignored,TraceResult& result) {
         Check(ignored == owner->edict() && result.flFraction == 1, "shot misses in empty world");
+        rayEnd = result.vecEndPos;
         ++rays;
     };
 }
@@ -185,7 +189,20 @@ void ExpectSpin(std::size_t offset, int slot, int level, bool down)
     Check(msg.data == std::vector<int>{level,int(down),1}, "attenuation, direction and owner bytes");
 }
 
-void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& edge,CBasePlayer& excluded)
+void CheckDirection(const CBasePlayer& player, float spread)
+{
+    const auto seed = player.random_seed;
+    const auto pair = [](unsigned i) {
+        return UTIL_SharedRandomFloat(i,-.5f,.5f) + UTIL_SharedRandomFloat(i+1,-.5f,.5f);
+    };
+    const float x = pair(seed)*spread, y = pair(seed+2)*spread;
+    Check(x != 0 && y != 0 && eventX == x && eventY == y,"exact seeded movement spread in event");
+    const auto source = player.pev->origin + player.pev->view_ofs;
+    Check(rayEnd == source + Vector(1,-x,y)*8192.f,"authoritative bullet uses the same seeded spread");
+}
+
+void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& edge,CBasePlayer& excluded,
+    bool scenario)
 {
     current = &v;
     const auto start = sdk_test::checks;
@@ -241,6 +258,8 @@ void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& ed
     w.m_flNextPrimaryAttack = w.m_flNextSecondaryAttack = 0;
     Check(Pack(w).iuser1 == int(rotary) && Near(Pack(w).fuser1,rotary ? 0.f : .2f),
         "initial animation and accuracy");
+    const bool movingShot = scenario && !rotary;
+    Check(bool(Pack(w).m_iWeaponState & 16) == movingShot,"movement flag uses installed rules on draw");
     spin.clear(); playback.clear();
     attacks = reloads = rays = 0;
     if (rotary)
@@ -293,7 +312,9 @@ void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& ed
         gpGlobals->time += .5f;
     }
     p.pev->button = IN_ATTACK;
+    p.pev->velocity = Vector(141,0,0);
     w.PrimaryAttack();
+    CheckDirection(p,rotary ? .04f : movingShot ? .04f*.2f : .045f+.095f*.2f);
     Require(playback.size() == 1 && rays == 1 && attacks == 1 && w.m_iClip == 199,
         "first live shot consumes exactly one round, trace and event");
     Check(playback[0] == (rotary ? 32 : 31), "both variants share the family event");
@@ -306,7 +327,13 @@ void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& ed
         p.m_iWeaponFlash == BRIGHT_GUN_FLASH, "server fire effects");
     gpGlobals->time += .1f;
     w.m_flNextPrimaryAttack = 0;
+    Check(bool(state.m_iWeaponState & 16) == movingShot,"movement flag survives delayed fire");
+    p.pev->flags &= ~FL_ONGROUND;
     w.PrimaryAttack();
+    CheckDirection(p,rotary ? .05f+.1f*state.fuser1 :
+        movingShot ? .04f*state.fuser1 : .065f+.75f*state.fuser1);
+    p.pev->flags |= FL_ONGROUND;
+    p.pev->velocity = g_vecZero;
     Check(w.m_iClip == 198 && playback.size() == 2 && rays == 2 && Pack(w).m_fInZoom == 2, "second shot");
     p.pev->button = 0;
     if (rotary)
@@ -342,6 +369,7 @@ void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& ed
     Check(Near(p.m_flNextAttack,rotary ? 5.f : 4.7f) && Near(w.m_flTimeWeaponIdle,p.m_flNextAttack + .5f),
         "reload uses family clocks");
     Check(w.GetMaxSpeed() == (rotary ? (christmas ? 38.f : 80.f) : 220.f), "variant reload speed");
+    Check(bool(Pack(w).m_iWeaponState & 16) == movingShot,"reload retains only the applicable movement rule");
     Check(Pack(w).m_fInZoom == 0 && !(Pack(w).m_iWeaponState & 1),"reload clears shot counter");
     gpGlobals->time += p.m_flNextAttack;
     p.m_flNextAttack = w.m_flNextPrimaryAttack = w.m_flNextSecondaryAttack = 0;
@@ -388,17 +416,25 @@ void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& ed
 
 void Run(Engine& e)
 {
-    e.Prepare("0");
-    g_pGameRules = InstallGameRules();
-    Require(g_pGameRules && !CSOL_RulesRejected(),"real native rules");
-    owner = &Player(e,1);
-    auto& nearby = Player(e,2);
-    auto& edge = Player(e,3);
-    auto& excluded = Player(e,4);
     Hooks(e);
-    Register(e);
-    Check(!CSOL_DeliverMachinegun(*owner,0),"unknown purchase id denied");
-    for (const auto& v : mg::Variants) Exercise(e,v,nearby,edge,excluded);
+    for (const char* mode : {"0","2","1"})
+    {
+        const bool scenario = mode[0] == '2';
+        e.Prepare(mode);
+        g_pGameRules = InstallGameRules();
+        Require(g_pGameRules && !CSOL_RulesRejected() && CSOL_UsesScenarioRules() == scenario,
+            "install native, standard scenario and native again");
+        e.Set("csol_game_mode",scenario ? "0" : "2");
+        owner = &Player(e,1);
+        auto& nearby = Player(e,2);
+        auto& edge = Player(e,3);
+        auto& excluded = Player(e,4);
+        Register(e);
+        Check(!CSOL_DeliverMachinegun(*owner,0),"unknown purchase id denied");
+        for (const auto& v : mg::Variants) Exercise(e,v,nearby,edge,excluded,scenario);
+        e.Clear();
+        owner = nullptr;
+    }
     g_ReGameHookchains.m_CBasePlayerWeapon_DefaultDeploy.unregisterHook(Deploy);
     g_ReGameHookchains.m_CBasePlayer_SetAnimation.unregisterHook(Animate);
 }

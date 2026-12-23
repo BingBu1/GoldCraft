@@ -329,7 +329,8 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
                 if (action.fire || !rotary)
                 {
                     spread = mg::Spread(*variant,weapon.fuser1,(source.flags & FL_ONGROUND) != 0,
-                        source.velocity[0] * source.velocity[0] + source.velocity[1] * source.velocity[1]);
+                        source.velocity[0] * source.velocity[0] + source.velocity[1] * source.velocity[1],
+                        (weapon.m_iWeaponState & mg::WeaponStateMovingShot) != 0);
                     weapon.fuser1 = mg::AccuracyAfterTrigger(*variant,weapon.m_fInZoom);
                     weapon.m_fInZoom = std::min(weapon.m_fInZoom + 1,mg::MaximumNetworkShots);
                     weapon.m_iWeaponState |= mg::WeaponStateDelay;

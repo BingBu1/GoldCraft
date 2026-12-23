@@ -178,6 +178,54 @@ void Select(const Gun& g)
     std::snprintf(model.name,sizeof(model.name),"%s",g.path);
     view.curstate.modelindex=id+100;view.curstate.sequence=0;view.curstate.effects=0;
 }
+void MovementSpread(const Gun& g)
+{
+    // At vx=140 the two neighbouring squared speeds round to 140 and
+    // its next float respectively in the original movement check.
+    struct Pose { float vx, vy; bool ground, fast; };
+    constexpr Pose poses[]{{0,0,true,false},{140,.04f,true,false},{140,.05f,true,false},
+        {140,.054f,true,false},{140,.055f,true,true},
+        {141,0,true,true},{0,0,false,false},{141,0,false,true}};
+    for (const auto& pose : poses)
+    {
+        Select(g);
+        int clip=200;
+        // An unmarked correction must override a marked prediction and vice versa.
+        for (int flags : {16,0,20,4})
+        {
+            auto s=State(g,clip--);
+            s.client.flags=pose.ground ? FL_ONGROUND : 0;
+            s.client.velocity[0]=pose.vx;
+            s.client.velocity[1]=pose.vy;
+            auto& w=s.weapondata[0];
+            w.iuser1=g.rotary ? 4 : 0;
+            w.fuser1=.2f;
+            w.m_iWeaponState=flags;
+            if (flags&4) machineguns::PackPrimary(w,w.m_flNextPrimaryAttack);
+            const float expected=g.rotary ? (!pose.ground ? .07f : pose.vx>0 ? .044f : .027f)
+                : (flags&16) ? .008f : !pose.ground ? .215f : pose.fast ? .064f : .008f;
+            const auto before=impacts;
+            const auto replay=Step(s,IN_ATTACK,10,0);
+            Check(impacts==before && replay.weapondata[0].m_iClip==clip,"silent spread replay");
+            const auto live=Step(s,IN_ATTACK,10);
+            Check(live.weapondata[0].m_iClip==clip && impacts==before+1 && localImpact,
+                "one predicted shot for the selected variant");
+            Check(Near(xSpread,expected*.5f) && Near(ySpread,-expected*.5f),
+                "movement rule, airborne override and rounded ground speed");
+            for (const auto* result : {&replay,&live})
+                Check((result->weapondata[0].m_iWeaponState&20)==flags,
+                    "preserve movement and timer bits in predicted descendants");
+        }
+        if (!g.rotary)
+        {
+            auto s=State(g,191);
+            s.weapondata[0].m_iWeaponState=17;
+            const auto reloading=Step(s,IN_RELOAD);
+            Check(reloading.weapondata[0].m_fInReload && reloading.weapondata[0].m_iWeaponState==16,
+                "reload clears delayed fire independently of the movement flag");
+        }
+    }
+}
 void Prediction(const Gun& g)
 {
     Select(g);
@@ -711,6 +759,7 @@ int main()
         fixture::Replay(g);
         fixture::CorrectedSpin(g);
         fixture::Events(g);
+        fixture::MovementSpread(g);
         std::cout << g.classname << " checks=" << fixture::checks-start << '\n';
     }
     fixture::SpinPackets();

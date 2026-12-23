@@ -59,11 +59,20 @@ constexpr RotarySequence DecodeSequence(int value)
         ? static_cast<RotarySequence>(value) : RotarySequence::Idle;
 }
 
-constexpr float Spread(const Variant& variant, float accuracy, bool grounded, float speedSquared)
+constexpr float Spread(const Variant& variant, float accuracy, bool grounded, float speedSquared, bool movingShot)
 {
-    if (!grounded) return Rotary(variant) ? .05f + .1f * accuracy : .065f + .75f * accuracy;
-    if (Rotary(variant)) return speedSquared > 0.f ? .04f + .02f * accuracy : .025f + .01f * accuracy;
-    return speedSquared > 140.f * 140.f ? .045f + .095f * accuracy : .04f * accuracy;
+    if (Rotary(variant))
+    {
+        if (!grounded) return .05f + .1f * accuracy;
+        return speedSquared > 0.f ? .04f + .02f * accuracy : .025f + .01f * accuracy;
+    }
+    // MP 11138A33 / client 0272E843. The MG3 checks moving shot before ground contact.
+    if (movingShot) return .04f * accuracy;
+    if (!grounded) return .065f + .75f * accuracy;
+    // Both originals round sqrt(double(speedSquared)) to float before comparing.
+    // The first float above 140^2 (one ULP = 2^-9) still rounds back to 140.
+    constexpr float lastSteady = 140.f * 140.f + 0x1p-9f;
+    return speedSquared > lastSteady ? .045f + .095f * accuracy : .04f * accuracy;
 }
 constexpr float AccuracyAfterTrigger(const Variant& variant, int previous)
 {
@@ -73,6 +82,8 @@ constexpr float AccuracyAfterTrigger(const Variant& variant, int previous)
     return std::min(rotary ? 2.5f : 1.f, .4f + static_cast<float>(count*count*count) / (rotary ? 160.f : 170.f));
 }
 constexpr int WeaponStateDelay = 1, WeaponStateDirection = 2;
+// MG3 snapshot only. Older servers omit this bit. Bits 4 and 8 encode timers.
+constexpr int WeaponStateMovingShot = 16;
 constexpr int MaximumNetworkShots = 255;
 struct Kick
 {

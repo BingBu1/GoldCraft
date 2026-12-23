@@ -2,6 +2,7 @@
 #include "../../native/csol/weapons/machinegun_control.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -56,12 +57,21 @@ void CheckPose(const mg::Variant& v, bool rotary)
         const float still = rotary ? .025f + .01f*a : .04f*a;
         const float moving = rotary ? .04f + .02f*a : .045f + .095f*a;
         const float airborne = rotary ? .05f + .1f*a : .065f + .75f*a;
-        Check(mg::Spread(v, a, true, 0.f) == still, v.id);
-        Check(mg::Spread(v, a, true, .001f) == (rotary ? moving : still), v.id);
-        Check(mg::Spread(v, a, true, 19600.f) == (rotary ? moving : still), v.id);
-        Check(mg::Spread(v, a, true, 19601.f) == moving, v.id);
-        Check(mg::Spread(v, a, false, 0.f) == airborne, v.id);
-        Check(mg::Spread(v, a, false, 19601.f) == airborne, v.id);
+        Check(mg::Spread(v, a, true, 0.f, false) == still, v.id);
+        Check(mg::Spread(v, a, true, .001f, false) == (rotary ? moving : still), v.id);
+        Check(mg::Spread(v, a, true, 19600.f, false) == (rotary ? moving : still), v.id);
+        Check(mg::Spread(v, a, true, 19601.f, false) == moving, v.id);
+        const float low = std::nextafter(19600.f, 19601.f);
+        const float high = std::nextafter(low, 19601.f);
+        Check(static_cast<float>(std::sqrt(double(low))) == 140.f &&
+            static_cast<float>(std::sqrt(double(high))) > 140.f, v.id);
+        Check(mg::Spread(v, a, true, low, false) == (rotary ? moving : still), v.id);
+        Check(mg::Spread(v, a, true, high, false) == moving, v.id);
+        Check(mg::Spread(v, a, false, 0.f, false) == airborne, v.id);
+        Check(mg::Spread(v, a, false, 19601.f, false) == airborne, v.id);
+        Check(mg::Spread(v, a, true, 0.f, true) == still, v.id);
+        Check(mg::Spread(v, a, true, high, true) == (rotary ? moving : still), v.id);
+        Check(mg::Spread(v, a, false, high, true) == (rotary ? airborne : still), v.id);
     }
     // The MG3 increments first. M134 uses the count before the shot.
     constexpr int cubes[]{0,1,8,27,64,125,216,343};
