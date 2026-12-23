@@ -51,7 +51,7 @@ struct BeamWeaponState
     bool Charged() const;
     BeamAction Primary(bool fireOnEmpty);
     BeamAction Secondary();
-    BeamAction FullCharge(unsigned pressedButtons);
+    BeamAction FullCharge(unsigned heldButtons);
     BeamAction DelayedAttack();
     BeamAction ExpireCharge();
     BeamAction UpdateDive(bool onGround, int moveType);

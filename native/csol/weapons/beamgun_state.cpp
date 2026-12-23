@@ -80,13 +80,14 @@ BeamAction BeamWeaponState::Secondary()
     return action;
 }
 
-BeamAction BeamWeaponState::FullCharge(unsigned pressedButtons)
+BeamAction BeamWeaponState::FullCharge(unsigned heldButtons)
 {
     BeamAction action;
     energyFull = energy >= 100;
-    // This is the pressed-button field, not a newly fabricated edge from the
-    // current buttons. The engine adapter must supply its actual input state.
-    if (!energyFull || Charged() || reloading || (pressedButtons & 0x801) != 0x801)
+    // The original checks the current player button mask. Either key may have
+    // been held before the other key is pressed, so this is deliberately not
+    // an edge-only field. The adapter supplies the current command mask.
+    if (!energyFull || Charged() || reloading || (heldButtons & 0x801) != 0x801)
         return action;
     action.animation = BeamChargeEnter;
     action.eventMode = 6;

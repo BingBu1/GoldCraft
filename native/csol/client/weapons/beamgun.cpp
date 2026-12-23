@@ -410,20 +410,22 @@ bool PredictBeamgun(local_state_t* from, local_state_t* to, usercmd_t* cmd, int 
     const bool alive = source.health > 0 && !source.deadflag;
     if (alive && source.m_flNextAttack <= 0)
     {
+        const bool canShoot = (source.iuser3 & 1) && !(source.iuser3 & 2);
+        // Match ItemPostFrame before its native reload transfer. A held pair
+        // becomes eligible on the first command that starts out of reload.
+        if (canShoot) apply(state.ExpireCharge());
+        const auto full = canShoot ? state.FullCharge(cmd->buttons) : BeamAction{};
         if (state.reloading)
         {
             const int added = std::min(80 - state.clip, std::max(0, int(to->client.vuser4[1])));
             state.clip += added; to->client.vuser4[1] -= added; state.reloading = false;
         }
-        const bool canShoot = (source.iuser3 & 1) && !(source.iuser3 & 2);
         if (canShoot)
         {
-            const unsigned pressed = (from->playerstate.oldbuttons ^ cmd->buttons) & cmd->buttons;
-            const auto full = state.FullCharge(pressed);
             if (full.attack != BeamAttack::None) apply(full);
             else
             {
-                apply(state.DelayedAttack()); apply(state.ExpireCharge());
+                apply(state.DelayedAttack());
                 if (state.dive != BeamDive::None)
                     apply(state.UpdateDive((source.flags & FL_ONGROUND) != 0, from->playerstate.movetype));
                 else if ((cmd->buttons & IN_ATTACK2) && state.nextSecondary <= 0) apply(state.Secondary());

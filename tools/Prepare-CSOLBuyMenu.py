@@ -39,6 +39,15 @@ def main():
     items = catalog.split('constexpr Item items[]{', 1)[1].split('\n};', 1)[0]
     catalog_rows = re.findall(
         r'\{\s*(\d+|\w+::Id)\s*,\s*(?:\d+|\w+::Category)\s*,"([^"]+)","[^"]*","([^"]*)",', items)
+    # Keep the native catalogue authoritative at runtime. Check both grade
+    # fields against the exact source rows here, without adding wire fields.
+    grades_by_alias = {}
+    for alias, scenario, overall in re.findall(
+            r'\{[^{}]*?,"([^"]+)","[^"]*","[^"]*",[^{}]*?WeaponSource::(?:Csol|CounterStrike),(-?\d+),(-?\d+)\}', items):
+        if alias in grades_by_alias:
+            raise ValueError(f'Duplicate graded item {alias}')
+        grades_by_alias[alias] = (int(scenario), int(overall))
+    catalog_grades = {}
     for identity, alias, icon in catalog_rows:
         if not icon:
             continue
@@ -53,6 +62,10 @@ def main():
             if not match:
                 raise ValueError(f'Missing weapon identity for {alias}')
             identity = match[1]
+        if alias in grades_by_alias:
+            if int(identity) in catalog_grades:
+                raise ValueError(f'Duplicate graded weapon ID {identity}')
+            catalog_grades[int(identity)] = grades_by_alias.pop(alias)
         name = 'gfx/vgui/basket/' + icon
         if not (source / (name+'.tga')).is_file():
             name = 'gfx/vgui/' + icon
@@ -144,6 +157,19 @@ def main():
         1022: (483, "dragonsword", 4016, 11),
         1023: (363, "skullaxe", 4010, 11),
     }
+    # The two inventory-only knives have no purchase detail card.
+    inventory_only={1020:(504,"balrog9",4017,11),1021:(689,"balrog9b",4029,11)}
+    identities={**item_identity,**inventory_only}
+    if grades_by_alias or catalog_grades.keys()!=identities.keys():
+        raise ValueError('Original grades and native catalogue IDs disagree')
+    for ident,(item_id,resource,in_game,category) in identities.items():
+        row=rows[item_id]
+        if (row[2],int(row[5]),int(row[4]))!=(resource,in_game,category):
+            raise ValueError(f'Unexpected original item identity for host weapon {ident}')
+        modes=row[48].split(',')
+        expected=(int(modes[2]) if len(modes)>2 else -1,int(row[47]))
+        if catalog_grades[ident]!=expected:
+            raise ValueError(f'Unexpected Scenario badge or overall grade for host weapon {ident}')
     # Native weapon-provider record maxClip; Item.csv ammo is not consumed here.
     max_clip={1: 13, 3: 10, 5: 7, 7: 30, 8: 30, 10: 30, 11: 20, 12: 25, 13: 30, 14: 35, 15: 25, 16: 12, 17: 20, 18: 10, 19: 30, 20: 100, 21: 8, 22: 30, 23: 30, 24: 20, 26: 7, 27: 30, 28: 30, 30: 50, 96: 120, 112: 24, 130: 7, 142: 35, 144: 20, 197: 150, 203: 7, 220: 30, 312: 7}
     max_clip.update({191:10, 244:10, 195:30, 245:30, 177:40, 243:40,
@@ -164,8 +190,6 @@ def main():
     info_items=[]
     for ident,(item_id,resource,in_game,category) in item_identity.items():
         row=rows[item_id]
-        if (row[2],atoi(row[5]),atoi(row[4]))!=(resource,in_game,category):
-            raise ValueError(f'Unexpected original item identity for host weapon {ident}')
         values=[vector(row[column]) for column in columns]
         mode_count=max(map(len,values))
         display=[]
@@ -290,6 +314,6 @@ def main():
     for name,data in generated.items():
         path=output/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data);files.append(dict(path=name,bytes=len(data),sha256=hashlib.sha256(data).hexdigest()))
     output.with_suffix('.manifest.json').write_text(json.dumps(dict(inputs=inputs,files=files,
-        priceTextDifferences=price_text_differences),indent=2),encoding='utf8')
+        priceTextDifferences=price_text_differences,scenarioAndItemGrades=catalog_grades),indent=2),encoding='utf8')
     print(json.dumps(dict(files=len(files),images=len(images),bytes=sum(x['bytes'] for x in files))))
 if __name__=='__main__':main()

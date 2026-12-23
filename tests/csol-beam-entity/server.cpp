@@ -10,6 +10,11 @@
 #endif
 #include CSOL_BEAM_ENTITY_SOURCE
 
+// Engine services in this fixture use native ammo slots and the selected
+// damage profile. Neither progression bonuses nor extended slots are active.
+int CSOL_AmmoCount(const CBasePlayer& player,int index){return player.m_rgAmmo[index];}
+void CSOL_SetAmmoCount(CBasePlayer& player,int index,int value){player.m_rgAmmo[index]=value;}
+CSOLWeaponDamageMode CSOL_CurrentWeaponDamageMode(CSOLWeaponDamageMode mode){return mode;}
 CCSOLBeamDamageConfig config;
 bool zombieHuman{};
 bool CSOL_ZombieHuman(CBasePlayer* player){return zombieHuman&&player&&player->IsAlive();}
@@ -34,6 +39,78 @@ void Tick(CBasePlayer& owner,CBeamGun& gun,float dt,int buttons=0)
     gpGlobals->time+=dt;gun.Advance(dt);
     owner.m_flNextAttack=std::max(owner.m_flNextAttack-dt,-.001f);
 }
+void HeldButtons()
+{
+    using namespace csol;
+    constexpr int both=IN_ATTACK|IN_ATTACK2;
+    for(const char* name:{"weapon_beamgun","weapon_beamgunle"})
+    {
+        CBasePlayer owner;entities={&owner};gpGlobals->time=10;
+        CBeamGun gun;gun.pev->classname=name;gun.Spawn();Check(gun.AddToPlayer(&owner));
+        owner.m_pActiveItem=&gun;
+        const auto start=[&]{
+            gun.Removed();gun.m_iClip=80;gun.m_flNextPrimaryAttack=gun.m_flNextSecondaryAttack=0;
+            Check(gun.Deploy());Tick(owner,gun,.11f);owner.m_rgAmmo[2]=100;effects.clear();
+        };
+        const auto state=[&]{weapon_data_t wire{};gun.Pack(&wire);return ReadBeamPrediction(wire);};
+        const auto activations=[&]{
+            return std::count_if(effects.begin(),effects.end(),[](const auto& e){return e.mode==6;});
+        };
+        for(int first:{IN_ATTACK,IN_ATTACK2})
+        {
+            start();
+            owner.m_afButtonPressed=first;Tick(owner,gun,.01f,first);
+            owner.m_afButtonPressed=0;
+            for(int n=0;n<9;++n)Tick(owner,gun,.01f,first);
+            const auto held=state();
+            Check(!held.Charged()&&held.energy==100&&held.nextPrimary>0&&held.nextSecondary>0);
+            Check(first==IN_ATTACK?held.clip==79:held.pending==BeamPending::First);
+            owner.m_afButtonPressed=both^first;Tick(owner,gun,.01f,both|IN_FORWARD);
+            const auto active=state();
+            Check(active.charge==BeamCharge::Beta&&active.energy==0&&active.clip==held.clip);
+            Check(active.pending==BeamPending::None&&active.delayedTime<=0&&lastAnimation==BeamChargeEnter);
+            Check(std::abs(active.chargeTime-6.99f)<.0001f&&activations()==1);
+            owner.m_afButtonPressed=0;
+            for(int n=0;n<23;++n)Tick(owner,gun,.01f,both);
+            Check(activations()==1&&state().energy==0&&state().chargeTime<active.chargeTime);
+            Check(std::none_of(effects.begin(),effects.end(),[](const auto& e){return e.mode==1||e.mode==2;}));
+            start();Tick(owner,gun,.01f,first);Tick(owner,gun,.01f,both^first);
+            Check(activations()==0&&state().energy==100);
+
+            // Late overlap, after multiple shots or the first delayed blast.
+            start();
+            for(int n=0;n<(first==IN_ATTACK?200:80);++n)Tick(owner,gun,.01f,first);
+            Check(first==IN_ATTACK?state().clip<79:state().pending==BeamPending::None);
+            Tick(owner,gun,.01f,both);
+            Check(state().charge==BeamCharge::Beta&&state().energy==0&&activations()==1);
+        }
+        // Earn the last five points with both buttons already down.
+        start();owner.m_rgAmmo[2]=95;
+        for(int n=0;n<10;++n)Tick(owner,gun,.1f,both);
+        Check(activations()==1&&state().charge==BeamCharge::Beta&&state().energy==0);
+
+        // Reach Alpha via the ordinary two secondary attacks. Exactly zero
+        // still belongs to Alpha. Only overlap on the next command.
+        start();Tick(owner,gun,.21f,IN_ATTACK2);Tick(owner,gun,.8f);
+        Tick(owner,gun,.31f,IN_ATTACK2);Tick(owner,gun,.1f);
+        Check(state().charge==BeamCharge::Alpha&&state().energy==100);
+        Tick(owner,gun,state().chargeTime);Check(state().chargeTime==0);
+        Tick(owner,gun,.01f);Check(state().charge==BeamCharge::Alpha&&state().chargeTime<0);
+        Tick(owner,gun,.01f,both);
+        Check(activations()==1&&state().charge==BeamCharge::Beta&&state().energy==0&&lastAnimation==BeamChargeEnter);
+        start();owner.m_rgAmmo[2]=99;Tick(owner,gun,.01f,both);
+        Check(activations()==0&&state().energy==99);
+        start();owner.m_bCanShoot=false;Tick(owner,gun,.01f,both);owner.m_bCanShoot=true;
+        rules.freeze=true;Tick(owner,gun,.01f,both);rules.freeze=false;
+        owner.alive=false;Tick(owner,gun,.01f,both);owner.alive=true;
+        Check(activations()==0&&state().energy==100);
+        start();gun.m_iClip=70;owner.m_rgAmmo[1]=20;gun.Reload();
+        Tick(owner,gun,.01f,both);Check(state().reloading&&state().energy==100);
+        owner.m_flNextAttack=0;Tick(owner,gun,.01f,both);
+        Check(!state().reloading&&state().clip==80&&owner.m_rgAmmo[1]==10&&activations()==0);
+        Tick(owner,gun,.01f,both);Check(activations()==1&&state().energy==0);
+    }
+}
 void SwitchCooldowns()
 {
     for(const char* name:{"weapon_beamgun","weapon_beamgunle"})
@@ -44,7 +121,7 @@ void SwitchCooldowns()
         owner.m_pActiveItem=&gun;Check(gun.Deploy());
         Check(gun.m_flNextPrimaryAttack==.1f&&gun.m_flNextSecondaryAttack==.1f);
         Tick(owner,gun,.11f);owner.m_rgAmmo[2]=100;
-        owner.m_afButtonPressed=IN_ATTACK|IN_ATTACK2;Tick(owner,gun,.01f);
+        owner.m_afButtonPressed=IN_ATTACK|IN_ATTACK2;Tick(owner,gun,.01f,IN_ATTACK|IN_ATTACK2);
         owner.m_afButtonPressed=0;Tick(owner,gun,.31f);
         const int input=dive?IN_ATTACK2:IN_ATTACK;
         Tick(owner,gun,.01f,input);
@@ -87,6 +164,7 @@ int main(int argc,char** argv)
     std::ifstream file(argv[1]);std::string json{std::istreambuf_iterator<char>(file),{}};
     std::string error;Check(config.Parse(json,error));
     CSOL_InitBeamWeapons();CSOL_PrecacheBeamWeapons();
+    HeldButtons();
     SwitchCooldowns();
     for(const char* name:{"weapon_beamgun","weapon_beamgunle"})
     {
@@ -122,9 +200,10 @@ int main(int argc,char** argv)
         Check(csol::ReadBeamPrediction(wire).charge==csol::BeamCharge::Alpha);
         Check(gun.Deploy()&&lastAnimation==csol::BeamChargeDraw);owner.m_pActiveItem=&gun;
         CSOL_RemoveBeamWeapon(&gun);gun.Pack(&wire);Check(csol::ReadBeamPrediction(wire).charge==csol::BeamCharge::None);
-        owner.m_rgAmmo[2]=100;gun.Deploy();owner.m_afButtonPressed=IN_ATTACK|IN_ATTACK2;
-        gun.ItemPostFrame();gun.Pack(&wire);Check(wire.iuser1==0&&csol::ReadBeamPrediction(wire).charge==csol::BeamCharge::Beta);
-        owner.m_afButtonPressed=0;gun.ItemPostFrame();Check(wire.iuser1==0);
+        owner.m_rgAmmo[2]=100;gun.Deploy();
+        owner.pev->button=IN_ATTACK|IN_ATTACK2;gun.ItemPostFrame();gun.Pack(&wire);
+        Check(wire.iuser1==0&&csol::ReadBeamPrediction(wire).charge==csol::BeamCharge::Beta);
+        owner.pev->button=0;
         gun.pev->body=1;gun.Holster();owner.m_pActiveItem=nullptr;gun.Advance(1);gun.Pack(&wire);
         Check(csol::ReadBeamPrediction(wire).charge==csol::BeamCharge::Beta&&wire.fuser1==6);
         Check(gun.Deploy()&&lastAnimation==csol::BeamChargeDraw&&gun.pev->body==1&&gun.pev->skin==0);
@@ -139,8 +218,8 @@ int main(int argc,char** argv)
         for(int gate=0;gate<3;++gate){owner.alive=gate!=0;owner.m_bCanShoot=gate!=1;rules.freeze=gate==2;
             const int before=gun.m_iClip;gun.PrimaryAttack();Check(gun.m_iClip==before);}
         rules.freeze=false;owner.alive=owner.m_bCanShoot=true;gun.Holster();
-        owner.m_rgAmmo[2]=100;gun.Deploy();owner.m_afButtonPressed=IN_ATTACK|IN_ATTACK2;gun.ItemPostFrame();
-        owner.m_afButtonPressed=0;gun.SecondaryAttack();owner.alive=false;gun.Advance(.01f);gun.Pack(&wire);
+        owner.m_rgAmmo[2]=100;gun.Deploy();owner.pev->button=IN_ATTACK|IN_ATTACK2;owner.m_afButtonPressed=IN_ATTACK|IN_ATTACK2;gun.ItemPostFrame();
+        owner.pev->button=0;owner.m_afButtonPressed=0;gun.SecondaryAttack();owner.alive=false;gun.Advance(.01f);gun.Pack(&wire);
         Check(csol::ReadBeamPrediction(wire).dive==csol::BeamDive::None&&effects.back().mode==4&&effects.back().phase==0);
         owner.alive=true;gun.Holster();
         damageMode.value=1;gun.Deploy();gpGlobals->time+=1;hits.clear();effects.clear();gun.Advance(.01f);
@@ -204,7 +283,7 @@ int main(int argc,char** argv)
         gun.Spawn();gun.AddToPlayer(&owner);owner.m_pActiveItem=&gun;
         auto beta=[&] {
             gun.Removed();gun.Deploy();owner.m_rgAmmo[2]=100;
-            owner.m_afButtonPressed=IN_ATTACK|IN_ATTACK2;gun.ItemPostFrame();owner.m_afButtonPressed=0;
+            owner.pev->button=IN_ATTACK|IN_ATTACK2;gun.ItemPostFrame();owner.pev->button=0;
         };
         gpGlobals->time=100;zombieHuman=false;beta();Check(!CSOL_BeamGuardBlocks(&owner,50));
         zombieHuman=true;beta();Check(CSOL_BeamGuardBlocks(&owner,50));

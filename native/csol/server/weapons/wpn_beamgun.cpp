@@ -391,10 +391,12 @@ void CBeamGun::ItemPostFrame()
         if (m_pPlayer && m_pPlayer->IsAlive() && m_fInReload) CBasePlayerWeapon::ItemPostFrame();
         return;
     }
-    const auto full = m_state.FullCharge(m_pPlayer->m_afButtonPressed);
+    // Expiry and overlap are processed in that order on the same command.
+    const auto expired = m_state.ExpireCharge();
+    if (expired.animation >= 0) Apply(expired);
+    const auto full = m_state.FullCharge(static_cast<unsigned>(m_pPlayer->pev->button));
     if (full.attack != csol::BeamAttack::None) { Apply(full); return; }
     Apply(m_state.DelayedAttack());
-    Apply(m_state.ExpireCharge());
     if (m_state.dive != csol::BeamDive::None)
     {
         Apply(m_state.UpdateDive((m_pPlayer->pev->flags & FL_ONGROUND) != 0, m_pPlayer->pev->movetype));

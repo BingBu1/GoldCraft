@@ -12,19 +12,20 @@ void Check(bool ok){++checks;if(!ok)throw std::runtime_error("buy menu contract 
 void CheckDirectOffers()
 {
     using namespace csol::buy;
-    Check(NormalDifficulty == 2 && NightmareDifficulty == 4 && LegendaryGrade == 8);
+    Check(NormalDifficulty == 2 && NightmareDifficulty == 4 && LegendaryGrade == 6);
     Check(MysteryBoxCoinCost == 200);
     const auto* rifle = Find(112);
     Check(rifle && rifle->source == WeaponSource::Csol);
-    for (int grade : {-1, 0, 6, 7, 8, 9}) {
+    for (int grade : {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9}) {
         for (int price : {-1, 0, 1, 32000}) {
             auto sample = *rifle;
-            sample.scenarioGrade = grade;
+            sample.itemGrade = grade;
+            sample.scenarioGrade = grade == 6 ? 0 : 6;
             sample.extendedPrice = price;
-            const bool priced = grade >= 0 && price > 0;
+            const bool priced = grade >= 0 && grade <= 8 && grade != 7 && price > 0;
             Check(IsDirectPurchaseItem(sample) == priced);
             for (int level = 0; level <= 8; ++level) {
-                const int minimum = grade >= 8 ? 4 : 2;
+                const int minimum = grade == 6 || grade == 8 ? 4 : 2;
                 Check(DirectPurchaseAllowed(sample, level) ==
                     (priced && level >= minimum && level <= 7));
             }
@@ -41,18 +42,26 @@ void CheckDirectOffers()
                 Check(MinimumPurchaseDifficulty(item) == 0 && DirectPurchaseAllowed(item, level));
                 continue;
             }
-            const int minimum = item.scenarioGrade >= 8 ? 4 : 2;
+            const bool legendary = item.id == 725 || item.id == 726;
+            Check(item.itemGrade >= 0 && item.itemGrade <= 6 && (item.itemGrade == 6) == legendary);
             Check(DirectPurchaseAllowed(item, level) ==
-                (item.extendedPrice > 0 && item.scenarioGrade >= 0 && level >= minimum));
+                (item.extendedPrice > 0 && level >= (legendary ? 4 : 2)));
         }
     }
+    for (int id : {725,726}) {
+        const auto* item = Find(id);
+        Check(item && item->itemGrade == 6 && item->extendedPrice == 6100);
+        Check(!DirectPurchaseAllowed(*item,3) && DirectPurchaseAllowed(*item,4));
+    }
+    const auto* cannon = Find(144);
+    Check(cannon && cannon->scenarioGrade == 4 && cannon->itemGrade == 5 && DirectPurchaseAllowed(*cannon,2));
     for (int id : {1020, 1021, 1022, 1023}) {
         const auto* knife = Find(id);
         Check(knife && knife->slot == WeaponSlot::Melee && !IsDirectPurchaseItem(*knife));
     }
     for (int id : {45, 77, 59, 76}) {
         const auto* item = Find(id);
-        Check(item && item->category == 5 && item->scenarioGrade == 0);
+        Check(item && item->category == 5 && item->scenarioGrade == 0 && item->itemGrade == 2);
         Check(item->extendedPrice == (id == 45 || id == 77 ? 5750 : 7000));
         Check(!DirectPurchaseAllowed(*item, 1) && DirectPurchaseAllowed(*item, 2));
     }
@@ -89,7 +98,7 @@ int main(int argc,char** argv)
         const auto p=ParsePresentation(json);Check(p.width==606&&(p.height==444||p.height==460));Check(p.slots[0].x==16&&p.slots[0].y==56&&p.slots[0].w==200&&p.slots[0].h==25);Check(p.images.contains(144)&&p.images.contains(220)&&p.images.contains(725)&&p.images.contains(726));
         for (const auto& [id, detail] : p.weaponInfo.items) {
             const auto* item = Find(id);
-            if (item && item->source == WeaponSource::Csol && detail.grade[2] >= 0)
+            if (item && item->itemGrade >= 0 && detail.grade[2] >= 0)
                 Check(item->scenarioGrade == detail.grade[2]);
         }
         const auto resources=Resources(p);Check(resources.size()>20&&resources.front().starts_with("gfx/csol/buy/"));

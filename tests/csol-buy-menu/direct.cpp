@@ -52,6 +52,14 @@ void Check(bool value,const char* text,std::source_location at=std::source_locat
 {++checks;if(!value){++failures;std::cerr<<"FAIL "<<at.line()<<' '<<text<<'\n';}}
 void Log(const char*,...){}
 struct Surface final:vgui::HudTestSurface {
+ struct Label {std::wstring text;std::array<int,4> color;int x,y;};
+ std::vector<Label> labels;
+ std::array<int,4> ink{};int textX{},textY{};bool recordLabels{};
+ void DrawSetTextColor(int r,int g,int b,int a)override{ink={r,g,b,a};}
+ void DrawSetTextPos(int x,int y)override{textX=x;textY=y;}
+ void DrawPrintText(const wchar_t* text,int n)override{
+  if(recordLabels)labels.push_back({std::wstring(text,n),ink,textX,textY});
+ }
  int next=10,w=1280,h=720;std::set<int> live;vgui::VPANEL embedded{1};
  struct Image {int texture,x0,y0,x1,y1;};std::vector<Image> images;int selectedTexture{};bool recordImages{};
  vgui::VPANEL GetEmbeddedPanel()override{return embedded;}
@@ -175,7 +183,7 @@ void MachinegunCatalogTests()
          "each machinegun appears once in its category");
    if(row==rows.end())continue;
    const auto& item=**row;
-   Check(item.extendedPrice==price && item.scenarioGrade==0 &&
+   Check(item.extendedPrice==price && item.scenarioGrade==0 && item.itemGrade==2 &&
          std::string_view(item.alias)==alias && std::string_view(item.image)==image,
          "each machinegun has the expected price, grade and image key");
    Check(presentation.images.contains(id) && presentation.weaponInfo.items.contains(id) &&
@@ -293,16 +301,16 @@ void DirectPurchaseFilter()
        "the same item dispatches once when the server authorizes it");
 
  const Item ordinary = *Find(csolRifle);
- for (int grade : {7,8,9})
+ for (int grade : {5,6,7,8,9})
  {
   Item sample=ordinary;
-  sample.scenarioGrade=grade;
+  sample.itemGrade=grade;
   for (int level : {0,1,2,3,4,7,8})
-   Check(DirectPurchaseAllowed(sample,level)==(level>=(grade==7?2:4) && level<=7),
+   Check(DirectPurchaseAllowed(sample,level)==((grade==5 || grade==6 || grade==8) && level>=(grade==5?2:4) && level<=7),
          "grade threshold is inclusive and invalid difficulties stay closed");
  }
- Item legendary = ordinary;legendary.scenarioGrade=8;
- Item unknown = ordinary;unknown.scenarioGrade=-1;
+ const Item legendary = *Find(725);
+ Item unknown = ordinary;unknown.itemGrade=-1;
  for (int difficulty=1;difficulty<=7;++difficulty)
  {
   Check(DirectPurchaseAllowed(ordinary,difficulty)==(difficulty>=2),"rated CSOL opens at Normal");
@@ -310,6 +318,66 @@ void DirectPurchaseFilter()
   Check(!DirectPurchaseAllowed(unknown,difficulty),"unverified grade never bypasses the gate");
   Check(DirectPurchaseAllowed(*Find(stockRifle),difficulty),"CS 1.6 stays available at every difficulty");
  }
+}
+
+void GradeRows()
+{
+ using Rgba=std::array<int,4>;
+ constexpr Rgba white{255,255,255,255},pink{255,0,180,255},gold{237,169,25,255};
+ constexpr Rgba faded{255,255,255,51},gray{200,200,200,255};
+ constexpr Rgba colors[]{white,white,{105,179,151,255},{105,185,228,255},
+    {205,81,81,255},gold,pink,{171,117,81,255},{170,90,240,255}};
+ for(int i=-1;i<=9;++i)
+  Check(ItemNameColor(i,true,false)==colors[i>=0 && i<=8 ? i : 0],"foreground palette and white fallback");
+ const auto inspect=[&](int id,Rgba expected,bool enabled){
+  const auto& rows=Rows();
+  const auto it=std::find(rows.begin(),rows.end(),Find(id));
+  Check(it!=rows.end(),"priced item remains visible in the menu");
+  if(it==rows.end())return;
+  const int index=int(it-rows.begin()),slot=index%9;
+  page=index/9;
+  const auto r=presentation.slots[slot];
+  const auto inspectLabel=[&](int x,std::wstring_view text,const Rgba& color){
+   return std::count_if(capture.labels.begin(),capture.labels.end(),[&](const Surface::Label& draw){
+    return draw.x==X(r.x+x)&&draw.y==Y(r.y+7)&&draw.text==text&&draw.color==color;
+   })==1;
+  };
+  for(int focus:{-1,slot}){
+   hover=focus;capture.labels.clear();capture.recordLabels=true;Paint();capture.recordLabels=false;
+   Check(inspectLabel(32,itemNames.at(id),expected),"actual item foreground survives pagination and hover");
+   Check(inspectLabel(10,std::to_wstring(slot+1),presentation.colors.at(enabled?"basetext":"labeldimtext")),
+         "key cap foreground is independent of the item grade");
+  }
+ };
+ for(int revision:{16,17,18,22,23,24}){
+  if(legacyOnly && revision>=22)continue;
+  Deliver(Kind::Capability,revision);Check(Load(),"grade test uses negotiated catalogue");
+  Fresh();font=11;titleFont=12;tabFont=13;closeFont=14;Layout();
+  category=8;inspect(144,gold,true);inspect(725,pink,true);inspect(726,pink,true);
+  for(int id:{725,726}){
+   Deliver(Kind::Item,id,Result::Unavailable,7,16000,6100);
+   inspect(id,faded,false);
+   Purchase(*Find(id));Check(visible&&commands.empty(),"locked legendary click sends nothing");
+   query=L"beamgun";rowsCategory=-2;
+   inspect(id,gray,false);
+   Deliver(Kind::Item,id,Result::Available,7,6099,6100);
+   inspect(id,gray,false);
+   Deliver(Kind::Item,id,Result::Available,7,6100,6100);
+   inspect(id,pink,true);
+   query.clear();rowsCategory=-2;
+  }
+  category=1;inspect(130,colors[3],true);inspect(244,colors[4],true);
+  inspect(16,white,true);inspect(896,presentation.colors.at("basetext"),true);
+  category=4;inspect(112,colors[3],true);inspect(181,colors[4],true);
+  category=5;inspect(45,colors[2],true);inspect(197,white,true);
+  category=8;inspect(144,gold,true);
+  Check(presentation.weaponInfo.items.at(725).grade==std::array<int,3>{4,6,6} &&
+        presentation.weaponInfo.items.at(144).grade==std::array<int,3>{4,3,4},
+        "overall name foreground leaves all detail grades intact");
+  std::cout<<"grade catalogue "<<revision<<" verified category/search/hover/key caps and locked rows\n";
+ }
+ Deliver(Kind::Capability);Check(Load(),"restore default catalogue after name-color checks");
+ Fresh();
 }
 
 void StateTests(){
@@ -480,7 +548,7 @@ void HotPath(){
  Fresh();font=11;titleFont=12;tabFont=13;closeFont=14;category=4;Rows();Layout();Paint();
  const auto readBefore=reads,uploadBefore=uploads;allocation_probe::calls=0;allocation_probe::active=true;for(int i=0;i<100;++i)Paint();allocation_probe::active=false;
  std::cout<<"hotpath paint100 allocations="<<allocation_probe::calls<<" reads="<<reads-readBefore<<" uploads="<<uploads-uploadBefore<<'\n';
- Check(reads==readBefore&&uploads==uploadBefore,"warm paint performs no resource reads or texture uploads");
+ Check(!allocation_probe::calls && reads==readBefore && uploads==uploadBefore,"warm paint has no new allocations, resource reads or uploads");
  allocation_probe::calls=0;allocation_probe::active=true;for(int i=0;i<100;++i)Text(0,0,L"x","brightcontroltext");allocation_probe::active=false;
  std::cout<<"hotpath brightcolor100 allocations="<<allocation_probe::calls<<'\n';
  allocation_probe::calls=0;allocation_probe::active=true;for(int i=0;i<100;++i)BuyMenuFrame();allocation_probe::active=false;
@@ -713,7 +781,7 @@ int main(int argc,char** argv){
   else fixture::resourceOverlay=argv[2];
  }
  fixture::Setup();
- try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::NativeControls();fixture::SearchFocus();}
+ try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::NativeControls();fixture::SearchFocus();}
  catch(const std::exception& e){++fixture::failures;std::cerr<<"EXCEPTION "<<e.what()<<'\n';}
  csol::client::extension=nullptr;csol::client::ResetBuyMenu();std::cout<<"checks="<<fixture::checks<<" failures="<<fixture::failures<<'\n';return fixture::failures?1:0;
 }

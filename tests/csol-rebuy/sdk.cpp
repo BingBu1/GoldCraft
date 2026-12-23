@@ -28,6 +28,11 @@
 #include "../../native/csol/server/weapons/weapon_slots.h"
 #include "../../native/csol/server/weapons/wpn_melee.h"
 #include "../../native/csol/server/weapons/wpn_cannon.h"
+#include "../../native/csol/server/weapons/weapon_damage_runtime.h"
+#include "../../native/csol/server/weapons/ammo_registry.h"
+#include "../../native/csol/server/weapons/wpn_beamgun.h"
+#include "../../native/csol/weapons/beamgun_prediction.hpp"
+#include "../../native/csol/weapons/beamgun_effects.hpp"
 #include "../../native/csol/server/weapons/wpn_k3.h"
 #include "../../native/csol/server/weapons/wpn_machineguns.h"
 #include "../../native/csol/weapons/machineguns.hpp"
@@ -76,6 +81,7 @@ struct Fixture {
  CBasePlayer* player{};
  std::vector<std::string> args,events;
  std::vector<std::vector<std::uint8_t>> packets;
+ std::vector<std::vector<std::byte>> beamPackets;
  std::vector<int> debits;
  std::vector<int> addedIds,removedIds;
  std::function<void()> transition;
@@ -127,10 +133,54 @@ struct Fixture {
   g_ReGameHookchains.m_CBasePlayerWeapon_DefaultDeploy.registerHook(Deploy,192);hooks=true;
  }
  explicit Fixture(const std::filesystem::path& root, bool prepareGuest = false, bool nightShop = false,
-  int appliedDifficulty = 1, bool machineguns = false)
+  int appliedDifficulty = 1, bool machineguns = false, bool legendary = false)
   : guestPurchase(prepareGuest) {
   Require(!active,"one actual rebuy SDK fixture per process");active=this;
   engine.files=oberon_chain::BaseResources();
+  if (legendary)
+  {
+   // This fixture starts each requested difficulty through the real loader.
+   // The two-row base fixture is otherwise too short to exercise Nightmare.
+   std::string table="header\r\n";
+   for (int row=1;row<=7;++row)
+   {
+    for (int i=0;i<64;++i) table+=i?",1":"1";
+    table+="\r\n";
+   }
+   engine.files["maps/ZBS_Difficulty_Default.cso"]=difficulty_test::Encrypt(table);
+   // Extend the authored elite records as well. The real rules reject a
+   // selected row without its own property entry before the shop is opened.
+   auto& settings=engine.files.at("maps/ZBS.json");
+   const auto begin=settings.find(R"({"difficulty":2,)");
+   const auto end=settings.find('}',begin);
+   Require(begin!=settings.npos && end!=settings.npos,"fixture elite property for row two exists");
+   const auto comma=settings.find(',',begin);
+   Require(comma<end,"fixture elite property has fields after difficulty");
+   const auto suffix=settings.substr(comma,end-comma+1);
+   std::string extra;
+   for (int row=3;row<=7;++row) extra+=R"(,{"difficulty":)"+std::to_string(row)+suffix;
+   settings.insert(end+1,extra);
+   // The short map fixture omits column 102 and therefore caps at six.
+   // Author a seven-grade map for this test only, via the catalog parser.
+   auto& map=engine.files.at("resource/maplist.csv");
+   const auto split=map.find("\r\n");
+   Require(split!=map.npos && map.find("\r\n",split+2)==map.size()-2 &&
+    std::count(map.begin(),map.begin()+split,',')==58 &&
+    std::count(map.begin()+split+2,map.end(),',')==58,"two 59-field map records");
+   const std::string padding(102-58,',');
+   map.insert(map.size()-2,padding+"7");
+   map.insert(split,padding+"ZSmaxDifficulty");
+   engine.files["resource/item.csv"]+=
+    "9637,beamgun,beamgun,Equipment,6,725\r\n9638,beamgunle,beamgunle,Equipment,6,726\r\n";
+   // Unlike the fake engine file API, the production beam damage loader
+   // opens this fixed path under GET_GAME_DIR in the fresh fixture directory.
+   const auto config=std::filesystem::path("cstrike/csol/weapons/beamgun_damage.json");
+   std::filesystem::create_directories(config.parent_path());
+   std::ofstream file(config,std::ios::binary);
+   file<<Resource(root,"csol/weapons/beamgun_damage.json");
+   file.close();
+   Require(bool(file),"fixture supplies actual damage config for both beam weapons");
+  }
   // Required loader fallback, authored with zero champion schedules. The
   // actual parser validates all 23 columns; no readiness state is overridden.
   engine.files["maps/ZBS_Champ_ZT_Default.cso"]=difficulty_test::Encrypt(
@@ -239,7 +289,7 @@ struct Fixture {
   for(const auto& champion:champions.rows)appearanceResources(champion.type);
   engine.globals.maxClients=4;engine.nextEntity=5;engine.globals.time=1000;
   engine.globals.mapname=Engine::String("zs_deadend");
-  engine.Set("csol_scenario_difficulty",appliedDifficulty == 2 ? "2" : "1");engine.Set("sv_maxvelocity","10000");engine.Prepare("2");
+  engine.Set("csol_scenario_difficulty",std::to_string(appliedDifficulty).c_str());engine.Set("sv_maxvelocity","10000");engine.Prepare("2");
   g_psv_maxvelocity=g_engfuncs.pfnCVarGetPointer("sv_maxvelocity");
   g_engfuncs.pfnFreeFile=[](void* value){if(value)Engine::Free(value);};
   g_engfuncs.pfnCanSkipPlayer=[](const edict_t*){return 0;};
@@ -271,14 +321,32 @@ struct Fixture {
      Require(flags == (FEV_GLOBAL | FEV_RELIABLE) && !owner, "night-shop fixture receives the native global reset event");
     active->engine.Record("playback-event:" + std::to_string(event));
    };
+  if (legendary)
+  {
+   // This fixture has no water or world brushes. Iterate its actual edicts
+   // so the full-charge blast also exercises the owner's exclusion.
+   g_engfuncs.pfnPointContents=[](const float*){return CONTENTS_EMPTY;};
+   g_engfuncs.pfnFindEntityInSphere=[](edict_t* start,const float* center,float radius){
+    for (int i=start?Engine::Index(start)+1:1;i<active->engine.nextEntity;++i)
+    {
+     auto* ed=Engine::At(i);
+     if (!ed->free && (ed->v.origin-Vector(center)).LengthSquared()<=radius*radius) return ed;
+    }
+    return Engine::At(0);
+   };
+  }
   g_engfuncs.pfnCmd_Argc=[](){return int(active->args.size());};
   g_engfuncs.pfnCmd_Argv=[](int i){return active->args.at(i).c_str();};
   g_engfuncs.pfnMessageBegin=[](int,int id,const float*,edict_t*){
    Require(!active->insideMessage,"real engine messages cannot nest");active->insideMessage=true;active->message=id;
-   if(active->engine.messages.contains(Message)&&id==active->engine.messages.at(Message))active->packets.emplace_back();};
+   if(active->engine.messages.contains(Message)&&id==active->engine.messages.at(Message))active->packets.emplace_back();
+   if(active->engine.messages.contains(csol::BeamEffectMessage)&&id==active->engine.messages.at(csol::BeamEffectMessage))
+    active->beamPackets.emplace_back();};
   g_engfuncs.pfnWriteByte=[](int value){
    if(active->engine.messages.contains(Message)&&active->message==active->engine.messages.at(Message))
-    active->packets.back().push_back(std::uint8_t(value));};
+    active->packets.back().push_back(std::uint8_t(value));
+   if(active->engine.messages.contains(csol::BeamEffectMessage)&&active->message==active->engine.messages.at(csol::BeamEffectMessage))
+    active->beamPackets.back().push_back(std::byte(value));};
   g_engfuncs.pfnMessageEnd=[](){Require(active->insideMessage,"real message closes once");active->insideMessage=false;active->message=0;};
   gmsgCurWeapon=0;LinkUserMessages();
   // Real Regamedll_Game_Init initializes these mutable native tables before
@@ -863,7 +931,7 @@ void MachinegunPurchases(Fixture& fixture)
   const int price = mg::Rotary(variant) ? 7000 : 5750;
   Require(CSOL_MachinegunReady(variant.id), variant.classname);
   const auto* item = Find(variant.id);
-  Require(item && item->scenarioGrade == 0 && item->extendedPrice == price,
+  Require(item && item->itemGrade == 2 && item->scenarioGrade == 0 && item->extendedPrice == price,
    "recorded Scenario grade and mode-15 machine gun price");
   const auto* previous = player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
   player.m_iAccount = price - 1;
@@ -894,12 +962,128 @@ void MachinegunPurchases(Fixture& fixture)
  }
 }
 
+// Exercise the purchased entity through the real player, secondary ammo
+// registry, weapon packer and effect message. Hold a positive weapon cooldown
+// so that the first button alone cannot start an unrelated ordinary attack.
+void LegendaryOverlap(Fixture& fixture,CBasePlayerWeapon& gun,int first)
+{
+ auto& player=*fixture.player;
+ if (player.m_pActiveItem!=&gun) Require(player.SwitchWeapon(&gun),"equip the purchased beam weapon");
+ Require(player.m_pActiveItem==&gun && gun.m_iSecondaryAmmoType>0 &&
+  gun.m_iSecondaryAmmoType!=gun.m_iPrimaryAmmoType,"equipped gun has a separate energy pool");
+ const auto freeze=g_pGameRules->m_bFreezePeriod;
+ const auto permitted=player.m_bCanShoot;
+ g_pGameRules->m_bFreezePeriod=FALSE;player.m_bCanShoot=true;
+ CSOL_SetAmmoCount(player,gun.m_iSecondaryAmmoType,100);
+ const auto clip=gun.m_iClip;
+ const float health=player.pev->health;
+ fixture.beamPackets.clear();
+ player.m_flNextAttack=0;
+ gun.m_flNextPrimaryAttack=gun.m_flNextSecondaryAttack=.15f;
+ const auto command=[&](int old,int buttons){
+  player.pev->button=buttons;
+  player.m_afButtonPressed=(old^buttons)&buttons;
+  player.ItemPostFrame();
+  weapon_data_t wire{};CSOL_PackBeamWeapon(&gun,&wire);
+  return csol::ReadBeamPrediction(wire);
+ };
+ const int both=IN_ATTACK|IN_ATTACK2;
+ const auto held=command(0,first);
+ Check(!held.Charged() && held.energy==100 && held.clip==clip && fixture.beamPackets.empty(),
+  "one held button cannot spend the charge");
+ const auto active=command(first,both);
+ Check(active.charge==csol::BeamCharge::Beta && active.chargeTime==7.0f && active.clip==clip &&
+  active.energy==0 && CSOL_AmmoCount(player,gun.m_iSecondaryAmmoType)==0,
+  "the second button alone on the pressed edge activates the real held pair");
+ const auto repeat=command(both,both);
+ csol::BeamEffect effect{};
+ Check(repeat.charge==csol::BeamCharge::Beta && repeat.energy==0 && fixture.beamPackets.size()==1 &&
+  csol::DecodeBeamEffect(fixture.beamPackets.front(),effect) && effect.mode==6 &&
+  effect.weapon==gun.m_iId && effect.owner==player.entindex(),"exactly one correct activation effect");
+ Check(player.pev->health==health,"the owner's own full-charge blast does not injure the shooter");
+ player.pev->button=0;player.m_afButtonPressed=0;
+ g_pGameRules->m_bFreezePeriod=freeze;player.m_bCanShoot=permitted;
+}
+
+void LegendaryPurchases(Fixture& fixture,int level)
+{
+ auto& player=*fixture.player;
+ Require(CSOL_BeamDamageReady(),"actual beam damage config is loaded");
+ Require(fixture.runtime->session->Difficulty().SelectedRow()==level,"requested difficulty is active");
+ const bool allowed=level>=4;
+ Require(CSOL_WriteScenarioDifficultyRequest(allowed?2:4),"stage the opposite eligibility");
+ OwnedKnife(fixture);
+ int token=200;
+ for (int id:{CSOL_WEAPON_BEAMGUN,CSOL_WEAPON_BEAMGUNLE})
+ {
+  const auto* item=Find(id);
+  Require(item && item->itemGrade==6 && item->extendedPrice==6100 && CSOL_CanDeliverScenarioWeapon(&player,id),
+   "real legendary definition and delivery are ready independently of direct purchase policy");
+  const int price=item->extendedPrice;
+  const auto other=id==CSOL_WEAPON_BEAMGUN?CSOL_WEAPON_BEAMGUNLE:CSOL_WEAPON_BEAMGUN;
+  const auto owned=[&](int weapon){return player.GetItemById(static_cast<WeaponIdType>(weapon));};
+  const auto quote=[&](int weapon,int expected,bool enabled){
+   Packet packet{};int count{};
+   for (const auto& raw:fixture.packets)
+    if (Decode(raw,packet) && packet.kind==Kind::Item && packet.request==token && packet.id==weapon)
+    {
+     ++count;
+     Check(packet.price==expected && packet.result==(enabled?Result::Available:Result::Unavailable),
+      "actual catalog price and availability follow the active overall grade");
+    }
+   Check(count==1,"exactly one quote for each real weapon");
+  };
+  player.m_iAccount=price-1;fixture.debits.clear();fixture.packets.clear();
+  auto* previous=player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
+  fixture.Buy(++token,id);
+  quote(id,price,allowed);quote(other,price,allowed);quote(CSOL_WEAPON_CANNON,4100,level>=2);
+  Check(fixture.Last().result==(allowed?Result::Insufficient:Result::Unavailable) &&
+   player.m_iAccount==price-1 && fixture.debits.empty() && player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]==previous,
+   "one dollar short never charges or replaces, a locked grade is rejected before the balance check");
+  player.m_iAccount=price;
+  fixture.Buy(++token,id);
+  Check(fixture.Last().result==(allowed?Result::Success:Result::Unavailable) &&
+   player.m_iAccount==(allowed?0:price) && Charges(fixture)==std::size_t(allowed),
+   "server B purchase at the exact price uses the applied difficulty");
+  Check(fixture.Command({"csol_buy",std::to_string(token),std::to_string(id)}) &&
+   player.m_iAccount==(allowed?0:price) && Charges(fixture)==std::size_t(allowed),
+   "repeated purchase packet never charges twice");
+  if (allowed)
+  {
+   auto* gun=dynamic_cast<CBasePlayerWeapon*>(owned(id));
+   Require(gun && gun->m_pPlayer==&player && gun->m_iClip==80 && !owned(other) &&
+    player.m_rebuyStruct.m_primaryWeapon==id,"real delivered legendary gun and captured identity");
+   LegendaryOverlap(fixture,*gun,IN_ATTACK);
+   gun->m_iClip=63;player.m_iAccount=price;fixture.Replay();
+   Check(owned(id)==gun && gun->m_iClip==63 && player.m_iAccount==price && Charges(fixture)==1,
+    "F2 on the owned legendary preserves both clip and payment");
+   Require(player.DropPlayerItem(STRING(gun->pev->classname)) && !owned(id),"remove the real previous gun before replay");
+  }
+  else Check(!owned(id) && player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]==previous,"locked direct request grants nothing");
+  player.m_rebuyStruct={};
+  player.m_rebuyStruct.m_primaryWeapon=id;
+  player.m_iAccount=price;fixture.debits.clear();
+  fixture.Replay();
+  Check(bool(owned(id))==allowed && player.m_iAccount==(allowed?0:price) &&
+   Charges(fixture)==std::size_t(allowed),"F2 cannot bypass the same grade rule or double-charge");
+  if (allowed)
+  {
+   auto* again=dynamic_cast<CBasePlayerWeapon*>(owned(id));
+   Require(again && again->m_pPlayer==&player,"replay actually grants the requested gun");
+   LegendaryOverlap(fixture,*again,IN_ATTACK2);
+  }
+  Check(fixture.runtime->session->Difficulty().SelectedRow()==level,"pending difficulty never changes this session");
+  std::cout<<"legendary row="<<level<<" id="<<id<<" available="<<allowed
+           <<" replayPaid="<<Charges(fixture)<<" remaining="<<player.m_iAccount<<'\n';
+ }
+}
+
 void DirectPurchase(Fixture& fixture)
 {
  auto& player = *fixture.player;
  const auto* k3 = Find(CSOL_WEAPON_K3);
  const auto* cannon = Find(CSOL_WEAPON_CANNON);
- Require(k3 && cannon && k3->scenarioGrade < LegendaryGrade && cannon->scenarioGrade < LegendaryGrade,
+ Require(k3 && cannon && k3->itemGrade == 1 && cannon->itemGrade == 5,
   "real priced items have recorded original grades");
  Check(fixture.runtime->session->Difficulty().SelectedRow() == NormalDifficulty,
   "normal difficulty is active when the map starts");
@@ -1153,8 +1337,11 @@ int main(int argc,char** argv){
    rebuy_test::PreparePurchaseSettings(std::filesystem::absolute(argv[0]).parent_path() / (group + "-game"),
     legacyConfig, nightShop, group);
    const bool normal = group.starts_with("owned-") || group == "direct-purchase" || group == "machineguns";
-   rebuy_test::Fixture f(resourcePath, group == "guest-purchase", nightShop, normal ? 2 : 1, group == "machineguns");
-   if (nightShop) rebuy_test::NightShop(f);
+   const bool legendary = group.starts_with("legend-") && group.size()==8 && group.back()>='1' && group.back()<='7';
+   const int level = legendary ? group.back()-'0' : normal ? 2 : 1;
+   rebuy_test::Fixture f(resourcePath, group == "guest-purchase", nightShop, level, group == "machineguns", legendary);
+   if (legendary) rebuy_test::LegendaryPurchases(f,level);
+   else if (nightShop) rebuy_test::NightShop(f);
    else if (group == "guest-purchase") rebuy_test::GuestPurchase(f);
    else if (group == "machineguns") rebuy_test::MachinegunPurchases(f);
    else if (group == "ammo-refill") rebuy_test::AmmoRefill(f);

@@ -37,8 +37,10 @@ struct Item {
     std::uint16_t id;int category;const char* alias;const char* name;const char* image;int extendedPrice;
     WeaponSlot slot{WeaponSlot::ByCategory};
     WeaponSource source{WeaponSource::CounterStrike};
-    // Original Item.csv grade for Scenario (0–8); -1 is unverified.
-    int scenarioGrade{-1};
+    // ItemGradeForMode[2] is a detail badge. ItemGrade is the independent
+    // overall grade for the name foreground and the server purchase rule.
+    std::int16_t scenarioGrade{-1};
+    std::int16_t itemGrade{-1};
 };
 // Purchase IDs share a namespace with extended weapons. A high weapon ID is
 // not an equipment-array index (the two CSOL knife bridges use 1022/1023).
@@ -46,18 +48,19 @@ constexpr bool IsStockEquipment(int id) { return id >= 1001 && id <= 1005; }
 constexpr bool IsEquipment(int id) { return IsStockEquipment(id) || guest::cof::light::Find(id); }
 constexpr bool IsAmmunition(int id) { return id == 2001 || id == 2002; }
 constexpr bool IsWeapon(const Item& item) { return !IsEquipment(item.id) && !IsAmmunition(item.id); }
-inline constexpr int NormalDifficulty = 2, NightmareDifficulty = 4, LegendaryGrade = 8;
+inline constexpr int NormalDifficulty = 2, NightmareDifficulty = 4;
+inline constexpr int LegendaryGrade = 6, PaintGrade = 7, EpicGrade = 8;
 inline constexpr int MysteryBoxCoinCost = 200;
 constexpr bool IsDirectPurchaseItem(const Item& item)
 {
     return item.source != WeaponSource::Csol ||
         (IsWeapon(item) && item.extendedPrice > 0 &&
-            item.scenarioGrade >= 0);
+            item.itemGrade >= 0 && item.itemGrade <= EpicGrade && item.itemGrade != PaintGrade);
 }
 constexpr int MinimumPurchaseDifficulty(const Item& item)
 {
     return item.source != WeaponSource::Csol ? 0 :
-        item.scenarioGrade >= LegendaryGrade ? NightmareDifficulty : NormalDifficulty;
+        (item.itemGrade == LegendaryGrade || item.itemGrade == EpicGrade) ? NightmareDifficulty : NormalDifficulty;
 }
 constexpr bool DirectPurchaseAllowed(const Item& item, int appliedDifficulty)
 {

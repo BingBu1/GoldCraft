@@ -379,9 +379,28 @@ void ImagePixels(const MenuTexture& image,const menu::Rect& r,int alpha=255)
     surface->DrawSetColor(255,255,255,alpha);surface->DrawSetTexture(it->second);surface->DrawTexturedRect(r.x,r.y,r.x+r.w,r.y+r.h);
 }
 void Image(const MenuTexture& t,const MenuRect& r,int alpha=255){ImagePixels(t,PixelBounds(r),alpha);}
+using NameColor = std::array<int,4>;
+void Text(int x,int y,std::wstring_view s,const NameColor& color,bool title=false)
+{
+    surface->DrawSetTextFont(title?titleFont:font);
+    surface->DrawSetTextColor(color[0],color[1],color[2],color[3]);
+    surface->DrawSetTextPos(X(x),Y(y));surface->DrawPrintText(s.data(),int(s.size()));
+}
 void Text(int x,int y,std::wstring_view s,const char* color="basetext",bool title=false)
 {
-    const auto& c=MenuColor(presentation.colors,color);surface->DrawSetTextFont(title?titleFont:font);surface->DrawSetTextColor(c[0],c[1],c[2],c[3]);surface->DrawSetTextPos(X(x),Y(y));surface->DrawPrintText(s.data(),int(s.size()));
+    Text(x,y,s,MenuColor(presentation.colors,color),title);
+}
+// BuyNewButton sets only the name's TextImage foreground from ItemGrade.
+// Key caps, background images and the three detail badges are independent.
+constexpr NameColor ItemNameColor(int grade,bool enabled,bool search)
+{
+    constexpr NameColor colors[]{
+        {255,255,255,255}, {255,255,255,255}, {105,179,151,255},
+        {105,185,228,255}, {205,81,81,255}, {237,169,25,255},
+        {255,0,180,255}, {171,117,81,255}, {170,90,240,255}
+    };
+    if(!enabled)return search ? NameColor{200,200,200,255} : NameColor{255,255,255,51};
+    return colors[grade>=0 && grade<=EpicGrade ? grade : 0];
 }
 void Tab(int index)
 {
@@ -401,12 +420,16 @@ void Button(const MenuRect& r,std::wstring_view label,int hit,bool enabled=true)
     Image(b[0],{r.x,r.y,b[0].width,r.h},enabled?255:100);Image(b[1],{r.x+b[0].width,r.y,r.w-b[0].width-b[2].width,r.h},enabled?255:100);Image(b[2],{r.x+r.w-b[2].width,r.y,b[2].width,r.h},enabled?255:100);
     Text(r.x+7,r.y+int((r.h-fontHeight/scale)/2),label,enabled&&hover==hit?"brightcontroltext":enabled?"basetext":"labeldimtext");
 }
-void Slot(const MenuRect& r,std::wstring_view label,int hit,bool enabled=true){
+void Slot(const MenuRect& r,std::wstring_view label,int hit,bool enabled=true,const Item* item=nullptr){
     if(presentation.keyboard.path.empty()){Button(r,std::to_wstring((hit+1)%10)+L"  "+std::wstring(label),hit,enabled);return;}
     Image(presentation.slotBackground[enabled&&hover==hit?1:0],r,enabled?255:110);
     Image(presentation.keyboard,{r.x+3,r.y+4,17,17},enabled?255:110);
-    Text(r.x+10,r.y+7,std::to_wstring((hit+1)%10),enabled?"basetext":"labeldimtext");
-    Text(r.x+32,r.y+7,label,enabled?"basetext":"labeldimtext");
+    constexpr std::wstring_view keys=L"1234567890";
+    Text(r.x+10,r.y+7,keys.substr(hit,1),enabled?"basetext":"labeldimtext");
+    if(item && item->itemGrade>=0)
+        Text(r.x+32,r.y+7,label,ItemNameColor(item->itemGrade,enabled,!query.empty()));
+    else
+        Text(r.x+32,r.y+7,label,enabled?"basetext":"labeldimtext");
 }
 void ItemImage(const Item& item,MenuRect area,int alpha=255){
     const auto it=presentation.images.find(item.id);if(it==presentation.images.end())return;
@@ -788,7 +811,7 @@ void Paint()
     for(int i=0;i<10;++i){
         if(category<0&&query.empty())Slot(presentation.slots[i],categories[i],i,i==9||catalogReady);
         else if(i==9)Slot(presentation.slots[i],L"返回武器分类",i);
-        else if(page*9+i<int(rows.size())){const auto* item=rows[page*9+i];Slot(presentation.slots[i],itemNames.at(item->id),i,CanPurchase(*item));}
+        else if(page*9+i<int(rows.size())){const auto* item=rows[page*9+i];Slot(presentation.slots[i],itemNames.at(item->id),i,CanPurchase(*item),item);}
     }
     if(category>=0||!query.empty()){if(page>0)Button(presentation.previous,L"上一页",10);if((page+1)*9<int(rows.size()))Button(presentation.next,L"下一页",11);if(rows.empty())Text(presentation.info.x,presentation.info.y,L"暂无可用武器","labeldimtext");}
     const Item* selected=nullptr;if((category>=0||!query.empty())&&hover>=0&&hover<9&&page*9+hover<int(rows.size()))selected=rows[page*9+hover];
