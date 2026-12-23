@@ -202,6 +202,9 @@ public Check()
     read_argv(1, op, charsmax(op));
     new bool:local = Loopback(1);
     new bool:alive = local && is_user_alive(1) != 0;
+    // The vote overlay consumes gameplay keys, including the diagnostic binding.
+    if (local && phase == 1 && equal(op, "voteinfo"))
+        client_cmd(1, "csol_scenario_hud_info");
     if (alive && equal(op, "billstart")) {
         charges = debits = lastDebit = lastReason = otherReason = charges30 = charges50 = 0;
         ammoCalls = ammoPaid = ammoFailures = ammoGun = ammoBefore = ammoEntity = auditInvalid = 0;
