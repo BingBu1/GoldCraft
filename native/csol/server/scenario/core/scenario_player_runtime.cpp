@@ -2174,7 +2174,7 @@ bool CCSOLScenarioPlayerRuntime::SetActiveSkill(const EHANDLE& player,
     auto keepAlive = shared_from_this();
     const auto state = Resolve(player);
     if (!state || state->retiringCharacterSkillEffects) return false;
-    const auto previous = state->activeSkill;
+    auto previous = state->activeSkill;
     const auto life = state->skillLifeSerial;
     csol::scenario::ConfigError retirementError;
     RetireCharacterSkillEffects(player, retirementError);
@@ -2186,9 +2186,11 @@ bool CCSOLScenarioPlayerRuntime::SetActiveSkill(const EHANDLE& player,
     }
     state->activeSkillUnavailable = false;
     state->skillFailure.clear();
-    auto retired = std::exchange(state->activeSkill, std::move(skill));
+    state->activeSkill = std::move(skill);
     const auto revision = ++state->activeSkillRevision;
-    retired.reset();
+    // Release the guard before checking the revision. The destructor can
+    // bind a replacement skill or retire the player synchronously.
+    previous.reset();
     return Resolve(player) == state && state->activeSkillRevision == revision;
 }
 
@@ -2214,6 +2216,10 @@ bool CCSOLScenarioPlayerRuntime::ReadEntitySource(CBaseEntity& entity, int& valu
     if (typeid(entity) == typeid(CBasePlayer) || typeid(entity) == typeid(CCSOLScenarioMonster)) return true;
     if (const auto* weapon = dynamic_cast<const CBasePlayerWeapon*>(&entity))
     {
+        // MP source getter +0x138 is constant for these two concrete types.
+        // Weapon notification callbacks still check the registered ID.
+        if (typeid(*weapon) == typeid(CKnife)) { value = WEAPON_KNIFE; return true; }
+        if (typeid(*weapon) == typeid(CHEGrenade)) { value = WEAPON_HEGRENADE; return true; }
         if (CSOL_NativeWeaponMonsterCallbacks(*weapon) ||
             CSOL_CannonEmptyMonsterKillCallbacks(*weapon) || CSOL_BeamEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_TKnifeEmptyMonsterKillCallbacks(*weapon) || CSOL_K3EmptyMonsterKillCallbacks(*weapon) ||

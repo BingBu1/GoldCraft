@@ -442,11 +442,13 @@ bool CCSOLScenarioMonster::CompleteFree()
 
 void CCSOLScenarioMonster::OnDestroy()
 {
-    CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(m_pool));
+    auto* owner = m_pool;
+    auto scope = owner ? CSOLScenarioSdkScope(CSOL_ScenarioOwnerRules(owner)) : CSOLScenarioSdkScope{};
     if (m_destroying) return;
     m_destroying = true;
-    CSOL_ClearBodyStain(*this);
-    auto* owner = m_pool;
+    // Even detached exports can outlive map access. The rules reset the
+    // stain registry on retirement. Always finish private-data cleanup.
+    if (owner ? owner->EntityAccessAllowed() : scope.Current()) CSOL_ClearBodyStain(*this);
     m_pool = nullptr; // Destructors may reenter; detach before releasing them.
     m_type = nullptr;
     m_behaviorReady = false;

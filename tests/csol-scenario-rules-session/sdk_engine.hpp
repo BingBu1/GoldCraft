@@ -56,7 +56,8 @@ struct Engine
     inline static std::map<std::string,std::optional<std::string>> startupArguments;
     globalvars_t globals{};
     std::array<edict_t, Capacity> edicts{};
-    std::array<char, 1024 * 1024> strings{};
+    // The damage suite retains string offsets across map clears (2.82 MB measured).
+    std::array<char, 4 * 1024 * 1024> strings{};
     std::size_t nextString{1};
     DLL_FUNCTIONS api{};
     NEW_DLL_FUNCTIONS newApi{};

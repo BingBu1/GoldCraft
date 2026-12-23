@@ -2,7 +2,7 @@
 // Preparation only: complete matched SDK objects, actual root/provider/Golden
 // code, controlled engine and typed ability edges. Independent provider cases
 // stop at the real clearpoint gate; registered rules also cover Combat assembly.
-#include "../csol-scenario-rules-session/sdk_engine.hpp"
+#include "../csol-scenario-rules-session/service_resources.hpp"
 #include "../../native/csol/server/scenario/core/scenario_death_services.h"
 #include "../../native/csol/server/scenario/core/scenario_runtime.h"
 #include "../../native/csol/server/scenario/core/scenario_player_runtime.h"
@@ -52,7 +52,7 @@ std::map<std::string, std::string> Resources()
     files["resource/buff/BuffWeapon.cso"] = Encrypt("header\r\n");
     files["resource/FloatingDamage/FloatingDamageInfo.jsoo"] = Encrypt(
         R"({"FLOATING_DMG_STYLE":{"MODE":[15]}})");
-    files["maps/ZBS.json"] = "{}";
+    ServiceResources::Insert(files);
     files["resource/item.csv"] = ";metadata\r\n;ID,Name,resource,ClassName,Category,InGameID\r\n"
         "161,defaultKnife,defaultKnife,Equipment,11,4000\r\n31,HEGrenade,HEGrenade,Equipment,6,2003\r\n"
         "1036,AK47,AK47,Equipment,2,28\r\n";
@@ -105,8 +105,8 @@ struct UnusedExecutor final : CCSOLMonsterDeathExecutor
 struct Fixture
 {
     Engine& engine;
-    std::shared_ptr<CCSOLScenarioRuntime> runtime = std::make_shared<CCSOLScenarioRuntime>();
-    std::shared_ptr<CCSOLScenarioSession> session = runtime->session;
+    std::shared_ptr<CCSOLScenarioRuntime> runtime;
+    std::shared_ptr<CCSOLScenarioSession> session;
     std::shared_ptr<CCSOLScenarioPlayerRuntime> players;
     std::shared_ptr<CCSOLScenarioDrops> drops;
     std::shared_ptr<CCSOLScenarioDeathServices> deaths;
@@ -117,8 +117,9 @@ struct Fixture
     CCSOLScenarioMonster* monster{};
     explicit Fixture(Engine& e) : engine(e)
     {
-        e.Clear(); e.files = Resources(); e.globals.time = 10; e.Prepare("0");
-        g_pGameRules = InstallGameRules(); Require(g_pGameRules && !CSOL_RulesRejected(), "native rules host an independent real Runtime");
+        e.Clear(); e.files = Resources(); e.globals.time = 10; e.Prepare("2");
+        runtime = InstallServiceRuntime();
+        session = runtime->session;
         e.onTrace = [](edict_t*, TraceResult& trace) { trace.flFraction = 0.5f; trace.vecEndPos = Vector(0, 0, 0); };
         Require(session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, CSOLScenarioResourceScope::Combat), "real Combat resources prepare component cases");
         deaths = runtime->deathServices = std::make_shared<CCSOLScenarioDeathServices>(runtime);
@@ -226,7 +227,8 @@ struct SourceProbe final : CBaseEntity, CSOLWeaponDamageSource
 
 void RootSourceCases(Engine& engine)
 {
-    for (int kind = 0; kind != 7; ++kind)
+    struct UnregisteredWeapon final : CBasePlayerWeapon {};
+    for (int kind = 0; kind != 8; ++kind)
     {
         Fixture f(engine); auto ability = std::make_shared<SkillState>(); Bind(f, ability);
         auto* knife = f.Weapon<CKnife>(WEAPON_KNIFE); f.player->m_pActiveItem = knife;
@@ -236,7 +238,8 @@ void RootSourceCases(Engine& engine)
         if (kind == 3) source = f.Player(2); // Different player does not borrow attacker active ID.
         if (kind == 4) { auto* probe = f.Entity<SourceProbe>(); probe->state = &sourceState; source = probe; }
         if (kind == 5) source = knife;
-        if (kind == 6) source = f.Entity<CBaseEntity>();
+        if (kind == 6) source = f.Weapon<UnregisteredWeapon>(999);
+        if (kind == 7) source = f.Entity<CBaseEntity>();
         auto call = f.Call(source); ConfigError error;
         const bool success = f.players->RootMonsterKilled(call, error);
         const bool selected = kind == 1 || kind == 4 || kind == 5;
@@ -355,6 +358,9 @@ void ProviderMethods(Engine& engine)
     Check(f.deaths->MoneyExtractor(call, EHANDLE(f.player), enabled, error) && enabled,
         "provider reads actual profile flag independently of character feature");
     int option = -99; error = {};
+    Require(f.runtime->room.moneyOption && f.deaths->RoomOption(call, option, error) &&
+        option == *f.runtime->room.moneyOption, "provider reads the room value installed by GameRules");
+    f.runtime->room.moneyOption.reset(); option = -99; error = {};
     Check(!f.deaths->RoomOption(call, option, error) && option == -99 && !error.message.empty(),
         "unconfigured optional room value fails rather than inventing zero");
     for (int value : {0, 800})
@@ -467,8 +473,14 @@ void ProviderGateAndLifecycle(Engine& engine)
     }
     {
         Fixture f(engine); auto call = f.Call(); ConfigError error;
-        f.runtime.reset();
-        Check(call.Current() && !f.deaths->Players() && !f.deaths->RulesDeath(call, error),
+        // The registered runtime is retained by GameRules. Give the expiry
+        // case its own owner, sharing the live session and player registry.
+        auto owner = std::make_shared<CCSOLScenarioRuntime>();
+        owner->session = f.session; owner->players = f.players;
+        auto provider = owner->deathServices = std::make_shared<CCSOLScenarioDeathServices>(owner);
+        Require(provider->Players() == f.session->Players() && provider->Players(), "provider resolves its live temporary owner");
+        owner.reset();
+        Check(call.Current() && !provider->Players() && !provider->RulesDeath(call, error),
             "provider's weak Runtime does not prolong or fabricate an expired authority");
     }
     {
@@ -564,8 +576,8 @@ void ProviderPrecacheCancellation(Engine& engine)
 {
     for (bool replace : {false, true})
     {
-        engine.Clear(); engine.files = Resources(); engine.Prepare("0"); g_pGameRules = InstallGameRules();
-        auto runtime = std::make_shared<CCSOLScenarioRuntime>();
+        engine.Clear(); engine.files = Resources(); engine.Prepare("2");
+        auto runtime = InstallServiceRuntime();
         Require(runtime->session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, CSOLScenarioResourceScope::Combat), "actual precached Combat session owns provider resource load");
         auto deaths = runtime->deathServices = std::make_shared<CCSOLScenarioDeathServices>(runtime);
         GoldenFile file(std::string("{}")); ResourceError error;
@@ -1013,8 +1025,8 @@ void ShutdownRuntimeFinalization(Engine& engine)
 void ShutdownArchiveDuringPrecache(Engine& engine)
 {
     ArchiveDirectory temporary;
-    engine.Clear(); engine.files = Resources(); engine.Prepare("0"); g_pGameRules = InstallGameRules();
-    auto runtime = std::make_shared<CCSOLScenarioRuntime>();
+    engine.Clear(); engine.files = Resources(); engine.Prepare("2");
+    auto runtime = InstallServiceRuntime();
     struct LoadGuard
     {
         std::shared_ptr<CCSOLScenarioRuntime> runtime;
@@ -1264,9 +1276,7 @@ struct RoundRulesFixture
         rules->RestartRound();
         Require(!CSOL_RulesRejected() && rules->IsGameStarted() && rules->IsFreezePeriod() && wire.cleanups == 1,
             "public RestartRound enters actual Combat and performs real map cleanup once");
-        rules->Think();
-        Require(!CSOL_RulesRejected() && !rules->IsFreezePeriod() && !rules->m_bRoundTerminating,
-            "actual Think thaws the zero-duration freeze after its manager update");
+        Thaw();
         wire.packets.clear();
     }
     CBasePlayer* Player(int index, const Vector& origin)
@@ -1285,6 +1295,16 @@ struct RoundRulesFixture
     {
         Require(g_pGameRules == rules, "round tick never enters a retired rules pointer");
         engine.globals.time = time; rules->Think();
+    }
+    void Thaw()
+    {
+        const float until = engine.globals.time + 20.0f;
+        Tick(until - 0.25f);
+        Require(!CSOL_RulesRejected() && rules->IsFreezePeriod() && !rules->m_bRoundTerminating,
+            "scenario preparation is independent of mp_freezetime");
+        Tick(until);
+        Require(!CSOL_RulesRejected() && !rules->IsFreezePeriod() && !rules->m_bRoundTerminating,
+            "actual Think thaws at the twenty-second scenario deadline");
     }
     void Scans(int count)
     { for (int i=0;i<count;++i) Tick(engine.globals.time+0.25f); }
@@ -1353,7 +1373,7 @@ void RegisteredRulesRoundSuccess(Engine& engine)
         Require(!CSOL_RulesRejected() && !f.rules->m_bRoundTerminating && f.rules->IsFreezePeriod() &&
             f.rules->m_flRestartRoundTime == 0 && f.wire.cleanups == 2,
             "deadline runs the actual pending RestartRound once and clears its old deadline");
-        f.Tick(deadline+0.25f); f.wire.packets.clear(); f.Scans(engine.globals.maxClients);
+        f.Thaw(); f.wire.packets.clear(); f.Scans(engine.globals.maxClients);
         Check(!f.rules->m_bRoundTerminating && f.rules->m_iNumCTWins == 1 && f.wire.packets.empty(),
             "old spatial group is inactive after the pending target commits");
         f.Reach(Vector(128,0,0));
@@ -1413,9 +1433,13 @@ void RegisteredRulesRoundReentry(Engine& engine)
         f.rules->RestartRound();
         Require(!CSOL_RulesRejected() && !f.rules->m_bRoundTerminating && f.wire.cleanups == 2,
             "explicit external restart consumes the already committed next stage outside its callback");
+        const auto thaw = engine.globals.time + 20.0f;
         f.Tick(engine.globals.time+0.25f); f.wire.packets.clear(); f.Tick(oldDeadline);
         Check(f.wire.cleanups == 2 && !f.rules->m_bRoundTerminating && f.wire.packets.empty(),
             "old automatic deadline cannot advance a second time after an explicit restart");
+        Require(f.rules->IsFreezePeriod() && engine.globals.time < thaw, "superseded deadline precedes preparation end");
+        f.Tick(thaw);
+        Require(!f.rules->IsFreezePeriod() && f.wire.cleanups == 2,"external restart thaws only at its own deadline");
         f.Reach(Vector(128,0,0));
         Check(!CSOL_RulesRejected() && f.rules->m_iNumCTWins == 2 && f.rules->m_bRoundTerminating,
             "external restart commits group two rather than replaying or skipping the pending target");
@@ -1512,7 +1536,7 @@ float ReachFinalWait(RoundRulesFixture& f)
     Require(!CSOL_RulesRejected() && f.rules->m_iNumCTWins == 1 && f.rules->m_bRoundTerminating,
         "finish-policy setup reaches its intermediate stage through real spatial g");
     const float deadline = f.rules->m_flRestartRoundTime;
-    f.Tick(deadline); f.Tick(deadline+0.25f);
+    f.Tick(deadline); f.Thaw();
     f.Reach(Vector(128,0,0));
     Require(!CSOL_RulesRejected() && f.rules->m_iNumCTWins == 2 && f.rules->m_bRoundTerminating &&
         f.rules->m_flRestartRoundTime > f.engine.globals.time && !f.rules->IsGameOver(),
@@ -1701,7 +1725,7 @@ void ReachFinalPlaying(RoundRulesFixture& f)
     Require(!CSOL_RulesRejected() && f.wire.Completion(f.engine.messages.at("MPToCL"),gmsgTeamScore,1,false),
         "intermediate completion has exactly five packets and no final-clear prompt");
     const auto deadline = f.rules->m_flRestartRoundTime;
-    f.Tick(deadline); f.Tick(deadline+0.25f); f.wire.packets.clear();
+    f.Tick(deadline); f.Thaw(); f.wire.packets.clear();
     Require(!f.rules->m_bRoundTerminating && f.rules->m_flRestartRoundTime == 0 && f.rules->m_iNumCTWins == 1,
         "actual pending restart reaches second stage before testing final text callbacks");
 }
@@ -1795,16 +1819,15 @@ constexpr const char* BossSkillCsv =
 struct SessionResourceFixture
 {
     Engine& engine;
-    CCSOLScenarioSession session;
+    std::shared_ptr<CCSOLScenarioSession> session;
     explicit SessionResourceFixture(Engine& value) : engine(value)
     {
-        engine.Clear(); engine.files = Resources(); engine.Prepare("0");
-        g_pGameRules = InstallGameRules();
-        Require(g_pGameRules && !CSOL_RulesRejected(), "native rules host an independent Session resource test");
+        engine.Clear(); engine.files = Resources(); engine.Prepare("2");
+        session = InstallServiceRuntime()->session;
     }
     ~SessionResourceFixture()
     {
-        Check(session.Deactivate(), "resource Session fixture performs real orderly teardown");
+        Check(session->Deactivate(), "resource Session fixture performs real orderly teardown");
         engine.Clear();
     }
 };
@@ -1814,18 +1837,31 @@ struct ModelFileSessionEdges
     inline static ModelFileSessionEdges* active{};
     enginefuncs_t saved{g_engfuncs};
     std::vector<std::string> order, precaches;
+    const char* excluded{};
+    static bool Observed(const char* path)
+    {
+        return !std::strcmp(path,"models/player/zombi_host/zombi_host.mdl") ||
+            !std::strcmp(path,"models/player/zombi_origin/zombi_origin.mdl") ||
+            !std::strcmp(path,"models/player/speed_zombi_host/speed_zombi_host.mdl");
+    }
     ModelFileSessionEdges()
     {
         Require(!active, "one model-file engine callback wrapper"); active = this;
         g_engfuncs.pfnGetFileSize = [](const char* path)
         {
-            auto& self = *active; self.order.push_back(std::string("size:") + path);
+            auto& self = *active;
+            if (Observed(path)) self.order.push_back(std::string("size:") + path);
+            if (self.excluded && !std::strcmp(self.excluded, path)) return -1;
             return self.saved.pfnGetFileSize(path);
         };
         g_engfuncs.pfnPrecacheModel = [](const char* path)
         {
-            auto& self = *active; self.order.push_back(std::string("model:") + path);
-            self.precaches.emplace_back(path);
+            auto& self = *active;
+            if (Observed(path))
+            {
+                self.order.push_back(std::string("model:") + path);
+                self.precaches.emplace_back(path);
+            }
             return self.saved.pfnPrecacheModel(path);
         };
     }
@@ -1857,12 +1893,12 @@ void SessionModelFiles(Engine& engine)
             "model-file cases begin with explicit nonempty filesystem fixtures");
         if (!accepted)
         {
-            if (variant % 2 == 0) engine.files.erase(rejectedPath);
+            if (variant % 2 == 0) { engine.files.erase(rejectedPath); edges.excluded = rejectedPath; }
             else engine.files.at(rejectedPath).clear();
         }
         const int allocations = engine.allocations;
         const auto privateBlocks = engine.privateBlocks.size();
-        const bool loaded = f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, CSOLScenarioResourceScope::Combat);
+        const bool loaded = f.session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, CSOLScenarioResourceScope::Combat);
         Check(engine.buffers.empty(), "model-file gate releases all preceding resource buffers");
         std::vector<std::string> expectedOrder = fixedPath ?
             std::vector<std::string>{std::string("size:") + host, std::string("size:") + origin} :
@@ -1873,26 +1909,29 @@ void SessionModelFiles(Engine& engine)
             "Session checks the required fixed and catalog model paths before the first model precache");
         if (!accepted)
         {
-            Check(!loaded && f.session.State() == CSOLScenarioSessionState::Failed &&
-                f.session.Error().path == rejectedPath && f.session.Error().detail.message ==
-                    std::string("required scenario monster model is missing or empty: ") + rejectedPath,
+            Check(!loaded && f.session->State() == CSOLScenarioSessionState::Failed &&
+                f.session->Error().path == rejectedPath && f.session->Error().detail.message ==
+                    std::string("required scenario monster resource is missing or empty: ") + rejectedPath,
                 "missing and empty model files fail Combat with the exact offending path");
-            Check(edges.precaches.empty() && !f.session.Models().Ready() &&
-                f.session.Monsters().RegisteredCount() == 0 && !f.session.ScenarioNavigation() &&
+            Check(edges.precaches.empty() && !f.session->Models().Ready() &&
+                f.session->Monsters().RegisteredCount() == 0 && !f.session->ScenarioNavigation() &&
                 engine.allocations == allocations && engine.privateBlocks.size() == privateBlocks,
-                "a later bad model prevents every model precache, model publication, NAV and monster allocation");
-            Check(!f.session.Activate() && f.session.State() == CSOLScenarioSessionState::Failed &&
-                f.session.Error().path == rejectedPath && edges.precaches.empty(),
+                "a bad catalog entry prevents monster precache, publication, NAV and monster allocation");
+            Check(!f.session->Activate() && f.session->State() == CSOLScenarioSessionState::Failed &&
+                f.session->Error().path == rejectedPath && edges.precaches.empty(),
                 "a rejected model file cannot continue into Session activation");
         }
         else
         {
-            Check(loaded && f.session.State() == CSOLScenarioSessionState::Precached &&
-                f.session.Models().Ready() && f.session.Monsters().RegisteredCount() == CCSOLMonsterPool::Capacity &&
-                f.session.ScenarioNavigation(),
+            Check(loaded && f.session->State() == CSOLScenarioSessionState::Precached &&
+                f.session->Models().Ready() && f.session->Monsters().RegisteredCount() == CCSOLMonsterPool::Capacity &&
+                f.session->ScenarioNavigation(),
                 "nonempty fixed and catalog model fixtures allow the actual Combat model, NAV and pool stages");
             // Pool Spawn legitimately precaches its initial origin model again.
-            Check(edges.precaches.size() >= 2 && edges.precaches[0] == host && edges.precaches[1] == speed,
+            // The champion directory can also request the origin model.
+            const auto first = std::find(edges.precaches.begin(),edges.precaches.end(),host);
+            const auto second = std::find(edges.precaches.begin(),edges.precaches.end(),speed);
+            Check(first != edges.precaches.end() && second != edges.precaches.end() && first < second,
                 "the successful Session precaches both authored catalog models before pool creation");
         }
     }
@@ -1950,50 +1989,50 @@ void SessionBossSkills(Engine& engine)
         bool busyObserved{};
         edges.edge = [&](char)
         {
-            const auto state = f.session.State();
-            Check(!f.session.BossSkills() && f.session.Busy() &&
-                !f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !f.session.Activate() && !f.session.Deactivate() &&
-                f.session.State() == state, "real Session remains busy and exposes no SK snapshot through load/release callbacks");
+            const auto state = f.session->State();
+            Check(!f.session->BossSkills() && f.session->Busy() &&
+                !f.session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test") && !f.session->Activate() && !f.session->Deactivate() &&
+                f.session->State() == state, "real Session remains busy and exposes no SK snapshot through load/release callbacks");
             busyObserved = true;
         };
-        const bool loaded = f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,
+        const bool loaded = f.session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,
             selection ? CSOLScenarioResourceScope::Selection : CSOLScenarioResourceScope::Combat);
         edges.edge = {};
         Check(loaded == (variant != 4) && edges.loads == (selection ? 0 : 1) &&
             edges.frees == (selection || variant == 1 ? 0 : 1) && engine.buffers.empty(),
             "actual Selection/Combat scope preserves missing/zero/valid/malformed SK distinctions and buffer ownership");
         if (selection)
-            Check(!f.session.BossSkills() && !busyObserved && f.session.Monsters().RegisteredCount() == 0,
+            Check(!f.session->BossSkills() && !busyObserved && f.session->Monsters().RegisteredCount() == 0,
                 "Selection skips even a malformed SK and does not create the combat pool");
         else if (variant == 4)
-            Check(f.session.State() == CSOLScenarioSessionState::Failed && !f.session.BossSkills() &&
-                f.session.Error().path == BossSkillPath && f.session.Monsters().RegisteredCount() == 0,
+            Check(f.session->State() == CSOLScenarioSessionState::Failed && !f.session->BossSkills() &&
+                f.session->Error().path == BossSkillPath && f.session->Monsters().RegisteredCount() == 0,
                 "nonempty bad SK fails Combat before monster pool creation");
         else
         {
-            const auto skills = f.session.BossSkills();
+            const auto skills = f.session->BossSkills();
             Require(skills && skills->Table().rows.size() == (variant == 3 ? 1u : 0u),
                 "successful Combat owns the current parsed or explicitly empty shared SK table");
-            Check(f.session.Monsters().RegisteredCount() == CCSOLMonsterPool::Capacity && busyObserved,
+            Check(f.session->Monsters().RegisteredCount() == CCSOLMonsterPool::Capacity && busyObserved,
                 "successful SK stage precedes the actual wave pool");
             if (variant == 3)
             {
                 csol::scenario::BossSkillClocks clocks;
                 Require(skills->CommitSelection(0,10,clocks) && skills->CacheSequence(0,7),
                     "Session borrower owns shared cooldown and animation cache");
-                Check(f.session.BossSkills() == skills && f.session.Monsters().RegisteredCount() == CCSOLMonsterPool::Capacity &&
+                Check(f.session->BossSkills() == skills && f.session->Monsters().RegisteredCount() == CCSOLMonsterPool::Capacity &&
                     skills->State(0)->cooldownDeadline == 13 && skills->State(0)->sequence == 7,
                     "before Deactivate the Session owns SK state beside its registered pool");
                 // UTIL_Remove marks FL_KILLME; it does not synchronously free
                 // engine private data. Observe only this API's visible state.
-                const bool cleared = f.session.Deactivate();
-                Check(cleared && !f.session.BossSkills() && skills->State(0)->cooldownDeadline == 13 &&
+                const bool cleared = f.session->Deactivate();
+                Check(cleared && !f.session->BossSkills() && skills->State(0)->cooldownDeadline == 13 &&
                     skills->State(0)->sequence == 7,
                     "Deactivate clears SK publication while explicit old snapshot remains accessible");
-                Require(f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat),
+                Require(f.session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat),
                     "same Session can load a fresh SK map generation after orderly teardown");
-                Check(f.session.BossSkills() != skills && f.session.BossSkills()->State(0)->sequence == -1 &&
-                    f.session.BossSkills()->State(0)->cooldownDeadline == 0,
+                Check(f.session->BossSkills() != skills && f.session->BossSkills()->State(0)->sequence == -1 &&
+                    f.session->BossSkills()->State(0)->cooldownDeadline == 0,
                     "reload creates independent row state without resetting the retained old generation");
             }
         }
@@ -2006,14 +2045,14 @@ void SessionBossSkills(Engine& engine)
         edges.edge = [&](char at)
         {
             if (at != boundary || cancellations) return;
-            ++cancellations; f.session.RevokeEntityAccess();
-            Check(!f.session.Map().EntityAccessAllowed() && f.session.Busy() && !f.session.Deactivate(),
+            ++cancellations; f.session->RevokeEntityAccess();
+            Check(!f.session->Map().EntityAccessAllowed() && f.session->Busy() && !f.session->Deactivate(),
                 "actual SK callback revokes Session access immediately while orderly cleanup stays busy");
         };
-        Check(!f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat) &&
+        Check(!f.session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat) &&
             cancellations == 1 && edges.loads == 1 && edges.frees == 1 && engine.buffers.empty() &&
-            !f.session.BossSkills() && f.session.Monsters().RegisteredCount() == 0 &&
-            f.session.Error().detail.message.empty(),
+            !f.session->BossSkills() && f.session->Monsters().RegisteredCount() == 0 &&
+            f.session->Error().detail.message.empty(),
             "SK load/release revocation cancels actual Combat before publication and pool creation without a fabricated resource error");
         edges.edge = {};
     }

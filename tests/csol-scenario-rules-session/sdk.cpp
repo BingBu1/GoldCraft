@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Layer B links complete production SDK units, real rules/player constructors,
 // real hookchains and API wrappers. Only engine edges and probe entities vary.
-#include "sdk_engine.hpp"
+#include "service_resources.hpp"
 #include "../../native/csol/server/scenario/core/scenario_spawn_points.h"
 #include "../../native/csol/server/scenario/core/scenario_trigger.h"
 #include "../../native/csol/server/scenario/monsters/scenario_monster_pool.h"
@@ -11,6 +11,7 @@
 #include <bit>
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 
 // ReGameDLL client.cpp defines this internal command entry.
 void EXT_FUNC InternalCommand(edict_t*, const char*, const char*);
@@ -24,8 +25,8 @@ void ScenarioEntityAccessCases(sdk_test::Engine& engine);
 void ScenarioProtectionCases(sdk_test::Engine& engine);
 void ScenarioDeathRuntimeCases(sdk_test::Engine& engine);
 void ScenarioDeathServicesCases(sdk_test::Engine& engine);
-void ScenarioMonsterServicesCases(sdk_test::Engine& engine, const char* resources);
-void ScenarioWaveServicesCases(sdk_test::Engine& engine, const char* resources);
+void ScenarioMonsterServicesCases(sdk_test::Engine& engine);
+void ScenarioWaveServicesCases(sdk_test::Engine& engine);
 void ScenarioDamageStatisticsCases(sdk_test::Engine& engine);
 void ScenarioDamageBuffCases(sdk_test::Engine& engine);
 void ScenarioDamageEffectCases(sdk_test::Engine& engine);
@@ -580,7 +581,7 @@ void World(Engine& e)
         auto* monsterPoint=add("zombiespawn",zombiespawn);auto* mp=static_cast<CCSOLMonsterSpawn*>(monsterPoint->pvPrivateData);mp->m_iId=1;mp->m_iTeam=1;
         for(int id:{1,2,30}){auto* ed=add("zbstrigger",zbstrigger);auto* t=static_cast<CCSOLScenarioTrigger*>(ed->pvPrivateData);t->m_iId=id;t->pev->mins=Vector(-8,-8,-8);t->pev->maxs=Vector(8,8,8);}
         auto* p=e.Reserve(e.nextEntity++,"fixture_probe");auto* probe=GetClassPtr<CCSEntity>(reinterpret_cast<Probe*>(&p->v));
-        const int originalCount=e.nextEntity;const auto initialMessages=e.messages.size();const int initialDeactivate=deactivates;
+        const int originalCount=e.nextEntity;const auto initialMessages=e.messages.size();const bool newSpray=!e.messages.contains("CSHDSpray");const int initialDeactivate=deactivates;
         e.api.pfnServerActivate(e.edicts.data(),originalCount,e.globals.maxClients);
         Check((playerPoint->v.flags&FL_KILLME)&&(monsterPoint->v.flags&FL_KILLME),"real classname hash lets collection consume both marker classes");
         Check(e.nextEntity>originalCount,"collection appended proxy after captured edictCount");
@@ -653,7 +654,10 @@ void World(Engine& e)
             Check(CSOL_RulesRejected()&&!CSOL_ScenarioSelecting()&&
                 std::strstr(CSOL_RulesRejectionReason(),"CT spawn group is empty"),
                 "invalid current spawn group still rejects activation after real marker collection");
-            Check(probe->activates==0&&e.messages.size()==initialMessages,
+            // ServerActivate registers HD spray before it collects the scenario.
+            Check(e.messages.contains("CSHDSpray")&&e.messages.size()==initialMessages+newSpray,
+                "only early HD spray registration precedes rejection");
+            Check(!probe->activates&&!e.messages.contains("CurWeapon")&&!e.messages.contains("TeamInfo"),
                 "rejected scenario never activates entities or links later client messages");
             for(int i=originalCount;i<e.nextEntity;++i)CheckFrozen(e.edicts[i]);
             auto* late=e.Reserve(Engine::Capacity-1,"late_probe");late->v.movetype=MOVETYPE_PUSH;late->v.velocity=Vector(9,8,7);late->v.nextthink=99;
@@ -835,10 +839,24 @@ void RetirementFreeTail(Engine& e,bool closeInside)
     Require(UTIL_FindEntityByClassname(nullptr,"retirement_probe")==probe,
         "real SDK classname hash contains the private object before free");
     Require(probe->m_pEntity!=nullptr,"free probe owns real SDK API extension");
-    Require(TheCSBots()==nullptr,"bounded free-tail case does not claim Bot-manager callback coverage");
+    // CHalfLifeMultiplay installs a manager in the non-CSTRIKE SDK.
+    // The cleanup callback scans the client slots after deleting the API extension.
+    auto* const manager=TheCSBots();
+#ifndef CSTRIKE
+    Require(manager!=nullptr,"multiplayer rules installed the actual bot manager");
+#else
+    Require(manager==nullptr,"CSTRIKE rules did not install a bot manager");
+#endif
     if(!closeInside)FreeGameRules(&g_pGameRules);
     int tailObservations{};
-    struct EdgeReset { Engine& engine; ~EdgeReset(){engine.afterFreeCallback={};} } edgeReset{e};
+    int clientScans{};
+    struct EdgeReset { Engine& engine; ~EdgeReset(){engine.afterFreeCallback={};engine.onIndexLookup={};} } edgeReset{e};
+    e.onIndexLookup=[&](int index,edict_t* client)
+    {
+        if(probe->m_pEntity!=nullptr)return;
+        ++clientScans;
+        Check(index==clientScans&&client==&e.edicts[index],"bot manager visits client slots in order after extension deletion");
+    };
     e.afterFreeCallback=[&](edict_t* current)
     {
         Require(current==ed,"free-tail observation belongs to the expected entity");
@@ -855,7 +873,13 @@ void RetirementFreeTail(Engine& e,bool closeInside)
     };
     const int released=e.releases;
     Engine::FreePrivate(ed);
-    e.afterFreeCallback={};
+    e.afterFreeCallback={};e.onIndexLookup={};
+    Check(TheCSBots()==manager,"entity cleanup preserves the installed manager");
+#ifdef REGAMEDLL_FIXES
+    Check(clientScans==(manager?e.globals.maxClients:0),"SDK free tail scans every client slot once when a manager is installed");
+#else
+    Check(clientScans==0,"SDK without fixes does not invoke the bot cleanup callback");
+#endif
     Check(tailObservations==1&&e.releases==released+1&&!ed->pvPrivateData,
         "fixture engine releases the block only after the complete actual SDK free tail");
     Check(state.freePosts==1,"free-tail retirement enters actual FreeGameRules once");
@@ -901,7 +925,7 @@ void CombatWorldResources(Engine& e)
     e.files["resource/FloatingDamage/FloatingDamageInfo.jsoo"]=Encrypt(R"({"FLOATING_DMG_STYLE":{"MODE":[15]}})");
     e.files["resource/AnnounceRibbon/announceribbon.cso"]=Encrypt("id,name,unused,unused,priority,category\r\n1,fixture,0,0,1,8\r\n");
     e.files["resource/AnnounceRibbon/AnnounceCategory.cso"]=Encrypt("header\r\n15,scenario,0,0,0,0,0,0,0,1\r\n");
-    e.files["maps/ZBS.json"]="{}";
+    ServiceResources::Insert(e.files);
     e.files["resource/item.csv"]=";metadata\r\n;ID,Name,resource,ClassName,Category,InGameID\r\n"
         "161,defaultKnife,defaultKnife,Equipment,11,4000\r\n31,HEGrenade,HEGrenade,Equipment,6,2003\r\n";
     e.files["resource/defaultitems.csv"]="Class,Primary Weapon,Secondary Weapon,Knife,ThrowWeapon,???\r\n49,36,6,161,31,0\r\n";
@@ -970,8 +994,7 @@ int main(int argc,char** argv)
     {
         // Run from an isolated working directory. The rules store their
         // settings in ./cstrike. The separate asset source stays read-only.
-        const bool services = argc > 1 && (!std::strcmp(argv[1], "--monster-services") ||
-            !std::strcmp(argv[1], "--wave-services"));
+        const bool services = argc > 1 && std::strcmp(argv[1], "--rules") && std::strcmp(argv[1], "--callbacks");
         Require(argc == (services ? 3 : 2), "select one SDK group and supply a frozen cstrike path for service tests");
         if (services)
         {
@@ -980,6 +1003,8 @@ int main(int argc,char** argv)
                 "run from an isolated test directory with its own cstrike, separate from the resource root");
         }
         e=std::make_unique<Engine>();Hooks(true);
+        std::optional<ServiceResources> resources;
+        if (services) resources.emplace(argv[2]);
         if(std::strcmp(argv[1],"--rules")==0)Rules(*e);
         else if(std::strcmp(argv[1],"--callbacks")==0)Callbacks(*e);
         else if(std::strcmp(argv[1],"--world")==0)World(*e);
@@ -988,8 +1013,8 @@ int main(int argc,char** argv)
         else if(std::strcmp(argv[1],"--protection")==0)ScenarioProtectionCases(*e);
         else if(std::strcmp(argv[1],"--death-runtime")==0)ScenarioDeathRuntimeCases(*e);
         else if(std::strcmp(argv[1],"--death-services")==0)ScenarioDeathServicesCases(*e);
-        else if(std::strcmp(argv[1],"--monster-services")==0)ScenarioMonsterServicesCases(*e, argv[2]);
-        else if(std::strcmp(argv[1],"--wave-services")==0)ScenarioWaveServicesCases(*e, argv[2]);
+        else if(std::strcmp(argv[1],"--monster-services")==0)ScenarioMonsterServicesCases(*e);
+        else if(std::strcmp(argv[1],"--wave-services")==0)ScenarioWaveServicesCases(*e);
         else if(std::strcmp(argv[1],"--damage-statistics")==0)ScenarioDamageStatisticsCases(*e);
         else if(std::strcmp(argv[1],"--damage-buffs")==0)ScenarioDamageBuffCases(*e);
         else if(std::strcmp(argv[1],"--damage-effects")==0)ScenarioDamageEffectCases(*e);

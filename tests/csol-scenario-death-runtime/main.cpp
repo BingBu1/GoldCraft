@@ -2,7 +2,7 @@
 // Full matched SDK component tests. Engine edges and explicit callback probes
 // are controlled; no replacement PlayerRuntime, player layout or death service.
 // These invoke individual consumers, not a completed first-wave death chain.
-#include "../csol-scenario-rules-session/sdk_engine.hpp"
+#include "../csol-scenario-rules-session/service_resources.hpp"
 #include "../../native/csol/server/scenario/core/scenario_player_runtime.h"
 #include "../../native/csol/server/scenario/core/scenario_death_owner.h"
 #include "../../native/csol/server/scenario/core/scenario_death_services.h"
@@ -18,6 +18,10 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include "../../native/csol/server/scenario_character_skills/host_notifications.hpp"
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 
 namespace
 {
@@ -67,7 +71,7 @@ std::map<std::string, std::string> Resources(int monsterSkill = 0, bool displayM
     files["resource/buff/BuffWeapon.cso"] = Encrypt("header\r\n");
     files["resource/FloatingDamage/FloatingDamageInfo.jsoo"] = Encrypt(displayMode ?
         R"({"FLOATING_DMG_STYLE":{"MODE":[15]}})" : R"({"FLOATING_DMG_STYLE":{"MODE":[]}})");
-    files["maps/ZBS.json"] = "{}";
+    ServiceResources::Insert(files);
     files["resource/item.csv"] = ";metadata\r\n;ID,Name,resource,ClassName,Category,InGameID\r\n"
         "161,defaultKnife,defaultKnife,Equipment,11,4000\r\n31,HEGrenade,HEGrenade,Equipment,6,2003\r\n"
         "1036,AK47,AK47,Equipment,2,28\r\n10220,TKnife,TKnife,Equipment,2,220\r\n"
@@ -140,7 +144,7 @@ struct UnusedExecutor final : CCSOLMonsterDeathExecutor
 struct Fixture
 {
     Engine& engine;
-    std::shared_ptr<CCSOLScenarioSession> session = std::make_shared<CCSOLScenarioSession>();
+    std::shared_ptr<CCSOLScenarioSession> session;
     std::shared_ptr<CCSOLScenarioPlayerRuntime> players;
     UnusedExecutor executor;
     CCSOLMonsterDeathRequests requests{executor};
@@ -153,15 +157,24 @@ struct Fixture
         const std::function<void(std::map<std::string,std::string>&)>& resources = {},
         const std::function<void(const std::shared_ptr<CCSOLScenarioSession>&)>& onPrecached = {}) : engine(e)
     {
-        e.Clear(); e.files = Resources(monsterSkill, displayMode, ribbonMode, presetCatalog); e.globals.time = 10; e.Prepare("0");
+        e.Clear(); e.files = Resources(monsterSkill, displayMode, ribbonMode, presetCatalog); e.globals.time = 10; e.Prepare("2");
         if (prepareCharacters) { ClassModPrepareResources(e.files); CSOL_PrecacheCharacters(); }
         if (resources) resources(e.files);
-        g_pGameRules = InstallGameRules(); Require(g_pGameRules && !CSOL_RulesRejected(), "real native rules host consumer cases");
+        const auto runtime = InstallServiceRuntime();
+        session = runtime->session;
         e.onTrace = [](edict_t*, TraceResult& trace) { trace.flFraction = 0.5f; trace.vecEndPos = Vector(0, 0, 0); };
         RequireSession(session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, scope));
+        if (prepareCharacters && scope == CSOLScenarioResourceScope::Combat)
+        {
+            ServiceResources::InsertSkills(e.files);
+            ConfigError error;
+            const bool ready = csol::scenario::skills::PrecacheSkillHost(session, error);
+            Require(ready && csol::scenario::skills::SkillHostReady(*session),
+                error.message.empty() ? "actual skill host binds to this session" : error.message.c_str());
+        }
         if (onPrecached) onPrecached(session);
         Markers(); RequireSession(session->Activate());
-        players = std::make_shared<CCSOLScenarioPlayerRuntime>(session);
+        players = runtime->players = std::make_shared<CCSOLScenarioPlayerRuntime>(session);
         Require(players->Activate(), "real authority owns equipment, upgrades and catalog");
         player = Player(1);
         if (scope == CSOLScenarioResourceScope::Selection) return;
@@ -321,13 +334,34 @@ void SourceBranches(Engine& engine)
     auto* knife = f.Weapon<CKnife>(999); auto knifeCall = f.Call(knife);
     Check(f.players->ResolveKillSource(knifeCall, Phase::Attribution, out, error) && out.weapon == 29 && out.item == 161,
         "native Knife fallback returns original constant29 rather than mutated item field");
+    auto* held = f.Weapon<CHEGrenade>(999); auto heldCall = f.Call(held);
+    Check(f.players->ResolveKillSource(heldCall, Phase::Attribution, out, error) && out.weapon == 4 && out.item == 31,
+        "HE weapon has the original constant source before throwing");
+    for (const auto& [name,id] : std::array<std::pair<const char*, int>,4>{{
+        {"weapon_mg3",45}, {"weapon_mg3xmas",77}, {"weapon_m134",59}, {"weapon_m134xmas",76}}})
+    {
+        auto* ed=Engine::Create(Engine::String(name));
+        auto* gun=dynamic_cast<CBasePlayerWeapon*>(CBaseEntity::Instance(ed));
+        Require(gun!=nullptr,"actual machine gun export constructs a weapon");
+        gun->m_iId=id;gun->m_pPlayer=f.player;
+        auto shot=f.Call(gun); error={};
+        Check(f.players->ResolveKillSource(shot,Phase::Notification,out,error)&&out.weapon==id&&!out.item,
+            "machine gun source uses its own variant ID");
+        gun->m_iId=id==45?77:id==77?45:id==59?76:59;
+        Check(!f.players->ResolveKillSource(shot,Phase::Notification,out,error)&&!error.message.empty(),
+            "a mismatched machine gun ID cannot impersonate its sibling");
+        gun->m_iId=id;
+    }
     auto* he = f.Entity<CGrenade, CCSGrenade>(); Require(f.session->Weapons()->RecordHeGrenade(*he), "actual native HE registration");
     auto heCall = f.Call(he);
     Check(f.players->ResolveKillSource(heCall, Phase::Attribution, out, error) && out.weapon == 4 && out.item == 31,
         "registered HE uses session launch identity and selected catalog item");
-    auto* unknown = f.Entity<CBaseEntity>(); auto unknownCall = f.Call(unknown); error = {};
+    auto* ordinary = f.Entity<CBaseEntity>(); auto ordinaryCall = f.Call(ordinary); error = {};
+    Check(f.players->ResolveKillSource(ordinaryCall, Phase::Notification, out, error) && !out.weapon &&
+        !out.item && error.message.empty(), "base entity has the original zero-source adapter");
+    auto* unknown = f.Weapon<WeaponProbe>(999); auto unknownCall = f.Call(unknown); error = {};
     Check(!f.players->ResolveKillSource(unknownCall, Phase::Notification, out, error) && !error.message.empty(),
-        "unverified entity is unsupported instead of fabricated source zero");
+        "unverified weapon is unsupported instead of fabricated source zero");
     auto nullCall = f.Call(); auto monsterCall = f.Call(f.monster); error = {};
     Check(f.players->ResolveKillSource(nullCall, Phase::Attribution, out, error) && !out.weapon &&
         f.players->ResolveKillSource(monsterCall, Phase::Attribution, out, error) && !out.weapon,
@@ -1797,6 +1831,7 @@ struct EnhancementWeaponProbe final : CBasePlayerWeapon
 {
     struct State { int calls{}; bool isWeapon{true}; std::function<void()> callback; };
     std::shared_ptr<State> state=std::make_shared<State>();
+    int iItemSlot() override { return PRIMARY_WEAPON_SLOT; }
     BOOL IsWeapon() override
     {
         const auto keep=state; ++keep->calls; const bool result=keep->isWeapon;
@@ -1855,7 +1890,7 @@ void EnhancementIdentityLifecycle(Engine& engine)
 
 void EnhancementCancellation(Engine& engine)
 {
-    for(int boundary=0;boundary<8;++boundary)
+    for(int boundary=0;boundary<9;++boundary)
     {
         Fixture f(engine); const auto weapons=f.session->Weapons();
         auto* source=f.Entity<SourceProbe>(); const auto sourceState=source->state; sourceState->values={WEAPON_AK47};
@@ -1863,7 +1898,10 @@ void EnhancementCancellation(Engine& engine)
         const EHANDLE playerHandle(f.player),weaponHandle(weapon);
         f.player->m_pActiveItem=weapon; f.player->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]=weapon;
         Require(weapons->SetEnhancementLevel(*weapon,9) && weapons->ReplaceEnhancementDamage({{1036,{25}}}), "prepare callback cancellation with usable imported data");
-        DamageSample sample(f,boundary==2 || boundary==7?static_cast<CBaseEntity*>(f.player):source,8);
+        // A detached item's owner is unavailable to OnFreeEntPrivateData.
+        // Cover stale active pointers separately from an orderly removal.
+        if(boundary==3 || boundary==4 || boundary==8)weapon->m_pPlayer=nullptr;
+        DamageSample sample(f,boundary==2 || boundary==7 || boundary==8?static_cast<CBaseEntity*>(f.player):source,8);
         int callbacks{}; ConfigError error;
         const auto cancel=[&]
         {
@@ -1871,20 +1909,26 @@ void EnhancementCancellation(Engine& engine)
             ++callbacks;
             if(boundary==0)Engine::Remove(source->edict());
             if(boundary==1)sample.ownerActive=false;
-            if(boundary==2 || boundary==3 || boundary==4)Engine::Remove(weapon->edict());
+            if(boundary==2 || boundary==3 || boundary==4 || boundary==8)Engine::Remove(weapon->edict());
             if(boundary==5){f.players->Remove(playerHandle);Require(f.players->SetProfile(*f.player,{}), "source callback replaces actual registered player generation");}
             if(boundary==6)sample.runtime->players=std::make_shared<CCSOLScenarioPlayerRuntime>(f.session);
             if(boundary==7)Engine::Remove(f.player->edict());
         };
         if(boundary==1)sourceState->onPlayer=cancel;
-        else if(boundary==2 || boundary==3 || boundary==7)weaponState->callback=cancel;
+        else if(boundary==2 || boundary==3 || boundary==7 || boundary==8)weaponState->callback=cancel;
         else sourceState->onSource=[&]{if(boundary!=4 || sourceState->sourceCalls==2)cancel();};
         const bool result=weapons->ApplyEnhancementDamage(sample.call,sample.runtime,error);
         sourceState->onPlayer={}; sourceState->onSource={}; weaponState->callback={};
-        Check(!result && sample.call.Cancelled() && !sample.call.Current() && error.message.empty() && sample.call.damage==8 && callbacks==1,
+        if(boundary==2)
+        {
+            Check(result && !sample.call.Cancelled() && sample.call.Current() && error.message.empty() &&
+                sample.call.damage==8 && callbacks==1 && !weaponHandle.Get() &&
+                !f.player->m_pActiveItem && !f.player->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT],
+                "real inventory cleanup unlinks a freed active item before the re-read and skips enhancement");
+        }
+        else Check(!result && sample.call.Cancelled() && !sample.call.Current() && error.message.empty() && sample.call.damage==8 && callbacks==1,
             "source/IsWeapon boundaries cancel on owner, player registry, source, weapon or player retirement without committing enhancement");
-        // The deletion cases intentionally leave stale raw inventory pointers
-        // during the consumer call, then clear them before fixture teardown.
+        // Clear detached inventory probes before fixture teardown.
         if(auto* player=playerHandle.Get<CBasePlayer>())
         { player->m_pActiveItem=nullptr; player->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]=nullptr; }
         if(auto* live=weaponHandle.Get<CBasePlayerWeapon>())live->m_pPlayer=nullptr;
@@ -3275,12 +3319,19 @@ void PostHitOuterCapture(Engine& engine)
         original->actions[PostHitIndex(PostHitStage::ActiveHit)] = [&](auto& call, float, auto&)
         { call.context.bytes[20] = 19; if (replacement == 2) BindPostHitSkill(f, next); return true; };
         BindPostHitSkill(f, original); StatisticsWire wire; int indices{};
-        wire.onEntIndex = [&](const edict_t*) { ++indices; };
+        wire.onEntIndex = [&](const edict_t* actor)
+        {
+            Check(actor == f.player->edict(), "both hit statistics and action retirement resolve this attacker");
+            ++indices;
+        };
         std::vector<std::string> expected{"original.type", "original.active"};
         if (replacement != 3) expected.push_back("original.area");
-        Check(f.players->NotifyActiveSkillMonsterHit(sample.call, sample.runtime, error) && *original->trace == expected &&
+        const bool worked=f.players->NotifyActiveSkillMonsterHit(sample.call, sample.runtime, error);
+        Check(worked && *original->trace == expected &&
             original->typeCalls == 1 && next->typeCalls == 0 && original->destroyed == int(replacement != 3) &&
-            indices == 1 && sample.call.context.bytes[20] == (replacement == 3 ? 0 : 19) && error.message.empty(),
+            // The statistic resolves the player once. Each rebind must also
+            // look up the actor to retire a pending character action.
+            indices == 1 + (replacement != 3) && sample.call.context.bytes[20] == (replacement == 3 ? 0 : 19) && error.message.empty(),
             "outer type12 keeps its original object through Type, v10 and area callback despite registry replacement");
     }
     Fixture f(engine); DamageSample sample(f, f.player, 1); ConfigError error;
@@ -3317,14 +3368,20 @@ void PostHitBossReplacement(Engine& engine)
         progress->actions[PostHitIndex(PostHitStage::Progress)] = [&](auto& call, float, auto&)
         { Check(call.context.bytes[20] == 41, "newly read progress object observes prior context mutation"); return true; };
         state->bossDamage = 10; state->ordinaryMonsterDamage = 2; BindPostHitSkill(f, automatic);
-        StatisticsWire wire; int indices{}; wire.onEntIndex = [&](const edict_t*) { ++indices; };
+        StatisticsWire wire; int indices{}; wire.onEntIndex = [&](const edict_t* actor)
+        {
+            Check(actor == f.player->edict(), "both hit statistics and action retirement resolve this attacker");
+            ++indices;
+        };
         std::vector<std::string> expected{"auto.automatic", "first.type"};
         if (fallback13) expected.push_back("second.type");
         expected.insert(expected.end(), {"activation.activate", "hit.boss", "gate.usesProgress", "progress.advance"});
-        Check(f.players->RecordMonsterDamage(sample.call, sample.runtime, true, 3.25f, error) && *trace == expected &&
+        const bool worked=f.players->RecordMonsterDamage(sample.call, sample.runtime, true, 3.25f, error);
+        Check(worked && *trace == expected &&
             first->typeCalls == 1 && second->typeCalls == int(fallback13) && automatic->destroyed == 1 && first->destroyed == 1 &&
             second->destroyed == int(fallback13) && activation->destroyed == 1 && hit->destroyed == 1 && gate->destroyed == 1 &&
-            progress->destroyed == 0 && state->ordinaryMonsterDamage == 2 && indices == 1 && error.message.empty(),
+            progress->destroyed == 0 && state->ordinaryMonsterDamage == 2 &&
+            indices == 1 + 5 + int(fallback13) && error.message.empty(),
             "Boss sequence re-reads each D8 object, permits base Type11/13 queries and preserves the Type11 short circuit");
     }
 }
@@ -3500,7 +3557,7 @@ void HitComponentSourceGates(Engine& engine)
 {
     // Direct player, missing source, raw zero/negative/dormant, unknown source,
     // each context byte, then OFFSET/raw mutations at their original positions.
-    for (int mode = 0; mode != 11; ++mode)
+    for (int mode = 0; mode != 12; ++mode)
     {
         Fixture f(engine); const auto feature = InstallHitFeature(f); CBaseEntity* source = f.player;
         std::shared_ptr<SourceState> raw;
@@ -3511,7 +3568,8 @@ void HitComponentSourceGates(Engine& engine)
             raw->values = {mode == 2 ? 0 : mode == 3 ? -7 : 47}; raw->player = true;
             if (mode == 4) probe->pev->flags |= FL_DORMANT;
         }
-        if (mode == 5) source = f.Entity<CBaseEntity>();
+        if (mode == 5) source = f.Weapon<WeaponProbe>(999);
+        if (mode == 11) source = f.Entity<CBaseEntity>();
         DamageSample sample(f, source, 5); ConfigError error; int callbacks{}, indices{}, offsets{}, entindices{};
         auto observer = std::make_shared<HitCloakingProbe>();
         observer->action = [&](auto&, auto&) { ++callbacks; return true; };
@@ -3522,7 +3580,7 @@ void HitComponentSourceGates(Engine& engine)
         if (mode == 10) raw->onSource = [&] { sample.call.context.bytes[20] = 1; };
         StatisticsWire wire; wire.onEntIndex = [&](const edict_t*) { ++entindices; };
         const bool changed = mode == 0 || mode == 3 || mode == 4 || mode == 10;
-        const int lookups = mode == 1 || (mode >= 6 && mode <= 9) ? 1 : mode == 2 || mode == 5 ? 2 : 3;
+        const int lookups = mode == 1 || (mode >= 6 && mode <= 9) ? 1 : mode == 2 || mode == 5 || mode == 11 ? 2 : 3;
         Check(f.players->NotifyMonsterHitComponent(sample.call, sample.runtime, error) == (mode != 5) &&
             indices == lookups && offsets == (mode == 1 ? 0 : 1) && entindices == 0 && callbacks == int(changed) &&
             error.message.empty() == (mode != 5) && !sample.call.Cancelled() && HitFeatureCategory(feature, 12) == (changed ? 2 : 1),
@@ -3787,8 +3845,8 @@ void ClassModSessionResourceCases(Engine& engine)
 {
     for (bool combat : {false, true})
     {
-        engine.Clear(); engine.files = Resources(); engine.files.erase("resource/buff/ClassMod.csv"); engine.Prepare("0");
-        g_pGameRules = InstallGameRules(); auto session = std::make_shared<CCSOLScenarioSession>();
+        engine.Clear(); engine.files = Resources(); engine.files.erase("resource/buff/ClassMod.csv"); engine.Prepare("2");
+        auto session = InstallServiceRuntime()->session;
         const auto firstEvent = engine.events.size();
         const bool loaded = session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,combat ? CSOLScenarioResourceScope::Combat : CSOLScenarioResourceScope::Selection);
         const auto loads = std::count(engine.events.begin() + firstEvent, engine.events.end(), "load:resource/buff/ClassMod.csv");
@@ -3934,8 +3992,8 @@ void PresetSessionScopeAndCancellation(Engine& engine)
     for (const char* missing : {"resource/buff/ClassModConfig.json","resource/buff/ClassModPreset.csv"})
         for (bool combat : {false,true})
     {
-        engine.Clear(); engine.files=Resources(); engine.files.erase(missing); engine.Prepare("0");
-        g_pGameRules=InstallGameRules(); auto session=std::make_shared<CCSOLScenarioSession>(); const auto start=engine.events.size();
+        engine.Clear(); engine.files=Resources(); engine.files.erase(missing); engine.Prepare("2");
+        auto session=InstallServiceRuntime()->session; const auto start=engine.events.size();
         const bool loaded=session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,combat?CSOLScenarioResourceScope::Combat:CSOLScenarioResourceScope::Selection);
         const auto count=[&](const char* path)
         { return std::count(engine.events.begin()+start,engine.events.end(),std::string("load:")+path); };
@@ -3944,8 +4002,8 @@ void PresetSessionScopeAndCancellation(Engine& engine)
             (!combat || session->Error().path==missing), "Selection never reads new preset resources; Combat reports the first missing exact path");
         Require(session->Deactivate(),"close scope-specific preset resource test"); session.reset(); engine.Clear();
     }
-    engine.Clear(); engine.files=Resources(); engine.Prepare("0"); g_pGameRules=InstallGameRules();
-    auto session=std::make_shared<CCSOLScenarioSession>(); const auto start=engine.events.size();
+    engine.Clear(); engine.files=Resources(); engine.Prepare("2");
+    auto session=InstallServiceRuntime()->session; const auto start=engine.events.size();
     {
         PresetFileRetirement boundary(*session);
         Check(!session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat) && boundary.retired==1 &&
@@ -3989,6 +4047,19 @@ void SelectPrepareCharacter(Fixture& f, CBasePlayer& player, TeamName team, int 
 {
     player.pev->flags |= FL_FAKECLIENT; player.m_iTeam = team;
     const auto access = f.session->Map().EntityAccess();
+    int current = -1;
+    if (CSOL_CharacterScenarioClass(&player,current,access) && current != expectedClass)
+    {
+        // Scenario permits either team's selection. Changing team alone
+        // preserves a valid choice. Reset only this bot's character slot
+        // to exercise an explicit change without replacing its profile.
+        int retained = -1;
+        Require(CSOL_EnsureScenarioBotCharacter(&player, access) &&
+            CSOL_CharacterScenarioClass(&player, retained, access) && retained == current,
+            "a compatible prior selection survives a team change");
+        CSOL_CharacterDisconnected(&player);
+        Require(!CSOL_CharacterScenarioClass(&player, retained, access), "old character selection released");
+    }
     Require(CSOL_EnsureScenarioBotCharacter(&player, access), "real bot selection chooses a catalog character for this team");
     int actualClass = -1;
     Require(CSOL_CharacterScenarioClass(&player, actualClass, access) && actualClass == expectedClass,
@@ -4263,7 +4334,23 @@ void AddonDamageResources(std::map<std::string,std::string>& files)
         }
         json+="}}";
     }
-    files["maps/ZBS.json"]=json+"]}}";
+    // Preserve unrelated fixture tables. Only the add-on rows
+    // belong to the damage test.
+    json+="]}}";
+    auto& config=files.at("maps/ZBS.json");
+    rapidjson::Document tables, rows;
+    tables.Parse(config.data(),config.size());
+    rows.Parse(json.data(),json.size());
+    Require(!tables.HasParseError() && tables.IsObject() && !rows.HasParseError() &&
+        rows.IsObject() && rows.HasMember("ZBS_Addon"),"valid base configuration and test add-on rows");
+    tables.RemoveMember("ZBS_Addon");
+    rapidjson::Value addons;
+    addons.CopyFrom(rows["ZBS_Addon"], tables.GetAllocator());
+    tables.AddMember("ZBS_Addon", addons, tables.GetAllocator());
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    Require(tables.Accept(writer),"serialize add-on test configuration");
+    config.assign(buffer.GetString(),buffer.GetSize());
     std::string levels="level,experience,unused,health,damage,speed,armor,ammo\r\n";
     for(int level=0;level<=100;++level)levels+=std::to_string(level)+",100,0,1,2,1,1,1\r\n";
     files["resource/ZBSVER2/ZBS_neededexp.cso"]=difficulty_test::Encrypt(levels);
@@ -4394,7 +4481,13 @@ void AddonCancellation(Engine& engine)
         };
         if(boundary==0 || boundary==3)engine.onOffset=[&](const edict_t*){retire();};
         if(boundary==1)edges.onRandom=retire;
-        if(boundary==2)weaponState->callback=retire;
+        if(boundary==2)
+        {
+            // Leave a stale active pointer, without a registered weapon
+            // owner that would automatically unlink it during raw free.
+            weapon->m_pPlayer=nullptr;
+            weaponState->callback=retire;
+        }
         const bool ok=boundary==3?f.players->FinishAddonDamage(sample.call,sample.runtime,error):
             f.players->ApplyAddonDamage(sample.call,sample.runtime,error);
         engine.onOffset={}; edges.onRandom={}; weaponState->callback={}; f.player->m_pActiveItem=nullptr;
@@ -4742,13 +4835,16 @@ void ConcreteDamageNonPlayerAndGolden(Engine& engine)
 void ConcretePostHealthSnapshot(Engine& engine)
 {
     auto runtime = std::make_shared<CCSOLScenarioRuntime>();
-    Fixture f(engine, 0, true, 0, false, false, CSOLScenarioResourceScope::Combat, {},
+    Fixture f(engine, 0, true, 0, true, true, CSOLScenarioResourceScope::Combat, {},
         [&](const auto& session) { PrecacheDamageOwner(runtime, session); });
+    SelectPrepareCharacter(f,*f.player,CT,49);
     auto* weapon = f.Weapon<CAK47>(WEAPON_AK47); f.player->m_pActiveItem = weapon;
     DamageSample sample(f, f.player, 8, runtime); const auto services = InstallDamageOwner(sample);
     const auto state = sample.State(); ConfigError error;
-    Require(f.players->SetClassModRecords(*f.player, {}) && f.players->RefreshClassMods(EHANDLE(f.player), 49, error),
-        "actual complete empty ClassMod import establishes absent type10 and type2 without a fake ability");
+    Require(f.players->SetClassModRecords(*f.player, {}) && f.players->Prepare(*f.player) &&
+        state->activeSkillPrepared && !state->activeSkill && !state->activeSkillUnavailable &&
+        state->activeSkillClass == 49 && !state->activeSkillDefinition,
+        "real preparation publishes a complete empty ability selection for this class");
     state->addonCriticalPending = true; f.monster->HostState().lastHitgroup = HITGROUP_HEAD;
     StatisticsWire wire; bool changed{};
     engine.onOffset = [&](const edict_t* ed)

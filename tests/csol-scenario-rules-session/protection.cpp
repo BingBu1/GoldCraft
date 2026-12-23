@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Complete SDK components with controlled engine edges. Selection only hosts
-// the real player authority; these cases do not install combat or a manager.
-#include "sdk_engine.hpp"
+// Complete SDK components with controlled engine edges. The installed Combat rules host
+// real player authority. No automatic round is started by this fixture.
+#include "service_resources.hpp"
 #include "../../native/csol/server/scenario/core/scenario_player_runtime.h"
 #include "../../native/csol/server/scenario/core/scenario_spawn_points.h"
 #include "../../native/csol/server/scenario/core/scenario_trigger.h"
@@ -9,6 +9,7 @@
 #include "../../native/csol/server/scenario/core/scenario_breakable.h"
 #include "../../native/csol/server/scenario/core/scenario_entity_lookup.h"
 #include "../csol-scenario-difficulty/support.hpp"
+#include "../csol-scenario-navigation-loader/support.hpp"
 #include <bit>
 #include <limits>
 
@@ -23,7 +24,7 @@ void Resources(Engine& e)
     using difficulty_test::Encrypt;
     e.files=session_test::Resources();
     e.files["maps/zbs_map_session_test.cso"]=Encrypt(
-        "prefix0\r\nprefix1\r\nprefix2,100\r\nprefix3,1\r\nprefix4,1\r\nprefix5\r\n"
+        "prefix0\r\nprefix1\r\nprefix2,100\r\nprefix3,1\r\nprefix4,1\r\nRewardRound,0\r\n"
         "round,waveTypes,health,armor,speed,damage,range,interval,money,unused,music,playerSpawn\r\n"
         "0,1,0,0,0,0,0,0,0,0,0,1\r\n1,0,0,0,0,0,0,0,0,0,0,1\r\n");
     std::string difficulty="header\r\n";
@@ -34,7 +35,35 @@ void Resources(Engine& e)
     e.files["resource/ZBSVER2/ZBS_neededexp.cso"]=Encrypt(levels);
     e.files["resource/ZBSVER2/ZBS_class.cso"]=Encrypt("id,hp,damage,speed,armor,ammo,order\r\n");
     e.files["resource/buff/BuffWeapon.cso"]=Encrypt("header\r\n");
-    e.files["maps/ZBS.json"]="{}";
+    e.files["maps/ZBS_DropItem.cso"]=Encrypt("id,diff,effect,p,owner,count,remove,reward\r\n");
+    e.files["maps/ZBS_ZT_map_session_test.cso"]=Encrypt(
+        "id,appearance,attackDamage,attackRange,attackInterval,health,armor,speed,bonusMoney,priority,skill,color,Killtype,EventClass,propensity,clearpoint,dropItem,exp\r\n"
+        "1,zombi_origin,1,1,1,100,0,100,1,0,0,255 255 255,0,1,0,0,0,1\r\n");
+    e.files["resource/AnnounceRibbon/announceribbon.cso"]=Encrypt("id,name,unused,unused,priority,category\r\n1,fixture,0,0,1,8\r\n");
+    e.files["resource/AnnounceRibbon/AnnounceCategory.cso"]=Encrypt("header\r\n15,scenario,0,0,0,0,0,0,0,1\r\n");
+    e.files["resource/FloatingDamage/FloatingDamageInfo.jsoo"]=Encrypt(R"({"FLOATING_DMG_STYLE":{"MODE":[15]}})");
+    csol::scenario::NavigationFile nav;
+    nav.areas={nav_loader_test::Area(1,0,0,0,4096)};
+    e.files["maps/map_session_test.nav"]=nav_loader_test::Encode(nav);
+    // Keep the synthetic map for the separate progress test, and give
+    // the installed combat assembly its own supported map identity.
+    const auto authored=e.files;
+    for (const auto& [name, bytes] : authored)
+    {
+        auto path=name;
+        const auto i=path.find("map_session_test");
+        if (i==std::string::npos) continue;
+        path.replace(i,std::strlen("map_session_test"),"zs_deadend");
+        e.files.emplace(std::move(path),bytes);
+    }
+    auto& catalog=e.files.at("resource/maplist.csv");
+    const auto first=catalog.find("1,fixture,map_session_test");
+    Require(first!=std::string::npos,"expected fixture map identity");
+    auto row=catalog.substr(first);
+    row.replace(0,std::strlen("1,fixture,map_session_test"),"98,fixture,zs_deadend");
+    catalog+=row;
+    e.globals.mapname=Engine::String("zs_deadend");
+    ServiceResources::Insert(e.files);
     e.files["resource/item.csv"]=";metadata\r\n;ID,Name,resource,ClassName,Category,InGameID\r\n"
         "161,defaultKnife,defaultKnife,Equipment,11,4000\r\n31,HEGrenade,HEGrenade,Equipment,6,2003\r\n";
     e.files["resource/defaultitems.csv"]="Class,Primary Weapon,Secondary Weapon,Knife,ThrowWeapon,???\r\n49,36,6,161,31,0\r\n";
@@ -50,7 +79,7 @@ struct Fixture
     {
         e.Clear();Resources(e);e.globals.time=10;e.Set("csol_scenario_difficulty","1");e.Prepare("2");
         auto* world=e.Reserve(0,"worldspawn");worldspawn(&world->v);
-        Require(e.api.pfnSpawn(world)==0&&!CSOL_RulesRejected(),"protection fixture uses real Selection world Precache");
+        Require(e.api.pfnSpawn(world)==0&&!CSOL_RulesRejected(),"protection fixture uses real Combat world Precache");
         auto* spawn=Engine::Create(Engine::String("playerspawn"));
         auto* point=dynamic_cast<CCSOLPlayerSpawn*>(CBaseEntity::Instance(spawn));
         Require(point!=nullptr,"real player-spawn export constructs marker");point->m_iId=1;point->m_iTeam=2;
@@ -68,7 +97,7 @@ struct Fixture
         }
         if(beforeActivate)beforeActivate();
         e.api.pfnServerActivate(e.edicts.data(),e.nextEntity,e.globals.maxClients);
-        Require(CSOL_ScenarioSelecting()&&!CSOL_RulesRejected(),"protection fixture remains Selection without combat services");
+        Require(CSOL_UsesScenarioRules()&&!CSOL_ScenarioSelecting()&&!CSOL_RulesRejected(),"protection fixture installs Combat services");
         CSOLScenarioSdkScope scope;access=scope.EntityAccess();players=CSOL_ScenarioPlayerAuthority(access.get());
         rules=dynamic_cast<CHalfLifeMultiplay*>(g_pGameRules);
         Require(scope.Current()&&players&&rules,"production access token resolves retained actual player authority");
@@ -219,16 +248,18 @@ void ActualDamageEntries(Engine& e)
         for(int type:{DMG_GENERIC,DMG_BULLET,DMG_EXPLOSION,DMG_BLAST,DMG_FALL})
         {
             const float health=player->pev->health,armor=player->pev->armorvalue;float amount=25;
-            Check(!player->TakeDamage(&grenade->v,attacker->pev,amount,type)&&context.before==0,
-                "actual damage wrapper blocks protected generic bullet HE blast and fall before ReAPI pre hooks");
+            const int before=context.before;
+            Check(!player->TakeDamage(&grenade->v,attacker->pev,amount,type)&&context.before==before+1&&context.after==context.before,
+                "protected damage reaches ReAPI pre hooks; this hook intentionally consumes it before the rule stage");
             Check(!player->TakeDamage_OrigFunc(&grenade->v,attacker->pev,amount,type)&&
                 player->pev->health==health&&player->pev->armorvalue==armor&&amount==25,
                 "direct original damage entry also rejects protection before armor health or amount changes");
         }
-        Check(!f.rules->FPlayerCanTakeDamage(player,attacker)&&!f.rules->FPlayerCanTakeDamage_OrigFunc(player,nullptr),
-            "real rules hook and direct original permission query reject protected victim");
+        Check(f.rules->FPlayerCanTakeDamage(player,attacker)&&f.rules->FPlayerCanTakeDamage_OrigFunc(player,nullptr),
+            "rule permission leaves damage-type protection to the later accepted-hit stage");
         Require(f.players->SetPlayerClearPointProtection(false),"damage matrix removes protection");
         Check(f.rules->FPlayerCanTakeDamage(player,attacker),"unprotected enemy passes ordinary rule permission");
+        context.before=context.after=0;
         player->TakeDamage(&grenade->v,attacker->pev,25,DMG_EXPLOSION);
         Check(context.before==1&&context.after==1,"unprotected wrapper reaches real ReAPI chain; test hook intentionally stops native damage");
         context.action=DamageAction::GrantThenNext;
@@ -245,7 +276,10 @@ void ActualDamageEntries(Engine& e)
         else
         {
             CSOL_CollectRetiredScenarioRules();
-            Check(!CSOL_ScenarioOwnerRules(f.access.get()),"damage wrapper exit permits later explicit collection of retired rules");
+            Check(CSOL_ScenarioOwnerRules(f.access.get())==f.rules,"retired rules still own outstanding combat private data");
+            e.Clear();
+            CSOL_CollectRetiredScenarioRules();
+            Check(!CSOL_ScenarioOwnerRules(f.access.get()),"explicit collection succeeds after freeing combat private data");
         }
     }
 }
@@ -290,8 +324,16 @@ void CallbackAndLifecycle(Engine& e)
         Check(next->buffs.empty(),"same global switch value does not retroactively grant a new slot occupant");
         Require(f.players->SetPlayerClearPointProtection(false)&&f.players->SetPlayerClearPointProtection(true),"new switch transition grants replacement");
         Check(CSOL_ScenarioProtectionBlocks(*replacement),"new CT identity gets only a new explicit grant");
+        const auto playback=g_engfuncs.pfnPlaybackEvent;
+        struct RestorePlayback { decltype(playback) old; ~RestorePlayback(){g_engfuncs.pfnPlaybackEvent=old;} } restorePlayback{playback};
+        g_engfuncs.pfnPlaybackEvent=[](int flags,const edict_t*,unsigned short,float,float*,float*,float,float,int,int,int,int)
+        {
+            Check(flags==(FEV_GLOBAL|FEV_RELIABLE),"round cleanup emits the reliable global decal-reset event");
+            Engine::self->Record("cleanup-decals");
+        };
         f.rules->RestartRound();
-        Check(CSOL_ScenarioSelecting()&&CSOL_ScenarioProtectionBlocks(*replacement),"Selection restart cannot masquerade as a real combat restart or clear its state");
+        Check(!CSOL_RulesRejected()&&f.rules->IsGameStarted()&&!CSOL_ScenarioProtectionBlocks(*replacement),"actual Combat restart clears protection");
+        Require(f.players->SetPlayerClearPointProtection(true)&&CSOL_ScenarioProtectionBlocks(*replacement),"regrant before shutdown");
         e.api.pfnServerDeactivate();
         Check(!f.access->Allowed()&&replacement->pev->renderfx==kRenderFxNone&&next->buffs.empty()&&
             !CSOL_ScenarioPlayerAuthority(f.access.get()),"actual shutdown releases owned shell before access revocation and closes service lookup");
@@ -583,7 +625,7 @@ void MapDeathProgress(Engine& e)
 {
     Fixture f(e);CCSOLScenarioMap map;ProgressEvents events;bool reached=true;
     Check(!map.AddMonsterClearPoint(1,reached)&&!reached&&!map.ConsumeMonsterClearPoint(0),"empty real Map rejects progress and consume");
-    // The Selection owner's collection has consumed original spawn markers.
+    // The Combat owner's collection has consumed original spawn markers.
     // Construct fresh actual markers for this independent production Map.
     for(const char* classname:{"playerspawn","zombiespawn"})
     {
@@ -622,7 +664,7 @@ void MapDeathProgress(Engine& e)
         "explicitly enabled zero progress plus one hundred reaches completion");
     map.RevokeEntityAccess();Check(!map.AddMonsterClearPoint(100,reached)&&!map.ConsumeMonsterClearPoint(map.RoundGeneration()),
         "revoked map refuses both progress operations");
-    Check(CSOL_ScenarioSelecting()&&!f.rules->IsGameStarted()&&events.goals==0,
+    Check(!CSOL_ScenarioSelecting()&&!f.rules->IsGameStarted()&&events.goals==0,
         "isolated Map tests neither fabricate death provider nor unlock the real gameplay gate");
     Require(map.EndMap(),"independent production Map releases its snapshots");
 }

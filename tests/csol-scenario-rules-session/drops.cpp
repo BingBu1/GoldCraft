@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Component integration in the complete SDK executable. Engine edges are
 // controlled; no fake UTIL_Remove, player class, Session or entity dispatch.
-#include "sdk_engine.hpp"
+#include "service_resources.hpp"
 #include "../../native/csol/server/scenario/core/scenario_drops.h"
 #include "../../native/csol/server/scenario/core/scenario_spawn_points.h"
 #include "../../native/csol/server/scenario/core/scenario_trigger.h"
@@ -38,7 +38,7 @@ std::map<std::string,std::string> DropResources()
     files["resource/ZBSVER2/ZBS_neededexp.cso"]=Encrypt(levels);
     files["resource/ZBSVER2/ZBS_class.cso"]=Encrypt("id,hp,damage,speed,armor,ammo,order\r\n");
     files["resource/buff/BuffWeapon.cso"]=Encrypt("header\r\n");
-    files["maps/ZBS.json"]="{}";
+    ServiceResources::Insert(files);
     files["resource/item.csv"]=";metadata\r\n;ID,Name,resource,ClassName,Category,InGameID\r\n"
         "161,defaultKnife,defaultKnife,Equipment,11,4000\r\n31,HEGrenade,HEGrenade,Equipment,6,2003\r\n";
     files["resource/defaultitems.csv"]="Class,Primary Weapon,Secondary Weapon,Knife,ThrowWeapon,???\r\n49,36,6,161,31,0\r\n";
@@ -59,16 +59,15 @@ std::map<std::string,std::string> DropResources()
 struct PrecacheFixture
 {
     Engine& engine;
-    CCSOLScenarioSession session;
+    std::shared_ptr<CCSOLScenarioSession> session;
     explicit PrecacheFixture(Engine& value):engine(value)
     {
-        engine.files=DropResources();engine.globals.time=10;engine.Prepare("0");
-        g_pGameRules=InstallGameRules();
-        Require(g_pGameRules&&!CSOL_RulesRejected(),"native SDK rules host Session resource test");
+        engine.files=DropResources();engine.globals.time=10;engine.Prepare("2");
+        session=InstallServiceRuntime()->session;
     }
     ~PrecacheFixture()
     {
-        Check(session.Deactivate(),"resource test closes real Session before engine teardown");
+        Check(session->Deactivate(),"resource test closes real Session before engine teardown");
         engine.Clear();
     }
 };
@@ -88,16 +87,16 @@ void SessionDamageDisplayModes(Engine& engine)
             R"({"FLOATING_DMG_STYLE":{"MODE":"15"}})");
         else engine.files.erase(csol::scenario::DamageDisplayModesPath);
         const auto firstEvent=engine.events.size();
-        Check(!f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat),
+        Check(!f.session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat),
             "Combat rejects missing or malformed floating damage modes");
-        Check(f.session.State()==CSOLScenarioSessionState::Failed&&
-            f.session.Error().path==csol::scenario::DamageDisplayModesPath&&
-            !f.session.Error().detail.message.empty(),"Combat reports the failing modes resource");
-        Check(!f.session.DamageDisplayModes()&&engine.buffers.empty(),
+        Check(f.session->State()==CSOLScenarioSessionState::Failed&&
+            f.session->Error().path==csol::scenario::DamageDisplayModesPath&&
+            !f.session->Error().detail.message.empty(),"Combat reports the failing modes resource");
+        Check(!f.session->DamageDisplayModes()&&engine.buffers.empty(),
             "failed Combat publishes no modes snapshot and releases loaded buffers");
         Check(DamageModeLoads(engine,firstEvent)==1,"Combat reaches modes loader exactly once");
-        Require(f.session.Deactivate(),"failed Combat resource state can be cleared");
-        Check(f.session.State()==CSOLScenarioSessionState::Empty&&!f.session.DamageDisplayModes(),
+        Require(f.session->Deactivate(),"failed Combat resource state can be cleared");
+        Check(f.session->State()==CSOLScenarioSessionState::Empty&&!f.session->DamageDisplayModes(),
             "failed Combat cleanup restores an empty Session");
     }
     for(bool malformed:{false,true})
@@ -106,19 +105,19 @@ void SessionDamageDisplayModes(Engine& engine)
         if(malformed)engine.files[csol::scenario::DamageDisplayModesPath]="invalid";
         else engine.files.erase(csol::scenario::DamageDisplayModesPath);
         const auto firstEvent=engine.events.size();
-        const bool loaded=f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Selection);
-        Require(loaded,f.session.Error().detail.message.c_str());
-        Check(f.session.State()==CSOLScenarioSessionState::Precached&&
-            f.session.ResourceScope()==CSOLScenarioResourceScope::Selection&&
-            !f.session.DamageDisplayModes(),"Selection succeeds without a modes snapshot");
+        const bool loaded=f.session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Selection);
+        Require(loaded,f.session->Error().detail.message.c_str());
+        Check(f.session->State()==CSOLScenarioSessionState::Precached&&
+            f.session->ResourceScope()==CSOLScenarioResourceScope::Selection&&
+            !f.session->DamageDisplayModes(),"Selection succeeds without a modes snapshot");
         Check(DamageModeLoads(engine,firstEvent)==0&&engine.buffers.empty(),
             "Selection never loads missing or malformed Combat-only modes");
     }
     {
         PrecacheFixture f(engine);const auto firstEvent=engine.events.size();
-        const bool loaded=f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat);
-        Require(loaded,f.session.Error().detail.message.c_str());
-        auto retained=f.session.DamageDisplayModes();
+        const bool loaded=f.session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat);
+        Require(loaded,f.session->Error().detail.message.c_str());
+        auto retained=f.session->DamageDisplayModes();
         Require(bool(retained),"successful Combat publishes a modes snapshot");
         Check(retained->Contains(15)&&!retained->Contains(48)&&
             DamageModeLoads(engine,firstEvent)==1&&engine.buffers.empty(),
@@ -127,23 +126,25 @@ void SessionDamageDisplayModes(Engine& engine)
             R"({"FLOATING_DMG_STYLE":{"MODE":[48]}})");
         Check(retained->Contains(15)&&!retained->Contains(48),
             "changing file contents cannot mutate the published snapshot");
-        Require(f.session.Deactivate(),"successful Combat Session deactivates");
-        Check(f.session.State()==CSOLScenarioSessionState::Empty&&!f.session.DamageDisplayModes()&&
+        Require(f.session->Deactivate(),"successful Combat Session deactivates");
+        Check(f.session->State()==CSOLScenarioSessionState::Empty&&!f.session->DamageDisplayModes()&&
             retained->Contains(15),"Deactivate drops Session ownership while a retained snapshot stays valid");
-        // Finish actual engine/private cleanup before reusing the same Session.
-        engine.Clear();engine.Prepare("0");g_pGameRules=InstallGameRules();
-        Require(g_pGameRules&&!CSOL_RulesRejected(),"native SDK rules host reloaded Session");
-        const bool reloaded=f.session.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat);
-        Require(reloaded,f.session.Error().detail.message.c_str());
-        auto replacement=f.session.DamageDisplayModes();
+        // A new map gets the new rules owner's session after engine cleanup.
+        engine.Clear();engine.Prepare("2");
+        auto next=InstallServiceRuntime()->session;
+        Require(next!=f.session,"new map has a distinct registered session");
+        f.session=std::move(next);
+        const bool reloaded=f.session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat);
+        Require(reloaded,f.session->Error().detail.message.c_str());
+        auto replacement=f.session->DamageDisplayModes();
         Require(bool(replacement),"reloaded Combat publishes replacement modes");
         Check(replacement!=retained&&replacement->Contains(48)&&!replacement->Contains(15)&&
             retained->Contains(15)&&!retained->Contains(48)&&DamageModeLoads(engine,firstEvent)==2,
             "new map resource snapshot cannot reuse the old mode allowance");
         std::weak_ptr<const csol::scenario::DamageDisplayModes> released=replacement;
         replacement.reset();
-        Require(f.session.Deactivate(),"reloaded Combat Session deactivates");
-        Check(!f.session.DamageDisplayModes()&&released.expired()&&engine.buffers.empty(),
+        Require(f.session->Deactivate(),"reloaded Combat Session deactivates");
+        Check(!f.session->DamageDisplayModes()&&released.expired()&&engine.buffers.empty(),
             "Deactivate releases the final unretained modes owner");
     }
 }
@@ -177,7 +178,7 @@ bool IsBox(const edict_t* ed)
 struct Fixture
 {
     Engine& engine;
-    std::shared_ptr<CCSOLScenarioSession> session=std::make_shared<CCSOLScenarioSession>();
+    std::shared_ptr<CCSOLScenarioSession> session;
     std::shared_ptr<CCSOLScenarioPlayerRuntime> players;
     std::shared_ptr<CCSOLScenarioDrops> drops;
     UnusedDeathExecutor unusedExecutor;
@@ -188,8 +189,8 @@ struct Fixture
     std::uint64_t playerGeneration{};
     explicit Fixture(Engine& value):engine(value)
     {
-        engine.files=DropResources();engine.globals.time=10;engine.Prepare("0");
-        g_pGameRules=InstallGameRules();Require(g_pGameRules&&!CSOL_RulesRejected(),"native SDK rules host component test");
+        engine.files=DropResources();engine.globals.time=10;engine.Prepare("2");
+        session=InstallServiceRuntime()->session;
         // A finite floor is an explicit engine test boundary, not BSP physics.
         engine.onTrace=[](edict_t*,TraceResult& trace){trace.flFraction=0.5f;trace.vecEndPos=Vector(0,0,0);};
         RequireSession(session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat));
@@ -388,6 +389,7 @@ void PickupAndClose(Engine& engine)
     }
     {
         Fixture f(engine);f.ThreeBoxes();engine.api.pfnTouch(f.Boxes()[0],f.player->edict());
+        Require(f.drops->Rewards().size()==1,"one submitted reward is available to acknowledge");
         const auto request=f.drops->Rewards().front();using Status=CSOLScenarioDropReward::Status;
         Check(!f.drops->Acknowledge(request.sequence,request.playerGeneration+1,Status::Delivered),"wrong generation cannot acknowledge queued reward");
         Check(!f.drops->Acknowledge(request.sequence+999,request.playerGeneration,Status::Delivered),"unknown ticket cannot acknowledge reward");
@@ -650,6 +652,9 @@ void RevokedPoolDestroy(Engine& engine)
     CSOLMonsterSpawnCall spawn(f.session->Map(),pool,f.requests,*f.monster);
     Require(death.Current()==f.monster&&spawn.Current()==f.monster,"actual call guards begin on current lease");
     const auto slot=f.monster->Slot();auto* victim=f.monster;auto* victimEdict=victim->edict();
+    auto* detachedEdict=Engine::Create(Engine::String("monster_entity"));
+    auto* detached=dynamic_cast<CCSOLScenarioMonster*>(CBaseEntity::Instance(detachedEdict));
+    Require(detached && !detached->Pool(),"actual monster export before assignment to a pool");
     f.session->Map().RevokeEntityAccess();EdictReadGuard guard;guard.Arm(victimEdict);
     const bool rejected=!death.Current()&&!death.Attacker()&&!spawn.Current()&&!spawn.SameMap()&&!pool.At(slot);
     spawn.ReturnIncomplete();
@@ -659,6 +664,11 @@ void RevokedPoolDestroy(Engine& engine)
     static_cast<CBaseEntity*>(victim)->OnDestroy();
     guard.Restore();
     Check(rejected&&!victim->Pool(),"revoked call guards and actual virtual OnDestroy never resolve old edict storage");
+    guard.Arm(detachedEdict);
+    static_cast<CBaseEntity*>(detached)->OnDestroy();
+    guard.Restore();
+    Engine::FreePrivate(detachedEdict);
+    Check(!detachedEdict->pvPrivateData,"detached export releases after access revocation");
     Check(!pool.ForgetMap(),"one destroyed entity cannot release other registered owners");
     for(auto* ed:edicts)Engine::FreePrivate(ed);
     Check(pool.ForgetMap(),"actual raw-free callbacks unregister all remaining pool identities");
