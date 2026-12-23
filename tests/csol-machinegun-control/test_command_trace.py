@@ -18,7 +18,7 @@ def capture(*, gun=59, presses=(True,), ticks=10):
             clip = after
         shots += int(shot)
         view.append([len(view), seed, 1, gun, ms, int(attack), start, clip] +
-                    [0] * 8 + [int(shot), 0, 0, 0, shots, shots, 0, 0])
+                    [0] * 8 + [int(shot), 0, 0, 0, shots, shots, shots * (2 if gun in (59, 76) else 1), 0])
         seed += 1
 
     tick(False, False)
@@ -261,6 +261,66 @@ class CommandCases(unittest.TestCase):
             host[1][3], host[2][3] = a[4], b[4] = pair
             self.assertIn('ambiguous seed', self.errors(host, rows))
             self.assertIn('duration or split mismatch', self.errors(host, rows))
+
+    def test_local_shells_are_checked_at_each_discharge(self):
+        for gun in (45, 77, 59, 76):
+            rotary = gun in (59, 76)
+            presses = [False] + [True] * 6 if rotary else [True]
+            host, view = capture(gun=gun, presses=presses)
+            row = next(i for i, sample in enumerate(view) if sample[16])
+            with self.subTest(gun=gun):
+                self.assertEqual(view[row][22], 2 if rotary else 1)
+                self.assertTrue(check(host, view, field_sequence=True)['passed'])
+                # Move the brass to the next frame, keeping final counts.
+                view[row][22] = 0
+                errors = self.errors(host, view, field_sequence=True)
+                self.assertIn('local shell count', errors)
+                view[row][22] = 2 if rotary else 1
+                view[row][22] += 1
+                self.assertIn('local shell count', self.errors(host, view, field_sequence=True))
+
+    def test_replay_and_idle_cannot_emit_effects(self):
+        for field in (22, 23):
+            host, view = capture(gun=45)
+            # A hit is optional. A penetrating shot may hit more than once.
+            for row in view[1:]:
+                row[23] = 3
+            echo = view[1].copy()
+            echo[2] = 0
+            view.insert(2, echo)
+            with self.subTest(field=field):
+                self.assertTrue(check(host, view, field_sequence=True)['passed'])
+                echo[field] += 1
+                self.assertIn('replay effects', self.errors(host, view, field_sequence=True))
+                echo[field] -= 1
+                view[-1][field] += 1
+                self.assertIn('idle effects', self.errors(host, view, field_sequence=True))
+                view[-1][field] -= 1
+                view[2] = view[-1].copy()
+                view[2][2] = 0
+                view[2][field] += 1
+                self.assertIn('replay effects', self.errors(host, view, field_sequence=True))
+
+    def test_no_impacts_during_dry_spin(self):
+        host, view = capture(presses=[False] + [True] * 6)
+        for row in view[1:]:
+            row[23] = 1
+        report = check(host, view, field_sequence=True)
+        self.assertEqual([e['reason'] for e in report['errors']], ['impact without local shot'])
+        self.assertFalse(report['firstPassMatched'])
+
+    def test_effects_must_not_migrate_between_split_parts(self):
+        host, view = capture(gun=77, ticks=72)
+        left, right = view[1].copy(), view[1].copy()
+        left[4] = right[4] = 36
+        right[6], right[16] = 199, 0
+        both = view[:1] + [left, right] + view[2:]
+        self.assertTrue(check(host, both, field_sequence=True)['passed'])
+        left[22] = 0
+        result = check(host, both, field_sequence=True)
+        self.assertFalse(result['passed'])
+        self.assertEqual([e['row'] for e in result['errors']
+                          if e['reason'] == 'local shell count'], [1, 2])
 
     def test_rejects_bad_records(self):
         host, view = capture()

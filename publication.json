@@ -2,6 +2,9 @@
   "format": 1,
   "files": [
     "amxx/tests/csol/scenario_machinegun_commands.sma",
+    "amxx/tests/csol/scenario_machinegun_shop.sma",
+    "amxx/tests/csol/scenario_machinegun_observer.sma",
+    "amxx/tests/csol/scenario_mystery_field.sma",
     "amxx/tests/csol/scenario_lighting_receipt.sma",
     "docs/release-20261211-r12.md",
     "docs/release-20261206-r11.md",

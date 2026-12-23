@@ -129,6 +129,38 @@ def matched_split(rows, batch):
             all(c[5] == rows[0][5] for c in rows))
 
 
+def field_effect_errors(all_client, gun):
+    """The isolated field capture contains local gunfire without remote events.
+
+    Rows 20..23 count presented shots, local events, shells and impacts.
+    A local MG3 shot ejects one shell and M134 ejects two. Impacts depend
+    on the trace. Only their absence on silent rows is deterministic.
+    """
+    per_shot = 2 if gun in (59, 76) else 1
+    for index in range(1, len(all_client)):
+        row, prior = all_client[index], all_client[index-1]
+        if row[3] != gun or prior[3] != gun:
+            continue
+        shown = row[20] - prior[20]
+        shells = row[22] - prior[22]
+        impacts = row[23] - prior[23]
+        if not row[2]:
+            if shells or impacts:
+                yield dict(reason='replay effects', row=index, seed=row[1],
+                           shells=shells, impacts=impacts)
+            continue
+        if not shown and not (row[5] & ATTACK) and (shells or impacts):
+            yield dict(reason='idle effects', row=index, seed=row[1],
+                       shells=shells, impacts=impacts)
+            continue
+        if shells != per_shot * shown:
+            yield dict(reason='local shell count', row=index, seed=row[1],
+                       expected=per_shot * shown, got=shells)
+        if not shown and impacts:
+            yield dict(reason='impact without local shot', row=index, seed=row[1],
+                       impacts=impacts)
+
+
 def compare(server_blob, client_blob, gun, *, minimum_bursts=1, release_rows=3, field_sequence=False):
     """Inspect one weapon, with a separate unpressed lead-in and tail per burst."""
     if gun not in GUNS or minimum_bursts < 1 or release_rows < 1:
@@ -295,6 +327,8 @@ def compare(server_blob, client_blob, gun, *, minimum_bursts=1, release_rows=3, 
         actual = [b['shots'] > 0 for b in summary]
         if actual != expected:
             issue('burst pattern mismatch', expected=expected, got=actual)
+        for error in field_effect_errors(all_client, gun):
+            (replay_errors if error['reason'] == 'replay effects' else errors).append(error)
     findings = errors + replay_errors + timing_errors
     return dict(gun=gun, passed=not findings, firstPassMatched=not errors,
                 replaysStable=not replay_errors, cooldownsAligned=not timing_errors,
@@ -313,7 +347,7 @@ if __name__ == '__main__':
     parser.add_argument('--minimum-bursts', type=int, default=1)
     parser.add_argument('--release-rows', type=int, default=3)
     parser.add_argument('--field-sequence', action='store_true',
-                        help='Require one live MG3 burst or a dry M134 spin followed by six live bursts')
+                        help='Check local effects and require one MG3 burst or a dry M134 spin followed by six bursts')
     parser.add_argument('--selection', type=Path,
                         help='Also check the MG3 CreateMove confirmation schedule')
     args = parser.parse_args()
