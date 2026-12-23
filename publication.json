@@ -2,6 +2,7 @@
   "format": 1,
   "files": [
     "amxx/tests/csol/scenario_machinegun_commands.sma",
+    "amxx/tests/csol/scenario_machinegun_motion.sma",
     "amxx/tests/csol/scenario_machinegun_shop.sma",
     "amxx/tests/csol/scenario_machinegun_observer.sma",
     "amxx/tests/csol/scenario_mystery_field.sma",
