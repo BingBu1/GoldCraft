@@ -5,6 +5,7 @@
 #include "../../native/csol/server/weapons/weapon_call_guard.h"
 #include "../../native/csol/server/weapons/ammo_registry.h"
 #include "../../native/csol/weapons/machinegun_control.hpp"
+#include "../../native/csol/weapons/machinegun_prediction.hpp"
 #include "../../native/include/goldcraft/inventory_restore.hpp"
 #include "studio.h"
 #include <cmath>
@@ -177,6 +178,8 @@ void Register(Engine& e)
 weapon_data_s Pack(CBasePlayerWeapon& weapon)
 {
     weapon_data_s value{};
+    value.m_fInReload = weapon.m_fInReload;
+    value.m_flNextPrimaryAttack = std::max(-.001f,weapon.m_flNextPrimaryAttack);
     CSOL_PackMachinegunWeapon(&weapon,&value);
     return value;
 }
@@ -397,12 +400,27 @@ void Exercise(Engine& e,const mg::Variant& v,CBasePlayer& nearby,CBasePlayer& ed
         w.ItemPostFrame();
         Check(w.m_fInReload && w.m_iClip == clip && CSOL_AmmoCount(p,1) == reserve,
             "early post frame cannot transfer ammunition");
+        // At a 20 ms step both reload durations leave a positive
+        // residue after the nominal last frame. The next command is locked.
+        for (int i=0; i<(rotary ? 250 : 235); ++i)
+        {
+            p.m_flNextAttack -= mg::StepSeconds(20);
+            w.m_flNextPrimaryAttack = std::max(-1.f,w.m_flNextPrimaryAttack-mg::StepSeconds(20));
+        }
+        auto lock = Pack(w);
+        float received = 0;
+        Check(p.m_flNextAttack>0 && p.m_flNextAttack<.001f &&
+              (lock.m_iWeaponState & mg::PreciseReload) && mg::UnpackTimers(lock,&received) &&
+              received==p.m_flNextAttack,"active reload carries its positive sub-millisecond lock");
+        w.ItemPostFrame();
+        Check(w.m_fInReload && w.m_iClip==clip && CSOL_AmmoCount(p,1)==reserve,
+              "last positive command keeps the original clip and reserve");
         gpGlobals->time = deadline;
         p.m_flNextAttack = w.m_flNextPrimaryAttack = w.m_flNextSecondaryAttack = 0;
         w.m_flTimeWeaponIdle = .5f;
         w.ItemPostFrame();
         Check(!w.m_fInReload && w.m_iClip == clip + amount && CSOL_AmmoCount(p,1) == reserve - amount &&
-            Pack(w).iuser1 == 0, "transfer the lesser of reserve and missing rounds");
+            Pack(w).iuser1 == 0 && !(Pack(w).m_iWeaponState & mg::PreciseReload), "transfer the lesser of reserve and missing rounds");
         w.ItemPostFrame();
         Check(w.m_iClip == clip + amount && CSOL_AmmoCount(p,1) == reserve - amount,
             "a completed reload cannot transfer twice");

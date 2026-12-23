@@ -303,7 +303,8 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         !engine.pfnGetCvarFloat || engine.pfnGetCvarFloat("cl_lw") != 0;
     const bool rotary = mg::Rotary(*variant);
     const float dt = mg::StepSeconds(cmd->msec);
-    if (predict && alive) mg::UnpackTimers(weapon);
+    if (predict && alive) mg::UnpackTimers(weapon,&to->client.m_flNextAttack);
+    const bool ready = to->client.m_flNextAttack <= 0;
     const bool anchored = rotary && (weapon.m_iWeaponState & mg::CommandEndSpin);
     // The absolute spin deadline is tested at the end of this command.
     // Do not charge this step again to a new deadline set by rotate().
@@ -322,7 +323,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         if (mg::IsCoasting(sequence) || sequence == Sequence::Restarting)
             weapon.m_flTimeWeaponIdle = action.duration;
     };
-    if (predict && alive && source.m_flNextAttack <= 0)
+    if (predict && alive && ready)
     {
         const bool attack = (cmd->buttons & IN_ATTACK) != 0;
         const bool reload = (cmd->buttons & IN_RELOAD) != 0;
@@ -422,7 +423,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
     }
     if (animation >= 0) to->client.weaponanim = animation;
     const auto& input = from->weapondata[ActiveWeaponSlot];
-    const bool held = rotary && predict && alive && source.m_flNextAttack <= 0 &&
+    const bool held = rotary && predict && alive && ready &&
         (source.iuser3 & 3) == 1 && (cmd->buttons & (IN_ATTACK | IN_RELOAD)) == IN_ATTACK &&
         !weapon.m_fInReload && !input.m_fInReload;
     const auto shotArgs = [&]()
@@ -495,7 +496,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         if (!anchored) step(weapon.fuser3);
         step(to->client.m_flNextAttack);
         weapon.iuser1 = static_cast<int>(sequence);
-        mg::StorePredictedTimers(weapon);
+        mg::StorePredictedTimers(weapon,to->client.m_flNextAttack);
     }
     if (!runFunctions)
     {

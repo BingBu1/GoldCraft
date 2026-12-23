@@ -16,6 +16,7 @@ namespace
 {
 namespace mg = csol::machineguns;
 weapon_data_t sample{};
+float attackLock{}, reserve{};
 
 void Require(bool ok, const char* label)
 {
@@ -34,6 +35,8 @@ void Client(const edict_t*, int, clientdata_t* out)
 {
     out->health = 100;
     out->m_iId = sample.m_iId;
+    out->m_flNextAttack = attackLock;
+    out->vuser4[1] = reserve;
 }
 
 int Weapons(edict_t*, weapon_data_t* out)
@@ -77,6 +80,39 @@ void Run(const char* schemaPath)
     g_GameClients = clients;
     gEntityInterface.pfnUpdateClientData = Client;
     gEntityInterface.pfnGetWeaponData = Weapons;
+    auto transmit = [&](Frame& previous, int& sequence, bool expectWeapon)
+    {
+        const int base = sequence - 1;
+        client->netchan.outgoing_sequence = sequence++;
+        // The server reads a byte. Only the missing baseline uses -1.
+        client->delta_sequence = base < 0 ? -1 : (base & 255);
+        std::array<byte, 8192> data{};
+        sizebuf_t msg{"mg-wire", 0, data.data(), int(data.size()), 0};
+        SV_WriteClientdataToMessage(client.get(), &msg);
+        Require(msg.cursize > 1 && data[0] == svc_clientdata, "svc_clientdata");
+        net_message = msg;
+        MSG_BeginReading();
+        Require(MSG_ReadByte() == svc_clientdata, "client header");
+        MSG_StartBitReading(&net_message);
+        const bool delta = MSG_ReadBits(1) != 0;
+        Require(delta == (base >= 0), "baseline selector");
+        if (delta) Require(MSG_ReadBits(8) == (base & 255), "baseline sequence");
+        Frame result = previous;
+        DELTA_ParseDelta(reinterpret_cast<byte*>(&previous.client), reinterpret_cast<byte*>(&result.client),
+            g_pclientdelta);
+        bool sent{};
+        while (MSG_ReadBits(1))
+        {
+            Require(!sent && MSG_ReadBits(6) == 0, "exactly the extended slot");
+            DELTA_ParseDelta(reinterpret_cast<byte*>(&previous.weapon), reinterpret_cast<byte*>(&result.weapon),
+                g_pweapondelta);
+            sent = true;
+        }
+        MSG_EndBitReading(&net_message);
+        Require(!msg_badread && msg_readcount == msg.cursize, "complete packet");
+        Require(sent == expectWeapon, "unchanged weapon omitted");
+        return result;
+    };
     int packets{}, omitted{}, fresh{}, changed{};
     for (int clock : {0, 1})
     {
@@ -109,37 +145,9 @@ void Run(const char* schemaPath)
                         sample.m_fInZoom = 0;
                         sample.m_iWeaponState |= mg::WeaponStateDirection;
                     }
-                    const int base = sequence - 1;
-                    client->netchan.outgoing_sequence = sequence++;
-                    // The server reads a byte. Only the missing baseline uses -1.
-                    client->delta_sequence = base < 0 ? -1 : (base & 255);
-                    std::array<byte, 8192> data{};
-                    sizebuf_t msg{"mg-wire", 0, data.data(), int(data.size()), 0};
-                    SV_WriteClientdataToMessage(client.get(), &msg);
-                    Require(msg.cursize > 1 && data[0] == svc_clientdata, "svc_clientdata");
-                    net_message = msg;
-                    MSG_BeginReading();
-                    Require(MSG_ReadByte() == svc_clientdata, "client header");
-                    MSG_StartBitReading(&net_message);
-                    const bool delta = MSG_ReadBits(1) != 0;
-                    Require(delta == (base >= 0), "baseline selector");
-                    if (delta) Require(MSG_ReadBits(8) == (base & 255), "baseline sequence");
-                    else ++fresh;
-                    Frame result = previous;
-                    DELTA_ParseDelta(reinterpret_cast<byte*>(&previous.client), reinterpret_cast<byte*>(&result.client),
-                        g_pclientdelta);
-                    bool sent{};
-                    while (MSG_ReadBits(1))
-                    {
-                        Require(!sent && MSG_ReadBits(6) == 0, "exactly the extended slot");
-                        DELTA_ParseDelta(reinterpret_cast<byte*>(&previous.weapon), reinterpret_cast<byte*>(&result.weapon),
-                            g_pweapondelta);
-                        sent = true;
-                    }
-                    MSG_EndBitReading(&net_message);
-                    Require(!msg_badread && msg_readcount == msg.cursize, "complete packet");
-                    Require(sent == (phase != 1), "unchanged weapon omitted");
-                    omitted += !sent;
+                    fresh += sequence == 0;
+                    omitted += phase == 1;
+                    auto result = transmit(previous, sequence, phase != 1);
                     const auto& w = result.weapon;
                     Require(result.client.m_iId == variant.id && result.client.health == 100, "client identity");
                     Require(w.m_iId == variant.id && w.m_iClip == sample.m_iClip && w.iuser1 == sample.iuser1 &&
@@ -156,6 +164,49 @@ void Run(const char* schemaPath)
                 }
             }
         }
+        for (const auto& variant : mg::Variants)
+        {
+            const bool rotary = mg::Rotary(variant);
+            float remaining = mg::ReloadTime(variant);
+            for (int i = 0; i < (rotary ? 250 : 235); ++i) remaining -= mg::StepSeconds(20);
+            Require(remaining > 0 && remaining < .001f, "positive lock rounds to zero");
+            Frame previous{};
+            int sequence{};
+            // Keep the baseline in wire form. A replay must not mutate it.
+            for (int step = 0; step < 7; ++step)
+            {
+                const bool loading = step >= 1 && step <= 4;
+                const bool transferred = step >= 5;
+                attackLock = step == 1 ? .02075f : step < 4 ? remaining : 0.f;
+                reserve = transferred ? 0.f : 9.f;
+                sample = {};
+                sample.m_iId = variant.id;
+                sample.m_fInReload = loading;
+                sample.m_iClip = transferred ? 198 : 189;
+                sample.iuser1 = rotary && loading ? 2 : 0;
+                sample.m_flNextPrimaryAttack = rotary && loading ? attackLock : -.001f;
+                sample.m_fReloadTime = 3;
+                sample.m_iWeaponState = mg::WeaponStateDirection;
+                mg::PackTimers(sample, sample.m_flNextPrimaryAttack, attackLock, rotary, attackLock);
+                auto result = transmit(previous, sequence, step != 3 && step != 6);
+                previous = result;
+                auto& w = result.weapon;
+                auto& lock = result.client.m_flNextAttack;
+                Require(result.client.m_iId == variant.id && w.m_iId == variant.id &&
+                    w.m_fInReload == loading && w.m_iClip == sample.m_iClip &&
+                    result.client.vuser4[1] == reserve, "reload state and finite reserve");
+                Require(lock == (step == 1 ? .020f : 0.f), "coarse player lock");
+                const bool exact = loading && attackLock > 0;
+                Require(bool(w.m_iWeaponState & mg::PreciseReload) == exact &&
+                    bool(w.m_iWeaponState & mg::PrecisePrimary) == (rotary || !exact),
+                    "reload marker lifetime");
+                Require(mg::UnpackTimers(w, &lock) && lock == (exact ? attackLock : 0.f) &&
+                    w.m_flNextPrimaryAttack == sample.m_flNextPrimaryAttack &&
+                    w.m_fReloadTime == 3 && (w.m_iWeaponState & mg::WeaponStateDirection),
+                    "recover only the active reload without changing unrelated fields");
+            }
+        }
+        attackLock = reserve = 0.f;
     }
     Require(packets == 6168 && omitted == 2056 && fresh == 8 && changed == 96, "wire coverage");
 }

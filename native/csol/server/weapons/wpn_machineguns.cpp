@@ -452,7 +452,9 @@ void CMachinegunWeapon::Pack(weapon_data_s& data) const
     double end{};
     const bool anchored = mg::Rotary(m_variant) && m_pPlayer && m_pPlayer->m_pActiveItem == this &&
         CSOL_ReadRecipientCommandEnd(m_pPlayer->edict(), end);
-    mg::PackTimers(data, m_flNextPrimaryAttack, m_deadline - static_cast<float>(end), anchored);
+    const float reloadLock = m_fInReload && m_pPlayer && m_pPlayer->m_pActiveItem == this
+        ? m_pPlayer->m_flNextAttack : 0.f;
+    mg::PackTimers(data, m_flNextPrimaryAttack, m_deadline - static_cast<float>(end), anchored, reloadLock);
 }
 bool CMachinegunWeapon::SaveInventorySnapshot(goldcraft::inventory::Snapshot& out) const noexcept
 {

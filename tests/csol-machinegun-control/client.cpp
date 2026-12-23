@@ -426,6 +426,78 @@ void Prediction(const Gun& g)
     WeaponModulesVideoInit();
     Check(module->predictedClip()==-1 && module->predictedReserve()==-1,"video reset clears prediction");
 }
+void ReloadClock(const Gun& g)
+{
+    namespace mg = csol::machineguns;
+    Select(g);
+    const auto& variant = *mg::Find(g.number);
+    float residual = mg::ReloadTime(variant);
+    for (int i = 0; i < (g.rotary ? 250 : 235); ++i) residual -= mg::StepSeconds(20);
+    Check(residual > 0 && residual < .001f,"real reload leaves less than a millisecond");
+    auto locked = [&](float remaining)
+    {
+        auto s = State(g,189,9);
+        auto& w = s.weapondata[0];
+        w.m_fInReload = 1;
+        w.iuser1 = g.rotary ? 2 : 0;
+        w.m_fReloadTime = 3;
+        w.m_iWeaponState = mg::WeaponStateDirection;
+        const float primary = g.rotary ? remaining : -.001f;
+        mg::PackTimers(w,primary,remaining,g.rotary,remaining);
+        auto wire = [](float x) { return float(int(double(x)*1000.)/1000.); };
+        w.m_flNextPrimaryAttack = wire(primary);
+        w.m_flNextReload = wire(w.m_flNextReload);
+        w.m_flPumpTime = wire(w.m_flPumpTime);
+        w.m_fNextAimBonus = wire(w.m_fNextAimBonus);
+        s.client.m_flNextAttack = wire(remaining);
+        return s;
+    };
+    const auto s = locked(residual);
+    const auto before = soundCalls;
+    for (int run : {0,1})
+    {
+        auto same = Step(s,IN_ATTACK,0,run);
+        Check(same.client.m_flNextAttack==residual && same.weapondata[0].m_fInReload &&
+              same.weapondata[0].m_iClip==189 && same.client.vuser4[1]==9 && soundCalls==before,
+              "held attack cannot bypass the reload lock at zero msec");
+        auto last = Step(same,0,20,run);
+        Check(last.client.m_flNextAttack<=0 && last.weapondata[0].m_fInReload &&
+              last.weapondata[0].m_iClip==189 && last.client.vuser4[1]==9,
+              "test the lock before advancing this command");
+        auto due = Step(last,0,20,run);
+        Check(!due.weapondata[0].m_fInReload && due.weapondata[0].m_iClip==198 &&
+              due.client.vuser4[1]==0 && !(due.weapondata[0].m_iWeaponState & mg::PreciseReload) &&
+              due.weapondata[0].m_fReloadTime==3 && (due.weapondata[0].m_iWeaponState & mg::WeaponStateDirection),
+              "transfer once on the first unlocked command and retire the lock");
+        auto longer = Step(locked(.02075f),0,20,run);
+        auto tail = Step(longer,0,20,run);
+        Check(longer.client.m_flNextAttack==.02075f-mg::StepSeconds(20) &&
+              tail.weapondata[0].m_fInReload && tail.weapondata[0].m_iClip==189,
+              "descendant keeps the true remaining time");
+    }
+    auto legacy = s;
+    legacy.weapondata[0].m_iWeaponState &= ~mg::PreciseReload;
+    Check(Step(legacy,0,20).weapondata[0].m_iClip==198,"unmarked legacy packet keeps legacy behavior");
+    auto stale = s;
+    stale.weapondata[0].m_fInReload = 0;
+    Check(Step(stale,0,0).client.m_flNextAttack==0,"a stale marker cannot create a reload");
+    for (float invalid : {-1.f,1024.f,std::numeric_limits<float>::quiet_NaN()})
+    {
+        auto bad = s;
+        bad.weapondata[0].m_fNextAimBonus = invalid;
+        Check(Step(bad,0,20).weapondata[0].m_iClip==198,"invalid halves fall back to the received clock");
+    }
+    auto unrelated = locked(.3f);
+    unrelated.client.m_flNextAttack = 0;
+    Check(Step(unrelated,0,20).weapondata[0].m_iClip==198,"a mismatched precise clock cannot block transfer");
+    auto noPrediction = s;
+    prediction.value = 0;
+    const auto auth = Step(noPrediction,0,20);
+    Check(auth.client.m_flNextAttack==0 && auth.weapondata[0].m_iClip==189 &&
+          auth.client.vuser4[1]==9,"disabled prediction preserves the authoritative snapshot");
+    prediction.value = 1;
+}
+
 // Model the cstrike weapon_data_t wire factors and the previous-command
 // snapshot received between a first prediction and its replay.
 void Replay(const Gun& g)
@@ -910,6 +982,7 @@ int main()
         const auto start=fixture::checks;
         fixture::Prediction(g);
         fixture::Replay(g);
+        fixture::ReloadClock(g);
         fixture::CorrectedSpin(g);
         fixture::Events(g);
         fixture::AuthoritativeBurst(g);
