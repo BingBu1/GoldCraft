@@ -73,3 +73,37 @@ if(CSOL_MAP_VOTE_RESOURCES)
     endif()
   endif()
 endif()
+
+# Optional checks for the local full-size BSPs and the installed variant tables.
+option(CSOL_SURVIVAL_AUDIT "Build the seven-map offline survival auditor" OFF)
+if(CSOL_SURVIVAL_AUDIT)
+  set(scenario "${CMAKE_CURRENT_SOURCE_DIR}/../../native/csol/scenario")
+  set(bindings "${CMAKE_CURRENT_BINARY_DIR}/survival_outcome.inc"
+               "${CMAKE_CURRENT_BINARY_DIR}/survival_melee.inc")
+  add_custom_command(OUTPUT ${bindings}
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/survival.py" bindings
+            "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS survival.py extract_client.py
+      "${scenario}/../server/scenario/core/game_rules_gate.cpp"
+      "${scenario}/../server/scenario/monsters/scenario_monster_attack.h"
+      "${scenario}/../server/scenario/monsters/scenario_monster_ordinary.h" VERBATIM)
+  add_executable(csol_survival_audit survival.cpp ${bindings}
+    "${scenario}/bosses/boss_skills.cpp" "${scenario}/monsters/difficulty_monsters.cpp"
+    "${scenario}/core/upgrade_tables.cpp" "${scenario}/core/difficulty.cpp"
+    "${scenario}/core/chaos_routes.cpp" "${scenario}/core/config.cpp"
+    "${scenario}/core/controller.cpp" "${scenario}/core/map_catalog.cpp"
+    "${scenario}/core/map_resources.cpp" "${scenario}/core/resources.cpp"
+    "${scenario}/core/round_settings.cpp" "${scenario}/core/schedule.cpp"
+    "${scenario}/core/spawn_points.cpp" "${scenario}/core/trigger_program.cpp"
+    "${scenario}/core/trigger_round.cpp" "${scenario}/core/trigger_rules.cpp"
+    "${scenario}/core/trigger_wave_actions.cpp" "${scenario}/core/wave_events.cpp"
+    "${scenario}/core/waves.cpp" "${scenario}/monsters/monster_types.cpp")
+  target_compile_features(csol_survival_audit PRIVATE cxx_std_20)
+  target_include_directories(csol_survival_audit PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  add_test(NAME survival_audit_rejects_invalid_inputs
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_survival.py"
+            "$<TARGET_FILE:csol_survival_audit>")
+  if(MSVC)
+    target_compile_options(csol_survival_audit PRIVATE /utf-8 /fp:precise)
+  endif()
+endif()

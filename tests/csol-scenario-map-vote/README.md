@@ -48,3 +48,22 @@ python -B tests/csol-scenario-map-vote/extract_startup.py native/csol/server/sce
 规则夹具最初沿用了本地已支持的 `zs_2gate/75`，在公开支持门被正确拒绝，产生六项失败。改为公开已支持的 `zs_lostcity/74` 作为当前地图后通过，生产支持门和六个实际规则方法均未改变。启动夹具的首链缺少四个实际解析依赖，补编难度、BOSS 技能和升级表后通过；未用成功桩替代。这些记录不等于完整公开 DLL 或真实多人界面验收。
 
 跨地图瞬关修复后，客户端专项增加实际 `ResetSession`、`SynchronizeSession`、`SynchronizeFrameSession` 和插件 `Frame` / `CreateMove` 入口，模拟消息包时间与插值帧时间的差异。相同旧/新夹具为 422/42 与 422/0；本独立公开组合重新提取实际入口并编译执行也为 **422/0**。消息与帧统一用单调宿主时钟倒计时，渲染时间回拨不会误关窗口。完整公开 DLL、真实跨图菜单和多人验收仍分别待验，详见[跨地图修复报告](../../docs/2026-11-06_修复-跨地图投票菜单瞬间消失-report.md)。
+
+## 逐关静态核验七张旧图
+
+在含有经典、入门和噩梦配置的本地测试服上，使用 Python 3.10 以上版本以及项目的 C++20 工具链。以下命令适用于 Ninja 单配置构建，示例路径按工作区根目录计算。
+
+```bash
+cmake -G Ninja -S tests/csol-scenario-map-vote -B build/survival-audit -DCSOL_SURVIVAL_AUDIT=ON
+cmake --build build/survival-audit --target csol_survival_audit
+ctest --test-dir build/survival-audit -R survival_audit --output-on-failure
+python -B tests/csol-scenario-map-vote/survival.py audit \
+  build/survival-audit/csol_survival_audit.exe sandbox/cs-server/Half-Life/cstrike \
+  --report build/survival-audit/report.json
+```
+
+检查器只读三张已核对的完整 BSP、地图目录和服务端表。输入的地图哈希、实体数量或编排有变化时需要重新核查。它在内存中推进正式调度器，按半秒检查冻结、波次、事件、权重、出生点、技能、相邻关近战状态和重玩。结算夹具提取服务端的实装方法，覆盖超时、全灭保护、终局短延时与普通延时、重复调用和消息失败。玩家、实体及消息接收方受控。
+
+正常跑完时，退出码 `0` 表示没有缺失引用，`3` 表示已完整输出报告但存在缺点或缺波。其余非零结果须先排查输入或断言错误。报告中 `scheduled` 为已解析波的调度次数，`skipped` 为缺点导致的跳过次数，`usable` 为两者之差。缺波没有可展开的行，单列在 `missingWaves`。调度数不能当作真实出生数，场上限额、移动、可达性与最终玩家体验仍需另验。
+
+本地核对的 200 关中，围栏 50 关无缺点缺波。第 11、21、31、41 关仅奖励，第 49 关为混编。第 25、35、45 关虽稀疏，技能 7 的怪物类型均可选。经典失落之城 42 关涉及缺点 36 或 37，第 46 关还缺波 1033。噩梦失落之城第 16、18 关缺点 104 和 105。保留实际缺项和退出码，不将 1033 重定向为 103，不为缺点生成坐标。
