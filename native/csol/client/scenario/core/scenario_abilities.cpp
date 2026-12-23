@@ -225,7 +225,12 @@ int Receive(const char* name,int size,void* data)
     if(!data||size<0)return previousZBS?previousZBS(name,size,data):1;
     const auto hint=buyHint.Receive({static_cast<const std::uint8_t*>(data),std::size_t(size)},engine.GetClientTime());
     if(hint==buy_hint::Result::Malformed){++malformed;return 1;}
-    if(hint==buy_hint::Result::Accepted)++accepted;
+    if (hint == buy_hint::Result::Accepted)
+    {
+        ++accepted;
+        // The custom menu does not occupy the stock Menu_Buy slot.
+        if (size == 1 && *static_cast<const std::uint8_t*>(data) == 17) BuyMenuLeaveZone();
+    }
     abilities::Message message;
     const auto result=abilities::Decode({static_cast<const std::byte*>(data),std::size_t(size)},message);
     if(result==abilities::ParseResult::Malformed){++malformed;return 1;}

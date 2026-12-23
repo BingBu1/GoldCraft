@@ -57,11 +57,18 @@ def dependencies(data, constants, images):
     for key in ('weapons', 'portraits'):
         if not isinstance(value.get(key), list) or len(value[key]) > 1024:
             raise ValueError('Invalid HUD catalog array')
+    required = set()
+    if constants['CatalogPath'] == 'models/csol/hud_v8.json':
+        required.update(('weapon_mg3', 'weapon_mg3xmas', 'weapon_m134', 'weapon_m134xmas'))
     for row in value['weapons']:
         name, title = row['name'], row['title']
         if (not isinstance(name, str) or len(name) > 63 or not re.fullmatch(r'weapon_[a-z0-9_]+', name) or name in names or
                 not isinstance(title, str) or not title or len(title.encode('utf8')) > 192 or any(c in title for c in '\0\r\n\t')):
             raise ValueError('Invalid HUD weapon row')
+        if name in required:
+            if not row.get('ammo') or not row.get('selected') or row['selected'] == row['weapon']:
+                raise ValueError('Incomplete machinegun HUD ' + name)
+            required.remove(name)
         names.add(name)
         image(row['weapon'])
         for key in ('ammo', 'ammo2'):
@@ -74,6 +81,8 @@ def dependencies(data, constants, images):
                 raise ValueError('Invalid HUD ammunition frames')
             for frame in frames:
                 image(frame)
+    if required:
+        raise ValueError('Missing machinegun HUD ' + ', '.join(sorted(required)))
     if not names:
         raise ValueError('Empty HUD weapon catalog')
     for row in value['portraits']:

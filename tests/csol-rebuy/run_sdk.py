@@ -207,7 +207,7 @@ def shop_resources(resources, groups, track, environment):
         return
     menu = resources / 'menu.json'
     if not menu.exists():
-        menu = resources / 'models/csol/buymenu_v22.json'
+        menu = resources / 'models/csol/buymenu_v25.json'
         if not menu.exists():
             menu = resources / menu.name
     record(menu)

@@ -13,6 +13,7 @@
 #include "weapons/wpn_cannon.h"
 #include "weapons/melee_purchase.h"
 #include "scenario/core/scenario_player_runtime.h"
+#include "scenario/core/scenario_inventory_capacity.h"
 #include "scenario/core/scenario_runtime.h"
 #include "cdll_dll.h"
 #include "../scenario/custom/challenge_cycle.hpp"
@@ -70,7 +71,7 @@ bool Eligible(CBasePlayer* player)
 int Price(CBasePlayer* player,const Item& item)
 {
     // The stock item consumer discounts a helmet/vest already owned.
-    if(item.id==1002)return player->pev->armorvalue>=100?HELMET_PRICE:
+    if(item.id==1002)return player->pev->armorvalue>=CSOL_PlayerArmorCapacity(player)?HELMET_PRICE:
         player->m_iKevlar==ARMOR_VESTHELM?KEVLAR_PRICE:ASSAULTSUIT_PRICE;
     if (guest::cof::light::Find(item.id))
         return CSOL_ReadNightEquipmentPrice(item.id == guest::cof::light::Lantern.id);
@@ -408,14 +409,18 @@ void Replay(CBasePlayer& player,Client& state,const Current& current)
     if(!allowed())return;
     if(player.m_rebuyStruct.m_primaryWeapon)buy(player.m_rebuyStruct.m_primaryWeapon);
     if(!allowed())return;
+    bool primaryAttempted=false, secondaryAttempted=false;
     if(const auto* gun=Held(player,PRIMARY_WEAPON_SLOT))
-        if(player.m_rebuyStruct.m_primaryAmmo>Reserve(player,*gun))buy(2001);
+        if(player.m_rebuyStruct.m_primaryAmmo>Reserve(player,*gun)){
+            primaryAttempted=true;
+            buy(2001);
+        }
     if(!allowed())return;
     if(player.m_rebuyStruct.m_defuser&&!player.m_bHasDefuser)
         NativeCommand(player,"defuser");
     if(!allowed())return;
-    if(player.m_rebuyStruct.m_armor&&player.m_iKevlar<player.m_rebuyStruct.m_armor)
-        buy(player.m_rebuyStruct.m_armor==ARMOR_KEVLAR?1001:1002);
+    const bool restoreArmor=player.m_rebuyStruct.m_armor&&player.m_iKevlar<player.m_rebuyStruct.m_armor;
+    if(restoreArmor)buy(player.m_rebuyStruct.m_armor==ARMOR_KEVLAR?1001:1002);
     const auto grenades=[&](int saved,const char* name,int id){
         if(!allowed())return;
         const int count=saved-Grenades(player,name);
@@ -433,7 +438,10 @@ void Replay(CBasePlayer& player,Client& state,const Current& current)
     if(const auto* gun=Held(player,PISTOL_SLOT))
         // Original tknife v218=true; its host total-clip representation does
         // not turn it into the separate, unsupported original v21C branch.
-        if(player.m_rebuyStruct.m_secondaryAmmo>Reserve(player,*gun)||gun->m_iId==CSOL_WEAPON_TKNIFEEX2)buy(2002);
+        if(player.m_rebuyStruct.m_secondaryAmmo>Reserve(player,*gun)||gun->m_iId==CSOL_WEAPON_TKNIFEEX2){
+            secondaryAttempted=true;
+            buy(2002);
+        }
     if(!allowed())return;
     if(player.m_rebuyStruct.m_nightVision&&!player.m_bHasNightVision)
         NativeCommand(player,"nvgs");
@@ -445,6 +453,26 @@ void Replay(CBasePlayer& player,Client& state,const Current& current)
     // MP114E58D8 calls the separate paint tail even for absent/failed knife
     // selection. No parts, selected identity or attack state is changed.
     if(!guest::cof::arsenal::Find(state.selectedKnife))CSOL_ScenarioRefreshMeleePaint(player,state.selectedKnife);
+
+    // Server option requested by the owner. Complete the original replay
+    // first, then pay normal box prices for missing ammunition. Purchase
+    // already buys to capacity, so never retry a blocked delivery.
+    const auto topUp=[&](int slot,int id,bool attempted){
+        if(attempted||!allowed())return;
+        auto* gun=Held(player,slot);
+        if(!gun)return;
+        const bool missing=CSOL_ClipAmmo(gun) ? gun->m_iClip<gun->iMaxClip()
+                                             : Reserve(player,*gun)<gun->iMaxAmmo1();
+        if(missing)buy(id);
+    };
+    topUp(PRIMARY_WEAPON_SLOT,2001,primaryAttempted);
+    topUp(PISTOL_SLOT,2002,secondaryAttempted);
+    // An existing helmet is retained by the native vest buyer. If the
+    // recorded suit was unaffordable, a vest can still be bought separately.
+    if(allowed() && player.pev->armorvalue<CSOL_PlayerArmorCapacity(&player) &&
+        (!restoreArmor || (player.m_rebuyStruct.m_armor==ARMOR_VESTHELM &&
+            player.m_iKevlar==ARMOR_NONE && player.m_iAccount<ASSAULTSUIT_PRICE)))
+        buy(1001);
 }
 }
 bool CSOL_WithInternalWeaponGrant(CBasePlayer& player,

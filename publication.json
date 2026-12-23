@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "tools/Prepare-CSOLMachinegunHud.py",
+    "tests/csol-character-skill-ui-completion/CMakeLists.txt",
     "tests/csol-beam-entity/CMakeLists.txt",
     "tests/csol-beam-entity/precompiled.h",
     "tests/csol-beam-entity/weapons.h",

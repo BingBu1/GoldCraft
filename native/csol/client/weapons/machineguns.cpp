@@ -6,6 +6,7 @@
 #include "../scenario/core/human_kick.hpp"
 #include "../shared_random.hpp"
 #include "../../weapons/machinegun_control.hpp"
+#include "../../weapons/machinegun_flash.hpp"
 #include "../../weapons/machinegun_prediction.hpp"
 #include <event_api.h>
 #include <event_args.h>
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <ostream>
 #include <string_view>
 
@@ -539,14 +541,62 @@ constinit const WeaponModule M134Module{
 const WeaponModuleRegistration Mg3Registration{Mg3Module}, M134Registration{M134Module};
 }
 
+static void DrawMachinegunFlash(const mg::FlashEvent& flash, const cl_entity_t& entity)
+{
+    auto* fx = engine.pEfxAPI;
+    auto* events = engine.pEventAPI;
+    if (!fx || !fx->CL_TempEntAlloc || !events || !events->EV_FindModelIndex ||
+        !studio.GetModelByIndex || !engine.GetClientTime || !engine.pfnRandomLong) return;
+    const auto& sprite = *flash.sprite;
+    const int index = events->EV_FindModelIndex(sprite.path);
+    auto* model = index > 0 ? studio.GetModelByIndex(index) : nullptr;
+    if (!model || model->type != mod_sprite || model->numframes != sprite.frames ||
+        std::strncmp(model->name,sprite.path,sizeof(model->name))) return;
+
+    float origin[3];
+    std::copy_n(entity.attachment[0],3,origin);
+    auto* temp = fx->CL_TempEntAlloc(origin,model);
+    if (!temp) return;
+    temp->flags = 0;
+    temp->die = float(double(engine.GetClientTime()) + .01);
+    temp->frameMax = float(sprite.frames);
+    temp->fadeSpeed = .5f;
+    temp->bounceFactor = 1.f;
+    temp->callback = nullptr;
+    temp->hitcallback = nullptr;
+    auto& state = temp->entity.curstate;
+    state.scale = flash.scale;
+    state.rendermode = kRenderTransAdd;
+    state.renderamt = 255;
+    state.renderfx = kRenderFxNone;
+    state.rendercolor = {255,255,255};
+    state.frame = float(RandomLong(0,sprite.frames - 1));
+    state.framerate = 0.f;
+    temp->entity.baseline.renderamt = 0;
+    std::fill_n(temp->entity.baseline.origin,3,0.f);
+    std::fill_n(state.angles,3,0.f);
+    std::fill_n(temp->entity.angles,3,0.f);
+    if (flash.roll) temp->entity.angles[2] = float(RandomLong(0,359));
+}
+
 bool MachinegunStudioEvent(const mstudioevent_t* event,const cl_entity_t* entity)
 {
-    if (!event || event->event != 5007 || !entity || !entity->model ||
+    if (!event || (event->event != 5001 && event->event != 5007) || !entity || !entity->model ||
         !engine.GetViewModel || entity != engine.GetViewModel()) return false;
     const auto& model = entity->model->name;
     const std::string_view modelName(model,strnlen(model,sizeof(model)));
-    if (modelName != mg::Variants[2].viewModel && modelName != mg::Variants[3].viewModel) return false;
+    const bool rotary = modelName == mg::Variants[2].viewModel || modelName == mg::Variants[3].viewModel;
     const std::string_view sample(event->options,strnlen(event->options,sizeof(event->options)));
+    if (event->event == 5001)
+    {
+        if (!rotary && modelName != mg::Variants[0].viewModel && modelName != mg::Variants[1].viewModel) return false;
+        const auto flash = mg::DecodeFlash(rotary,sample);
+        if (!flash.sprite) return false;
+        DrawMachinegunFlash(flash,*entity);
+        // A failed allocation must not reinterpret the CSO code as a stock flash.
+        return true;
+    }
+    if (!rotary) return false;
     const bool spin = sample == mg::SpinUpSound || sample == mg::SpinDownSound;
     if (!spin && std::none_of(std::begin(mg::M134ReloadSounds),std::end(mg::M134ReloadSounds),
         [sample](const char* path){return sample == path;})) return false;

@@ -15,6 +15,7 @@
 #include "weapons.h"
 #include "wpn_machineguns.h"
 #include "../../weapons/machinegun_control.hpp"
+#include "../../weapons/machinegun_flash.hpp"
 #include "studio.h"
 #include <algorithm>
 #include <cmath>
@@ -101,6 +102,8 @@ bool HasResources(const mg::Variant& v)
         if (!StudioModel(path)) return false;
     for (const char* path : {v.hudFile, v.hudAtlas, v.selectedAtlas, mg::AmmoAtlas})
         if (!File(path)) return false;
+    for (const auto& sprite : mg::FlashSprites(rotary))
+        if (!File(sprite.path)) return false;
     if (!File(rotary ? mg::M134Event : mg::Mg3Event)) return false;
     if (rotary)
     {
@@ -179,6 +182,8 @@ void CMachinegunWeapon::Precache()
     for (const char* path : {m_variant.viewModel, m_variant.playerModel, m_variant.worldModel,
         m_variant.hudAtlas, m_variant.selectedAtlas, mg::AmmoAtlas, rotary ? mg::M134Shell : mg::Mg3Shell})
         PRECACHE_MODEL(const_cast<char*>(path));
+    for (const auto& sprite : mg::FlashSprites(rotary))
+        PRECACHE_MODEL(const_cast<char*>(sprite.path));
     if (!rotary) PRECACHE_MODEL(const_cast<char*>(mg::CrosshairAtlas));
     for (const char* sound : Sounds(m_variant)) PRECACHE_SOUND(const_cast<char*>(sound));
     PRECACHE_SOUND(const_cast<char*>(FireSound(m_variant)));

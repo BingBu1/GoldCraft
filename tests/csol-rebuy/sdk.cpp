@@ -21,6 +21,7 @@
 #include "../../native/csol/scenario/monsters/frozen_death.hpp"
 #include "../../native/csol/scenario/monsters/frozen_smoke.hpp"
 #include "../../native/csol/server/buy_menu.h"
+#include "../../native/csol/server/scenario/core/scenario_inventory_capacity.h"
 #include "../../native/csol/server/game_mode.h"
 #include "../../native/csol/server/custom/gameplay_settings.h"
 #include "../../native/csol/server/weapons/weapons.h"
@@ -81,6 +82,7 @@ struct Fixture {
  CBasePlayer* player{};
  std::vector<std::string> args,events;
  std::vector<std::vector<std::uint8_t>> packets;
+ std::vector<int> buyWindows;
  std::vector<std::vector<std::byte>> beamPackets;
  std::vector<int> debits;
  std::vector<int> addedIds,removedIds;
@@ -189,7 +191,7 @@ struct Fixture {
   std::string levels="level,experience,unused,health,damage,speed,armor,ammo\r\n";
   for(int i=0;i<=100;++i)levels+=std::to_string(i)+",100,0,1,1,1,1,1000\r\n";
   engine.files["resource/ZBSVER2/ZBS_neededexp.cso"]=difficulty_test::Encrypt(levels);
-  engine.files["resource/item.csv"]+="483,DragonSword,dragonsword,Equipment,11,4016\r\n363,SkullAxe,skullaxe,Equipment,11,4010\r\n525,k3,k3,Equipment,5,197\r\n";
+  engine.files["resource/item.csv"]+="504,Balrog9,balrog9,Equipment,11,4017\r\n689,Balrog9B,balrog9b,Equipment,11,4029\r\n483,DragonSword,dragonsword,Equipment,11,4016\r\n363,SkullAxe,skullaxe,Equipment,11,4010\r\n525,k3,k3,Equipment,5,197\r\n";
   auto menu=root/"menu.json";
   const auto menuText=std::filesystem::exists(menu)?Read(menu):Resource(root,PresentationResource);
   engine.files[PresentationResource]=menuText;
@@ -343,6 +345,7 @@ struct Fixture {
    if(active->engine.messages.contains(csol::BeamEffectMessage)&&id==active->engine.messages.at(csol::BeamEffectMessage))
     active->beamPackets.emplace_back();};
   g_engfuncs.pfnWriteByte=[](int value){
+   if(gmsgVGUIMenu && active->message==gmsgVGUIMenu)active->buyWindows.push_back(value);
    if(active->engine.messages.contains(Message)&&active->message==active->engine.messages.at(Message))
     active->packets.back().push_back(std::uint8_t(value));
    if(active->engine.messages.contains(csol::BeamEffectMessage)&&active->message==active->engine.messages.at(csol::BeamEffectMessage))
@@ -391,7 +394,7 @@ struct Fixture {
    "actual scenario and buy-zone gates accept a real combat player");
   // Admit the fresh connection before test-owned snapshot seeding. The host
   // adapter deliberately clears an old native record on its first command.
-  Require(Command({"cl_rebuy"}),"empty fresh-connection replay initializes actual identity slot");
+  Require(Command({"csol_buy_menu","64999"}),"catalog initializes the actual identity without purchasing anything");
   Hooks();events.clear();packets.clear();
  }
  void Profile(){CSOLScenarioPlayerProfile profile;profile.equipment.classModsComplete=true;
@@ -530,13 +533,115 @@ void Insufficient(Fixture& f){
   "insufficient primary/secondary/armor/grenades still reaches free knife");
 }
 
+void RefillF2(Fixture& f)
+{
+ auto& p=*f.player;
+ const int capacity=CSOL_PlayerArmorCapacity(&p);
+ Require(capacity>0,"live scenario armor capacity");
+ p.m_rebuyStruct={};
+ f.buyWindows.clear();
+ Require(gmsgVGUIMenu && f.Command({"csol_weapon_shop"}),"ordinary in-zone B input reaches the server");
+ Check(!f.buyWindows.empty() && f.buyWindows.front()==28,"real server opens VGUI 28 only after admission");
+ f.buyWindows.clear();
+ p.m_iKevlar=ARMOR_NONE;p.pev->armorvalue=0;p.m_iAccount=KEVLAR_PRICE;
+ f.debits.clear();f.Replay();
+ Check(p.m_iAccount==0 && p.m_iKevlar==ARMOR_KEVLAR && p.pev->armorvalue==capacity &&
+       f.debits==std::vector<int>{-KEVLAR_PRICE},"no gun or prior snapshot required to buy a vest");
+ auto* rifle=f.Own("weapon_m4a1",PRIMARY_WEAPON_SLOT,WEAPON_M4A1);
+ auto* pistol=f.Own("weapon_usp",PISTOL_SLOT,WEAPON_USP);
+ const auto* a=GetWeaponInfo(WEAPON_M4A1);
+ const auto* b=GetWeaponInfo(WEAPON_USP);
+ Require(a && b && a->clipCost>0 && b->clipCost>0 && a->buyClipSize>0 && b->buyClipSize>0 &&
+         rifle->iMaxAmmo1()>a->buyClipSize && pistol->iMaxAmmo1()>b->buyClipSize,"native ammo costs and limits");
+ rifle->m_iClip=2;pistol->m_iClip=3;
+ const int primary=rifle->iMaxAmmo1(),secondary=pistol->iMaxAmmo1();
+ f.Ammo(*rifle)=primary-1;f.Ammo(*pistol)=secondary-1;
+ p.m_iKevlar=ARMOR_VESTHELM;p.pev->armorvalue=capacity-1;
+ p.m_iAccount=a->clipCost+b->clipCost+KEVLAR_PRICE;
+ const auto balance=p.m_iAccount;
+ f.debits.clear();f.events.clear();
+ p.m_signals.Update();
+ Require(f.Command({"csol_weapon_shop"}),"server consumes an out-of-zone B request");
+ Check(f.buyWindows.empty(),"outside the buy zone produces no VGUI buy window");
+ f.Replay();f.Replay("rebuy_in");p.Rebuy();
+ Check(f.debits.empty() && f.events.empty() && p.m_iAccount==balance &&
+       f.Ammo(*rifle)==primary-1 && f.Ammo(*pistol)==secondary-1 && p.pev->armorvalue==capacity-1,
+       "all three rebuy entry points reject outside the zone");
+ p.m_signals.Signal(SIGNAL_BUY);p.m_signals.Update();
+ const auto saved=p.m_rebuyStruct;
+ f.Replay();
+ Check(p.m_iAccount==0 && f.debits==std::vector<int>{-a->clipCost,-b->clipCost,-KEVLAR_PRICE},
+       "one missing round per slot and one missing armor point settle once at normal prices");
+ Check(f.Ammo(*rifle)==primary && f.Ammo(*pistol)==secondary && rifle->m_iClip==2 && pistol->m_iClip==3 &&
+       p.pev->armorvalue==capacity && p.m_iKevlar==ARMOR_VESTHELM && Equal(p.m_rebuyStruct,saved),
+       "actual capacities filled, clips and helmet retained, no snapshot rewrite");
+ f.debits.clear();f.events.clear();p.m_iAccount=16000;
+ f.Replay();f.Replay("rebuy_in");p.Rebuy();
+ Check(p.m_iAccount==16000 && f.debits.empty() && f.events.empty(),"full equipment never charges or attempts a new delivery");
+ f.Ammo(*rifle)=primary-a->buyClipSize-1;f.Ammo(*pistol)=secondary-1;p.pev->armorvalue=0;
+ p.m_iAccount=a->clipCost;
+ f.Replay("rebuy_in");
+ Check(p.m_iAccount==0 && f.debits==std::vector<int>{-a->clipCost} && f.Ammo(*rifle)==primary-1 &&
+       f.Ammo(*pistol)==secondary-1 && p.pev->armorvalue==0,"partial funds buy exactly one box in primary-first order");
+ p.m_iAccount=16000;f.debits.clear();
+ f.rejectAmmo=true;f.events.clear();f.Replay();
+ Check(std::count(f.events.begin(),f.events.end(),"ammo:1")==1 &&
+       std::count(f.events.begin(),f.events.end(),"ammo:2")==1 &&
+       f.debits==std::vector<int>{-KEVLAR_PRICE} && p.pev->armorvalue==capacity,
+       "a no-progress hook is not retried and cannot block vest purchase");
+ f.rejectAmmo=false;f.debits.clear();
+ p.Rebuy();
+ Check(f.debits==std::vector<int>{-a->clipCost,-b->clipCost} && f.Ammo(*rifle)==primary &&
+       f.Ammo(*pistol)==secondary,"native Rebuy completes exactly the remaining gaps");
+ p.m_iKevlar=ARMOR_NONE;p.pev->armorvalue=0;p.m_rebuyStruct.m_armor=ARMOR_VESTHELM;
+ f.debits.clear();p.m_iAccount=KEVLAR_PRICE;f.Replay();
+ Check(p.m_iKevlar==ARMOR_KEVLAR && p.pev->armorvalue==capacity && p.m_iAccount==0 &&
+       f.debits==std::vector<int>{-KEVLAR_PRICE},"when the saved suit is unaffordable a vest still fits the budget");
+}
+
+void MeleeShop(Fixture& f)
+{
+ auto& p=*f.player;
+ p.m_iAccount=0;
+ p.m_iKevlar=ARMOR_KEVLAR;p.pev->armorvalue=CSOL_PlayerArmorCapacity(&p);
+ int token=100;
+ for(int id:{1020,1021,1022,1023})
+ {
+  f.packets.clear();f.debits.clear();
+  f.Buy(++token,id);
+  const auto found=std::count_if(f.packets.begin(),f.packets.end(),[&](const auto& raw){
+   Packet packet;
+   return Decode(raw,packet) && packet.kind==Kind::Item && packet.id==id &&
+          packet.result==Result::Available && packet.price==0;
+  });
+  Check(found==1 && f.Last().result==Result::Success && f.Last().id==id && f.Last().price==0,
+        "one real normal-difficulty melee quote and successful zero-price delivery");
+  auto* knife=dynamic_cast<CBasePlayerWeapon*>(p.m_rgpPlayerItems[KNIFE_SLOT]);
+  Require(knife && knife->m_iId==id && knife->m_pPlayer==&p && knife->pev->owner==p.edict(),
+          "delivery creates the requested knife in the real melee slot");
+  const EHANDLE handle(knife);
+  const auto adds=f.adds,removes=f.removes,deploys=f.deploys;
+  knife->m_flNextPrimaryAttack=991;knife->m_flNextSecondaryAttack=992;knife->m_flTimeWeaponIdle=993;
+  f.Buy(++token,id);
+  Check(f.Last().result==Result::Success,"same knife purchase succeeds");
+  f.Replay();f.Replay("rebuy_in");
+  Check(p.m_iAccount==0 && f.debits.empty() && f.adds==adds && f.removes==removes && f.deploys==deploys &&
+        handle.Get<CBaseEntity>()==knife && p.m_rgpPlayerItems[KNIFE_SLOT]==knife &&
+        knife->m_flNextPrimaryAttack==991 && knife->m_flNextSecondaryAttack==992 && knife->m_flTimeWeaponIdle==993,
+        "same knife and both replay commands preserve the entity, attack times and zero balance");
+ }
+}
+
 void AmmoArmor(Fixture& f){
  auto& p=*f.player;auto* gun=f.Own("weapon_m4a1",PRIMARY_WEAPON_SLOT,WEAPON_M4A1);
  f.Ammo(*gun)=20;gun->m_iClip=1;p.m_rebuyStruct={};p.m_rebuyStruct.m_primaryAmmo=20;
  p.m_iKevlar=ARMOR_VESTHELM;p.pev->armorvalue=1;p.m_rebuyStruct.m_armor=ARMOR_VESTHELM;
  f.events.clear();f.Replay();
- Check(f.gunAmmoCalls==0&&f.events.empty(),"equal reserve and equal armor type skip refill despite depleted clip and armor health");
- p.m_iKevlar=ARMOR_KEVLAR;p.pev->armorvalue=100;f.events.clear();f.Replay();
+ Check(f.gunAmmoCalls>0 && f.Ammo(*gun)==gun->iMaxAmmo1() && gun->m_iClip==1 &&
+       p.m_iKevlar==ARMOR_VESTHELM && p.pev->armorvalue==CSOL_PlayerArmorCapacity(&p) &&
+       std::count(f.debits.begin(),f.debits.end(),-KEVLAR_PRICE)==1,
+       "equal saved reserve and equal armor grade still buy missing reserve and repair the existing suit");
+ p.m_iKevlar=ARMOR_KEVLAR;p.pev->armorvalue=CSOL_PlayerArmorCapacity(&p);f.events.clear();f.Replay();
  Check(std::find(f.events.begin(),f.events.end(),"item:2")!=f.events.end()&&p.m_iKevlar==ARMOR_VESTHELM,
   "helmet upgrade compares armor type even at full armor health");
  p.m_rebuyStruct={};f.Grenade("Flashbang")=1;p.m_rebuyStruct.m_flashbang=3;f.rejectItem=MENU_SLOT_ITEM_FLASHGREN;
@@ -555,9 +660,24 @@ void Specials(Fixture& f){
  const auto reserve=f.Ammo(*cannon);const auto cannonClip=cannon->m_iClip;
  f.rejectAmmo=true;f.events.clear();f.Replay();
  Check(f.gunAmmoCalls>0&&std::find(f.events.begin(),f.events.end(),"ammo:2")!=f.events.end()&&
-  std::find(f.events.begin(),f.events.end(),"ammo:1")==f.events.end(),
-  "tknife v218 forces a secondary ammo attempt but cannon does not force primary ammo");
+  std::count(f.events.begin(),f.events.end(),"ammo:1")==1,
+  "tknife replay and owner-requested cannon top-up each make a single blocked attempt");
  Check(f.Ammo(*cannon)==reserve&&cannon->m_iClip==cannonClip,"rebuy does not strongly write cannon clip or reserve");
+ f.rejectAmmo=false;
+ int price{},amount{};
+ Require(CSOL_AmmoPurchase(cannon->m_iId,price,amount) && price>0 && amount>0,"cannon chamber purchase quote");
+ cannon->m_iClip=cannon->iMaxClip()-1;
+ p.m_rgpPlayerItems[PISTOL_SLOT]=nullptr;p.m_rebuyStruct={};
+ p.m_iAccount=price;f.debits.clear();f.Replay();
+ std::cout<<"cannon chamber="<<cannon->m_iClip<<"/"<<cannon->iMaxClip()<<" reserve="<<f.Ammo(*cannon)
+          <<" expectedReserve="<<reserve<<" balance="<<p.m_iAccount<<" price="<<price<<" accountEvents=";
+ for(int amount:f.debits)std::cout<<amount<<',';
+ std::cout<<'\n';
+ Check(cannon->m_iClip==cannon->iMaxClip() && f.Ammo(*cannon)==reserve,"direct-clip buy fills only the chamber");
+ // The captured free stock knife can emit a zero-amount account event.
+ Check(std::count(f.debits.begin(),f.debits.end(),-price)==1 &&
+       std::count_if(f.debits.begin(),f.debits.end(),[](int amount){return amount!=0;})==1 &&
+       !p.m_iAccount,"direct-clip buy settles exactly one ammo charge");
  auto* dual=f.Own(csol::skull3::DualClassname,PRIMARY_WEAPON_SLOT,csol::skull3::DualId);
  f.Ammo(*dual)=83;dual->m_iClip=6;p.BuildRebuyStruct();
  Check(p.m_rebuyStruct.m_primaryWeapon==csol::skull3::Id&&p.m_rebuyStruct.m_primaryAmmo==83,
@@ -597,7 +717,8 @@ void OwnedGun(Fixture& f,const std::string& kind){
  auto guns=Inventory(p,slot);Require(guns.size()==1&&guns.front()->m_iId==id,"real purchase owns exact extended gun");
  auto* gun=guns.front();if(p.m_pActiveItem!=gun)Require(p.SwitchWeapon(gun),"real owned gun becomes active");
  ItemInfo info{};Require(gun->GetItemInfo(&info)&&info.iMaxAmmo1>0,"real gun capacity available");
- gun->m_iClip=kind=="tknife"?1:3;f.Ammo(*gun)=kind=="tknife"?info.iMaxAmmo1:7;
+ // Isolate entity replacement from the separately tested paid top-up.
+ gun->m_iClip=CSOL_ClipAmmo(gun)?gun->iMaxClip():3;f.Ammo(*gun)=info.iMaxAmmo1;
  gun->m_flNextPrimaryAttack=1031;gun->m_flNextSecondaryAttack=1032;gun->m_flTimeWeaponIdle=1033;
  gun->m_iShotsFired=9;p.m_flNextAttack=1034;p.BuildRebuyStruct();
  const auto saved=p.m_rebuyStruct;const EHANDLE identity(gun);
@@ -633,7 +754,7 @@ void OwnedSkull3(Fixture& f){
  for(auto* gun:guns){if(gun->m_iId==csol::skull3::Id)single=gun;if(gun->m_iId==csol::skull3::DualId)dual=gun;}
  Require(guns.size()==2&&single&&dual&&CSOL_IsSkull3(*single)&&CSOL_IsSkull3(*dual),"actual shop grants both concrete SKULL3 entity types");
  Require(p.SwitchWeapon(dual)&&p.m_pActiveItem==dual,"actual SwitchWeapon selects SKULL3D");
- single->m_iClip=7;dual->m_iClip=13;f.Ammo(*single)=83;p.m_flNextAttack=1040;
+ single->m_iClip=7;dual->m_iClip=13;f.Ammo(*single)=single->iMaxAmmo1();p.m_flNextAttack=1040;
  single->m_flNextPrimaryAttack=1041;single->m_flNextSecondaryAttack=1042;single->m_flTimeWeaponIdle=1043;
  dual->m_flNextPrimaryAttack=1044;dual->m_flNextSecondaryAttack=1045;dual->m_flTimeWeaponIdle=1046;
  p.BuildRebuyStruct();Require(p.m_rebuyStruct.m_primaryWeapon==csol::skull3::Id,"real paired snapshot retains purchase ID while D is active");
@@ -647,7 +768,7 @@ void OwnedSkull3(Fixture& f){
  Check(gpGlobals->time==now&&singleIdentity.Get<CBaseEntity>()==single&&dualIdentity.Get<CBaseEntity>()==dual&&
   p.m_pActiveItem==dual&&Inventory(p,PRIMARY_WEAPON_SLOT)==guns,
   "same-time F2 with active SKULL3D retains its actual linked A and D entities");
- Check(single->m_iClip==7&&dual->m_iClip==13&&f.Ammo(*single)==83&&
+ Check(single->m_iClip==7&&dual->m_iClip==13&&f.Ammo(*single)==single->iMaxAmmo1()&&
   timers==std::array<float,7>{p.m_flNextAttack,single->m_flNextPrimaryAttack,single->m_flNextSecondaryAttack,single->m_flTimeWeaponIdle,
    dual->m_flNextPrimaryAttack,dual->m_flNextSecondaryAttack,dual->m_flTimeWeaponIdle}&&
   CSOL_SaveSkull3PurchaseState(*single).flags==singleState.flags&&CSOL_SaveSkull3PurchaseState(*dual).flags==dualState.flags,
@@ -826,7 +947,8 @@ void Stale(Fixture& f,const std::string& kind){
   Check(std::find(f.events.begin(),f.events.end(),"knife")!=f.events.end(),"death/respawn cancellation retains record for a fresh valid transaction");
  }
  if(kind=="connection"){
-  f.events.clear();f.Replay();Check(f.events.empty()&&!p.m_rebuyStruct.m_primaryWeapon&&!p.m_rebuyStruct.m_secondaryWeapon,
+  f.events.clear();f.Replay();Check(std::all_of(f.events.begin(),f.events.end(),[](const auto& e){return e=="ammo:1";}) &&
+   !p.m_rebuyStruct.m_primaryWeapon&&!p.m_rebuyStruct.m_secondaryWeapon,
    "replacement userid cannot inherit native equipment snapshot or private knife selection");
  }
 }
@@ -953,10 +1075,23 @@ void MachinegunPurchases(Fixture& fixture)
   gun->m_flNextPrimaryAttack = 1042;
   player.m_iAccount = price;
   const auto debits = Charges(fixture);
+  // The first replay starts unarmored. Later variants retain the vest.
+  const int vest = player.pev->armorvalue < CSOL_PlayerArmorCapacity(&player) ? KEVLAR_PRICE : 0;
+  const int maximum = gun->iMaxAmmo1();
+  Require(maximum > mg::AmmoBuyAmount && gun->m_iPrimaryAmmoType >= 0,"actual machine gun reserve and ammo slot");
+  CSOL_SetAmmoCount(player, gun->m_iPrimaryAmmoType, maximum - 1);
+  fixture.Replay();
+  const int settled = price - mg::AmmoCost - vest;
+  Check(player.m_iAccount == settled && player.pev->armorvalue == CSOL_PlayerArmorCapacity(&player) &&
+        CSOL_AmmoCount(player,gun->m_iPrimaryAmmoType) == maximum &&
+        Charges(fixture) == debits + 1 + (vest != 0) &&
+        std::count(fixture.debits.begin(),fixture.debits.end(),-mg::AmmoCost)==1 &&
+        std::count(fixture.debits.begin(),fixture.debits.end(),-KEVLAR_PRICE)==(vest!=0),
+        "F2 charges exactly one missing ammo box and only an absent vest");
   fixture.Replay();
   fixture.Buy(++request, variant.id);
-  Check(fixture.Last().result == Result::Failed && player.m_iAccount == price &&
-   Charges(fixture) == debits && handle.Get<CBaseEntity>() == gun &&
+  Check(fixture.Last().result == Result::Failed && player.m_iAccount == settled &&
+   Charges(fixture) == debits + 1 + (vest != 0) && handle.Get<CBaseEntity>() == gun &&
    player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] == gun && gun->m_iClip == 181 &&
    gun->m_flNextPrimaryAttack == 1042, "F2 and duplicate purchase keep the actual gun and its firing state");
  }
@@ -1054,7 +1189,7 @@ void LegendaryPurchases(Fixture& fixture,int level)
    Require(gun && gun->m_pPlayer==&player && gun->m_iClip==80 && !owned(other) &&
     player.m_rebuyStruct.m_primaryWeapon==id,"real delivered legendary gun and captured identity");
    LegendaryOverlap(fixture,*gun,IN_ATTACK);
-   gun->m_iClip=63;player.m_iAccount=price;fixture.Replay();
+   gun->m_iClip=63;fixture.Ammo(*gun)=gun->iMaxAmmo1();player.m_iAccount=price;fixture.Replay();
    Check(owned(id)==gun && gun->m_iClip==63 && player.m_iAccount==price && Charges(fixture)==1,
     "F2 on the owned legendary preserves both clip and payment");
    Require(player.DropPlayerItem(STRING(gun->pev->classname)) && !owned(id),"remove the real previous gun before replay");
@@ -1336,11 +1471,21 @@ int main(int argc,char** argv){
    const auto resourcePath = std::filesystem::absolute(argv[2]);
    rebuy_test::PreparePurchaseSettings(std::filesystem::absolute(argv[0]).parent_path() / (group + "-game"),
     legacyConfig, nightShop, group);
-   const bool normal = group.starts_with("owned-") || group == "direct-purchase" || group == "machineguns";
+   const bool normal = group.starts_with("owned-") || group == "direct-purchase" || group == "machineguns" ||
+                       group == "melee-shop" || group == "refill-f2";
    const bool legendary = group.starts_with("legend-") && group.size()==8 && group.back()>='1' && group.back()<='7';
    const int level = legendary ? group.back()-'0' : normal ? 2 : 1;
    rebuy_test::Fixture f(resourcePath, group == "guest-purchase", nightShop, level, group == "machineguns", legendary);
-   if (legendary) rebuy_test::LegendaryPurchases(f,level);
+   // Keep unrelated item/identity tests isolated from the optional vest purchase.
+   if (legendary || group.starts_with("owned-") || group.starts_with("stale-") ||
+       group=="direct-purchase" || group=="purchase-policy" || group=="knife" || group=="paint")
+   {
+    f.player->m_iKevlar=ARMOR_KEVLAR;
+    f.player->pev->armorvalue=CSOL_PlayerArmorCapacity(f.player);
+   }
+   if (group=="melee-shop") rebuy_test::MeleeShop(f);
+   else if (group=="refill-f2") rebuy_test::RefillF2(f);
+   else if (legendary) rebuy_test::LegendaryPurchases(f,level);
    else if (nightShop) rebuy_test::NightShop(f);
    else if (group == "guest-purchase") rebuy_test::GuestPurchase(f);
    else if (group == "machineguns") rebuy_test::MachinegunPurchases(f);

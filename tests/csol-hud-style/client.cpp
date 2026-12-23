@@ -740,6 +740,20 @@ int main(int argc,char** argv)
             Check(HudStyleMoneyVisible()&&MoneyAt(200)=="32000","every real weapon selection keeps independent money account");
             if(row.ammo.empty()){state.kind=csol::hud_style::AmmoKind::None;Draw();Check(HudStyleWeaponVisible(),"melee without ammo retains title and silhouette");state.kind=csol::hud_style::AmmoKind::Magazine;}
             const auto saved=state;
+            if(name=="weapon_mg3" || name=="weapon_mg3xmas" || name=="weapon_m134" || name=="weapon_m134xmas")
+            {
+                Check(row.selectedKnown && !row.ammo.empty() && weaponImage.id && ammoImage.id &&
+                      HudStyleWeaponVisible() && weaponName==name,"machinegun resolves actual modern weapon and ammo artwork");
+                for(const auto values:{std::array<int,2>{200,2000},{199,1999},{0,0}})
+                {
+                    state.kind=csol::hud_style::AmmoKind::Magazine;
+                    state.clip=values[0];state.reserve=values[1];state.specialAmmo=false;
+                    Draw();
+                    Check(HudStyleWeaponVisible() && WeaponDigits()==std::to_string(values[0])+std::to_string(values[1]),
+                          "machinegun renders clip and reserve after firing and at empty");
+                }
+                std::cout<<"modern HUD "<<name<<" magazine, reserve and selected art checked\n";
+            }
             if(name=="weapon_k3")for(const auto values:{std::array<int,2>{100,2000},{100,1000},{0,2000}})
             {
                 state.kind=csol::hud_style::AmmoKind::Magazine;state.clip=values[0];state.reserve=values[1];state.specialAmmo=false;

@@ -884,6 +884,67 @@ void Events(const Gun& g)
     ev.event=5007;std::memset(ev.options,'x',sizeof(ev.options));
     Check(!MachinegunStudioEvent(&ev,&view) && soundCalls==prior+(g.rotary?5:0),"bounded model sound selection");
 }
+void FlashEvents(const Gun& g)
+{
+    Select(g);
+    const auto lookup=events.EV_FindModelIndex;
+    const auto rng=engine.pfnRandomLong;
+    const auto studioModel=studio.GetModelByIndex;
+    const auto alloc=effects.CL_TempEntAlloc;
+    static model_t sprite;
+    static TEMPENTITY flash;
+    static int allocations,randomCalls,highest;
+    events.EV_FindModelIndex=[](const char* name){return std::strcmp(name,sprite.name)?-1:71;};
+    studio.GetModelByIndex=[](int index)->model_t*{return index==71?&sprite:nullptr;};
+    effects.CL_TempEntAlloc=[](float* origin,model_t* resource)->TEMPENTITY*{
+        ++allocations;
+        Check(resource==&sprite && !std::memcmp(origin,view.attachment[0],sizeof(float)*3),
+            "flash sprite and first attachment");
+        flash={};flash.flags=-1;
+        return &flash;
+    };
+    engine.pfnRandomLong=[](int low,int high){
+        Check(low==0 && high==(randomCalls?359:highest),"random frame before optional roll");
+        ++randomCalls;
+        return high;
+    };
+    mstudioevent_t ev{};ev.event=5001;
+    struct Layer {const char* option;int number,frames;float scale;bool roll;};
+    for(const auto layer:{Layer{"31",2,2,.3f,true},Layer{"21",2,2,.2f,true},
+                          Layer{"125",5,4,.2f,false},Layer{"136",6,3,.3f,false}})
+    {
+        const bool matches=(layer.number==6)==g.rotary;
+        std::snprintf(ev.options,sizeof(ev.options),"%s",layer.option);
+        std::snprintf(sprite.name,sizeof(sprite.name),"sprites/csol/mg/muzzleflash%d.spr",layer.number);
+        sprite.type=mod_sprite;sprite.numframes=layer.frames;
+        highest=layer.frames-1;
+        allocations=randomCalls=0;
+        Check(!MachinegunStudioEvent(&ev,&other),"other owner preserves original event path");
+        Check(MachinegunStudioEvent(&ev,&view)==matches,"only matching family consumes flash code");
+        Check(allocations==int(matches),"one temporary entity per matching layer");
+        if(!matches)continue;
+        const auto& state=flash.entity.curstate;
+        Check(state.scale==layer.scale && state.frame==float(highest) && state.framerate==0 &&
+              flash.frameMax==float(layer.frames) && flash.flags==0 && Near(flash.die,clockTime+.01f),
+              "CSO flash scale, frames and lifetime");
+        Check(state.rendermode==kRenderTransAdd && state.renderamt==255 && state.renderfx==kRenderFxNone &&
+              state.rendercolor.r==255 && state.rendercolor.g==255 && state.rendercolor.b==255 &&
+              flash.entity.angles[2]==(layer.roll?359.f:0.f) && randomCalls==1+int(layer.roll),
+              "CSO additive colour and sprite-specific roll");
+        ++sprite.numframes;
+        Check(MachinegunStudioEvent(&ev,&view) && allocations==1,"wrong frame count cannot draw a stock oversized flash");
+        sprite.name[0]='?';
+        Check(MachinegunStudioEvent(&ev,&view) && allocations==1,"unmounted flash cannot fall through to stock handling");
+    }
+    std::memset(ev.options,'1',sizeof(ev.options));
+    Check(!MachinegunStudioEvent(&ev,&view),"malformed event is bounded and untouched");
+    std::snprintf(ev.options,sizeof(ev.options),"%s",g.rotary?"136":"31");
+    std::snprintf(model.name,sizeof(model.name),"models/v_m249.mdl");
+    Check(!MachinegunStudioEvent(&ev,&view),"stock weapon retains stock flash handling");
+    events.EV_FindModelIndex=lookup;engine.pfnRandomLong=rng;
+    studio.GetModelByIndex=studioModel;effects.CL_TempEntAlloc=alloc;
+    Select(g);
+}
 void BulletEffects()
 {
     Select(types[1]);
@@ -952,6 +1013,7 @@ namespace csol::client
 {
 cl_enginefunc_t engine{};
 cl_exportfuncs_t downstream{};
+engine_studio_api_t studio{};
 const WeaponDefinition* FindWeaponDefinition(int id)
 {
     return id==fixture::definition.id ? &fixture::definition : nullptr;
@@ -985,6 +1047,7 @@ int main()
         fixture::ReloadClock(g);
         fixture::CorrectedSpin(g);
         fixture::Events(g);
+        fixture::FlashEvents(g);
         fixture::AuthoritativeBurst(g);
         fixture::MovementSpread(g);
         fixture::WireAccuracy(g);

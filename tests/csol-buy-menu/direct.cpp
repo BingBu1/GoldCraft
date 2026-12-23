@@ -104,7 +104,7 @@ void Deliver(Kind kind,int id=0,Result result=Result::Available,int req=-1,int m
  auto bytes=Encode({kind,req<0?request:std::uint16_t(req),std::uint16_t(id),price,money,result,2});
  Check(Receive(Message,int(bytes.size()),bytes.data())==1,"real protocol consumer accepts encoded packet");
 }
-void Offers(){Deliver(Kind::Begin);for(const auto& item:Catalog())Deliver(Kind::Item,item.id);Deliver(Kind::End);}
+void Offers(){Deliver(Kind::Begin);for(const auto& item:Catalog())Deliver(Kind::Item,item.id,Result::Available,-1,32000,item.source==WeaponSource::Csol && item.slot==WeaponSlot::Melee?0:100);Deliver(Kind::End);}
 void Fresh(){
  Close(false);submittedPurchases={};observePurchase=dispatchVisible=false;visible=true;capability=true;catalogReady=false;request=7;requestedAt=time=0;balance=32000;
  category=-1;page=0;hover=-1;detailItem=0;query.clear();rowsCategory=-2;commands.clear();offers.clear();status.clear();leftInput.Reset();rightInput.Reset();swallowMouse=restoreMouse=false;inputCapture.left=inputCapture.right=false;Offers();commands.clear();
@@ -220,6 +220,54 @@ void MachinegunCatalogTests()
  Check(Load(),"legacy catalogue still loads after the current revisions");
 }
 
+void MeleeCatalogTests()
+{
+ if(legacyOnly)return;
+ int selections{};
+ for(auto revision:{PresentationRevision,EquipmentPresentationRevision,ArsenalPresentationRevision})
+ {
+  Deliver(Kind::Capability,revision);
+  Check(Load(),"negotiated melee catalogue loads");
+  for(int id:{1020,1021,1022,1023})
+  {
+   Fresh();Layout();ClickSlot(8);
+   Check(visible && category==9 && commands.empty(),"knife category opens without a purchase");
+   const auto* knife=Find(id);
+   const auto& rows=Rows();
+   const auto row=std::find(rows.begin(),rows.end(),knife);
+   Check(knife && row!=rows.end() && std::count(rows.begin(),rows.end(),knife)==1,
+         "each new melee item has a unique row");
+   if(!knife || row==rows.end())continue;
+   Check(knife->extendedPrice==0 && presentation.images.contains(id) &&
+         presentation.weaponInfo.items.contains(id) && PrepareBuyMenuItem(id),
+         "free melee item has a real image and detail card");
+   const int index=int(row-rows.begin());
+   for(int i=0;i<index/9;++i)Key(149,true);
+   Check(page==index/9,"melee listing is reachable");
+   Deliver(Kind::Item,id,Result::Unavailable,7,0,0);
+   ClickSlot(index%9);
+   Check(!CanPurchase(*knife) && commands.empty() && visible,"beginner lock rejects even a free knife");
+   Deliver(Kind::Item,id,Result::Available,7,0,0);
+   Check(CanPurchase(*knife) && priceText.at(id)==L"$0","free item selectable at zero balance");
+   ClickSlot(index%9);
+   Check(!visible && commands==std::vector<std::string>{"csol_buy 7 "+std::to_string(id)+"\n"},
+         "melee slot dispatches the exact purchase id once");
+   Fresh();query.assign(knife->alias,knife->alias+std::strlen(knife->alias));rowsCategory=-2;
+   const auto& found=Rows();
+   Check(std::find(found.begin(),found.end(),knife)!=found.end(),"search finds each knife by alias");
+   Deliver(Kind::Item,id,Result::Available,7,32000,1);
+   Purchase(*knife);
+   Check(!CanPurchase(*knife) && !offers.contains(id) && visible && commands.empty(),
+         "a forged positive knife quote cannot replace the zero-price offer");
+   Deliver(Kind::Begin);Deliver(Kind::End);Purchase(*knife);
+   Check(visible && commands.empty(),"withdrawn knife cannot be purchased");
+   ++selections;
+  }
+ }
+ Check(selections==12,"four free melee items across all three new catalogues");
+ std::cout<<"melee selections="<<selections<<'\n';
+ Deliver(Kind::Capability);Check(Load(),"restore fallback catalogue after melee listings");
+}
 void QuoteLifecycle()
 {
  struct Revision {int id;const char* file;bool equipment,arsenal;};
@@ -227,8 +275,10 @@ void QuoteLifecycle()
   {0,LegacyPresentationResource,false,false}, {16,LegacyPresentationResource,false,false},
   {17,LegacyEquipmentPresentationResource,true,false}, {18,LegacyArsenalPresentationResource,true,true},
   {19,PreviousPresentationResource,false,false}, {20,PreviousEquipmentPresentationResource,true,false},
-  {21,PreviousArsenalPresentationResource,true,true}, {22,PresentationResource,false,false},
-  {23,EquipmentPresentationResource,true,false}, {24,ArsenalPresentationResource,true,true},
+  {21,PreviousArsenalPresentationResource,true,true}, {22,R13PresentationResource,false,false},
+  {23,R13EquipmentPresentationResource,true,false}, {24,R13ArsenalPresentationResource,true,true},
+  {25,PresentationResource,false,false}, {26,EquipmentPresentationResource,true,false},
+  {27,ArsenalPresentationResource,true,true},
   {65535,LegacyPresentationResource,false,false}
  };
  for(auto [id,file,gear,arsenal]:choices){
@@ -270,8 +320,8 @@ void DirectPurchaseFilter()
 {
  Fresh();
  constexpr int csolRifle = 112, csolKnife = 1022, stockRifle = 22;
- Check(offers.contains(csolRifle) && !offers.contains(csolKnife) && offers.contains(stockRifle),
-       "rated and priced CSOL firearms enter the catalog; unpriced knives do not");
+ Check(offers.contains(csolRifle) && offers.contains(csolKnife) && offers.contains(stockRifle),
+       "priced firearms and approved free melee selections enter the catalog");
  for (const int section : {4, 9})
  {
   category = section;
@@ -287,8 +337,8 @@ void DirectPurchaseFilter()
  favoriteStrings[team - 1] = "112,1022,22,0,0,0,0,0";
  cvars[team - 1].string = favoriteStrings[team - 1].data();
  LoadFavorites();
- Check(favorites[0] == csolRifle && !favorites[1] && favorites[2] == stockRifle,
-       "favorites keep priced firearms, and discard unpriced extended items");
+ Check(favorites[0] == csolRifle && favorites[1] == csolKnife && favorites[2] == stockRifle,
+       "favorites keep approved melee selections alongside firearms");
  favoriteStrings[team - 1] = saved;
  cvars[team - 1].string = favoriteStrings[team - 1].data();
  LoadFavorites();
@@ -349,7 +399,7 @@ void GradeRows()
          "key cap foreground is independent of the item grade");
   }
  };
- for(int revision:{16,17,18,22,23,24}){
+ for(int revision:{16,17,18,22,23,24,25,26,27}){
   if(legacyOnly && revision>=22)continue;
   Deliver(Kind::Capability,revision);Check(Load(),"grade test uses negotiated catalogue");
   Fresh();font=11;titleFont=12;tabFont=13;closeFont=14;Layout();
@@ -524,12 +574,23 @@ void RebuyTests(){
  Fresh();time=30;Rebuy();const auto unsolicitedBefore=purchases;const auto f2UI=ui();
  Deliver(Kind::Result,16,Result::Success);Check(purchases==unsolicitedBefore&&ui()==f2UI&&commands.size()==1,"F2 creates no fake pending per-item result entitlement");
  ResetBuyMenu();Check(Load(),"resources reload before immediate command entry tests");Fresh();visible=false;commands.clear();
- const auto token=request;time=0;Rebuy();Open();
- Check(visible&&request==token+1&&commands==std::vector<std::string>({"cl_rebuy\n","csol_buy_menu "+std::to_string(token+1)+"\n"}),
-  "same-time F2 does not suppress ordinary buy opening or catalog dispatch");
- Close();Open();Rebuy();
- Check(visible&&request==token+2&&commands.size()==4&&commands.back()=="cl_rebuy\n",
-  "same-time close reopen and following F2 dispatch immediately");
+ const auto token=request;time=0;const auto oldReads=reads,oldDeactivates=deactivates,oldClears=clears;
+ Rebuy();Open();
+ Check(!visible && request==token && commands==std::vector<std::string>({"cl_rebuy\n","csol_weapon_shop\n"}) &&
+       reads==oldReads && deactivates==oldDeactivates && clears==oldClears,
+       "B only requests server permission, with no local reads or input capture");
+ usercmd_t move{};move.buttons=IN_ATTACK;move.forwardmove=125;
+ BuyMenuCreateMove(&move,1);
+ Check(move.buttons==IN_ATTACK && move.forwardmove==125 && !visible,"denied B does not consume movement or attacks");
+ unsigned char menu=28;
+ Check(VGUI("VGUIMenu",1,&menu)==1 && visible && request==token+1 && commands.size()==3 &&
+       commands.back()=="csol_buy_menu "+std::to_string(token+1)+"\n","server admission opens one real catalog");
+ BuyMenuLeaveZone();Check(!visible,"leaving the buy zone closes the custom menu");
+ Open();Rebuy();
+ Check(!visible && request==token+1 && commands.size()==5 && commands.back()=="cl_rebuy\n",
+       "same-frame F2 still dispatches while B awaits admission");
+ VGUI("VGUIMenu",1,&menu);Check(visible && request==token+2,"later admission opens the menu");
+ Open();Check(!visible && commands.size()==6,"B closes the visible menu locally");
  capability=false;visible=false;const auto buyBefore=nativeBuys;commands.clear();
  oldBuy=[](){++nativeBuys;};oldRebuy=[](){++nativeBuys;};
  for(int i=0;i<2;++i){Open();Rebuy();}
@@ -781,7 +842,7 @@ int main(int argc,char** argv){
   else fixture::resourceOverlay=argv[2];
  }
  fixture::Setup();
- try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::NativeControls();fixture::SearchFocus();}
+ try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::MeleeCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::NativeControls();fixture::SearchFocus();}
  catch(const std::exception& e){++fixture::failures;std::cerr<<"EXCEPTION "<<e.what()<<'\n';}
  csol::client::extension=nullptr;csol::client::ResetBuyMenu();std::cout<<"checks="<<fixture::checks<<" failures="<<fixture::failures<<'\n';return fixture::failures?1:0;
 }

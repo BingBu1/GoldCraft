@@ -70,7 +70,7 @@ def main():
         if not (source / (name+'.tga')).is_file():
             name = 'gfx/vgui/' + icon
         if (source / (name+'.tga')).is_file():
-            images.append(dict(id=int(identity), **texture(name,'w'+identity)))
+            images.append(dict(id=int(identity), **texture(name,'w'+identity+('_v2' if identity=='1021' else ''))))
     # K3's price is backed by original HW IGBuyMenuMgr record weapon197,+0x18.
     # Localization is only an export-time cross-check of that purchase record.
     # The original mode-15 override table has neither M249EX nor Balrog-XI;
@@ -87,7 +87,7 @@ def main():
             raise ValueError(f'Unexpected original price text {token}: {localized_price}, expected {expected_text}')
         if localized_price!=price:
             price_text_differences.append(dict(weapon=name,token=token,localizedPrice=localized_price,runtimePrice=price))
-    for ident in (29,45,59,76,77,96,112,130,142,144,172,177,181,191,193,195,197,203,220,228,242,243,244,245,312,725,726,1022,1023):
+    for ident in (29,45,59,76,77,96,112,130,142,144,172,177,181,191,193,195,197,203,220,228,242,243,244,245,312,725,726,1020,1021,1022,1023):
         if not any(image['id']==ident for image in images):
             raise ValueError(f'Missing original purchase image for weapon {ident}')
     for n in ['beamgun','beamgunle']:assert json.loads(read('weapons/weapon_'+n+'.json'))['price']==6100
@@ -154,12 +154,12 @@ def main():
         1004: (30, "Flashbang", 2002, 6),
         1005: (26, "SmokeGrenade", 2004, 6),
         29: (161, "defaultKnife", 4000, 11),
+        1020: (504, "balrog9", 4017, 11),
+        1021: (689, "balrog9b", 4029, 11),
         1022: (483, "dragonsword", 4016, 11),
         1023: (363, "skullaxe", 4010, 11),
     }
-    # The two inventory-only knives have no purchase detail card.
-    inventory_only={1020:(504,"balrog9",4017,11),1021:(689,"balrog9b",4029,11)}
-    identities={**item_identity,**inventory_only}
+    identities=item_identity
     if grades_by_alias or catalog_grades.keys()!=identities.keys():
         raise ValueError('Original grades and native catalogue IDs disagree')
     for ident,(item_id,resource,in_game,category) in identities.items():

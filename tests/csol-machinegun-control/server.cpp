@@ -5,6 +5,7 @@
 #include "../../native/csol/server/weapons/weapon_call_guard.h"
 #include "../../native/csol/server/weapons/ammo_registry.h"
 #include "../../native/csol/weapons/machinegun_control.hpp"
+#include "../../native/csol/weapons/machinegun_flash.hpp"
 #include "../../native/csol/weapons/machinegun_prediction.hpp"
 #include "../../native/include/goldcraft/inventory_restore.hpp"
 #include "studio.h"
@@ -138,6 +139,7 @@ void Supply(Engine& e, const mg::Variant& v)
         e.files[path].assign(reinterpret_cast<const char*>(&h),sizeof(h));
     };
     model(v.viewModel); model(v.playerModel); model(v.worldModel);
+    for (const auto& flash : mg::FlashSprites(mg::Rotary(v))) e.files[flash.path] = "x";
     e.files[v.hudFile] = e.files[v.hudAtlas] = e.files[v.selectedAtlas] = e.files[mg::AmmoAtlas] = "x";
     auto sound = [&](const char* name) { e.files[std::string("sound/") + name] = "x"; };
     if (mg::Rotary(v))

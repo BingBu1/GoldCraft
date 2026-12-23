@@ -22,7 +22,7 @@ def menu_contracts(header: str) -> tuple[tuple[str, ...], ...]:
         r'^\s*inline\s+constexpr\s+char\s+(\w*PresentationResource)\[\]\s*=\s*"(models/csol/buymenu_v[0-9]+[.]json)";',
         header, re.MULTILINE))
     families = []
-    for prefix in ("", "Previous", "Legacy"):
+    for prefix in ("", "R13", "Previous", "Legacy"):
         keys = [prefix + kind + "PresentationResource" for kind in ("", "Equipment", "Arsenal")]
         if prefix and not any(key in declarations for key in keys):
             continue

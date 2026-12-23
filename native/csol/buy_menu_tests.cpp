@@ -45,7 +45,7 @@ void CheckDirectOffers()
             const bool legendary = item.id == 725 || item.id == 726;
             Check(item.itemGrade >= 0 && item.itemGrade <= 6 && (item.itemGrade == 6) == legendary);
             Check(DirectPurchaseAllowed(item, level) ==
-                (item.extendedPrice > 0 && level >= (legendary ? 4 : 2)));
+                (level >= (legendary ? 4 : 2)));
         }
     }
     for (int id : {725,726}) {
@@ -57,7 +57,14 @@ void CheckDirectOffers()
     Check(cannon && cannon->scenarioGrade == 4 && cannon->itemGrade == 5 && DirectPurchaseAllowed(*cannon,2));
     for (int id : {1020, 1021, 1022, 1023}) {
         const auto* knife = Find(id);
-        Check(knife && knife->slot == WeaponSlot::Melee && !IsDirectPurchaseItem(*knife));
+        Check(knife && knife->slot == WeaponSlot::Melee && knife->extendedPrice == 0 && IsDirectPurchaseItem(*knife));
+        Check(!DirectPurchaseAllowed(*knife, 1) && DirectPurchaseAllowed(*knife, 2));
+        Item invalid = *knife;
+        invalid.extendedPrice = 1; Check(!IsDirectPurchaseItem(invalid));
+        invalid.extendedPrice = -1; Check(!IsDirectPurchaseItem(invalid));
+        invalid = *knife; invalid.slot = WeaponSlot::Primary; Check(!IsDirectPurchaseItem(invalid));
+        invalid = *knife; invalid.id = 1024; Check(!IsDirectPurchaseItem(invalid));
+        invalid = *knife; invalid.itemGrade = PaintGrade; Check(!IsDirectPurchaseItem(invalid));
     }
     for (int id : {45, 77, 59, 76}) {
         const auto* item = Find(id);
@@ -86,7 +93,7 @@ int main(int argc,char** argv)
         for (const auto& reward : balrogRewards) {
             const auto* item = Find(reward.alias);
             Check(item && Find(reward.id) == item && IsWeapon(*item) && item->extendedPrice == reward.price &&
-                IsDirectPurchaseItem(*item) == (reward.price > 0) &&
+                IsDirectPurchaseItem(*item) &&
                 item->source == WeaponSource::Csol && RebuySlot(*item) == reward.slot);
         }
         Packet out{Kind::Result,7,144,10,20,Result::Success,2};const auto valid=Encode(out);

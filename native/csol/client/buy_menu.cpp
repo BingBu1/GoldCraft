@@ -205,7 +205,14 @@ void OpenMenu(bool fallback)
     else SuspendInput();
     Refresh();
 }
-void Open(){OpenMenu(true);}
+void Open()
+{
+    if (visible) { Close(); return; }
+    if (!capability) { OpenMenu(true); return; }
+    // MP 11410A07 only sends VGUI 28 / #Buy after confirming the buy bit.
+    // Do not read resources, freeze movement or take the cursor before that packet.
+    engine.pfnServerCmd("csol_weapon_shop\n");
+}
 void Cancel(){if(visible)Close();else if(oldCancel)oldCancel();}
 const std::vector<const Item*>& Rows()
 {
@@ -254,8 +261,8 @@ int Receive(const char*,int size,void* data)
     SynchronizeSession();Packet p;
     if(!data||size<0||!Decode({static_cast<const std::uint8_t*>(data),std::size_t(size)},p)){++rejected;return 0;}
     if(p.kind==Kind::Capability){
-        const bool withArsenal = p.id == ArsenalPresentationRevision || p.id == 21 || p.id == LegacyArsenalPresentationRevision;
-        const bool withEquipment = withArsenal || p.id == EquipmentPresentationRevision || p.id == 20 ||
+        const bool withArsenal = p.id == ArsenalPresentationRevision || p.id == 24 || p.id == 21 || p.id == LegacyArsenalPresentationRevision;
+        const bool withEquipment = withArsenal || p.id == EquipmentPresentationRevision || p.id == 23 || p.id == 20 ||
             p.id == LegacyEquipmentPresentationRevision;
         const char* resource;
         switch (p.id)
@@ -263,6 +270,9 @@ int Receive(const char*,int size,void* data)
         case PresentationRevision: resource = PresentationResource; break;
         case EquipmentPresentationRevision: resource = EquipmentPresentationResource; break;
         case ArsenalPresentationRevision: resource = ArsenalPresentationResource; break;
+        case 22: resource = R13PresentationResource; break;
+        case 23: resource = R13EquipmentPresentationResource; break;
+        case 24: resource = R13ArsenalPresentationResource; break;
         case 19: resource = PreviousPresentationResource; break;
         case 20: resource = PreviousEquipmentPresentationResource; break;
         case 21: resource = PreviousArsenalPresentationResource; break;
@@ -293,9 +303,8 @@ int Receive(const char*,int size,void* data)
     case Kind::Item:
         if (const auto* item = Find(p.id); item && IsDirectPurchaseItem(*item))
         {
-            // The base game may offer free items. A CSOL firearm always
-            // requires a positive quote, including updates to an existing row.
-            if (item->source == WeaponSource::Csol && !p.price) {
+            // Only verified CSOL knife selections carry a zero quote.
+            if (item->source == WeaponSource::Csol && (p.price == 0) != (item->extendedPrice == 0)) {
                 offers.erase(p.id);
                 priceText.erase(p.id);
                 rowsCategory = -2;
@@ -982,6 +991,7 @@ void BuyMenuCreateMove(usercmd_t* cmd,int active)
     std::copy_n(angles,3,cmd->viewangles);engine.SetViewAngles(angles);
 }
 bool BuyMenuVisible(){return visible;}
+void BuyMenuLeaveZone(){if (visible) Close();}
 bool PrepareBuyMenuItem(int id)
 {
     if (!ResourceReadsAllowed() || !surface || !extension || !Load()) return false;
