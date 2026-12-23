@@ -472,6 +472,88 @@ void EventCards()
         ResetScenarioMapVote();
     }
 }
+// Start from the recorded server order, independent of the descriptor's order.
+// At twenty entries, scrolling straight to the bottom hides the first classic card.
+void FullBallotCards(bool reverseCatalog)
+{
+    constexpr std::array<std::uint16_t,20> ids{
+        74,75,76,77,85,98,101,106,113,146,255,16074,16075,16076,16086,16079,16087,16080,60101,60102};
+    const auto count=original.maps.size();
+    if(count<14)return; // Historical seven- and ten-card descriptors.
+    Check(count==14||count==18||count==20,"complete server ballot has a known catalog size");
+    if(failures)return;
+    for(const auto [width,height]:std::array{std::pair{1920,1080},std::pair{1280,720},
+                                             std::pair{800,600},std::pair{640,480}}) {
+        Reset(14);
+        // A reordered resource index must not reorder the actual ballot.
+        if(reverseCatalog)std::reverse(presentation.maps.begin(),presentation.maps.end());
+        auto vote=state;
+        ++vote.generation;
+        vote.eligible=1;
+        for(unsigned i=0;i<vote.count;++i)vote.choices[i]={ids[i],0};
+        voteCatalog=count==14?mv::VoteCatalog::Base:count==18?mv::VoteCatalog::Expanded:mv::VoteCatalog::Events;
+        Deliver(vote);
+        while(vote.count<count) {
+            const auto i=vote.count++;
+            vote.choices[i]={ids[i],0};
+        }
+        Deliver(vote);
+        surfaceValue.width=width;surfaceValue.height=height;Layout();
+        Check(visible && state==vote && commands.size()==(count==14?0:1),"client accepts the negotiated server order");
+        const auto press=[](const MenuRect& r,int expected){
+            inputValue.x=X(r.x+r.w/2);inputValue.y=Y(r.y+r.h/2);
+            Check(Hit(inputValue.x,inputValue.y)==expected,"pointer hits the visible control");
+            inputValue.down[0]=true;Key(241);ScenarioMapVoteFrame();
+        };
+        const auto release=[](){
+            inputValue.down[0]=false;Key(241,nullptr,0);ScenarioMapVoteFrame();
+        };
+        for(int i=0;i<vote.count;++i) {
+            const auto* map=original.Find(ids[i]);
+            Check(map!=nullptr,"each server ID has a matching card");
+            if(!map)return;
+            const auto& list=presentation.list;
+            const int steps=(MaxScroll()+47)/48;
+            for(int n=0;n<steps && Card(i).y+Card(i).h>list.y+list.h;++n)Key(149);
+            const auto card=Card(i);
+            Check(card.y>=list.y && card.y+card.h<=list.y+list.h,"wheel reveals the entire current row");
+            const auto before=commands.size();
+            press(card,i);release();
+            Check(selection==ids[i] && commands.size()==before,"card press selects without confirming");
+            surfaceValue.events.clear();Paint();
+            const auto& thumb=presentation.cardImage;
+            const auto& preview=presentation.preview;
+            const auto painted=[&](unsigned panel,const MenuTexture& image,std::array<int,4> bounds){
+                return std::count_if(surfaceValue.events.begin(),surfaceValue.events.end(),[&](const Event& event){
+                    return event.panel==panel && event.kind=="image" &&
+                        event.texture==textures.at(image.path) && event.rect==bounds;
+                })==1;
+            };
+            const int x=card.x+thumb.x-list.x,y=card.y+thumb.y-list.y;
+            Check(painted(2,map->thumbnail,{int(x*scale),int(y*scale),int((x+thumb.w)*scale),int((y+thumb.h)*scale)}),
+                  "selected thumbnail is drawn at its slot even with shared classic art");
+            Check(painted(1,map->detail,{X(preview.x),Y(preview.y),X(preview.x+preview.w),Y(preview.y+preview.h)}),
+                  "detail panel uses the selected card image");
+            const auto title=Wide(map->name);
+            for(unsigned panel:{1u,2u})Check(std::any_of(surfaceValue.events.begin(),surfaceValue.events.end(),
+                [&](const Event& event){return event.panel==panel && event.kind=="text" && event.text==title;}),
+                "the card and its preview show the selected ruleset name");
+            const int offset=scroll;
+            press(presentation.confirm,Confirm);
+            Check(commands.size()==before+1 && commands.back()=="csol_scenario_vote "+std::to_string(vote.generation)+
+                " "+std::to_string(ids[i])+"\n","mouse confirmation submits the recorded server ID");
+            ++vote.revision;vote.selection=ids[i];
+            if(i)vote.choices[i-1].votes=0;
+            vote.choices[i].votes=1;
+            Deliver(vote);ScenarioMapVoteFrame();release();
+            Check(state==vote && selection==ids[i] && visible && scroll==offset && commands.size()==before+1,
+                  "acknowledgement during a held click preserves the row and cannot submit twice");
+            Check(readCalls==0 && surfaceValue.stack.empty(),"no resource reads or unbalanced panels while voting");
+        }
+        ResetScenarioMapVote();
+    }
+}
+
 void PersistentTests()
 {
     Reset(16);selection=state.choices[3].id;scroll=MaxScroll();const auto chosen=selection;const auto offset=scroll;
@@ -655,7 +737,9 @@ int main(int argc,char** argv)
     std::ifstream file(argv[1],std::ios::binary);std::string json{std::istreambuf_iterator<char>(file),{}};
     original=mv::ParsePresentation(json);LayoutTests();PaintTests();OwnershipTests();AutoOpenTests();
 #ifdef CSOL_MAP_VOTE_TEST_RESET
-    Negotiation();LegacyDifficultyCards();EventCards();PersistentTests();WindowFocusTests();
+    Negotiation();LegacyDifficultyCards();EventCards();
+    FullBallotCards(false);FullBallotCards(true);
+    PersistentTests();WindowFocusTests();
     ReplacementLifecycleTests();
     CrossMapClockTests();
 #endif
