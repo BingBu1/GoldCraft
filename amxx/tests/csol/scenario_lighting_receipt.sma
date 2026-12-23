@@ -96,6 +96,40 @@ public Fade(msg, dest, id)
     return PLUGIN_CONTINUE;
 }
 
+// A read-only server-console snapshot. Class scans only run on request.
+// Keep the spent world entity distinct from a held or newly created flare.
+ObserveFlare()
+{
+    new held[96], model[96], index, count, entity, serial, body, ground, trigger, worldModel, rounds;
+    new Float:position[3], Float:origin[3], Float:angles[3];
+    pev(1, pev_weaponmodel2, held, charsmax(held));
+    get_entvar(1, var_origin, origin);
+    get_entvar(1, var_v_angle, angles);
+    while ((index = rg_find_ent_by_class(index, "weapon_cof_flare")))
+    {
+        if (pev_valid(index) != 2 || get_entvar(index, var_owner) > 0 ||
+            (get_entvar(index, var_flags) & FL_KILLME)) continue;
+        ++count;
+        if (count != 1) continue;
+        entity = index;
+        serial = pev_serial(index);
+        get_entvar(index, var_model, model, charsmax(model));
+        worldModel = equal(model, "models/guest/cof/flare/w_flare.mdl");
+        get_entvar(index, var_origin, position);
+        body = get_entvar(index, var_body);
+        rounds = get_member(index, m_Weapon_iClip);
+        ground = !!(get_entvar(index, var_flags) & FL_ONGROUND);
+        trigger = get_entvar(index, var_solid) == SOLID_TRIGGER;
+    }
+    server_print("FLARE held=%d lit=%d worlds=%d entity=%d serial=%d model=%d body=%d ground=%d trigger=%d stock=%d x=%d y=%d z=%d",
+        equal(held, "models/guest/cof/flare/p_flare.mdl"), equal(held, "models/guest/cof/flare/p_flare_lit.mdl"),
+        count, entity, serial, worldModel, body, ground, trigger, rounds,
+        floatround(position[0]*8.0), floatround(position[1]*8.0), floatround(position[2]*8.0));
+    server_print("VIEW ox=%d oy=%d oz=%d pitch=%d yaw=%d light=%d",
+        floatround(origin[0]*8.0), floatround(origin[1]*8.0), floatround(origin[2]*8.0),
+        floatround(angles[0]*100.0), floatround(angles[1]*100.0), get_cvar_num("csol_custom_night_player_lights"));
+}
+
 public Sample()
 {
     if (get_playersnum(1) != 1 || !is_user_alive(1) || is_user_bot(1) || is_user_hltv(1) ||
@@ -104,6 +138,7 @@ public Sample()
     get_user_ip(1, address, charsmax(address), true);
     if (!equal(address, "127.0.0.1")) return PLUGIN_HANDLED;
     read_argv(1, op, charsmax(op));
+    if (equal(op, "world")) ObserveFlare();
     if (equal(op, "flash")) client_cmd(1, "flash");
     if (equal(op, "selectflash")) client_cmd(1, "weapon_flashbang");
     if (equal(op, "lantern")) client_cmd(1, "weapon_cof_lantern");
