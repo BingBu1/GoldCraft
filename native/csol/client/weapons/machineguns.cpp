@@ -12,6 +12,7 @@
 #include <pm_defs.h>
 #include <r_efx.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <ostream>
 #include <string_view>
@@ -22,6 +23,38 @@ namespace
 {
 namespace mg = machineguns;
 using Sequence = mg::RotarySequence;
+
+// The host delta truncates fuser1 at 1000. Each base accuracy has a
+// distinct code within its family, even after the shot counter has decayed.
+// Compute only the entries which actually lose precision on the wire.
+struct AccuracyPair { float received, original; };
+consteval auto AccuracyCorrections(const mg::Variant& variant)
+{
+    std::array<AccuracyPair, 4> pairs{};
+    unsigned used{};
+    float last = mg::InitialAccuracy(variant);
+    for (int i = 0; i <= mg::MaximumNetworkShots; ++i)
+    {
+        const float original = mg::AccuracyAfterTrigger(variant, i);
+        if (original == last) continue;
+        const int code = int(double(original) * 1000.);
+        if (code <= int(double(last) * 1000.)) throw "ambiguous machine gun accuracy";
+        last = original;
+        const float received = float(code / 1000.);
+        if (received != original) pairs[used++] = {received, original};
+    }
+    if (used != pairs.size()) throw "changed machine gun wire codes";
+    return pairs;
+}
+
+float ShotAccuracy(bool rotary, float value)
+{
+    static constexpr auto belt = AccuracyCorrections(mg::FromEvent(false, false));
+    static constexpr auto barrel = AccuracyCorrections(mg::FromEvent(true, false));
+    for (const auto& pair : rotary ? barrel : belt)
+        if (value == pair.received) return pair.original;
+    return value;
+}
 
 struct CorrectedRound
 {
@@ -328,7 +361,8 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
                 if (rotary) rotate(action);
                 if (action.fire || !rotary)
                 {
-                    spread = mg::Spread(*variant,weapon.fuser1,(source.flags & FL_ONGROUND) != 0,
+                    const float accuracy = ShotAccuracy(rotary, weapon.fuser1);
+                    spread = mg::Spread(*variant,accuracy,(source.flags & FL_ONGROUND) != 0,
                         source.velocity[0] * source.velocity[0] + source.velocity[1] * source.velocity[1],
                         (weapon.m_iWeaponState & mg::WeaponStateMovingShot) != 0);
                     weapon.fuser1 = mg::AccuracyAfterTrigger(*variant,weapon.m_fInZoom);

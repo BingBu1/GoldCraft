@@ -226,6 +226,60 @@ void MovementSpread(const Gun& g)
         }
     }
 }
+void WireAccuracy(const Gun& g)
+{
+    // Original single-precision results including the rounded intermediate
+    // quotient. The counter is independent once the trigger has been released.
+    constexpr float belt[]{.2f, .40588236f, .44705883f, .55882353f, .7764706f, 1.f};
+    constexpr float rotary[]{0.f, .4f, .40625f, .45000002f, .56875002f, .8f, 1.18125f, 1.75f, 2.5f};
+    const auto shot = [&](float received, float exact, bool air, int shots)
+    {
+        Select(g);
+        auto state = State(g, 197);
+        state.client.flags = air ? 0 : FL_ONGROUND;
+        state.client.velocity[0] = 190.f;
+        auto& w = state.weapondata[0];
+        w.fuser1 = received;
+        w.m_fInZoom = shots;
+        w.iuser1 = g.rotary ? 4 : 0;
+        w.m_iWeaponState = g.rotary ? 0 : 16;
+        machineguns::PackTimers(w, w.m_flNextPrimaryAttack, 0.f, g.rotary);
+        const auto before = impacts;
+        const auto replay = Step(state, IN_ATTACK, 10, 0);
+        Check(impacts == before && replay.weapondata[0].m_iClip == 196, "silent wire accuracy replay");
+        const auto live = Step(state, IN_ATTACK, 10);
+        const float spread = g.rotary ? (air ? .05f + .1f * exact : .04f + .02f * exact) : .04f * exact;
+        const float expectedY = ((30.f - .5f * spread * 8192.f) - 30.f) / 8192.f;
+        Check(impacts == before + 1 && xSpread == .5f * spread && ySpread == expectedY,
+            "pre-shot accuracy from wire, exact event ray");
+        Check(w.fuser1 == received && live.weapondata[0].fuser1 == replay.weapondata[0].fuser1 &&
+            live.weapondata[0].m_fInZoom == std::min(255, shots + 1) &&
+            live.weapondata[0].m_iClip == 196, "counter and successor independent of old accuracy");
+    };
+    const auto verify = [&](float original)
+    {
+        const auto received = float(int(double(original) * 1000.) / 1000.);
+        for (bool air : {false, true})
+        {
+            shot(original, original, air, 1);
+            shot(received, original, air, 0);
+            shot(received, original, air, 255);
+            if (received != original)
+                for (float adjacent : {std::nextafter(received, 0.f), std::nextafter(received, 3.f)})
+                    shot(adjacent, adjacent, air, 0);
+        }
+    };
+    if (g.rotary)
+    {
+        for (float a : rotary) verify(a);
+        shot(.405f, .405f, true, 1);
+    }
+    else
+    {
+        for (float a : belt) verify(a);
+        shot(.406f, .406f, true, 1);
+    }
+}
 void Prediction(const Gun& g)
 {
     Select(g);
@@ -760,6 +814,7 @@ int main()
         fixture::CorrectedSpin(g);
         fixture::Events(g);
         fixture::MovementSpread(g);
+        fixture::WireAccuracy(g);
         std::cout << g.classname << " checks=" << fixture::checks-start << '\n';
     }
     fixture::SpinPackets();

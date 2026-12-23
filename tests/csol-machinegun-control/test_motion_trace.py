@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Fault injection for the motion comparator. Uses no recorded gameplay or game assets."""
+import struct
 import unittest
 
 from command_trace import CLIENT, SERVER, as_float
@@ -49,6 +50,29 @@ class MotionTests(unittest.TestCase):
                     data = fixture()
                     data[dataset][1][field] ^= 16 if dataset == 2 and field != 1 else 1
                     self.assertFalse(verify(*data)['passed'])
+
+    def test_input_and_effective_accuracy_are_independent(self):
+        for gun in (45, 77):
+            events, vectors, wire, host, view = fixture(gun)
+
+            def checked(raw):
+                return verify_motion(gun, events, pack(VECTOR, vectors), pack(WIRE, wire),
+                                     pack(SERVER, host), pack(CLIENT, view), TABLE, accuracy_blob=raw)
+
+            raw = [row[4] for row in vectors]
+            self.assertFalse(verify(events, vectors, wire, host, view, gun)['incomingChecked'])
+            self.assertTrue(checked(struct.pack('<3i', *raw))['passed'])
+            raw[1] = signed_bits(.405)
+            result = checked(struct.pack('<3i', *raw))
+            self.assertTrue(result['passed'] and result['incomingChecked'])
+            self.assertEqual(result['conversions'], [dict(index=1, incoming=raw[1], used=vectors[1][4])])
+            for invalid in (raw[1] - 1, raw[1] + 1, signed_bits(.447), 0x7fc00000, 0):
+                with self.subTest(gun=gun, value=invalid):
+                    raw[1] = invalid
+                    self.assertFalse(checked(struct.pack('<3i', *raw))['passed'])
+            for invalid in (b'', bytes(8), bytes(13)):
+                with self.assertRaises(ValueError):
+                    checked(invalid)
 
     def test_quantized_but_internally_consistent_prediction(self):
         events, vectors, *rest = fixture()

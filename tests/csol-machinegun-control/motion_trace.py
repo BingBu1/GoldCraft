@@ -80,7 +80,7 @@ def pose(row):
     return 'moving' if speed > 140 else 'still' if speed == 0 else 'slow'
 
 
-def verify_motion(gun, host_rows, vector_blob, wire_blob, server_blob, client_blob, table):
+def verify_motion(gun, host_rows, vector_blob, wire_blob, server_blob, client_blob, table, *, accuracy_blob=None):
     if gun not in (45, 77) or not 0 < len(host_rows) <= LIMIT:
         raise ValueError('Missing or invalid MG3 capture')
     if not 0 < len(vector_blob) <= LIMIT * VECTOR.size or len(vector_blob) % VECTOR.size:
@@ -91,6 +91,13 @@ def verify_motion(gun, host_rows, vector_blob, wire_blob, server_blob, client_bl
         raise ValueError('Snapshot count mismatch')
     snapshots = list(WIRE.iter_unpack(wire_blob))
     predicted = list(VECTOR.iter_unpack(vector_blob))
+    # Older recordings contain only one value per shot. New recordings
+    # distinguish the raw input snapshot from the value used in the event.
+    incoming = None
+    if accuracy_blob is not None:
+        if len(accuracy_blob) != 4 * len(predicted):
+            raise ValueError('Accuracy count mismatch')
+        incoming = struct.unpack(f'<{len(predicted)}i', accuracy_blob)
     actual = []
     for row in host_rows:
         if set(row) != set(FIELDS) or any(type(v) is not int or not -2**31 <= v < 2**31 for v in row.values()):
@@ -140,6 +147,16 @@ def verify_motion(gun, host_rows, vector_blob, wire_blob, server_blob, client_bl
                 if (row[10] != spread or row[11] != snapshots[n][2] or row[14] != c[5] or
                         row[15] != c[2] or row[15] != 1 or not row[14] & 1 or row[2:4] != (c[1], c[6])):
                     issue('predicted shot inputs', index)
+    conversions = []
+    if incoming is not None:
+        for index, (raw, row) in enumerate(zip(incoming, predicted)):
+            used = row[4]
+            if used != INITIAL and used not in UPDATED:
+                issue('unreachable client accuracy', index)
+            if raw != used:
+                if raw != signed_bits(int(as_float(used) * 1000.) / 1000.):
+                    issue('invalid accuracy reconstruction', index)
+                conversions.append(dict(index=index, incoming=raw, used=used))
     if len(actual) != len(predicted):
         issue('unequal shot count')
     stages = [r[13] for r in predicted]
@@ -157,4 +174,5 @@ def verify_motion(gun, host_rows, vector_blob, wire_blob, server_blob, client_bl
         if s[4] != c[4] or s[8:10] != c[8:10]:
             differences.append(dict(index=i, seed=s[2], accuracy=[s[4], c[4]], host=s[8:10], client=c[8:10]))
     return dict(gun=gun, passed=timing['passed'] and not errors and not differences,
-                poses=poses, errors=errors, differences=differences, timing=timing)
+                poses=poses, errors=errors, differences=differences, timing=timing,
+                incomingChecked=incoming is not None, conversions=conversions)
