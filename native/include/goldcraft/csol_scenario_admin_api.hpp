@@ -24,6 +24,13 @@ public:
 };
 
 // Separate extension preserves Admin001's deployed vtable contract.
+constexpr const char* ScenarioCoinServiceVersion = "CSOLScenarioCoins001";
+class IScenarioCoinService : public IBaseInterface
+{
+public:
+    virtual bool Balance(int slot, std::int64_t& amount) const = 0;
+};
+
 constexpr const char* ScenarioReplayServiceVersion = "CSOLScenarioReplay001";
 class IScenarioReplayService : public IBaseInterface
 {

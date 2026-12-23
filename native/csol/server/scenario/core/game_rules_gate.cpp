@@ -6,6 +6,7 @@
 #include "scenario_chapter_carry.h"
 #include "human_kick.h"
 #include "../../custom/gameplay_settings.h"
+#include "../../custom/loot_coin_storage.h"
 #include "../../custom/action_stamina.h"
 #include "../../custom/challenge_environment.h"
 #include "../../../scenario/custom/challenge_cycle.hpp"
@@ -2841,6 +2842,7 @@ void CSOL_ShutdownScenarioRules()
     // Normal shutdown does not otherwise call FreeGameRules for current rules.
     CSOL_RetireScenarioRules(&g_pGameRules);
     CSOL_CollectRetiredScenarioRules();
+    csol::scenario::loot::Shutdown();
     CSOL_ShutdownGameplaySettings();
 }
 
@@ -3488,6 +3490,30 @@ private:
     bool m_writing{};
 };
 ScenarioAdminService scenarioAdmin;
+class ScenarioCoinService final : public csol::IScenarioCoinService
+{
+public:
+    bool Balance(int slot, std::int64_t& amount) const override
+    {
+        const CSOLScenarioSdkScope scope;
+        if (!scope.Scenario() || !scope.Current() || slot < 1 || slot > gpGlobals->maxClients)
+            return false;
+        const auto runtime = CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
+        if (!runtime || !runtime->drops || runtime->Closing()) return false;
+        const auto drops = runtime->drops;
+        auto* player = UTIL_PlayerByIndex(slot);
+        if (!player || !scope.Current()) return false;
+        const auto balance = drops->CoinBalance(*player);
+        if (!balance || !scope.Current()) return false;
+        amount = *balance;
+        return true;
+    }
+} scenarioCoinService;
+
+using csol::IScenarioCoinService;
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR(ScenarioCoinService, IScenarioCoinService,
+    csol::ScenarioCoinServiceVersion, scenarioCoinService);
+
 using csol::IScenarioAdminService;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(ScenarioAdminService, IScenarioAdminService,
     csol::ScenarioAdminServiceVersion, scenarioAdmin);
@@ -3534,6 +3560,8 @@ bool CSOL_ScenarioThink(CHalfLifeMultiplay& rules)
     if (sdkScope.Scenario() && !sdkScope.Current()) return true;
     auto* scenario = dynamic_cast<CCSOLScenarioRules*>(&rules);
     if (!scenario) return false;
+    csol::scenario::loot::Poll();
+    if (!sdkScope.Current()) return true;
     scenario->ScenarioThink();
     if (g_pGameRules == scenario) scenario->UpdateDamageScale();
     return true;

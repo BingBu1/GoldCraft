@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "sdk_engine.hpp"
+#include "../../native/csol/server/custom/gameplay_settings.h"
 #include "../../native/csol/server/scenario/core/scenario_runtime.h"
 #include "../csol-scenario-difficulty/support.hpp"
 #include <cstddef>
@@ -26,6 +27,15 @@ inline std::shared_ptr<CCSOLScenarioRuntime> InstallServiceRuntime()
         runtime->RuleProfile() == csol::scenario::RulesProfile::StandardVer2,
         "active scenario rules own the standard service runtime");
     return runtime;
+}
+
+// The legacy ticket queue and immediate local coins are separate policies.
+// This temporary CVAR belongs to the in-process test engine only.
+inline void TestQueuedRewards(Engine& engine)
+{
+    engine.Set("csol_custom_loot_coins", "0");
+    Require(!CSOL_CustomFeatureEnabled(csol::scenario::custom::Feature::LootCoins),
+        "legacy reward cases run with the local coin policy disabled");
 }
 
 namespace fs = std::filesystem;

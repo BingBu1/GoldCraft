@@ -10,6 +10,7 @@
 
 new g_FinishAction;
 new g_NextMap;
+new g_LootCoinsEnabled;
 new g_AmmoRefillEnabled, g_AmmoRefillPrice;
 new g_NightEquipmentEnabled, g_NightEquipmentPrices[2];
 new const g_NightEquipmentAliases[][] = { "cof_lantern", "cof_flare" };
@@ -245,6 +246,7 @@ public plugin_init()
     register_clcmd("csol_custom_value", "CommandCustomValue", -1, "", 0);
     g_FinishAction = get_cvar_pointer("csol_scenario_finish_action");
     g_NextMap = get_cvar_pointer("csol_scenario_nextmap");
+    g_LootCoinsEnabled = get_cvar_pointer("csol_custom_loot_coins");
     g_NightEquipmentEnabled = get_cvar_pointer("csol_custom_night_equipment");
     g_AmmoRefillEnabled = get_cvar_pointer("csol_custom_ammo_refill");
     g_AmmoRefillPrice = get_cvar_pointer("csol_custom_ammo_refill_price");
@@ -324,6 +326,20 @@ ShowPlayerMenu(id)
     if (!ScenarioJoined(id)) return;
     CloseFinishMenu(id);
     new menu = menu_create("大灾变^n玩家功能", "PlayerMenuHandler");
+    // Keep the original menu ID and 0-to-close layout. The second title line
+    // coincides with the stock account row on the scenario HUD.
+    menu_setprop(menu, MPROP_TITLE, "大灾变    玩家功能^n");
+    if (g_LootCoinsEnabled && get_pcvar_float(g_LootCoinsEnabled) == 1.0)
+    {
+        new balance[24], title[64];
+        if (csol_scenario_coin_balance(id, balance, charsmax(balance)))
+        {
+            formatex(title, charsmax(title), "大灾变    战利品金币  %s^n", balance);
+            menu_setprop(menu, MPROP_TITLE, title);
+        }
+        else
+            menu_setprop(menu, MPROP_TITLE, "大灾变    金币余额读取中^n");
+    }
     g_Menu[id] = menu;
     g_MenuUserid[id] = get_user_userid(id);
     menu_additem(menu, "购买系统", "0");

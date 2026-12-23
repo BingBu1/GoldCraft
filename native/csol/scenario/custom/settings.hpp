@@ -18,7 +18,7 @@ namespace csol::scenario::custom
 inline constexpr std::size_t MaximumBytes = 128 * 1024;
 enum class Feature : std::uint8_t
 { Kick, TimeCycle, BlindBox, Mastery, CofSprint, Blood, DuskBuff, NightBuff, ZombiePopulation, RandomHorde, DamageRefundCap, NightPlayerLights, ZombieGibs,
-    ZombieKillMoneyCap, NightEquipment, AmmoRefill, Count };
+    ZombieKillMoneyCap, LootCoins, NightEquipment, AmmoRefill, Count };
 enum class Setting : std::uint8_t
 {
     MiddaySeconds, DuskSeconds, BlindBoxPrice1, BlindBoxPrice2, BlindBoxPrice3,
@@ -36,6 +36,13 @@ enum class Setting : std::uint8_t
     SprintCostPerUnit, NightPlayerLightRadius, NightPlayerLightBrightness, NightPlayerLightColor,
     HordeExtraZombies, BloodSplashRadius, ZombieGibChance, ZombieGibHeadChance,
     ZombieKillMoneyLimit,
+    LootCoinsMin1, LootCoinsMax1,
+    LootCoinsMin2, LootCoinsMax2,
+    LootCoinsMin3, LootCoinsMax3,
+    LootCoinsMin4, LootCoinsMax4,
+    LootCoinsMin5, LootCoinsMax5,
+    LootCoinsMin6, LootCoinsMax6,
+    LootCoinsMin7, LootCoinsMax7,
     NightLanternPrice, NightFlarePrice, AmmoRefillPrice,
     Count
 };

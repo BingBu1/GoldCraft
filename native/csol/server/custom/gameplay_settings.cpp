@@ -41,7 +41,7 @@ bool Available(custom::Feature feature)
         feature == custom::Feature::DuskBuff || feature == custom::Feature::NightBuff ||
         feature == custom::Feature::ZombiePopulation || feature == custom::Feature::RandomHorde ||
         feature == custom::Feature::ZombieGibs || feature == custom::Feature::ZombieKillMoneyCap ||
-        feature == custom::Feature::NightEquipment ||
+        feature == custom::Feature::LootCoins || feature == custom::Feature::NightEquipment ||
         feature == custom::Feature::AmmoRefill;
 }
 
@@ -281,6 +281,27 @@ int CSOL_ReadZombieGibChance(CSOLZombieGibKill kill)
     return static_cast<int>(LiveNumber(kill == CSOLZombieGibKill::WeaponHeadshot ? custom::Setting::ZombieGibHeadChance :
         custom::Setting::ZombieGibChance).value_or(0));
 }
+namespace
+{
+std::array<int, 2> ReadRange(custom::Setting lower, custom::Setting upper)
+{
+    const auto minimum = LiveNumber(lower);
+    const auto maximum = LiveNumber(upper);
+    if (minimum && maximum && *minimum <= *maximum)
+        return {static_cast<int>(*minimum), static_cast<int>(*maximum)};
+    const auto schema = custom::Settings();
+    return {static_cast<int>(*schema[static_cast<std::size_t>(lower)].defaultValue),
+        static_cast<int>(*schema[static_cast<std::size_t>(upper)].defaultValue)};
+}
+}
+
+std::array<int, 2> CSOL_ReadLootCoinRange(unsigned difficulty)
+{
+    const auto offset = static_cast<unsigned>(custom::Setting::LootCoinsMin1) +
+        2 * (std::clamp(difficulty, 1u, 7u) - 1);
+    return ReadRange(static_cast<custom::Setting>(offset), static_cast<custom::Setting>(offset + 1));
+}
+
 std::optional<int> CSOL_ReadAmmoRefillPrice()
 {
     if (!CSOL_CustomFeatureEnabled(custom::Feature::AmmoRefill)) return {};

@@ -446,6 +446,7 @@ std::shared_ptr<CSOLScenarioPlayerRuntimeState> CCSOLScenarioPlayerRuntime::Ensu
     }
     state->player = handle;
     state->generation = ++m_generation;
+    state->slot = index;
     state->profileRevision = 1;
     // MP114121D0 clears the player registry before installing the mode15
     // defaults42/39/13/20/26/40. Their constructors/initializers do not add

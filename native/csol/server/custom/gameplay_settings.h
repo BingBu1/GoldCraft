@@ -17,6 +17,7 @@ bool CSOL_CustomFeatureEnabled(csol::scenario::custom::Feature feature);
 int CSOL_ReadZombieGibChance(CSOLZombieGibKill kill);
 std::optional<int> CSOL_ReadAmmoRefillPrice();
 int CSOL_ReadNightEquipmentPrice(bool lantern);
+std::array<int, 2> CSOL_ReadLootCoinRange(unsigned difficulty);
 csol::scenario::custom::SnapshotPtr CSOL_CustomSettings();
 int CSOL_LimitZombieKillMoney(const csol::scenario::MonsterType& victim, int amount, std::uint16_t difficulty);
 bool CSOL_ReadTimeCycleControls(csol::scenario::custom::TimeCycleControls& output);

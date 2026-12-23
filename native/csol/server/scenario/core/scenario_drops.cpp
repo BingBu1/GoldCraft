@@ -2,6 +2,8 @@
 #include "precompiled.h"
 #include "scenario_drops.h"
 #include "game_rules_gate.h"
+#include "../../custom/gameplay_settings.h"
+#include "../../custom/loot_coin_storage.h"
 
 #include <algorithm>
 #include <bit>
@@ -22,9 +24,23 @@ std::int16_t SignedShort(int value)
 
 bool CanReceive(CBasePlayer* player)
 {
-    // Original player vBC checks bit26 (spectator), not health/deadflag.
+    // Original player vBC checks bit26 for the opaque reward lifecycle.
     return player && !(player->pev->flags & FL_SPECTATOR);
 }
+
+bool HumanSurvivor(const CBasePlayer* player)
+{
+    return player && !player->has_disconnected && player->m_iTeam == CT &&
+        player->m_iJoiningState == JOINED && (player->pev->flags & FL_CLIENT) &&
+        !(player->pev->flags & (FL_FAKECLIENT | FL_PROXY | FL_DORMANT | FL_KILLME | FL_SPECTATOR));
+}
+
+bool CoinDropsEnabled()
+{
+    return CSOL_CustomFeatureEnabled(csol::scenario::custom::Feature::LootCoins);
+}
+
+namespace loot = csol::scenario::loot;
 }
 
 // EXPORT member-function definitions must have external linkage in the SDK.
@@ -37,15 +53,18 @@ public:
     void EXPORT ItemThink();
     void EXPORT ItemTouch(CBaseEntity* other);
     bool Configure(std::shared_ptr<CCSOLScenarioDrops> owner, const EHANDLE& player,
-        std::uint64_t generation, const csol::scenario::DropItemRule& rule);
+        std::uint64_t generation, const csol::scenario::DropItemRule& rule, bool coinsOnly);
     void Removing();
 
 private:
+    bool m_coinsOnly{};
+    void CompletePickup(CBasePlayer* recipient, bool creditCoins = false, int localCredit = 0);
     friend class CCSOLScenarioDrops;
     std::shared_ptr<CCSOLScenarioDrops> m_owner;
     EHANDLE m_player;
     std::uint64_t m_generation{}, m_ticket{};
-    float m_deadline{};
+    std::shared_ptr<const loot::PickupReceipt> m_coinReceipt;
+    float m_deadline{}, m_nextCoinAttempt{};
     bool m_claimed{}, m_removing{}, m_destroying{};
 };
 
@@ -87,6 +106,29 @@ CBasePlayer* CCSOLScenarioDrops::Recipient(const EHANDLE& player, std::uint64_t 
     if (!state || state->generation != generation) return nullptr;
     auto* entity = dynamic_cast<CBasePlayer*>(player.Get<CBaseEntity>());
     return entity;
+}
+
+std::optional<std::int64_t> CCSOLScenarioDrops::CoinBalance(CBasePlayer& player) const
+{
+    if (!Active() || !CoinDropsEnabled() || !HumanSurvivor(&player)) return {};
+    const auto state = m_players->Find(EHANDLE(&player));
+    if (!state || state->slot < 1 || state->slot >= m_coins.size()) return {};
+    if (loot::Persistent()) return loot::ReadBalance(player, m_session->Map().EntityAccess());
+    const auto& row = m_coins[state->slot];
+    return row.generation == state->generation ? row.amount : 0;
+}
+
+std::optional<int> CCSOLScenarioDrops::CreditLocal(CBasePlayer& player, int amount)
+{
+    if (!Active()) return {};
+    const auto state = m_players->Find(EHANDLE(&player));
+    if (!state || state->slot < 1 || state->slot >= m_coins.size()) return {};
+    auto& row = m_coins[state->slot];
+    if (row.generation != state->generation) row = {state->generation};
+    constexpr std::int64_t BalanceCap = 9'000'000'000'000'000LL;
+    const int credited = static_cast<int>(std::min<std::int64_t>(amount, BalanceCap - row.amount));
+    row.amount += credited;
+    return credited;
 }
 
 std::uint64_t CCSOLScenarioDrops::RegisterReward(const EHANDLE& player, std::uint64_t generation,
@@ -178,12 +220,13 @@ void CCSOLScenarioDropItem::Spawn()
 }
 
 bool CCSOLScenarioDropItem::Configure(std::shared_ptr<CCSOLScenarioDrops> owner,
-    const EHANDLE& player, std::uint64_t generation, const csol::scenario::DropItemRule& rule)
+    const EHANDLE& player, std::uint64_t generation, const csol::scenario::DropItemRule& rule, bool coinsOnly)
 {
     if (m_owner || m_removing || m_destroying || !owner || !owner->Active() || rule.dropEffect != 0)
         return false;
-    const auto ticket = owner->RegisterReward(player, generation, rule.rewardId);
-    if (!ticket) return false;
+    m_coinsOnly = coinsOnly;
+    const auto ticket = coinsOnly ? 0 : owner->RegisterReward(player, generation, rule.rewardId);
+    if (!coinsOnly && !ticket) return false;
     m_owner = owner;
     ++owner->m_registered;
     m_player = player;
@@ -202,23 +245,54 @@ bool CCSOLScenarioDropItem::Configure(std::shared_ptr<CCSOLScenarioDrops> owner,
 void CCSOLScenarioDropItem::ItemTouch(CBaseEntity* other)
 {
     CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(m_owner ? m_owner->m_session.get() : nullptr));
-    if (scope.Scenario() && !scope.Current()) return;
-    if (!m_owner || m_claimed || m_removing || m_destroying) return;
-    auto owner = m_owner;
-    const auto player = m_player;
-    const auto generation = m_generation;
+    if ((scope.Scenario() && !scope.Current()) || !m_owner || m_claimed || m_removing ||
+        m_destroying || m_coinReceipt) return;
+    const auto owner = m_owner;
+    auto* recipient = owner->Recipient(m_player, m_generation);
+    if (recipient != other || !HumanSurvivor(recipient) || !recipient->IsAlive()) return;
+    const bool creditCoins = m_coinsOnly || CoinDropsEnabled();
+    if (creditCoins)
+    {
+        if (m_nextCoinAttempt > gpGlobals->time || !g_engfuncs.pfnRandomLong) return;
+        const EHANDLE self(this);
+        const auto player = m_player;
+        const auto generation = m_generation;
+        const auto limits = CSOL_ReadLootCoinRange(owner->m_session->Difficulty().SelectedRow());
+        m_nextCoinAttempt = gpGlobals->time + 0.5f;
+        const int amount = RANDOM_LONG(limits[0], limits[1]);
+        if (!owner->Active() || self.Get<CBaseEntity>() != this || m_claimed || m_removing ||
+            owner->Recipient(player, generation) != recipient || !HumanSurvivor(recipient) ||
+            !recipient->IsAlive() || amount < limits[0] || amount > limits[1]) return;
+        if (loot::Persistent())
+        {
+            auto receipt = loot::Credit(*recipient, owner->m_session->Map().EntityAccess(), amount);
+            if (owner->Active() && self.Get<CBaseEntity>() == this && !m_removing)
+                m_coinReceipt = std::move(receipt);
+            return;
+        }
+        const auto credited = owner->CreditLocal(*recipient, amount);
+        if (credited) CompletePickup(recipient, true, *credited);
+        return;
+    }
+    CompletePickup(recipient);
+}
+
+void CCSOLScenarioDropItem::CompletePickup(CBasePlayer* recipient, bool creditCoins, int localCredit)
+{
+    const auto owner = m_owner;
     const auto ticket = m_ticket;
-    auto* recipient = owner->Recipient(player, generation);
-    if (!CanReceive(recipient) || recipient != other) return;
     const EHANDLE self(this);
-    EMIT_SOUND_DYN(recipient->edict(), CHAN_ITEM, PickupSound, 1.0f, 0.8f, 0, 100);
-    if (!owner->Active() || self.Get<CBaseEntity>() != this || m_claimed || m_removing ||
-        owner->Recipient(player, generation) != recipient) return;
+    const EHANDLE player(recipient);
     m_claimed = true;
     SetTouch(nullptr);
-    UTIL_Remove(this);
-    // No access to this after removal: the engine/plugin may free it now.
-    owner->SubmitReward(ticket);
+    if (creditCoins) owner->DiscardReward(ticket);
+    else owner->SubmitReward(ticket);
+    if (CanReceive(recipient))
+        EMIT_SOUND_DYN(recipient->edict(), CHAN_ITEM, PickupSound, 1.0f, 0.8f, 0, 100);
+    if (localCredit > 0 && owner->Active() && player.Get<CBasePlayer>() == recipient && owner->Active())
+        loot::NotifyCredit(*recipient, localCredit);
+    if (owner->SameMap() && self.Get<CBaseEntity>() == this && !m_removing)
+        UTIL_Remove(this);
 }
 
 void CCSOLScenarioDropItem::ItemThink()
@@ -229,9 +303,21 @@ void CCSOLScenarioDropItem::ItemThink()
     auto owner = m_owner;
     if (!owner->Active()) return;
     pev->nextthink = gpGlobals->time + 1.0f;
-    if (m_deadline > gpGlobals->time) return;
     auto* recipient = owner->Recipient(m_player, m_generation);
-    if (CanReceive(recipient) && !(recipient->pev->flags & FL_DORMANT)) ItemTouch(recipient);
+    if (m_coinReceipt)
+    {
+        if (m_coinReceipt->state == loot::PickupState::Saving) return;
+        const bool saved = m_coinReceipt->state == loot::PickupState::Saved;
+        m_coinReceipt.reset();
+        if (saved)
+        {
+            CompletePickup(HumanSurvivor(recipient) && recipient->IsAlive() ? recipient : nullptr, true);
+            return;
+        }
+    }
+    if (m_deadline > gpGlobals->time) return;
+    if (!m_coinsOnly && !CoinDropsEnabled() && CanReceive(recipient) && !(recipient->pev->flags & FL_DORMANT))
+        CompletePickup(recipient);
     else
     {
         // Invalidate the saved identity before removal so a replacement in
@@ -254,7 +340,8 @@ void CCSOLScenarioDropItem::Removing()
     if (owner && !m_claimed)
     {
         m_claimed = true;
-        owner->SubmitReward(m_ticket);
+        if (m_coinsOnly || m_coinReceipt || CoinDropsEnabled()) owner->DiscardReward(m_ticket);
+        else owner->SubmitReward(m_ticket);
     }
 }
 
@@ -266,6 +353,7 @@ void CCSOLScenarioDropItem::OnDestroy()
     Removing();
     // GoldSrc frees pvPrivateData directly; it does not run this C++ destructor.
     auto owner = std::move(m_owner);
+    m_coinReceipt.reset();
     if (owner) --owner->m_registered;
     CBaseEntity::OnDestroy();
     owner.reset();
@@ -328,7 +416,7 @@ bool CCSOLScenarioDrops::Position(CSOLMonsterDeathCall& call, const Vector& sour
 }
 
 bool CCSOLScenarioDrops::SpawnItem(CSOLMonsterDeathCall& call,
-    const csol::scenario::DropItemRule& rule, const EHANDLE& recipient, std::size_t& created)
+    const csol::scenario::DropItemRule& rule, const EHANDLE& recipient, std::size_t& created, bool coinsOnly)
 {
     auto* monster = call.Current();
     if (!Active() || !monster) return false;
@@ -382,7 +470,7 @@ bool CCSOLScenarioDrops::SpawnItem(CSOLMonsterDeathCall& call,
         return Active() && call.Current();
     }
     if (!Active() || m_removing || !call.Current() ||
-        !item->Configure(shared_from_this(), recipient, generation, rule))
+        !item->Configure(shared_from_this(), recipient, generation, rule, coinsOnly))
     {
         removeCandidate();
         return false;
@@ -420,6 +508,18 @@ bool CCSOLScenarioDrops::SpawnItem(CSOLMonsterDeathCall& call,
     item->pev->groundentity = nullptr;
     ++created;
     return true;
+}
+
+bool CCSOLScenarioDrops::DropSpecialCoins(CSOLMonsterDeathCall& call)
+{
+    if (!CoinDropsEnabled()) return true;
+    auto* killer = dynamic_cast<CBasePlayer*>(call.Attacker());
+    if (!HumanSurvivor(killer)) return true;
+    if (!Active() || m_removing || !call.Current() || !call.BelongsTo(m_session->Map())) return false;
+    csol::scenario::DropItemRule box{};
+    box.removeSeconds = 30;
+    std::size_t created{};
+    return SpawnItem(call, box, EHANDLE(killer), created, true) && created == 1;
 }
 
 bool CCSOLScenarioDrops::MonsterKilled(CSOLMonsterDeathCall& call, int aliveCt, int totalCt,
@@ -468,9 +568,8 @@ bool CCSOLScenarioDrops::MonsterKilled(CSOLMonsterDeathCall& call, int aliveCt, 
                 if (!Active() || !call.Current()) return false;
                 if (!edict || edict->free || !edict->pvPrivateData) continue;
                 auto* player = dynamic_cast<CBasePlayer*>(CBaseEntity::Instance(edict));
-                // Preserve the original selection: spawn count only, no new
-                // alive/team filter. Receipt validates identity separately.
-                if (!player || SignedShort(player->m_iNumSpawns) <= 0) continue;
+                if (!player || SignedShort(player->m_iNumSpawns) <= 0 ||
+                    !HumanSurvivor(player)) continue;
                 if (skip > 0) { --skip; continue; }
                 const EHANDLE recipient(player);
                 for (int count = 0; count < rule.count; ++count)

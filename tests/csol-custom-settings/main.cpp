@@ -70,7 +70,7 @@ void Defaults()
         Check(descriptor.id == Feature::Kick || descriptor.id == Feature::NightPlayerLights ||
             descriptor.id == Feature::ZombieGibs || descriptor.id == Feature::BlindBox ||
             descriptor.id == Feature::ZombieKillMoneyCap || descriptor.id == Feature::NightEquipment ||
-            descriptor.id == Feature::AmmoRefill || !descriptor.defaultValue,
+            descriptor.id == Feature::AmmoRefill || descriptor.id == Feature::LootCoins || !descriptor.defaultValue,
             "only the implemented and explicitly enabled features are on by default");
         Check(!descriptor.key.empty() && descriptor.key.size() <= 63 && descriptor.cvar.starts_with("csol_custom_"), "feature descriptor has bounded key and uniform cvar namespace");
         Check(FindFeature(descriptor.key) == descriptor.id, "feature key finds stable typed identity");
@@ -123,6 +123,11 @@ void Defaults()
         "lighting equipment uses the specified defaults");
     Check(value->Enabled(Feature::AmmoRefill) && value->Integer(Setting::AmmoRefillPrice) == 2000,
         "the ammo refill defaults to enabled with a fixed 2000 price");
+    Check(value->Integer(Setting::LootCoinsMin1) == 1 && value->Integer(Setting::LootCoinsMax1) == 10 &&
+        value->Integer(Setting::LootCoinsMin2) == 10 && value->Integer(Setting::LootCoinsMax2) == 50 &&
+        value->Integer(Setting::LootCoinsMax7) == 1000, "default coin rewards follow the requested bounds");
+    Reject(Document({}, R"("loot_coins_max_1":1001)"), "loot reward never exceeds a thousand");
+    Reject(Document({}, R"("loot_coins_min_2":51)"), "inverted live reward range cannot be saved");
     Check(value->Number(Setting::MasteryReload1) == .85 && value->Integer(Setting::DamageRefundMaximumPerMonster) == 1000 &&
         value->Comment(Setting::MasteryReload1).find("GoldCraft自定义默认") != std::string_view::npos,
         "explicit custom balance defaults retain their provenance");

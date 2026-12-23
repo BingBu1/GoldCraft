@@ -191,6 +191,7 @@ struct Fixture
     {
         engine.files=DropResources();engine.globals.time=10;engine.Prepare("2");
         session=InstallServiceRuntime()->session;
+        TestQueuedRewards(engine);
         // A finite floor is an explicit engine test boundary, not BSP physics.
         engine.onTrace=[](edict_t*,TraceResult& trace){trace.flFraction=0.5f;trace.vecEndPos=Vector(0,0,0);};
         RequireSession(session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test",1,CSOLScenarioResourceScope::Combat));
@@ -367,6 +368,26 @@ void SelectedWeaponOwnership(Engine& engine)
 
 void PickupAndClose(Engine& engine)
 {
+    {
+        Fixture f(engine); f.ThreeBoxes(); const auto boxes=f.Boxes();
+        engine.Set("csol_custom_loot_coins","1");
+        Require(CSOL_CustomFeatureEnabled(csol::scenario::custom::Feature::LootCoins),"live loot coin policy enabled");
+        auto* stranger=f.CreatePlayer(2);
+        Require(f.drops->CoinBalance(*f.player)==0,"owner starts without local coins");
+        engine.api.pfnTouch(boxes[0],stranger->edict());
+        Check(f.drops->CoinBalance(*stranger)==0&&f.drops->CoinBalance(*f.player)==0&&
+            f.drops->PendingRewardCount()==3,"another player cannot collect the owner's loot");
+        engine.api.pfnTouch(boxes[0],f.player->edict());
+        const auto amount=CSOL_ReadLootCoinRange(1)[0]; // Engine RNG chooses the lower bound.
+        Check(amount>0&&f.drops->CoinBalance(*f.player)==amount&&f.drops->Rewards().empty()&&
+            f.drops->PendingRewardCount()==2,"one pickup credits coins and retires the legacy ticket");
+        engine.api.pfnTouch(boxes[0],f.player->edict());
+        engine.globals.time=16; engine.api.pfnThink(boxes[1]);
+        Check(f.drops->CoinBalance(*f.player)==amount&&f.drops->PendingRewardCount()==1&&
+            f.drops->Rewards().empty(),"repeat contact and timeout produce no duplicate or passive credit");
+        f.drops->Deactivate();
+        Check(!f.drops->PendingRewardCount()&&f.drops->Rewards().empty(),"coin mode closes without unearned tickets");
+    }
     {
         Fixture f(engine);f.ThreeBoxes();auto boxes=f.Boxes();
         auto* stranger=f.CreatePlayer(2);

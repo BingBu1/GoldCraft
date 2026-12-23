@@ -120,6 +120,7 @@ struct Fixture
         e.Clear(); e.files = Resources(); e.globals.time = 10; e.Prepare("2");
         runtime = InstallServiceRuntime();
         session = runtime->session;
+        TestQueuedRewards(e);
         e.onTrace = [](edict_t*, TraceResult& trace) { trace.flFraction = 0.5f; trace.vecEndPos = Vector(0, 0, 0); };
         Require(session->Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test", 1, CSOLScenarioResourceScope::Combat), "real Combat resources prepare component cases");
         deaths = runtime->deathServices = std::make_shared<CCSOLScenarioDeathServices>(runtime);

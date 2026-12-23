@@ -4,6 +4,7 @@
 #include "scenario_player_runtime.h"
 #include "scenario_death_owner.h"
 #include <map>
+#include <optional>
 
 // The original event 0x22 carries an opaque reward ID. A local request is not
 // an inventory grant: an explicit account/reward consumer must acknowledge it.
@@ -30,6 +31,7 @@ public:
     // Counts are the rules' cached CT snapshot, not freshly scanned counts.
     bool MonsterKilled(CSOLMonsterDeathCall& call, int aliveCt, int totalCt,
         csol::scenario::ConfigError& error);
+    bool DropSpecialCoins(CSOLMonsterDeathCall& call);
     // Called while player identity is still valid, before map/round teardown.
     // Removing an unclaimed box follows the same event path as the original.
     void RemoveItems();
@@ -41,6 +43,7 @@ public:
     // Issued tickets are not submitted event22 requests. Shutdown persistence
     // records them separately and never infers successful delivery.
     const std::map<std::uint64_t, CSOLScenarioDropReward>& PendingRewards() const { return m_pendingRewards; }
+    std::optional<std::int64_t> CoinBalance(CBasePlayer& player) const;
     std::size_t PendingRewardCount() const { return m_pendingRewards.size(); }
     bool Acknowledge(std::uint64_t sequence, std::uint64_t playerGeneration,
         CSOLScenarioDropReward::Status status);
@@ -57,8 +60,16 @@ private:
     bool Position(CSOLMonsterDeathCall& call, const Vector& source, const EHANDLE& recipient,
         std::size_t created, Vector& result);
     bool SpawnItem(CSOLMonsterDeathCall& call, const csol::scenario::DropItemRule& rule,
-        const EHANDLE& recipient, std::size_t& created);
+        const EHANDLE& recipient, std::size_t& created, bool coinsOnly = false);
 
+    struct CoinRow
+    {
+        std::uint64_t generation{};
+        std::int64_t amount{};
+    };
+    std::optional<int> CreditLocal(CBasePlayer& player, int amount);
+
+    std::array<CoinRow, 33> m_coins{};
     std::shared_ptr<CCSOLScenarioSession> m_session;
     std::shared_ptr<CCSOLScenarioPlayerRuntime> m_players;
     std::vector<EHANDLE> m_items;

@@ -150,6 +150,7 @@ void Init()
                 id == int(custom::Feature::ZombiePopulation) || id == int(custom::Feature::RandomHorde) ||
                 id == int(custom::Feature::ZombieGibs) || id == int(custom::Feature::ZombieKillMoneyCap) ||
                 id == int(custom::Feature::NightEquipment) || id == int(custom::Feature::AmmoRefill) ||
+                id == int(custom::Feature::LootCoins) ||
                 (id == int(custom::Feature::Blood) && stainDeltaReady)),
                 "only integrated feature capability is reported available");
     }
@@ -259,6 +260,21 @@ void Writer()
     Set("csol_custom_zombie_kill_money_limit", "50");
     Set("csol_custom_zombie_kill_money_cap", "1");
 
+    constexpr std::array coinRanges{
+        std::array{1, 10}, std::array{10, 50}, std::array{25, 100}, std::array{50, 200},
+        std::array{100, 350}, std::array{150, 600}, std::array{250, 1000},
+    };
+    for (unsigned row = 1; row <= coinRanges.size(); ++row)
+        Check(CSOL_ReadLootCoinRange(row) == coinRanges[row - 1], "each difficulty selects its registered coin range");
+    Set("csol_custom_loot_coins_min_5", "123");
+    Set("csol_custom_loot_coins_max_5", "234");
+    Check(CSOL_ReadLootCoinRange(5) == std::array{123, 234} &&
+        CSOL_ReadLootCoinRange(4) == coinRanges[3] && CSOL_ReadLootCoinRange(6) == coinRanges[5],
+        "a live coin range edit applies only to its difficulty");
+    Set("csol_custom_loot_coins_max_5", "1");
+    Check(CSOL_ReadLootCoinRange(5) == coinRanges[4], "an inverted live range falls back to its defaults");
+    Set("csol_custom_loot_coins_min_5", "100");
+    Set("csol_custom_loot_coins_max_5", "350");
     for (const auto* invalid : {"-1", "2500.5", "32001"})
     {
         Set("csol_custom_ammo_refill_price", invalid);

@@ -2,6 +2,7 @@
 #include <amxxmodule.h>
 #define EXT_FUNC
 #include <interface.h>
+#include <charconv>
 #include "goldcraft/server_api.hpp"
 #include "goldcraft/csol_weapon_api.hpp"
 #include "goldcraft/csol_weapon_admin_api.hpp"
@@ -18,6 +19,7 @@ csol::IWeaponAmmoService* weaponAmmo=nullptr;
 csol::IWeaponAdminService* weaponAdmin=nullptr;
 csol::IGameModeService* gameModes=nullptr;
 csol::IScenarioAdminService* scenarioAdmin=nullptr;
+csol::IScenarioCoinService* scenarioCoins=nullptr;
 csol::IScenarioReplayService* scenarioReplay=nullptr;
 csol::IScenarioMapVoteService* scenarioMapVote=nullptr;
 csol::IGameplaySettingsService* gameplaySettings=nullptr;
@@ -102,6 +104,25 @@ bool ResolveScenarioAdmin(){
 }
 cell AMX_NATIVE_CALL ScenarioAdminVersion(AMX*,cell* p){
     return p && p[0]==0 && ResolveScenarioAdmin()?1:0;
+}
+cell AMX_NATIVE_CALL ScenarioCoinBalance(AMX* amx, cell* params)
+{
+    if (!params || params[0] != 3 * sizeof(cell) || params[3] < 1 || params[3] > 32)
+        return 0;
+    if (!scenarioCoins)
+    {
+        const auto module = GetModuleHandleA("mp.dll");
+        const auto factory = module ? reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module, "CreateInterface")) : nullptr;
+        if (factory)
+            scenarioCoins = static_cast<csol::IScenarioCoinService*>(factory(csol::ScenarioCoinServiceVersion, nullptr));
+    }
+    std::int64_t amount{};
+    if (!scenarioCoins || !scenarioCoins->Balance(params[1], amount)) return 0;
+    char text[32]{};
+    const auto result = std::to_chars(text, text + sizeof(text) - 1, amount);
+    if (result.ec != std::errc{} || result.ptr - text > params[3]) return 0;
+    MF_SetAmxString(amx, params[2], text, params[3]);
+    return 1;
 }
 bool ResolveWeaponAdmin()
 {
@@ -227,6 +248,7 @@ const AMX_NATIVE_INFO natives[]={
     {"csol_custom_read",CustomRead},
     {"csol_custom_edit",CustomEdit},
     {"csol_scenario_admin_api_version",ScenarioAdminVersion},
+    {"csol_scenario_coin_balance", ScenarioCoinBalance},
     {"csol_scenario_difficulty_info",ScenarioDifficultyInfo},
     {"csol_scenario_difficulty_request",ScenarioDifficultyRequest},
     {"csol_scenario_replay_api_version",ScenarioReplayVersion},
@@ -262,4 +284,4 @@ void OnPluginsUnloading(){
     changed_forward=guard_forward=attack_forward=-1;
     if(gameModes)gameModes->EndMap();
 }
-void OnAmxxDetach(){OnPluginsUnloading();server=nullptr;gameplay=nullptr;weapons=nullptr;weaponAmmo=nullptr;weaponAdmin=nullptr;gameModes=nullptr;scenarioAdmin=nullptr;scenarioReplay=nullptr;scenarioMapVote=nullptr;gameplaySettings=nullptr;}
+void OnAmxxDetach(){OnPluginsUnloading();server=nullptr;gameplay=nullptr;weapons=nullptr;weaponAmmo=nullptr;weaponAdmin=nullptr;gameModes=nullptr;scenarioAdmin=nullptr;scenarioCoins=nullptr;scenarioReplay=nullptr;scenarioMapVote=nullptr;gameplaySettings=nullptr;}

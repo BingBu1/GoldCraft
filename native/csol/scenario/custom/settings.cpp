@@ -42,6 +42,7 @@ constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::NightPlayerLights, "night_player_lights", "csol_custom_night_player_lights", "永夜全员互见随身光；客户端管理灯池与跟随，服务器仅同步阶段和配置。自定义默认开启。", true, Scope::Immediate},
     {Feature::ZombieGibs, "zombie_gibs", "csol_custom_zombie_gibs", "开启僵尸爆尸。玩家击杀普通僵尸或精英时喷出4到5块碎片，尸体立即消失。当前地图即时生效。", true, Scope::Immediate},
     {Feature::ZombieKillMoneyCap, "zombie_kill_money_cap", "csol_custom_zombie_kill_money_cap", "普通僵尸的直接击杀奖励按当前难度封顶，BOSS和精英发放完整奖励。", true, Scope::Immediate},
+    {Feature::LootCoins, "loot_coins", "csol_custom_loot_coins", "本人拾取专属战利品箱时获得独立金币，M首页显示余额。", true, Scope::Immediate},
     {Feature::NightEquipment, "night_equipment", "csol_custom_night_equipment", "允许玩家在永夜期间购买提灯和照明弹。", true, Scope::Immediate},
     {Feature::AmmoRefill, "ammo_refill", "csol_custom_ammo_refill", "允许存活玩家在任意地点一次补满主副武器的弹匣和备弹。", true, Scope::Immediate}
 }};
@@ -103,6 +104,20 @@ constexpr std::array<SettingDescriptor, SettingCount> SettingRows{{
     {Setting::ZombieGibChance, Feature::ZombieGibs, "zombie_gib_chance", "csol_custom_zombie_gib_chance", "普通击杀的爆尸概率（%）。", ValueType::Integer, 0, 100, 2, Scope::Immediate},
     {Setting::ZombieGibHeadChance, Feature::ZombieGibs, "zombie_gib_melee_head_chance", "csol_custom_zombie_gib_melee_head_chance", "武器爆头击杀的爆尸概率（%），默认 50。", ValueType::Integer, 0, 100, 50, Scope::Immediate},
     {Setting::ZombieKillMoneyLimit, Feature::ZombieKillMoneyCap, "zombie_kill_money_limit", "csol_custom_zombie_kill_money_limit", "入门难度下单次击杀普通僵尸的 CS 金钱上限，每升一档难度加 50。", ValueType::Integer, 0, 32000, 50, Scope::Immediate},
+    {Setting::LootCoinsMin1, Feature::LootCoins, "loot_coins_min_1", "csol_custom_loot_coins_min_1", "入门战利品箱金币下限。", ValueType::Integer, 1, 1000, 1, Scope::Immediate},
+    {Setting::LootCoinsMax1, Feature::LootCoins, "loot_coins_max_1", "csol_custom_loot_coins_max_1", "入门战利品箱金币上限。", ValueType::Integer, 1, 1000, 10, Scope::Immediate},
+    {Setting::LootCoinsMin2, Feature::LootCoins, "loot_coins_min_2", "csol_custom_loot_coins_min_2", "普通战利品箱金币下限。", ValueType::Integer, 1, 1000, 10, Scope::Immediate},
+    {Setting::LootCoinsMax2, Feature::LootCoins, "loot_coins_max_2", "csol_custom_loot_coins_max_2", "普通战利品箱金币上限。", ValueType::Integer, 1, 1000, 50, Scope::Immediate},
+    {Setting::LootCoinsMin3, Feature::LootCoins, "loot_coins_min_3", "csol_custom_loot_coins_min_3", "困难战利品箱金币下限。", ValueType::Integer, 1, 1000, 25, Scope::Immediate},
+    {Setting::LootCoinsMax3, Feature::LootCoins, "loot_coins_max_3", "csol_custom_loot_coins_max_3", "困难战利品箱金币上限。", ValueType::Integer, 1, 1000, 100, Scope::Immediate},
+    {Setting::LootCoinsMin4, Feature::LootCoins, "loot_coins_min_4", "csol_custom_loot_coins_min_4", "噩梦战利品箱金币下限。", ValueType::Integer, 1, 1000, 50, Scope::Immediate},
+    {Setting::LootCoinsMax4, Feature::LootCoins, "loot_coins_max_4", "csol_custom_loot_coins_max_4", "噩梦战利品箱金币上限。", ValueType::Integer, 1, 1000, 200, Scope::Immediate},
+    {Setting::LootCoinsMin5, Feature::LootCoins, "loot_coins_min_5", "csol_custom_loot_coins_min_5", "地狱战利品箱金币下限。", ValueType::Integer, 1, 1000, 100, Scope::Immediate},
+    {Setting::LootCoinsMax5, Feature::LootCoins, "loot_coins_max_5", "csol_custom_loot_coins_max_5", "地狱战利品箱金币上限。", ValueType::Integer, 1, 1000, 350, Scope::Immediate},
+    {Setting::LootCoinsMin6, Feature::LootCoins, "loot_coins_min_6", "csol_custom_loot_coins_min_6", "炼狱战利品箱金币下限。", ValueType::Integer, 1, 1000, 150, Scope::Immediate},
+    {Setting::LootCoinsMax6, Feature::LootCoins, "loot_coins_max_6", "csol_custom_loot_coins_max_6", "炼狱战利品箱金币上限。", ValueType::Integer, 1, 1000, 600, Scope::Immediate},
+    {Setting::LootCoinsMin7, Feature::LootCoins, "loot_coins_min_7", "csol_custom_loot_coins_min_7", "炼狱Ⅰ战利品箱金币下限。", ValueType::Integer, 1, 1000, 250, Scope::Immediate},
+    {Setting::LootCoinsMax7, Feature::LootCoins, "loot_coins_max_7", "csol_custom_loot_coins_max_7", "炼狱Ⅰ战利品箱金币上限。", ValueType::Integer, 1, 1000, 1000, Scope::Immediate},
     {Setting::NightLanternPrice, Feature::NightEquipment, "night_lantern_price", "csol_custom_night_lantern_price", "每盏提灯的CS金钱价格。", ValueType::Integer, 0, 32000, guest::cof::light::Lantern.price, Scope::Immediate},
     {Setting::NightFlarePrice, Feature::NightEquipment, "night_flare_price", "csol_custom_night_flare_price", "每支照明弹的CS金钱价格。", ValueType::Integer, 0, 32000, guest::cof::light::Flare.price, Scope::Immediate},
     {Setting::AmmoRefillPrice, Feature::AmmoRefill, "ammo_refill_price", "csol_custom_ammo_refill_price", "主副武器一次满弹的CS金钱总价。已有满弹无需扣款。", ValueType::Integer, 0, 32000, 2000, Scope::Immediate}
@@ -490,6 +505,12 @@ bool Draft::Finish(SnapshotPtr& output, Error& error) const
         return Fail(error, "blind_box_price_1..3", "blind box prices must be strictly increasing");
     if (!increasing(Setting::MasteryThreshold1, Setting::MasteryThreshold2, Setting::MasteryThreshold3))
         return Fail(error, "mastery_threshold_1..3", "mastery thresholds must be strictly increasing");
+    for (auto index = static_cast<std::size_t>(Setting::LootCoinsMin1);
+         index <= static_cast<std::size_t>(Setting::LootCoinsMin7); index += 2)
+    {
+        if (value_.Number(SettingRows[index].id) > value_.Number(SettingRows[index + 1].id))
+            return Fail(error, SettingRows[index].key, "loot coin minimum exceeds maximum");
+    }
     if (value_.Number(Setting::NightLightLevel) > value_.Number(Setting::DuskLightLevel))
         return Fail(error, "night_light_level", "night light level must not exceed dusk level");
     if (value_.Number(Setting::NightFogStart) >= value_.Number(Setting::NightFogEnd))

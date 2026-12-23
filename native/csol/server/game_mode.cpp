@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "custom/loot_coin_storage.h"
 #include "interface.h"
 #include "game_mode.h"
 #include "custom/gameplay_settings.h"
@@ -89,6 +90,7 @@ void CSOL_InitGameModes()
     CVAR_REGISTER(&scenarioMapId);
     CVAR_REGISTER(&chaosRoute);
     CSOL_InitGameplaySettings();
+    csol::scenario::loot::Initialize();
     // Command-buffer +cvar ordering is not a first-map contract. The launcher
     // supplies this explicit option, consumed once after real registration and
     // before AMXX's OnPluginsLoaded locks the initial map's mode.

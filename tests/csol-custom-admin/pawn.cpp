@@ -23,6 +23,8 @@ struct State : Context
     std::array<float, 4> blindBoxCvars{0, 3000, 6000, 16000};
     std::array<float, 3> nightEquipmentCvars{0, 1500, 300};
     std::array<float, 2> ammoRefillCvars{0, 2000};
+    float lootCoinsEnabled{};
+    std::string coinBalance;
     std::string error;
     std::vector<Field> fields{{"kick", "踢击开关，可反复修改。",0,1,0,1},
         {"midday_seconds","正午持续秒数。",1,180,1,86400,1},
@@ -62,11 +64,13 @@ cell AMX_NATIVE_CALL CustomCvarPointer(AMX* amx, cell* params)
     if (name == "csol_custom_night_flare_price") return 9;
     if (name == "csol_custom_ammo_refill") return 10;
     if (name == "csol_custom_ammo_refill_price") return 11;
+    if (name == "csol_custom_loot_coins") return 16;
     return Pointer(amx, params);
 }
 cell AMX_NATIVE_CALL CvarFloat(AMX*, cell* params)
 {
     const cell id = params[1];
+    if (id == 16) return std::bit_cast<cell>(state->lootCoinsEnabled);
     if (id >= 10) return std::bit_cast<cell>(state->ammoRefillCvars.at(id - 10));
     return std::bit_cast<cell>(id >= 7 ? state->nightEquipmentCvars.at(id - 7) : state->blindBoxCvars.at(id - 3));
 }
@@ -112,6 +116,12 @@ cell AMX_NATIVE_CALL Property(AMX* amx,cell* p)
     if(p[2]>=2&&p[2]<=4)state->menuNames[p[1]][p[2]]=Read(amx,p[3]);
     if (p[2] == 5) state->menus.at(p[1]).title = Read(amx, p[3]); // MPROP_TITLE
     return MenuProperty(amx,p);
+}
+cell AMX_NATIVE_CALL CoinBalance(AMX* amx, cell* params)
+{
+    if (state->coinBalance.empty()) return 0;
+    Write(amx, params[2], state->coinBalance, params[3]);
+    return 1;
 }
 cell AMX_NATIVE_CALL EngineCommand(AMX* amx,cell* p)
 {
@@ -181,7 +191,7 @@ const AMX_NATIVE_INFO overrides[]{
     {"amxclient_cmd",EngineCommand},
     {"get_user_userid",Userid},{"client_print",Notice},{"console_print",ConsoleNotice},{"min",Minimum},{"clamp",Clamp},
     {"get_cvar_pointer",CustomCvarPointer},{"get_pcvar_float",CvarFloat},
-    {"menu_create",Create},
+    {"menu_create",Create},{"csol_scenario_coin_balance",CoinBalance},
     {"menu_setprop",Property},{"client_cmd",Command},{"engclient_cmd",EngineCommand},{"formatex",Format},
     {"set_task",Task},{"remove_task",RemoveTask},{"float",Float},{"floatround",FloatRound},{"str_to_float",FloatString},
     {"floatcmp",FloatCmp},{"floatadd",FloatAdd},{"floatsub",FloatSub},{"floatmul",FloatMul},{"floatdiv",FloatDiv},
@@ -243,6 +253,20 @@ void RootCases()
         Check(v.Call("CommandChooseTeam", {1}) == 1 && v.s.shown == menu,
             "M cannot replace a ballot between selecting a number and the next redraw");
     }
+    {
+        VM v;
+        v.s.lootCoinsEnabled = 1;
+        for (const std::string_view balance : {"", "0", "7", "9000000000000000"})
+        {
+            v.s.coinBalance = balance;
+            v.Call("CommandChooseTeam", {1});
+            const auto menu = v.s.shown;
+            Check(v.s.menuRegistrationTitles.at(menu) == "大灾变\n玩家功能",
+                "coin balance changes do not register new AMXX menu IDs");
+            const auto title = balance.empty() ? "大灾变    金币余额读取中\n" : "大灾变    战利品金币  " + std::string(balance) + "\n";
+            Check(v.s.menus.at(menu).title == title, "M renders the current balance or its loading state");
+        }
+    }
     for(bool admin:{false,true})
     {
         VM v;if(!admin)v.s.flags=0;
@@ -293,6 +317,8 @@ void RootCases()
         v.s.flags = 0;
         v.s.blindBoxCvars[0] = variant ? 1.0f : 0.0f;
         if (variant == 2) v.s.blindBoxCvars[1] = v.s.blindBoxCvars[2];
+        v.s.lootCoinsEnabled = 1;
+        v.s.coinBalance = item ? "200" : "0";
         v.Call("CommandChooseTeam", {1});
         v.Call("PlayerMenuHandler", {1, v.s.shown, 0});
         const int purchase = v.s.shown;

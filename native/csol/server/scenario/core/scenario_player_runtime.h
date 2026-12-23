@@ -292,6 +292,7 @@ struct CSOLScenarioPlayerRuntimeState
     bool statisticsRetired{};
     EHANDLE player;
     std::uint64_t generation{}, profileRevision{}, appliedRevision{};
+    int slot{};
     std::uint64_t monsterLifeSerial{};
     // Spawn-entry cancellation identity; death alone does not change it.
     std::uint64_t nativeSpawnSerial{};
