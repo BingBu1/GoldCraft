@@ -4,6 +4,7 @@
 #include "scenario_entity_lookup.h"
 #include "../../custom/gameplay_settings.h"
 #include "../../../scenario/custom/horde_tips.hpp"
+#include "../../../scenario/custom/tip_rotation.hpp"
 #include "../../../scenario/core/wave_events.hpp"
 #include "../../../scenario/core/map_support.hpp"
 
@@ -56,7 +57,6 @@ bool CCSOLScenarioGameplay::Activate()
     m_spawnGroupOffset = 0;
     m_error = {};
     ResetHorde();
-    m_nextHordeTip = 0;
     ++m_generation;
     m_active = true;
     return true;
@@ -230,8 +230,9 @@ void CCSOLScenarioGameplay::Dispatch(void* context, const csol::scenario::WaveRo
     {
         // Commit once, before the message callback can retire this session.
         self.m_hordeTipPending = false;
-        const auto index = self.m_nextHordeTip;
-        self.m_nextHordeTip = (index + 1) % csol::scenario::custom::HordeTips.size();
+        namespace custom = csol::scenario::custom;
+        static custom::TipRotation<custom::HordeTips.size()> rotation;
+        const auto index = rotation.Next();
         if (!self.m_session.Messages().SendHordeTip(index) && self.m_generation == generation && self.Active())
             self.m_session.Messages().WarnVisualFailure(CSOLScenarioVisual::HordeTip);
     }

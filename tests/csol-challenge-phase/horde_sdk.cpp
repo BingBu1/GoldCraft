@@ -2,6 +2,7 @@
 // Actual GameRules, wave controller, factory and messages on controlled engine edges.
 #define CSOL_PHASE_SDK_LIBRARY
 #include "sdk.cpp"
+#include "../../native/csol/scenario/custom/horde_tips.hpp"
 
 namespace
 {
@@ -121,6 +122,33 @@ void RunHorde(std::string_view mode)
         Expect(pool.ActiveCount() == 39, "one regular refill across six points");
         return;
     }
+    if (mode == "rotation")
+    {
+        // Drive real wave spawns on a short fixture clock. Cosmetic draws
+        // must leave the engine's horde lottery untouched.
+        engine.Set("csol_custom_horde_interval_seconds", "2");
+        engine.Set("csol_custom_horde_duration_seconds", "2");
+        constexpr auto count = custom::HordeTips.size();
+        for (int i = 0; i <= int(count * 8 + 2); ++i)
+        {
+            tick(i);
+            if (pool.ActiveCount() > 10) retire(0);
+        }
+        const auto lines = tips();
+        Expect(lines.size() == 2 * count + 1 && hordeDraws == lines.size(),
+            "one draw and one reliable line per successful event");
+        for (std::size_t i = 0; i < lines.size(); ++i)
+        {
+            const auto& text = lines[i];
+            const auto begin = lines.begin() + i - i % count;
+            Expect((!i || lines[i - 1] != text) &&
+                std::find(begin, lines.begin() + i, text) == lines.begin() + i &&
+                std::count_if(custom::HordeTips.begin(), custom::HordeTips.end(),
+                    [&](const auto& tip) { return tip.wire == text; }) == 1,
+                "each horde line occurs once per rotation, without boundary repeats");
+        }
+        return;
+    }
     if (mode == "phases")
     {
         engine.Set("csol_custom_horde_interval_seconds", "2");
@@ -235,7 +263,8 @@ int main(int argc, char** argv)
         sdk_test::Require(argc == 2, "one horde SDK group");
         const std::string_view mode(argv[1]);
         sdk_test::Require(mode == "default" || mode == "off" || mode == "miss" || mode == "phases" ||
-            mode == "full" || mode == "blocked" || mode == "script" || mode == "expire" || mode == "dense", "known horde SDK group");
+            mode == "full" || mode == "blocked" || mode == "script" || mode == "expire" || mode == "dense" ||
+            mode == "rotation", "known horde SDK group");
         RunHorde(mode);
     }
     catch (const std::exception& error) { ++sdk_test::failures; std::cerr << "ERROR " << error.what() << '\n'; }

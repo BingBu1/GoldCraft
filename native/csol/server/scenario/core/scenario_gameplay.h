@@ -73,5 +73,4 @@ private:
     std::optional<double> m_hordeCooldownFrom, m_hordeStartedAt;
     std::optional<std::size_t> m_ordinaryWaveLimit;
     bool m_ordinaryWaveLimitRead{}, m_hordeTipPending{};
-    unsigned m_nextHordeTip{};
 };

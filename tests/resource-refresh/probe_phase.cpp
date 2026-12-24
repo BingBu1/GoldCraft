@@ -18,6 +18,7 @@ struct Surface final:fixture::Surface
     int nextTexture{10};unsigned uploads{},createdFonts{},configuredFonts{},filled{},texts{};
     unsigned flashlightSelectHints{}, flashlightToggleHints{}, tags{}, jokes{}, nightJokes{}, measures{};
     int textY{}, jokeY{}, nightY{};
+    std::wstring_view hordeText, nightText;
     void DrawSetTextPos(int,int y)override{textY=y;}
     std::map<vgui::HFont,int> heights;
     std::vector<std::array<int,4>> rectangles;
@@ -51,9 +52,9 @@ struct Surface final:fixture::Surface
         const std::wstring_view label(text, length);
         tags += label == L"TIPS";
         for(const auto& item:csol::scenario::custom::HordeTips)
-            if(label==item.text){++jokes;jokeY=textY;}
+            if(label==item.text){++jokes;jokeY=textY;hordeText=label;}
         for(const auto& item:csol::client::NightTips)
-            if(label==item){++nightJokes;nightY=textY;}
+            if(label==item){++nightJokes;nightY=textY;nightText=label;}
         flashlightSelectHints += label == L"[5] 手电筒";
         flashlightToggleHints += label == L"[F] 开关";
     }
@@ -119,12 +120,15 @@ int main(int argc,char** argv)
     for(const auto& t:custom::HordeTips)
     {
         auto line=hint(t.wire);
-        Check(send(line)==1,"every server line recognized");
+        wchar_t decoded[192]{};
+        const int count=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,t.wire.data(),int(t.wire.size()),decoded,192);
+        Check(count>6 && std::wstring_view(decoded,6)==L"TIPS  " && std::wstring_view(decoded+6,count-6)==t.text &&
+            line.size()<=192 && send(line)==1,"every server line is readable UTF-8 and recognized as the same HUD text");
         for(const auto [w,h]:{std::pair{320,240},{640,480},{1280,960},{1920,1080},{3840,2160}})
         {
             fake.width=w;fake.height=h;const auto before=fake.jokes;
             ChallengePhaseFrame();DrawChallengePhase(0);Paint();
-            Check(fake.jokes==before+1&&fake.jokeY>=0&&fake.jokeY<h,"horde text fits on screen");
+            Check(fake.jokes==before+1&&fake.hordeText==t.text&&fake.jokeY>=0&&fake.jokeY<h,"horde text fits on screen");
         }
     }
     hordeUntil=Now();const auto expired=fake.jokes;ChallengePhaseFrame();DrawChallengePhase(0);Paint();
@@ -181,6 +185,56 @@ int main(int argc,char** argv)
     const auto ended=custom::EncodePhase({custom::Phase::Ended,false,3,1,0});
     Receive(custom::PhaseMessage,int(ended->size()),const_cast<std::byte*>(ended->data()));ChallengePhaseFrame();const auto last=fake.filled;DrawChallengePhase(0);Paint();Check(fake.filled==last,"ended server phase hides display");
     Init("InitHUD",0,nullptr);Check(!state.Sample(Now())&&!known,"new connection InitHUD clears old map ownership");
+    // The very first night was already drawn above. Keep its place across
+    // InitHUD, then exercise two full cycles, including the boundary.
+    auto nightPacket=[](unsigned rev, bool entry)
+    {
+        auto packet=custom::EncodePhase({custom::Phase::Night,false,rev,rev,270,entry});
+        Receive(custom::PhaseMessage,int(packet->size()),packet->data());
+    };
+    const auto firstNight=fake.nightText;
+    nightPacket(1,false);
+    Check(!tipUntil,"late join starts no joke and does not consume a line");
+    std::array<bool,NightTips.size()> seen{};
+    std::wstring_view priorNight;
+    for(unsigned n=0;n<=2*NightTips.size();++n)
+    {
+        if(n%NightTips.size()==0)seen.fill(false);
+        if(n)
+        {
+            if(n%3==0)Init("InitHUD",0,nullptr);
+            nightPacket(n+1,true);
+            const auto until=tipUntil;
+            const auto index=tipIndex;
+            nightPacket(n+1,true);
+            Check(until>Now()&&until<=Now()+6&&tipUntil==until&&tipIndex==index,
+                "repeated phase packet never advances or extends a night joke");
+        }
+        const auto line=n?NightTips[tipIndex]:firstNight;
+        const auto it=std::find(NightTips.begin(),NightTips.end(),line);
+        Check(it!=NightTips.end() && !seen[it-NightTips.begin()] && priorNight!=line,
+            "distinct night jokes survive map resets, with no immediate repeat when reshuffling");
+        if(it==NightTips.end())return 1;
+        seen[it-NightTips.begin()]=true;
+        priorNight=line;
+        if(!n)continue;
+        auto& h=custom::HordeTips[(n-1)%custom::HordeTips.size()];
+        auto bytes=hint(h.wire);
+        Check(send(bytes)==1,"simultaneous horde message accepted");
+        for(const auto [width,height]:{std::pair{320,240},{640,480},{1024,768},{1280,960},{1920,1080},{3840,2160}})
+        {
+            fake.width=width;fake.height=height;
+            const unsigned jokes=fake.jokes,nights=fake.nightJokes;
+            ChallengePhaseFrame();DrawChallengePhase(0);Paint();
+            Check(fake.jokes==jokes+1 && fake.nightJokes==nights+1 && fake.nightText==line && fake.hordeText==h.text &&
+                fake.jokeY+layout.fontHeight+layout.padding<=fake.nightY &&
+                fake.nightY+layout.fontHeight+layout.padding<=height,"both complete jokes fit on separate rows");
+        }
+    }
+    tipUntil=hordeUntil=Now();
+    const auto nights=fake.nightJokes,hordes=fake.jokes;
+    ChallengePhaseFrame();DrawChallengePhase(0);Paint();
+    Check(fake.nightJokes==nights&&fake.jokes==hordes,"both tips expire without disturbing the phase clock");
     Check(SnapshotResourceFonts().size()==1,"actual font registry tracks phase owner for update transactions");
     ShutdownChallengePhase();Check(!privateFont&&SnapshotResourceFonts().empty(),"actual shutdown releases GDI owner and registry record");
     return fixture::Passed();

@@ -12,6 +12,7 @@
 #include "../../weapons/weapon_inventory.hpp"
 #include "../../../scenario/custom/phase_snapshot.hpp"
 #include "../../../scenario/custom/horde_tips.hpp"
+#include "../../../scenario/custom/tip_rotation.hpp"
 #include "../../../scenario/custom/phase_art.hpp"
 #include "../../../image_codec.hpp"
 #include "../../../scenario/core/scenario_upgrades.hpp"
@@ -52,11 +53,40 @@ DWORD ownerThread{};
 ULONGLONG retryAfter{};
 std::uint64_t accepted{},rejected{},draws{};
 constexpr std::array<const wchar_t*,4> Names{L"正午",L"黄昏",L"夜晚",L"黎明"};
-constexpr std::array<std::wstring_view,3> NightTips{
+constexpr auto NightTips = std::to_array<std::wstring_view>({
     L"天黑了。刚才说不用买灯的，站前面。",
     L"僵尸开始上夜班了。猜猜谁不用领加班费？",
-    L"再撑四分半。后面那位，别把队友当路灯。"
-};
+    L"再撑四分半。后面那位，别把队友当路灯。",
+    L"昨晚守门的，今晚在外面敲门。",
+    L"手电照路，别给僵尸拍证件照。",
+    L"有影子很正常。多一个就跑。",
+    L"队长说跟紧他。哪双眼睛是队长？",
+    L"夜里别点名，答到的比来的多。",
+    L"刚才都说单走，现在挤一盏灯。",
+    L"门缝里有光。等会儿，它眨眼了。",
+    L"今晚月色真美。你身后那位也这么想。",
+    L"谁说不怕黑的？松开我的裤腿。",
+    L"天黑请闭眼……谁真闭了？睁开！",
+    L"夜宵名单上怎么有我的名字？",
+    L"提灯的慢点，全队就你看得见路。",
+    L"风吹的，别慌。风怎么还挠门呢？",
+    L"白天我带路，晚上我认鞋。",
+    L"说好轮流守夜，怎么轮了我一宿？",
+    L"别回头，我替你看……咱俩换换。",
+    L"这张夜景拍得好，差点成了遗照。",
+    L"夜里走散了就喊，喊你全名的别应。",
+    L"月亮跟着我走，后面那位也是。",
+    L"手电往下挪点，我已经招了。",
+    L"这条路我熟，刚才绕了三遍。",
+    L"天一黑，咱队的方向感先阵亡了。",
+    L"墙上两个人影，咱俩都没动吧？",
+    L"太阳下班了，胆子也跟着打卡了。",
+    L"谁在背后吹气？我背后是墙啊。",
+    L"关灯前说句晚安就行，别真睡。",
+    L"今晚的星星真亮，怎么越跑越近？",
+    L"趁黑说句实话，刚才尖叫的是我。",
+    L"天黑了。走最后的，别再往后让了。"
+});
 double tipUntil{};
 unsigned tipIndex{};
 double hordeUntil{};
@@ -239,7 +269,8 @@ int Receive(const char* name,int size,void* bytes)
         ++accepted;
         if (const auto value = state.Sample(now); value && value->nightEntry)
         {
-            tipIndex = (tipIndex + 1) % NightTips.size();
+            static custom::TipRotation<NightTips.size()> rotation;
+            tipIndex = rotation.Next();
             tipUntil = now + 6;
         }
         else if (value && value->phase != custom::Phase::Night) tipUntil = 0;
@@ -320,7 +351,7 @@ void ChallengePhaseFrame()
     else std::swprintf(timeText.data(),timeText.size(),L"%02d:%02d",seconds/60,seconds%60);
     surface->GetTextSize(font,timeText.data(),timeWidth,timeHeight);
 }
-void ResetChallengePhase(){if(!Owner())return;state.Reset();known=requested=false;hidden=0;seconds=-1;lastPhase=custom::Phase::Ended;animationStart=0;nightFrame=0;tipUntil=hordeUntil=0;hordeIndex=0;tipIndex=unsigned(NightTips.size()-1);}
+void ResetChallengePhase(){if(!Owner())return;state.Reset();known=requested=false;hidden=0;seconds=-1;lastPhase=custom::Phase::Ended;animationStart=0;nightFrame=0;tipUntil=hordeUntil=0;hordeIndex=tipIndex=0;}
 void ChallengePhaseVideoInit(){if(Owner())Release();}
 void InvalidateChallengePhaseResources(){ChallengePhaseVideoInit();}
 void DrawChallengePhase(int intermission){requested=Owner()&&!intermission&&prepared&&(PhaseVisible()||hordeUntil>Now());}
