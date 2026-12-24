@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../scenario/core/maneuver_gear.hpp"
+#include "../scenario/core/scenario_respawn_ui.hpp"
 #include "../../weapons/scenario_arms.hpp"
 #include "../../weapons/weapon_hud_paths.hpp"
 #include "weapons.hpp"
@@ -109,6 +110,7 @@ SCREENINFO screen{};
 struct Sprite { int handle{}; wrect_t rect{}; } digits[10], ammoIcon;
 int nativeDigitSprites[10]{};
 Sprite nativeDigits[10], currency[3]; // dollar, minus, plus from the active hud.txt resolution
+Sprite nativeBuyZone;
 std::array<Sprite,5> nativeVitals;
 std::array<Sprite,2> nativeAmmo;
 struct NativeVitalRun
@@ -344,6 +346,18 @@ bool HideStyledSprite(int x,int y,const wrect_t* rect)
 }
 void DrawSprite(int frame,int x,int y,const wrect_t* rect)
 {
+    // StatusIcon slot 3, ordinary scenario view (02AC6179..02AC61ED).
+    // Keep the native cart, its colour, blink and purchase-area lifetime.
+    if(drawingNative && Matches(nativeBuyZone,rect) && nativeVitals[0].handle &&
+        ScenarioItemHudActive())
+    {
+        const auto& cross=nativeVitals[0].rect;
+        if(cross.right>cross.left)
+        {
+            originalDraw(frame,(cross.right-cross.left)/2,151+41,rect);
+            return;
+        }
+    }
     if(HideStyledSprite(x,y,rect))return;
     // Only substitute the exact ordinary-ammo glyph cells emitted by CS.
     // Keep its icon, clip, fade color, crosshair and all unrelated HUD draws.
@@ -473,6 +487,11 @@ void LoadNativeHudSprites()
             char path[160];std::snprintf(path,sizeof(path),"sprites/%s.spr",list[i].szSprite);
             nativeDigitSprites[digit]=engine.pfnSPR_Load(path);
             nativeDigits[digit]={nativeDigitSprites[digit],list[i].rc};
+        }
+        if(!std::strcmp(list[i].szName,"buyzone"))
+        {
+            char path[160];std::snprintf(path,sizeof(path),"sprites/%s.spr",list[i].szSprite);
+            nativeBuyZone={engine.pfnSPR_Load(path),list[i].rc};
         }
         constexpr const char* names[]{"dollar","minus","plus"};
         for(int c=0;c<3;++c)if(!std::strcmp(list[i].szName,names[c]))
@@ -678,6 +697,10 @@ void ClearNativeWeaponSelection()
     // once so normal ammo/crosshair rendering continues on ordinary weapons.
     if(oldHide){unsigned char mask=static_cast<unsigned char>(hidden|1);oldHide("HideWeapon",1,&mask);ApplyNativeWeaponVisibility();}
 }
+void PrepareScenarioHudSprites()
+{
+    if(!nativeHudLoaded)LoadNativeHudSprites();
+}
 void WeaponVideoInit()
 {
     WeaponInventoryVideoInit();
@@ -687,7 +710,7 @@ void WeaponVideoInit()
     std::fill(std::begin(nativeDigitSprites),std::end(nativeDigitSprites),0);
     for(auto& sprite:nativeDigits)sprite={};
     for(auto& sprite:currency)sprite={};
-    nativeVitals={};nativeAmmo={};nativeAmmoWeapon=0;
+    nativeBuyZone={};nativeVitals={};nativeAmmo={};nativeAmmoWeapon=0;
     nativeHudLoaded=adjustMoney=moneyAnchor=false;moneyHeight=0;
     ammoIcon={};loadedAmmoId=0;screen={};hudLayout={};
     wideAmmo={};wideAmmoWeapon=wideAmmoIconWidth=0;

@@ -47,9 +47,14 @@ int main()
     engine.pfnGetScreenInfo=[](SCREENINFO*screen){screen->iWidth=1280;screen->iHeight=720;return 1;};
     engine.pfnSPR_GetList=[](char*,int*count)->client_sprite_t*{*count=0;return nullptr;};
     view.health=100;InitializeScenarioRespawnUi();InitializeWeaponInventory();InitializeNightPlayerLights();
-    Check(keys.size()==13,"native ten slots/wheel/cancel installed without changing key bindings");
+    for(int key=1;key<=10;++key)
+        Check(keys.contains("slot"+std::to_string(key)),"all ten native slot routes installed");
+    for(const char* key:{"invnext","invprev","cancelselect","+attack","-attack"})
+        Check(keys.contains(key),"wheel, cancel and weapon selection attack handlers retained");
+    Check(keys.size()==15,"no additional commands replace native bindings");
     for(int key=1;key<=6;++key)keys.at("slot"+std::to_string(key))();
-    Check(fallback==6&&fixture::sent.empty(),"ordinary stock server retains slots1 through6");
+    keys.at("slot8")();
+    Check(fallback==7&&fixture::sent.empty(),"ordinary stock server retains slots1 through6 and slot8");
     Send("MPToCL",Item(0,0,3));Send("MPToCL",Item(1,0,4));
     keys.at("slot5")();keys.at("slot6")();
     Check(fixture::sent==std::vector<std::string>{"useitem \"zbs3\"\n","useitem \"zbs10\"\n"},
@@ -95,14 +100,18 @@ int main()
     native=fallback;count=fixture::sent.size();
     Send("ShowMenu",Bytes({16,0,255,0,'A',0}));keys.at("slot5")();
     Check(fallback==native+1&&fixture::sent.size()==count,"AMXX slot 5 takes precedence during the night");
-    keys.at("slot1")();keys.at("slot5")();
+    Send("ShowMenu",Bytes({128,0,255,0,'A',0}));keys.at("slot8")();
+    Check(fallback==native+2&&fixture::sent.size()==count,"AMXX slot 8 takes precedence over lighting");
+    keys.at("slot1")();keys.at("slot8")();
     Check(!selected&&fixture::sent.size()==count+1&&fixture::sent.back()==custom::NightFlashlightSelect,
-        "slot 5 selects the actual night equipment and closes the pending rifle selection");
+        "slot 8 selects the actual night equipment and closes the pending rifle selection");
     std::strcpy(heldModel.name,custom::NightFlashlightView);viewModel.model=&heldModel;
+    keys.at("slot8")();
+    Check(fixture::sent.size()==count+1,"holding the flashlight does not reselect it");
     keys.at("slot5")();
-    Check(fixture::sent.size()==count+1,"holding the flashlight never falls through to the slot 5 healing item");
+    Check(fixture::sent.size()==count+2&&fixture::sent.back()=="useitem \"zbs3\"\n","5 heals while carrying a flashlight");
     keys.at("slot6")();
-    Check(fixture::sent.size()==count+2&&fixture::sent.back()=="useitem \"zbs10\"\n","slot 6 retains healing during the night");
+    Check(fixture::sent.size()==count+3&&fixture::sent.back()=="useitem \"zbs10\"\n","slot 6 retains healing during the night");
     night.phase=custom::Phase::Ended;++night.revision;sendNight();fastSwitch=true;
     const auto skills=skillCalls;keys.at("invnext")();keys.at("invprev")();
     Check(skillCalls==skills,"wheel does not become scenario item or skill activation");

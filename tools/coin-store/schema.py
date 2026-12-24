@@ -10,7 +10,8 @@ SQL = ROOT / 'native/csol/server/persistence/sql'
 
 def generate():
     bodies = []
-    for name in ('001_inventory.sql', '003_loot_coins.sql'):
+    for name in ('001_inventory.sql', '002_scenario_consumables.sql',
+                 '003_loot_coins.sql', '004_scenario_store.sql'):
         raw = (SQL / name).read_text(encoding='utf-8-sig')
         if raw.count('\nBEGIN;\n') != 1 or raw.count('\nCOMMIT;\n') != 1:
             raise ValueError(f'Unexpected transaction boundary in {name}')

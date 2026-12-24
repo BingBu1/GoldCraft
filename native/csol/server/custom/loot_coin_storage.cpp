@@ -10,6 +10,7 @@
 #include "../../../include/goldcraft/steam_approval_api.hpp"
 #include "../persistence/worker.hpp"
 #include "../scenario/core/scenario_entity_lookup.h"
+#include "../scenario/core/scenario_item_bridge.h"
 
 #include <array>
 #include <unordered_map>
@@ -27,6 +28,9 @@ struct Balance
     std::uint64_t account{}, connection{};
     std::int64_t amount{}, revision{-1};
     bool reading{};
+    EHANDLE player;
+    int spawns{};
+    bool dead{};
     std::chrono::steady_clock::time_point retry{};
 };
 
@@ -34,7 +38,9 @@ struct Storage
 {
     explicit Storage(const persistence::Configuration& config)
         : ledger(config.database.ledger),
-          worker(config.outbox, ledger, persistence::MakePostgresStore(config.database)) {}
+          worker(config.outbox, ledger, persistence::MakePostgresStore(config.database)),
+          adapter(worker), host(consumables::LiveGateway()),
+          items(host, adapter, identity.Registry(), claims, ledger) {}
 
     std::optional<persistence::Owner> Identify(CBasePlayer& player,
         std::shared_ptr<const CSOLScenarioEntityAccess> current)
@@ -57,13 +63,26 @@ struct Storage
         if (!owner) return {};
         auto& balance = balances[slot];
         if (balance.account != owner->account || balance.connection != owner->connection)
-            balance = {owner->account, owner->connection};
+        {
+            balance = {};
+            balance.account = owner->account;
+            balance.connection = owner->connection;
+        }
+        if (!access->Allowed() || handle.Get<CBasePlayer>() != &player) return {};
+        balance.player = handle;
+        balance.spawns = player.m_iNumSpawns;
+        balance.dead = vars.deadflag != DEAD_NO;
         return owner;
     }
 
     persistence::EventId ledger;
     persistence::Worker worker;
     persistence::SteamIdentity identity;
+    persistence::EffectClaims claims;
+    consumables::WorkerLedger adapter;
+    consumables::SdkHost host;
+    consumables::Service items;
+    bool polling{};
     std::shared_ptr<const CSOLScenarioEntityAccess> access;
     std::array<Balance, 33> balances{};
     std::unordered_map<persistence::EventId, std::shared_ptr<PickupReceipt>, persistence::EventHash> receipts;
@@ -86,6 +105,41 @@ persistence::Request MakeRequest(const Storage& storage, const persistence::Owne
 }
 
 bool Persistent() { return persistent; }
+
+#ifdef GOLDCRAFT_POSTGRES
+consumables::Service* Items() { return storage ? &storage->items : nullptr; }
+
+bool ItemsOnline()
+{
+    if (!storage || storage->worker.State() != persistence::WorkerState::Ready) return false;
+    const auto last = storage->worker.LastOutcome();
+    return last == persistence::Outcome::Applied || last == persistence::Outcome::Insufficient;
+}
+
+unsigned BindItems(CBasePlayer& player, std::shared_ptr<const CSOLScenarioEntityAccess> access)
+{
+    if (!storage || !player.pev) return 0;
+    const auto owner = storage->Identify(player, std::move(access));
+    return owner ? owner->slot : 0;
+}
+
+std::optional<persistence::Owner> BoundOwner(unsigned slot, CBasePlayer*& player)
+{
+    player = nullptr;
+    if (!storage || !storage->access || !storage->access->Allowed()) return {};
+    const auto owner = storage->identity.Registry().Get(slot);
+    if (!owner) return {};
+    const auto& binding = storage->balances[slot];
+    auto* entity = binding.player.Get<CBasePlayer>();
+    if (!entity || !entity->pev || entity->has_disconnected ||
+        entity->pev->flags & (FL_FAKECLIENT | FL_PROXY | FL_DORMANT | FL_KILLME) ||
+        binding.account != owner->account || binding.connection != owner->connection ||
+        binding.spawns != entity->m_iNumSpawns || binding.dead != (entity->pev->deadflag != DEAD_NO))
+        return {};
+    player = entity;
+    return owner;
+}
+#endif
 
 void NotifyCredit(CBasePlayer& player, int amount)
 {
@@ -110,7 +164,8 @@ void CoinStatus()
         return;
     }
     const auto last = worker.LastOutcome();
-    const char* state = last == persistence::Outcome::Applied ? "verified" :
+    const char* state = (last == persistence::Outcome::Applied ||
+        last == persistence::Outcome::Insufficient) ? "verified" :
         last == persistence::Outcome::Cancelled ? "waiting" :
         last == persistence::Outcome::Unavailable ? "offline" :
         last == persistence::Outcome::WrongLedger ? "wrong-ledger" : "rejected";
@@ -214,13 +269,45 @@ void Shutdown()
 void Poll()
 {
 #ifdef GOLDCRAFT_POSTGRES
-    if (!storage) return;
+    if (!storage || storage->polling) return;
     auto& service = *storage;
+    struct PollGuard
+    {
+        Storage* value;
+        ~PollGuard() { if (storage.get() == value) value->polling = false; }
+    } guard{&service};
+    service.polling = true;
     for (unsigned delivered = 0; delivered < 8; ++delivered)
     {
         const auto notice = service.worker.Poll();
         if (!notice) break;
         const auto& request = notice->request;
+        if (!request.asset.empty() && notice->kind != persistence::NoticeKind::Durable)
+        {
+            // The only consumer of Worker::Poll. Revalidate before the SDK
+            // checks the stamp, even if a different player now owns the slot.
+            if (request.owner.slot && request.owner.slot < service.balances.size())
+            {
+                auto* entity = service.balances[request.owner.slot].player.Get<CBasePlayer>();
+                if (entity) service.Identify(*entity, service.access);
+                if (storage.get() != &service) return;
+            }
+            service.items.Receipt(*notice);
+            if (storage.get() != &service) return;
+            if (request.operation == persistence::Operation::CreditCoins ||
+                request.operation == persistence::Operation::RefundDebit)
+            {
+                for (unsigned slot = 1; slot < service.balances.size(); ++slot)
+                {
+                    auto& cached = service.balances[slot];
+                    if (cached.account != request.account) continue;
+                    auto* entity = cached.player.Get<CBasePlayer>();
+                    if (entity && service.Identify(*entity, service.access) && storage.get() == &service)
+                        service.items.Award(slot, *notice);
+                    if (storage.get() != &service) return;
+                }
+            }
+        }
         const auto receipt = service.receipts.find(request.event);
         bool notify{};
         if (receipt != service.receipts.end())
@@ -263,7 +350,7 @@ void Poll()
         if (request.owner.slot == 0 || request.owner.slot >= service.balances.size()) continue;
         auto& balance = service.balances[request.owner.slot];
         if (balance.account != request.account || balance.connection != request.owner.connection) continue;
-        if (request.operation == persistence::Operation::Snapshot &&
+        if (request.operation == persistence::Operation::Snapshot && request.asset.empty() &&
             (notice->kind == persistence::NoticeKind::JournalFailed ||
              notice->reply.outcome != persistence::Outcome::Unavailable))
             balance.reading = false;
@@ -285,10 +372,23 @@ void Poll()
             if (current && current->connection == request.owner.connection &&
                 current->userid == request.owner.userid && current->account == request.account &&
                 access->Allowed() && handle.Get<CBasePlayer>() == player && access->Allowed())
+            {
                 NotifyCredit(*player, static_cast<int>(request.amount));
+                if (storage.get() != &service) return;
+                static constexpr const char* bonus[] = {
+                    "战利品额外获得：30% 生命恢复剂 ×1\n", "战利品额外获得：全效生命恢复剂 ×1\n",
+                    "战利品额外获得：战斗复活 ×1\n", "战利品额外获得：回合重置 ×1\n"};
+                for (unsigned i = 0; i < consumables::Assets.size(); ++i)
+                    if (request.asset == consumables::Assets[i] && access->Allowed() &&
+                        handle.Get<CBasePlayer>() == player && service.identity.Current(*current) &&
+                        handle.Get<CBasePlayer>() == player && access->Allowed())
+                        ClientPrint(player->pev, HUD_PRINTTALK, bonus[i]);
+            }
             if (storage.get() != &service) return;
         }
     }
+    service.items.Pump();
+    if (storage.get() != &service) return;
     if (service.worker.State() == persistence::WorkerState::StorageFailed)
     {
         for (const auto& entry : service.receipts)
@@ -327,10 +427,10 @@ std::optional<std::int64_t> ReadBalance(CBasePlayer& player,
 }
 
 std::shared_ptr<const PickupReceipt> Credit(CBasePlayer& player,
-    std::shared_ptr<const CSOLScenarioEntityAccess> access, int amount)
+    std::shared_ptr<const CSOLScenarioEntityAccess> access, int amount, unsigned bonus)
 {
 #ifdef GOLDCRAFT_POSTGRES
-    if (storage && storage->receipts.size() < 256 && amount > 0 && amount <= 1000)
+    if (storage && bonus <= consumables::Assets.size() && storage->receipts.size() < 256 && amount > 0 && amount <= 1000)
     {
         const auto owner = storage->Identify(player, std::move(access));
         if (!owner) return {};
@@ -339,7 +439,8 @@ std::shared_ptr<const PickupReceipt> Credit(CBasePlayer& player,
         auto receipt = std::make_shared<PickupReceipt>();
         const auto [position, inserted] = storage->receipts.emplace(*event, receipt);
         if (!inserted) return {};
-        const auto request = MakeRequest(*storage, *owner, persistence::Operation::CreditCoins, *event, amount);
+        auto request = MakeRequest(*storage, *owner, persistence::Operation::CreditCoins, *event, amount);
+        if (bonus) request.asset = consumables::Assets[bonus - 1];
         if (storage->worker.Submit(request) == persistence::Submission::Queued) return receipt;
         storage->receipts.erase(position);
     }
@@ -347,6 +448,7 @@ std::shared_ptr<const PickupReceipt> Credit(CBasePlayer& player,
     (void)player;
     (void)access;
     (void)amount;
+    (void)bonus;
 #endif
     return {};
 }

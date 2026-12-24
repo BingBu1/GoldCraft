@@ -42,7 +42,7 @@ def main():
                 del env[old]
         env[key] = value
     cache = (build / 'CMakeCache.txt').read_text('utf-8-sig')
-    ninja = re.search(r'^CMAKE_MAKE_PROGRAM:FILEPATH=(.+)$', cache, re.M)[1].strip()
+    ninja = re.search(r'^CMAKE_MAKE_PROGRAM:(?:FILEPATH|UNINITIALIZED)=(.+)$', cache, re.M)[1].strip()
     database = json.loads(subprocess.check_output([ninja, '-C', str(build), '-t', 'compdb'], env=env))
     row = next(row for row in database if row['file'].replace('\\', '/').endswith('/native/csol/hud_style.cpp'))
     original, flags, skip = helper.split(row['command']), [], False
@@ -59,6 +59,8 @@ def main():
     constants, images = hud.contract()
     paths = [ROOT / 'native/csol/hud_style.cpp', ROOT / 'native/csol/hud_style.hpp',
              ROOT / 'native/csol/scenario/custom/phase_art.hpp',
+             ROOT / 'native/csol/weapons/scenario_arms.hpp', ROOT / 'native/csol/weapons/scenario_arms_hud.hpp',
+             ROOT / 'native/csol/server/weapons/wpn_scenario_arms.cpp',
              ROOT / 'tests/csol-hud-style/resource_paths.cpp', ROOT / 'tools/csol_hud_resources.py',
              ROOT / 'tests/csol-weapon-modules/run_dll.py', Path(__file__), args.environment,
              Path(original[0]), build / 'CMakeCache.txt', build / 'build.ninja',
@@ -140,6 +142,44 @@ def main():
         config.write_text('{"features":{"time_cycle":{"enabled":false}}}', 'utf8')
         assert hud.verify(fixture)['success']
         checks += 1
+        # A shared ammo sprite on a legacy server must not activate all three
+        # new guns. A single dedicated card must activate the full contract.
+        modern, lists, atlases = hud.scenario_arms_contract()
+        assert len(modern) == 9 and len(lists) == 3 and len(atlases) == 6
+        for name in atlases:
+            sprite = fixture / name
+            sprite.parent.mkdir(parents=True, exist_ok=True)
+            sprite.write_bytes(struct.pack('<4sI12xIII', b'IDSP', 2, 256, 256, 1) + bytes(256 * 256 + 8))
+        legacy = hud.verify(fixture)
+        assert legacy['success'] and not legacy['scenarioArms']
+        checks += 1
+        for i, (name, size) in enumerate(sorted(modern.items())):
+            path = fixture / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(struct.pack('<2xB9xHHBB', 2, *size, 32, 40) + bytes(size[0] * size[1] * 4))
+            if not i:
+                result = hud.verify(fixture)
+                assert not result['success'] and set(result['missing']) == (modern.keys() | lists) - {name}
+                checks += 1
+        assert set(hud.verify(fixture)['missing']) == lists
+        checks += 1
+        for name in lists:
+            (fixture / name).write_bytes(b'fixture')
+        complete = hud.verify(fixture)
+        assert complete['success'] and complete['scenarioArms'] and complete['resources'] == legacy['resources'] + 18
+        checks += 1
+        name = next(iter(modern))
+        path = fixture / name
+        image = path.read_bytes()
+        path.write_bytes(image[:12] + bytes(4) + image[16:])
+        assert hud.verify(fixture)['invalidDimensions'] == [name]
+        path.write_bytes(image[:-1])
+        assert hud.verify(fixture)['invalidFormat'] == [name]
+        path.write_bytes(image)
+        name = min(atlases)
+        (fixture / name).write_bytes(b'IDSP')
+        assert hud.verify(fixture)['invalidFormat'] == [name]
+        checks += 3
         success = True
     finally:
         stable = before == [helper.identity(path) for path in paths] and all(helper.identity(path) == row for path, row in dependencies.items())

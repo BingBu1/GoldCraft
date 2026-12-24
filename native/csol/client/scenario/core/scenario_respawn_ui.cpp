@@ -283,7 +283,7 @@ void Paint()
     PaintRetryBudget(root, width, height);
     surface->DrawFlushText(); surface->PopMakeCurrent(root); ++draws;
 }
-void Sprite(wrect_t rectangle, int x, int y, float tint)
+void Sprite(wrect_t rectangle, int x, int y, double tint)
 {
     engine.pfnSPR_Set(itemSprite, int(130 * tint), int(180 * tint), int(27 * tint));
     engine.pfnSPR_DrawAdditive(0, x, y, &rectangle);
@@ -297,23 +297,23 @@ void DrawItems(double now)
         const auto& item = state.Items()[i];
         const int top = hud::ItemTops[i], y = hud::ItemY[i];
         wrect_t rectangle{1, 69, top, top + 27};
-        if (!item.cooldown) Sprite(rectangle, 10, y, 1);
+        if (!item.inverseCooldown) Sprite(rectangle, 10, y, 1);
         else
         {
-            Sprite(rectangle, 10, y, .3f);
+            Sprite(rectangle, 10, y, .3);
             const int rows = state.CooldownRows(i, now);
             rectangle.top += rows;
-            if (rows < 27) Sprite(rectangle, 10, y + rows, .7f);
+            if (rows < 27) Sprite(rectangle, 10, y + rows, .7);
         }
         if (item.count < 0) continue;
-        Sprite({1, 14, 118, 135}, 79, y + 5, .7f);
+        Sprite({1, 14, 118, 135}, 79, y + 5, .7);
         char digits[5]{};
         const auto result = std::to_chars(digits, digits + sizeof(digits), std::clamp(item.count, 0, 9999));
         int x = 92;
         for (const char* digit = digits; digit != result.ptr; ++digit, x += 13)
         {
             const int left = 14 + (*digit - '0') * 13;
-            Sprite({left, left + 13, 118, 135}, x, y + 5, .7f);
+            Sprite({left, left + 13, 118, 135}, x, y + 5, .7);
         }
     }
 }
@@ -509,6 +509,10 @@ void ResetScenarioRespawnUi()
     budgetTitleFont = budgetCountFont = 0; budgetScheme = 0;
     localized = reported = requested = intermission = false; hidden = 0; frameTime = 0; retryAt = 0;
 }
+bool ScenarioItemHudActive()
+{
+    return state.Active() && state.Mask() && itemSprite && view.health > 0 && !view.spectator;
+}
 void ScenarioRespawnUiFrame() { Prepare(); }
 void ScenarioRespawnUiVideoInit() { ReleaseImages(); }
 void DrawScenarioRespawnUi(float time, int inIntermission)
@@ -521,12 +525,12 @@ bool TryScenarioHealingSlot(int oneBasedSlot)
 {
     SynchronizeSession();
     const auto* command = state.HealingCommand(oneBasedSlot);
-    if (!command && oneBasedSlot != 5) return false;
+    if (!command && oneBasedSlot != 8) return false;
     const bool gameplay = !gameUI && !console && !BuyMenuVisible() && !CharacterMenuVisible() &&
         !WeaponTextMenuVisible() && !ScenarioMapVoteVisible() && !intermission && !(hidden & 4) &&
         view.health > 0 && !view.spectator && (!surface || surface->HasFocus());
-    if (oneBasedSlot == 5 && gameplay && (TrySelectOwnedLantern() || TrySelectNightFlashlight())) return true;
-    if (!command) return false;
+    if (oneBasedSlot == 8)
+        return gameplay && (TrySelectOwnedLantern() || TrySelectNightFlashlight());
     if (*command && gameplay && engine.pfnServerCmd) { engine.pfnServerCmd(command); ++commands; }
     return true;
 }

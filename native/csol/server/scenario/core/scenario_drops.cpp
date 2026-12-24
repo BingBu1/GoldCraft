@@ -650,6 +650,10 @@ public:
 
 private:
     bool m_coinsOnly{};
+    // Retain the first valid draw across slow authentication, busy queues
+    // and journal errors. This belongs to the entity, never to a player slot.
+    int m_boxCoins{};
+    unsigned m_boxBonus{};
     void CompletePickup(CBasePlayer* recipient, bool creditCoins = false, int localCredit = 0);
     friend class CCSOLScenarioDrops;
     std::shared_ptr<CCSOLScenarioDrops> m_owner;
@@ -862,13 +866,25 @@ void CCSOLScenarioDropItem::ItemTouch(CBaseEntity* other)
         const auto generation = m_generation;
         const auto limits = CSOL_ReadLootCoinRange(owner->m_session->Difficulty().SelectedRow());
         m_nextCoinAttempt = gpGlobals->time + 0.5f;
-        const int amount = RANDOM_LONG(limits[0], limits[1]);
-        if (!owner->Active() || self.Get<CBaseEntity>() != this || m_claimed || m_removing ||
-            owner->Recipient(player, generation) != recipient || !HumanSurvivor(recipient) ||
-            !recipient->IsAlive() || amount < limits[0] || amount > limits[1]) return;
+        const auto current = [&]()
+        {
+            return owner->Active() && self.Get<CBaseEntity>() == this && !m_claimed && !m_removing &&
+                !m_destroying && !m_coinReceipt && owner->Recipient(player, generation) == recipient &&
+                HumanSurvivor(recipient) && recipient->IsAlive();
+        };
+        if (!m_boxCoins)
+        {
+            const int coins = RANDOM_LONG(limits[0], limits[1]);
+            if (!current() || coins < limits[0] || coins > limits[1]) return;
+            const int ticket = loot::Persistent() ? RANDOM_LONG(1, 40) : 40;
+            if (!current() || ticket < 1 || ticket > 40) return;
+            m_boxCoins = coins;
+            m_boxBonus = loot::BonusForTicket(ticket);
+        }
+        const int amount = m_boxCoins;
         if (loot::Persistent())
         {
-            auto receipt = loot::Credit(*recipient, owner->m_session->Map().EntityAccess(), amount);
+            auto receipt = loot::Credit(*recipient, owner->m_session->Map().EntityAccess(), amount, m_boxBonus);
             if (owner->Active() && self.Get<CBaseEntity>() == this && !m_removing)
                 m_coinReceipt = std::move(receipt);
             return;

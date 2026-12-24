@@ -73,7 +73,8 @@ struct Effect
     std::uint64_t retryPhase{};
     bool automatic{};
 };
-enum class Applied { Yes, Indeterminate };
+// Declined is allowed only before entering a mutating gameplay callback.
+enum class Applied { Yes, Indeterminate, Declined };
 
 class Host
 {
@@ -85,9 +86,11 @@ public:
     virtual bool Prepare(const Effect&) const = 0;
     // Called immediately after Claim, on the main thread. Use the existing
     // ApplyRecovery path, actual player Spawn, or continuation lifecycle.
-    // Must not call BeginRound/reload TRG for Retry. After entering Apply,
-    // uncertainty is retained for reconciliation; it never earns a refund.
+    // A pre-mutation refusal can return Declined. After a gameplay callback
+    // has begun, an uncertain result remains pending for reconciliation.
+    // Retry preserves the room except for the original subtype 3 restart.
     virtual Applied Apply(const Effect&) noexcept = 0;
+    virtual void Visibility(const Stamp&, std::uint16_t mask) = 0;
     virtual void Inventory(const Stamp&, Item, float cooldown, std::int16_t count) = 0;
     // true: AutoRespawnWait TextMsg; false: ZBSVer2 0x1C LONG (channel6
     // revival-not-cooled text), not the older RespawnWait TextMsg route.
@@ -134,6 +137,10 @@ public:
     // Refreshes authoritative counts; HUD reset can call Replay afterwards.
     bool Refresh(unsigned slot);
     bool Replay(unsigned slot);
+    bool Loaded(unsigned slot) const;
+    // A combined box receipt may predate this connection. Publish the new
+    // absolute quantity only to the currently approved owner of the account.
+    void Award(unsigned slot, const persistence::Notice&);
     bool Count(unsigned slot, Item, std::int64_t& quantity);
     bool RetryPending(std::uint64_t map, std::uint64_t round, std::uint64_t phase) const;
     ReceiptResult Receipt(const persistence::Notice&);
@@ -163,6 +170,7 @@ private:
         Stamp stamp;
         std::array<InventoryState, 4> inventory;
         std::array<float, 3> until{};
+        std::optional<std::uint16_t> visibility;
         float submittedUntil{}, nextCountdown{}, nextHint{}, nextUnavailable{};
         persistence::EventId pending;
         std::uint64_t automaticLife{};
@@ -176,6 +184,7 @@ private:
     Transaction* Empty();
     void UpdateInventory(const persistence::Notice&, Item);
     void Publish(const Player&, Item, float cooldown);
+    void Visibility(const Player&, bool force);
     void Release(Transaction&);
     void Refund(Transaction&);
     void Settle(Transaction&, const persistence::Notice&);
@@ -187,7 +196,7 @@ private:
     persistence::EffectClaims& claims_;
     persistence::EventId ledgerId_;
     std::array<PlayerState, 33> players_{};
-    std::array<Transaction, 128> transactions_{};
+    std::array<Transaction, 192> transactions_{};
     bool busy_{};
 };
 }

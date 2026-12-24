@@ -1,6 +1,9 @@
 {
   "format": 1,
   "files": [
+    "native/csol/server/persistence/sql/002_scenario_consumables.sql",
+    "native/csol/server/persistence/sql/004_scenario_store.sql",
+    "tests/csol-coin-store/scenario_items.sql",
     "docs/release-20261224-r13d.md",
     "native/csol/server/persistence/README.md",
     "native/csol/server/persistence/sql/003_loot_coins.sql",

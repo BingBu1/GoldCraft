@@ -104,6 +104,8 @@ void Lifecycle()
         "late visibility update does not disable owned item input");
     s.SetMask(Bytes({15,0}));s.Apply({hud::Kind::Consumable,1,0,0},120);
     Check(std::string_view(s.HealingCommand(6)).empty(),"zero inventory does not request item");
+    Check(s.CooldownRows(0,111.111114501953125)==22,
+        "single precision reciprocal preserves the original one-row transition");
     s.SetCenter({0,30},120,2);s.SetHint(0,120);s.Apply({hud::Kind::Outcome,0},120);
     Check(s.Center(120)&&s.Center(121.999)&&!s.Center(119)&&!s.Center(122),"countdown follows server duration and ignores backward time");
     Check(s.Hint(120)==0 && s.Hint(123)==-1,"hint expires independently from countdown");
@@ -119,8 +121,23 @@ void Lifecycle()
     Check(!s.SetCenter({99,0},1,1)&&!s.SetCenter({0,0},-1,1)&&!s.SetCenter({0,0},1,-1),"bad center metadata rejected");
     const auto rect=hud::OutcomeRect(1024,768);
     Check(rect.x==307&&rect.y==129&&rect.width==410&&rect.height==73,"original banner centering rounds before scaling");
-    const auto hd=hud::OutcomeRect(1920,1080);
-    Check(hd.x==575&&hd.y==181&&hd.width==768&&hd.height==102,"original independent screen scaling");
+    const auto hd=hud::OutcomePanel(1920,1080);
+    Check(hd.x==575&&hd.y==181&&hd.width==768&&hd.height==102,"independent scaling belongs to the panel");
+    struct Sample { int width,height,x,y,w,h; };
+    constexpr Sample frames[]{
+        {640,480,193,80,252,44}, {800,600,239,100,320,56},
+        {1024,768,307,129,410,73}, {1280,720,448,120,381,68},
+        {1920,1080,673,181,572,102}, {2560,1440,898,241,763,136},
+        {3440,1440,1338,241,763,136}, {3840,2160,1344,362,1151,205},
+        {5120,1440,2178,241,763,136}, {1024,1024,307,184,410,73},
+        {0,1080,0,0,0,0}, {1280,-1,0,0,0,0},
+    };
+    for (const auto& sample : frames)
+    {
+        const auto bounds=hud::OutcomeRect(sample.width,sample.height);
+        Check(bounds.x==sample.x && bounds.y==sample.y && bounds.width==sample.w && bounds.height==sample.h,
+            "fitToPanel image preserves the original aspect and integer rounding");
+    }
     Check(hud::HintColor(2,30,0,.02)==std::array<int,3>{},"unrevealed hint letter is dark");
     Check(hud::HintColor(2,30,0,.2)==std::array<int,3>{39,254,39},"original glyph tint uses integer 256 divisor");
     Check(hud::HintColor(2,30,0,3)==std::array<int,3>{},"expired hint fade reaches black");

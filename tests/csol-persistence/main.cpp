@@ -183,6 +183,34 @@ void WorkerCases(const std::filesystem::path& root){
         Check(debit.recovered&&!debit.effectEligible&&debit.reply.itemCount==0,"unacknowledged spent item is retained for reconciliation, not replayed in new life");
         Check(worker.Acknowledge(debit.request.event),"explicit disposition enqueued");
     }
+    // Stop with an acknowledged effect queued behind a blocked store call.
+    // The worker must release precisely the confirmed debit. No new effect
+    // or refund can be inferred for the other debit on process recovery.
+    const auto closing=std::make_shared<Memory>();closing->quantity=2;
+    {
+        Worker worker(root/"closing",request.ledger,std::make_unique<FakeStore>(closing));
+        Until([&]{return worker.State()==WorkerState::Ready;},"closing worker startup");
+        for(unsigned n:{11u,12u}){
+            Until([&]{return worker.Submit(Mutation(n,Operation::DebitItem))==Submission::Queued;},"debit submission");
+            const auto spent=Receive(worker,NoticeKind::Finished,Outcome::Applied);
+            Check(spent.effectEligible&&spent.request.event==Id(n),"live debit reached the game before stop");
+        }
+        closing->entered=false;
+        closing->hold=true;
+        Until([&]{return worker.Submit(Mutation(13))==Submission::Queued;},"block store after two debits");
+        Until([&]{return closing->entered.load();},"closing worker reached blocked store");
+        Check(worker.Acknowledge(Id(11)),"one confirmed effect enqueued before stop");
+        worker.RequestStop();
+    }
+    {
+        Journal retained(root/"closing",request.ledger);
+        std::vector<Request> restored;
+        Check(retained.Open()&&retained.Load(restored),"reopen after acknowledged effect and immediate stop");
+        Check(restored.size()==2&&restored[0].event!=restored[1].event&&
+            (restored[0].event==Id(12)||restored[0].event==Id(13))&&
+            (restored[1].event==Id(12)||restored[1].event==Id(13)),
+            "shutdown retires acknowledged debit only and preserves unclear debit plus credit");
+    }
     const auto blocked=std::make_shared<Memory>();blocked->hold=true;
     {Worker worker(root/"nonblocking",request.ledger,std::make_unique<FakeStore>(blocked));
         Until([&]{return worker.State()==WorkerState::Ready;},"second worker startup");

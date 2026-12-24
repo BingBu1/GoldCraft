@@ -16,7 +16,10 @@ using namespace sdk_test;
 namespace {
 constexpr std::uint64_t account = 76561197960267421ull;
 std::uint64_t generation = 1;
-unsigned notifications{};
+unsigned notifications{}, rolls{}, extraNotices{};
+int ticket{40};
+std::string extraText;
+auto actualRandom = g_engfuncs.pfnRandomLong;
 bool approved{true};
 bool swapped{};
 
@@ -40,6 +43,11 @@ void* Lookup(const char* api)
 void CurrencyText(const char* value)
 {
     if (value && std::string_view(value).starts_with("战利品到账")) ++notifications;
+    if (value && std::string_view(value).starts_with("战利品额外获得"))
+    {
+        ++extraNotices;
+        extraText = value;
+    }
 }
 
 template<class Test> void Until(Test test, const char* label)
@@ -98,6 +106,16 @@ void Scenario(Engine& e, std::string_view mode, std::int64_t expected)
         const auto boxes = f.Boxes();
         auto* other = f.CreatePlayer(2);
         Require(CSOL_ReadLootCoinRange(1)[0] == 200, "fixed test amount");
+        actualRandom = g_engfuncs.pfnRandomLong;
+        g_engfuncs.pfnRandomLong = [](int32 low, int32 high) -> int32
+        {
+            if (low == 1 && high == 40)
+            {
+                ++rolls;
+                return rolls == 1 ? ticket : ticket == 40 ? 1 : 40;
+            }
+            return actualRandom(low, high);
+        };
         approved = false;
         Check(!f.drops->CoinBalance(*f.player), "unapproved player never receives a temporary balance");
         e.api.pfnTouch(boxes[0], f.player->edict());
@@ -142,6 +160,17 @@ void Scenario(Engine& e, std::string_view mode, std::int64_t expected)
             e.api.pfnThink(boxes[1]);
             Check(f.drops->PendingRewardCount() == 1, "timeouts never pay");
         }
+        if (mode == "credit" || mode == "resume")
+        {
+            static constexpr std::string_view names[] = {
+                "30% 生命恢复剂", "全效生命恢复剂", "战斗复活", "回合重置"};
+            Check(rolls == 1, "identity delay and repeated Touch do not reroll a personal box");
+            Check(extraNotices == unsigned(ticket <= 4), "only four of the forty tickets add an item");
+            if (ticket <= 4) Check(extraText.find(names[ticket - 1]) != std::string::npos,
+                "receipt matches the awarded item");
+            std::cout << "ticket=" << ticket << " rolls=" << rolls << " extras=" << extraNotices << '\n';
+        }
+        g_engfuncs.pfnRandomLong = actualRandom;
         approved = false;
         Check(!f.drops->CoinBalance(*f.player), "approval revocation hides cached amount");
         ++generation; swapped = true; approved = true;
@@ -172,7 +201,9 @@ int main(int argc, char** argv)
     std::unique_ptr<Engine> engine;
     try
     {
-        Require(argc == 4, "mode, test resource root and expected balance required");
+        Require(argc == 4 || argc == 5, "mode, test resource root, expected balance, optional ticket");
+        if (argc == 5) ticket = std::stoi(argv[4]);
+        Require(ticket >= 1 && ticket <= 40, "valid controlled roll");
         const std::string_view mode(argv[1]);
         Require(mode == "credit" || mode == "read" || mode == "offline" || mode == "local" || mode == "denied" || mode == "resume", "known mode");
         Require(std::filesystem::exists("../isolated-coin-test.marker") &&

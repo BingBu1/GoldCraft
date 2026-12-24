@@ -26,6 +26,7 @@ namespace native_draw {
 using fixture::Check;
 struct Sprite {int handle{};wrect_t rect{};};
 Sprite nativeDigits[10],currency[3];
+Sprite nativeBuyZone;
 std::array<Sprite,5> nativeVitals;
 std::array<Sprite,2> nativeAmmo;
 #include "generated/native_state.inc"
@@ -41,6 +42,8 @@ struct FillCall {int x,y,w,h;};
 std::vector<FillCall> fills;
 struct SpriteCall {int frame,x,y;wrect_t rect;};
 std::vector<SpriteCall> spriteCalls;
+// These legacy layout tests have no active scenario-item overlay.
+bool ScenarioItemHudActive(){return false;}
 bool HudStyleVitalsVisible(){return vitals;}
 csol::hud_style::Vitals HudStyleVitalsState(){return vitalValues;}
 bool HudStyleWeaponVisible(){return weapon;}
@@ -181,6 +184,12 @@ unsigned char* LOAD_FILE_FOR_ME(const char* path,int* length)
     if(*length)std::memcpy(bytes,it->second.data(),*length);allocated.insert(bytes);return bytes;
 }
 void FREE_FILE(unsigned char* p){Check(allocated.erase(p)==1,"server frees each loaded file once");delete[] p;}
+int GET_FILE_SIZE(const char* path)
+{
+    const auto it=files.find(path);
+    return it==files.end() ? -1 : int(it->second.size());
+}
+struct { decltype(&GET_FILE_SIZE) pfnGetFileSize{&GET_FILE_SIZE}; } g_engfuncs;
 int PRECACHE_GENERIC(const char* path){cached.emplace_back(path);return int(cached.size());}
 #include "generated/server_precache.inc"
 void Put(const std::string& path,const std::string& value){files[path]={value.begin(),value.end()};}
@@ -191,6 +200,10 @@ void Run()
     Put(csol::hud_style::CatalogPath,"{");PrecacheHudStyle();Check(cached.empty()&&errors==1,"bad installed catalog adds no download entries");
     const auto paths=csol::hud_style::ResourcePaths(csol::hud_style::ParseCatalog(json));
     const auto setup=[&]{files.clear();cached.clear();for(const auto& p:paths)Put(p,"data");Put(csol::hud_style::CatalogPath,json);};
+    setup();g_engfuncs.pfnGetFileSize=nullptr;const auto unavailable=errors;
+    PrecacheHudStyle();
+    Check(cached.empty()&&allocated.empty()&&errors==unavailable+1,"missing size callback prevents partial registration");
+    g_engfuncs.pfnGetFileSize=&GET_FILE_SIZE;
     setup();PrecacheHudStyle();Check(cached==paths&&allocated.empty(),"complete closure precached once in deterministic order");
     for(const auto& p:paths)if(p!=csol::hud_style::CatalogPath)
     {

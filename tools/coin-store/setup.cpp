@@ -51,7 +51,7 @@ std::string Scalar(PGconn* db, const char* sql)
     return PQgetvalue(r.get(), 0, 0);
 }
 
-void Check(const fs::path& root, const fs::path& dir)
+bool Check(const fs::path& root, const fs::path& dir, bool detectLegacy = false)
 {
     const std::array resources{root / L"cs/cstrike", root / L"cs/cstrike_downloads", root / L"cs/launcher-public"};
     Configuration cfg;
@@ -65,24 +65,37 @@ void Check(const fs::path& root, const fs::path& dir)
         AND NOT has_database_privilege(current_database(),'CREATE,TEMP')
         AND NOT has_schema_privilege('goldcraft_inventory','CREATE')
         AND NOT has_table_privilege('goldcraft_inventory.account','INSERT,UPDATE,DELETE,TRUNCATE,SELECT')
+        AND NOT has_table_privilege('goldcraft_inventory.item','INSERT,UPDATE,DELETE,TRUNCATE,SELECT')
+        AND NOT has_table_privilege('goldcraft_inventory.event','INSERT,UPDATE,DELETE,TRUNCATE,SELECT')
         AND NOT has_function_privilege('goldcraft_inventory.apply(uuid,uuid,bigint,smallint,text,bigint,uuid)','EXECUTE')
         AND has_function_privilege('goldcraft_inventory.coin_apply(uuid,uuid,bigint,smallint,text,bigint,uuid)','EXECUTE')
         FROM pg_roles r WHERE rolname=current_user
     )SQL") == "t", "The game login is not restricted to the coin functions.");
+    Require(Scalar(login.get(), "SELECT goldcraft_inventory.coin_ledger()") == cfg.database.ledger.Text(), VerifyError);
+    if (detectLegacy && Scalar(login.get(), "SELECT to_regprocedure('goldcraft_inventory.scenario_ledger()') IS NULL") == "t")
+        return false;
+    Require(Scalar(login.get(), "SELECT has_function_privilege("
+        "'goldcraft_inventory.scenario_apply(uuid,uuid,bigint,smallint,text,bigint,uuid)','EXECUTE')") == "t", VerifyError);
     Require(MakePostgresStore(cfg.database)->Check({}) == Outcome::Applied, VerifyError);
-    std::puts("PostgreSQL ledger verified. Game login has restricted coin access.");
+    std::puts("PostgreSQL ledger verified. Restricted coin and scenario item access.");
+    return true;
 }
 
 void Setup(const fs::path& root, const std::string& port, const std::string& user, bool fileLogin)
 {
     const auto dest = root / CoinDirectory;
-    const auto stage = root / L".bingsang-coins.installing";
-    if (Exists(dest))
+    const bool upgrading = Exists(dest);
+    const auto staging = root / L".bingsang-coins.installing";
+    const auto stage = upgrading ? dest : staging;
+    if (upgrading)
     {
-        Require(!Exists(stage), "Conflicting setup folders. Preserve both and inspect before continuing.");
-        Check(root, dest);
-        std::puts("Already configured. No changes.");
-        return;
+        Require(!Exists(staging), "Conflicting setup folders. Preserve both and inspect before continuing.");
+        if (Check(root, dest, true))
+        {
+            std::puts("Already configured. No changes.");
+            return;
+        }
+        std::puts("Existing R13d ledger detected. Upgrading in place with the local PostgreSQL administrator.");
     }
     Require(fs::path((stage / L"pgpass.conf").string()) == stage / L"pgpass.conf",
         "The server path is not representable for libpq on this system.");
@@ -98,7 +111,7 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
     auto management = connect("postgres");
     auto* db = management.get();
     Require(Scalar(db, "SELECT rolsuper FROM pg_roles WHERE rolname=current_user") == "t",
-        "First installation requires the local PostgreSQL administrator.");
+        "Installation and upgrade require the local PostgreSQL administrator.");
     Require(Scalar(db, "SELECT pg_try_advisory_lock(18241922,134)") == "t", "Coin setup is running elsewhere.");
     const auto cluster = Scalar(db, "SELECT system_identifier FROM pg_control_system()");
     const bool exists = Scalar(db, "SELECT EXISTS(SELECT FROM pg_database WHERE datname='bingsang_coins')") == "t";
@@ -109,6 +122,7 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
         " FROM pg_roles r WHERE rolname IN ('bingsang_coins_owner','bingsang_coins_game')", PGRES_TUPLES_OK);
     const bool resuming = Exists(stage);
     Require(resuming || (!exists && !PQntuples(roles.get())), RoleConflict);
+    Require(!upgrading || (exists && PQntuples(roles.get()) == 2), RoleConflict);
     const auto idFile = stage / L"setup.id";
     const auto passFile = stage / L"pgpass.conf";
     const auto service = stage / L"pg_service.conf";
@@ -166,7 +180,9 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
     auto* ledger = target.get();
     Require(Scalar(ledger, "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database()") ==
         "bingsang_coins_owner", RoleConflict);
-    if (Scalar(ledger, "SELECT to_regnamespace('goldcraft_inventory') IS NULL") == "t")
+    const bool empty = Scalar(ledger, "SELECT to_regnamespace('goldcraft_inventory') IS NULL") == "t";
+    Require(!upgrading || !empty, RoleConflict);
+    if (empty)
     {
         Require(Scalar(ledger, "SELECT NOT EXISTS(SELECT FROM pg_class WHERE relnamespace='public'::regnamespace)") == "t",
             RoleConflict);
@@ -177,8 +193,31 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
         Run(ledger, CoinSchema);
         Run(ledger, "COMMIT");
     }
+    else if (Scalar(ledger, "SELECT to_regprocedure('goldcraft_inventory.scenario_ledger()') IS NULL") == "t")
+    {
+        // R13d migration. Check the original cluster, roles, login and ledger
+        // before changing the schema. One transaction, no new runtime secrets.
+        Require(Scalar(ledger, "SELECT pg_get_userbyid(nspowner) FROM pg_namespace"
+            " WHERE nspname='goldcraft_inventory'") == "bingsang_coins_owner", RoleConflict);
+        const auto idBefore = Scalar(ledger, "SELECT goldcraft_inventory.coin_ledger()");
+        Require(EventId::Parse(idBefore).has_value(), VerifyError);
+        if (Exists(cfg))
+        {
+            Configuration old;
+            std::string reason;
+            const std::array resources{root / L"cs/cstrike", root / L"cs/cstrike_downloads", root / L"cs/launcher-public"};
+            Require(LoadLocalCoins(stage, resources, old, reason) && old.database.ledger.Text() == idBefore &&
+                old.database.localPort == port, VerifyError);
+        }
+        Run(ledger, "BEGIN; SET LOCAL ROLE bingsang_coins_owner;");
+        Run(ledger, CoinSchema);
+        Require(Scalar(ledger, "SELECT goldcraft_inventory.scenario_ledger()") == idBefore, VerifyError);
+        Run(ledger, "COMMIT");
+        std::puts("Upgraded ledger. Existing balances and private files retained.");
+    }
     const auto ledgerId = Scalar(ledger, "SELECT ledger FROM goldcraft_inventory.schema_version WHERE singleton AND version=1");
     Require(EventId::Parse(ledgerId).has_value(), "The database has no valid ledger identity.");
+    if (upgrading) { Check(root, dest); return; }
     const auto config = "{\"enabled\":true,\"service\":\"bingsang_coins\",\"hostAddress\":\"127.0.0.1\","
         "\"ledger\":\"" + ledgerId + "\",\"outboxDirectory\":\"outbox\",\"itemBindings\":[]}\n";
     if (!Exists(cfg)) SaveNew(cfg, config);
@@ -187,7 +226,7 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
     Require(MoveFileExW(stage.c_str(), dest.c_str(), MOVEFILE_WRITE_THROUGH) != 0,
         "Setup validated but private folder activation failed. Retain it and rerun the installer.");
     Check(root, dest);
-    std::puts("Permanent coins enabled for authenticated Steam accounts on next server start.");
+    std::puts("Permanent coins and all four scenario items enabled for authenticated Steam accounts on next server start.");
 }
 }
 

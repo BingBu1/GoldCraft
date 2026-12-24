@@ -93,6 +93,30 @@ def dependencies(data, constants, images):
     return sorted(paths)
 
 
+def scenario_arms_contract(source=ROOT):
+    # These cards are registered separately from the cached base catalog.
+    # Use exactly the file lists checked by ResourcesPresent and the client.
+    root = Path(source) / 'native/csol'
+    cards = (root / 'weapons/scenario_arms_hud.hpp').read_text('utf-8-sig')
+    weapons = (root / 'weapons/scenario_arms.hpp').read_text('utf-8-sig')
+    server = (root / 'server/weapons/wpn_scenario_arms.cpp').read_text('utf-8-sig')
+    images = re.findall(r'"(resource/csol/hud/arms1/[a-z0-9_]+\.tga)"', cards)
+    panels = set(re.findall(r'\{\w+,\s*"[^"]+",\s*"([^"]+)",\s*"([^"]+)"', cards))
+    panels = {path for pair in panels for path in pair}
+    lists = set(re.findall(r'"(sprites/csol/weapon_[a-z0-9_]+\.txt)"', weapons))
+    shared = re.findall(r'\bAmmoAtlas\[\]\s*=\s*"([^"]+)"', weapons)
+    group = re.search(r'\bHudAtlases\[\]\s*\{([^}]+)\}', server)
+    if (not group or group[1].count('arm::AmmoAtlas') != 1 or len(shared) != 1 or
+            len(set(images)) != len(images) or len(images) != 9 or len(lists) != 3 or
+            len(panels) != 6 or not panels.issubset(images)):
+        raise ValueError('Review scenario weapon HUD card and sprite contracts')
+    sprites = set(re.findall(r'"(sprites/[a-z0-9_/]+\.spr)"', group[1])) | set(shared)
+    if len(sprites) != 6:
+        raise ValueError('Incomplete scenario weapon HUD sprite contract')
+    dimensions = {path: (170, 45) if path in panels else (24, 24) for path in images}
+    return dimensions, lists, sprites
+
+
 def verify(directory, source=ROOT):
     directory = Path(directory).resolve(strict=True)
     constants, images = contract(source)
@@ -126,6 +150,20 @@ def verify(directory, source=ROOT):
         raise ValueError('Missing or oversized current HUD catalog: ' + str(catalog))
     data = catalog.read_bytes()
     paths = dependencies(data.decode('utf-8-sig'), constants, images)
+    arm_images, arm_lists, arm_sprites = scenario_arms_contract(source)
+    # Older packages can already contain a shared ammo sheet. Only the
+    # dedicated cards and weapon lists identify this optional extension.
+    arms = False
+    for marker in sorted(arm_lists | arm_images.keys()):
+        try:
+            file_info(marker)
+        except FileNotFoundError:
+            continue
+        arms = True
+        break
+    if arms:
+        images.update(arm_images)
+        paths = sorted(set(paths) | arm_images.keys() | arm_lists | arm_sprites)
     config = directory / 'addons/goldcraft/config/gameplay.json'
     if config.is_file():
         config, _ = file_info('addons/goldcraft/config/gameplay.json')
@@ -141,7 +179,7 @@ def verify(directory, source=ROOT):
             images[paths[-1]] = (get('PhaseIconSize') * get('NightAnimationColumns'),
                                 get('PhaseIconSize') * get('NightAnimationRows'))
             paths = sorted(set(paths))
-    missing, invalid = [], []
+    missing, invalid, malformed = [], [], []
     for name in paths:
         try:
             path, info = file_info(name)
@@ -155,8 +193,20 @@ def verify(directory, source=ROOT):
                 header = stream.read(18)
             if len(header) != 18 or struct.unpack_from('<HH', header, 12) != images[name]:
                 invalid.append(name)
-    result = dict(success=not missing and not invalid, root=str(directory), catalog=constants['CatalogPath'],
+            elif name in arm_images:
+                width, height = images[name]
+                if (header[:3] != bytes((0, 0, 2)) or header[16] != 32 or
+                        info.st_size < 18 + width * height * 4):
+                    malformed.append(name)
+        elif arms and name in arm_sprites:
+            with path.open('rb') as stream:
+                header = stream.read(32)
+            if (len(header) != 32 or struct.unpack('<4sI12xIII', header) != (b'IDSP', 2, 256, 256, 1)
+                    or info.st_size < 256 * 256 + 40):
+                malformed.append(name)
+    result = dict(success=not missing and not invalid and not malformed, root=str(directory), catalog=constants['CatalogPath'],
                   catalogSha256=hashlib.sha256(data).hexdigest(), resources=len(paths), missing=missing, invalidDimensions=invalid,
+                  scenarioArms=arms, invalidFormat=malformed,
                   boundary='Server download closure and fixed image dimensions; client VFS mounting/rendering require live verification')
     return result
 

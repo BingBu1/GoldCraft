@@ -539,6 +539,7 @@ static void Frame(double time)
     BossHealthFrame();
     ScenarioRoundHudFrame();
     ScenarioRespawnUiFrame();
+    if (ScenarioItemHudActive()) PrepareScenarioHudSprites();
     EliteVisualsFrame();
     Balrog11FlameFrame();
     RenderSettingsFrame();

@@ -25,7 +25,7 @@ std::optional<Notice> Worker::Poll(){
 }
 bool Worker::Acknowledge(const EventId& event){
     if(!event.Valid())return false;std::unique_lock lock(mutex_,std::try_to_lock);
-    if(!lock.owns_lock()||acknowledgements_.size()>=QueueLimit)return false;
+    if(!lock.owns_lock()||thread_.get_stop_token().stop_requested()||acknowledgements_.size()>=QueueLimit)return false;
     try{acknowledgements_.push_back(event);}catch(...){return false;}
     wake_.notify_all();return true;
 }
@@ -34,12 +34,25 @@ void Worker::Publish(Notice notice,std::stop_token stop){
     if(!wake_.wait(lock,stop,[&]{return notices_.size()<QueueLimit;}))return;
     notices_.push_back(std::move(notice));
 }
-// Called on the worker during orderly shutdown. A queued credit may still
-// be waiting behind a network operation. Persist it without waiting for a DB
-// answer or a notice consumer that the game has already stopped polling.
-void Worker::DrainRewards(){
+void Worker::RetireAcknowledged(const std::deque<EventId>& acknowledged){
+    for(const auto& id:acknowledged){
+        const auto it=pending_.find(id);
+        if(it!=pending_.end()&&it->second.finished&&journal_.Erase(id))pending_.erase(it);
+    }
+}
+// The gameplay owner can finish a debit while another request is blocked.
+// Drain accepted acknowledgements on the worker even when stop wins the
+// wakeup. Leave every unacknowledged debit in the journal for reconciliation.
+// Persist queued rewards without waiting for a DB or another game frame.
+void Worker::FinishQueuedWork(){
     std::deque<Request> remaining;
-    {std::unique_lock lock(mutex_);remaining.swap(requests_);}
+    std::deque<EventId> acknowledged;
+    {
+        std::unique_lock lock(mutex_);
+        remaining.swap(requests_);
+        acknowledged.swap(acknowledgements_);
+    }
+    RetireAcknowledged(acknowledged);
     for(const auto& request:remaining){
         if(!request.Reward() || pending_.contains(request.event))continue;
         if(pending_.size()>=PendingLimit || !journal_.Put(request)){
@@ -63,7 +76,7 @@ void Worker::Run(std::stop_token stop){
         while(!stop.stop_requested()){
             std::deque<Request> incoming;std::deque<EventId> acknowledged;
             {std::unique_lock lock(mutex_);incoming.swap(requests_);acknowledged.swap(acknowledgements_);}
-            for(const auto& id:acknowledged){auto it=pending_.find(id);if(it!=pending_.end()&&it->second.finished&&journal_.Erase(id))pending_.erase(it);}
+            RetireAcknowledged(acknowledged);
             for(auto& request:incoming){
                 auto found=pending_.find(request.event);
                 if(found!=pending_.end()){
@@ -120,7 +133,8 @@ void Worker::Run(std::stop_token stop){
             }
             std::unique_lock lock(mutex_);wake_.wait_until(lock,stop,nextAttempt,[&]{return !requests_.empty()||!acknowledgements_.empty()||check_.load();});
         }
-        DrainRewards();
+        FinishQueuedWork();
+        pendingCount_=pending_.size();
     }catch(...){state_=WorkerState::StorageFailed;}
 }
 }

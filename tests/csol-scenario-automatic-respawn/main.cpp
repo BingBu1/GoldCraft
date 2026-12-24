@@ -50,7 +50,7 @@ void TimeOrigins()
     Check(!uninitialized.Claim(0), "uninitialized life has no spawn claim");
 
     Clock late;
-    Check(late.Begin(600), "accepted selection arms late join at time600");
+    Check(late.Begin(600) && late.Started()==600, "accepted selection arms late join at time600");
     Check(!late.Claim(late.Generation()), "Begin alone cannot authorize an early spawn");
     auto step = late.Poll(603, 15);
     Check(step.action == Action::Countdown && step.seconds == 12,
@@ -67,7 +67,7 @@ void TimeOrigins()
     Check(!late.Claim(step.generation), "same authorization consumed once");
 
     Clock died;
-    Check(died.Begin(602), "death animation completion is explicit clock origin");
+    Check(died.Begin(602) && died.Started()==602, "death animation completion is explicit clock origin");
     Check(died.Poll(615, 15).action == Action::Countdown, "Killed at600 does not advance dead-time deadline");
     Check(died.Poll(617, 15).action == Action::Spawn, "ordinary death expires from dead-time602");
 
@@ -92,7 +92,7 @@ void Lifecycle()
     clock.Cancel();
     Check(!clock.Armed() && !clock.Claim(old.generation), "disconnect/map/round cancellation revokes pending result");
     Check(clock.Poll(1000, 15).action == Action::None, "cancelled result cannot revive on later frame");
-    Check(clock.Begin(700), "new connection/life explicitly arms clock");
+    Check(clock.Begin(700) && clock.Started()==700, "new connection/life explicitly arms clock");
     Check(clock.Generation() != old.generation && !clock.Claim(old.generation), "stale life generation cannot claim new clock");
     const auto current = clock.Poll(715, 15);
     Check(current.action == Action::Spawn && clock.Claim(current.generation), "current generation claim valid");

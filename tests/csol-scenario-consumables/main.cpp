@@ -46,6 +46,7 @@ struct Game final : Host
     std::array<Player, 33> players{};
     std::vector<Effect> effects;
     std::vector<Hud> hud;
+    std::vector<std::uint16_t> masks;
     std::vector<Clock> clocks;
     std::vector<db::Outcome> notices;
     db::Identities* identities{};
@@ -87,6 +88,7 @@ struct Game final : Host
         }
         return Applied::Yes;
     }
+    void Visibility(const Stamp&, std::uint16_t mask) override { masks.push_back(mask); }
     void Inventory(const Stamp& stamp, Item item, float cooldown, std::int16_t count) override
     { hud.push_back({stamp, item, cooldown, count}); }
     void Countdown(const Stamp&, bool automatic, int seconds) override
@@ -410,6 +412,41 @@ void GateOwnsAutomaticRespawn()
         "paid-only mode preserves original subtype5 exception");
 }
 
+void BoxAndDeadline()
+{
+    Fixture f;
+    f.Inventory(1, 0);
+    Check(f.service.Loaded(1) && f.game.masks.back() == 0, "zero balances loaded without icons");
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        auto req = f.database.requests[i];
+        req.operation = db::Operation::CreditCoins;
+        req.amount = 200;
+        req.owner = {};
+        auto claim = f.Result(req, db::Outcome::Applied, 1, i + 2);
+        claim.recovered = true;
+        f.service.Award(1, claim);
+        const auto size = f.game.hud.size();
+        f.service.Award(1, claim);
+        Check(f.game.masks.back() == ((1u << (i+1)) - 1) && f.game.hud.size() == size,
+            "one combined box receipt refreshes one icon, replay ignored");
+        claim.request.account++;
+        claim.reply.revision += 50;
+        f.service.Award(1, claim);
+        Check(f.game.hud.size() == size, "another Steam account cannot update this slot");
+    }
+    auto& p = f.game.players[1];
+    p.deadflag = 2; p.health = 0; p.deathTime = 100; p.now = 114;
+    f.service.DeathFrame(1, ReloadButton, false);
+    Check(f.database.requests.size() == 5, "debit just before free clock");
+    p.now = 115;
+    f.service.Receipt(f.Result(f.database.requests.back(), db::Outcome::Applied, 0, 10));
+    Check(f.game.effects.empty() && f.game.masks.back() == 11 && f.database.requests.size() == 6 &&
+        f.database.requests.back().operation == db::Operation::RefundDebit, "debit crossing free deadline refunded");
+    f.service.Receipt(f.Result(f.database.requests.back(), db::Outcome::Applied, 1, 11));
+    Check(f.game.masks.back() == 15, "refund restores exact icon");
+}
+
 void CompensationAndQuantity()
 {
     Fixture f; f.Inventory(1, 1);
@@ -451,7 +488,7 @@ void CompensationAndQuantity()
 int main()
 {
     OriginalArithmetic(); ContinuationTiming(); HealingAndReplay(); RefundAfterLifecycle(); FailuresAndOrdering();
-    RespawnAndRetry(); FailClosedAndReentrancy(); CompensationAndQuantity(); GateOwnsAutomaticRespawn();
+    RespawnAndRetry(); FailClosedAndReentrancy(); BoxAndDeadline(); CompensationAndQuantity(); GateOwnsAutomaticRespawn();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

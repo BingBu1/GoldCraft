@@ -18,8 +18,8 @@ namespace csol::persistence {
 namespace {
 using Clock=std::chrono::steady_clock;
 constexpr char Query[]="SELECT outcome,coins,item_count,revision,replayed FROM goldcraft_inventory.apply($1::uuid,$2::uuid,$3::bigint,$4::smallint,$5::text,$6::bigint,$7::uuid)";
-constexpr char CoinQuery[]="SELECT outcome,coins,item_count,revision,replayed FROM goldcraft_inventory.coin_apply($1::uuid,$2::uuid,$3::bigint,$4::smallint,$5::text,$6::bigint,$7::uuid)";
-constexpr char CheckQuery[]="SELECT goldcraft_inventory.coin_ledger()=$1::uuid";
+constexpr char CoinQuery[]="SELECT outcome,coins,item_count,revision,replayed FROM goldcraft_inventory.scenario_apply($1::uuid,$2::uuid,$3::bigint,$4::smallint,$5::text,$6::bigint,$7::uuid)";
+constexpr char CheckQuery[]="SELECT goldcraft_inventory.scenario_ledger()=$1::uuid";
 class Postgres final:public Store {
 public:
     explicit Postgres(PgOptions options):options_(std::move(options)){}

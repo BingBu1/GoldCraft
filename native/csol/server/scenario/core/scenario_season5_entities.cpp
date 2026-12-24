@@ -7,6 +7,7 @@
 #include "scenario_player_runtime.h"
 #include "game_rules_gate.h"
 #include "scenario_entity_access.h"
+#include "client.h"
 
 #include <charconv>
 #include <cstdio>
@@ -155,4 +156,57 @@ void CCSOLNextMap::Change()
     SetTouch(nullptr);
     pev->nextthink = 0;
     pev->solid = SOLID_NOT;
+}
+
+namespace
+{
+const CBasePlayer* g_supplyPurchase{};
+}
+
+bool CSOL_ScenarioSupplyPurchase(const CBasePlayer* player)
+{
+    return player && player == g_supplyPurchase;
+}
+
+// MP 11381A4E..11381A96. The same +192C gate used by zs_supply
+// is scoped to the player receiving the retry, including both ammo slots.
+bool CSOL_RefillRetryAmmo(CBasePlayer& player, const std::shared_ptr<const CSOLScenarioEntityAccess>& access)
+{
+    const EHANDLE handle(&player);
+    const int spawns = player.m_iNumSpawns;
+    const auto current = [&]()
+    {
+        return access && access->Allowed() && handle.Get<CBasePlayer>() == &player &&
+            player.m_iNumSpawns == spawns && !player.has_disconnected &&
+            !(player.pev->flags & (FL_KILLME | FL_DORMANT)) && player.pev->deadflag == DEAD_NO;
+    };
+    if (!current() || g_supplyPurchase) return false;
+    const int original = player.m_iAccount;
+    struct Restore
+    {
+        ~Restore() { g_supplyPurchase = nullptr; }
+    } restore;
+    g_supplyPurchase = &player;
+    player.AddAccount(32000, RT_PLAYER_RESET, false);
+    for (const int slot : {PRIMARY_WEAPON_SLOT, PISTOL_SLOT})
+    {
+        for (bool first = true; current(); first = false)
+        {
+            const auto before = CSOL_AmmoSnapshot(player);
+            auto* item = player.m_rgpPlayerItems[slot];
+            const EHANDLE weapon(item);
+            const auto* gun = dynamic_cast<const CBasePlayerWeapon*>(item);
+            const int clip = gun ? gun->m_iClip : -1;
+            const bool bought = BuyAmmo(&player, slot, first);
+            if (!current()) break;
+            const bool changed = gun && weapon.Get<CBaseEntity>() == item && gun->m_iClip != clip;
+            if (player.m_iAccount != 32000) player.AddAccount(32000, RT_PLAYER_RESET, false);
+            if (!bought || !current() || (!changed && before == CSOL_AmmoSnapshot(player))) break;
+        }
+    }
+    g_supplyPurchase = nullptr;
+    if (!access || !access->Allowed() || handle.Get<CBasePlayer>() != &player ||
+        player.has_disconnected || player.m_iNumSpawns != spawns) return false;
+    player.AddAccount(original, RT_PLAYER_RESET, false);
+    return current() && player.m_iAccount == original;
 }

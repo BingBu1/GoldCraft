@@ -137,13 +137,20 @@ int main()
     Check(Near(normal.weapon.x+normal.weapon.width,1280)&&Near(normal.weapon.y+normal.weapon.height,712),"original weapon panel retains eight-unit bottom gap");
     Check(Near(normal.portrait.y,564)&&Near(normal.portrait.width,99)&&Near(normal.portrait.height,116),"original portrait rectangle is 99 by 116 at H minus 156");
     Check(Near(normal.card.x,1106)&&Near(normal.card.y,571)&&Near(normal.card.width,170)&&Near(normal.card.height,61),"original selection card uses 61-unit row height");
-    for(auto dimensions:{std::array<int,2>{640,480},{800,600},{1024,768},{1280,720},{1920,1080},{3440,1440}})
+    for(auto dimensions:{std::array<int,2>{640,480},{800,600},{1024,768},{1280,720},{1920,1080},{2560,1440},{3440,1440},{3840,2160}})
     {
         const auto fixed=MakeLayout(dimensions[0],dimensions[1],1);
         Check(Near(fixed.scale,1)&&Near(fixed.card.width,170)&&Near(fixed.card.height,61)&&Near(fixed.portrait.width,99),
             "normal resolutions retain original fixed-pixel panel and glyph sizing");
+        const auto w=float(dimensions[0]),h=float(dimensions[1]);
+        Check(Near(fixed.weapon.x,w-288)&&Near(fixed.weapon.y,h-84)&&Near(fixed.weapon.width,288)&&Near(fixed.weapon.height,76),
+            "right weapon panel keeps its eight-pixel bottom margin through 4K");
+        Check(Near(fixed.character.x,0)&&Near(fixed.character.y,h-93)&&Near(fixed.character.width,288)&&Near(fixed.character.height,85),
+            "left health panel shares the weapon baseline through 4K");
+        Check(Near(fixed.portrait.y,h-156)&&Near(fixed.card.x,w-174)&&Near(fixed.card.y,h-149),
+            "portrait and selection offsets do not grow on wider screens");
     }
-    for(auto dimensions:{std::array<int,2>{640,480},{800,600},{1024,768},{1920,1080},{3440,1440},{320,200}})
+    for(auto dimensions:{std::array<int,2>{640,480},{800,600},{1024,768},{1920,1080},{2560,1440},{3440,1440},{3840,2160},{320,200}})
         for(float user:{-1.f,0.f,.5f,1.f,2.f,100.f,std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity()})
         {
             const auto layout=MakeLayout(dimensions[0],dimensions[1],user);

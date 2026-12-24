@@ -58,7 +58,9 @@ bool Request::Valid()const{
     if(!ledger.Valid()||!event.Valid()||!ValidSteamAccount(account))return false;
     if(operation==Operation::Snapshot)return amount==0&&!reference.Valid()&&(asset.empty()||ValidAsset(asset));
     if(amount<=0||amount>MaximumBalance)return false;
-    if(operation==Operation::CreditCoins)return asset.empty()&&!reference.Valid();
+    if(operation==Operation::CreditCoins)
+        return !reference.Valid() && (asset.empty() || (amount<=1000 &&
+            (asset=="csol_item_258" || asset=="csol_item_259" || asset=="csol_item_260" || asset=="csol_item_300")));
     if(operation==Operation::CreditItem||operation==Operation::DebitItem)return ValidAsset(asset)&&!reference.Valid();
     return operation==Operation::RefundDebit&&ValidAsset(asset)&&reference.Valid()&&reference!=event;
 }

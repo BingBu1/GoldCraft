@@ -6,6 +6,9 @@
 #include <fstream>
 #include <iostream>
 #include <source_location>
+#ifndef CSOL_INTERFACE_TEST
+#include "../csol-hud-style/surface_stub.hpp"
+#endif
 
 namespace fixture
 {
@@ -69,6 +72,7 @@ bool CharacterMenuVisible(){return fixture::character;}
 bool ScenarioMapVoteVisible(){return false;}
 #ifndef CSOL_RESPAWN_ROUTE_TEST
 bool TrySelectNightFlashlight(){return false;}
+bool TrySelectOwnedLantern(){return false;}
 #endif
 bool ShowScenarioRoundHudText(unsigned channel, std::wstring_view text, const std::array<std::uint8_t,3>& color)
 {fixture::noticeChannel=channel;fixture::noticeText=text;fixture::noticeColor=color;++fixture::noticeCount;return true;}
@@ -85,6 +89,22 @@ std::vector<std::byte> ReadResource(const char* path)
 }
 }
 #ifndef CSOL_INTERFACE_TEST
+struct BannerSurface final : vgui::HudTestSurface
+{
+    int width{}, height{}, current{}, alpha{}, calls{};
+    std::array<int,4> area{};
+    vgui::VPANEL GetEmbeddedPanel() override { return 1; }
+    void GetScreenSize(int& w,int& h) override { w=width; h=height; }
+    void DrawSetTexture(int id) override { current=id; }
+    void DrawSetColor(int,int,int,int a) override { alpha=a; }
+    void DrawTexturedPolygon(vgui::VGuiVertex* v,int n) override
+    {
+        fixture::Check(n==4,"banner uses four vertices");
+        if(n!=4)return;
+        ++calls;
+        area={v[0].GetX(),v[0].GetY(),v[2].GetX(),v[2].GetY()};
+    }
+};
 int wmain(int argc,wchar_t**argv)
 {
     try
@@ -203,15 +223,20 @@ int wmain(int argc,wchar_t**argv)
         Check(centerText==L"恭喜！！您已经成功通关！","existing literal all-round server notice becomes Chinese HUD");
         itemSprite=17;Send("HudIcon",Bytes({1,0}));now=130;view.health=0;view.spectator=1;
         DrawScenarioRespawnUi(now,0);
+        Check(!ScenarioItemHudActive(),"observer is outside the live buy-zone repositioning branch");
         Check(draw.size()==5,"dead player still sees item icon, cooldown, multiplier and two digits");
         Check(draw[0].sprite==17&&draw[0].x==10&&draw[0].y==273&&draw[0].rect.left==1&&
             draw[0].rect.right==69&&draw[0].rect.top==1&&draw[0].rect.bottom==28&&draw[0].tint==std::array<int,3>{39,54,8},
             "production native sprite draw uses original fixed pixel crop and dim tint");
-        Check(draw[1].y==286&&draw[1].rect.top==14&&draw[1].tint==std::array<int,3>{91,126,18},
+        Check(draw[1].y==286&&draw[1].rect.top==14&&draw[1].tint==std::array<int,3>{91,125,18},
             "production cooldown crops top and keeps bottom bright");
         Check(draw[2].x==79&&draw[3].x==92&&draw[4].x==105&&draw[3].rect.left==27,
             "original multiplier and decimal digit atlas placement");
         view.health=100;view.spectator=0;
+        Check(ScenarioItemHudActive(),"only a living player with a visible consumable owns the buy-zone anchor");
+        Send("HudIcon",Bytes({0,0}));
+        Check(!ScenarioItemHudActive(),"zero visibility mask releases the anchor");
+        Send("HudIcon",Bytes({1,0}));
         Send("ResetHUD",Bytes({0}));
         Check(state.Active()&&state.Mask()==1&&state.Items()[0].count==11&&state.Items()[0].cooldownEnd==160,
             "real ResetHUD preserves authoritative consumables and timer");
@@ -223,6 +248,26 @@ int wmain(int argc,wchar_t**argv)
         ScenarioRespawnUiFrame();Check(reads==1,"no-surface frame does not attempt graphics IO");
         Send("MPToCL",Bytes({25,9}));DrawScenarioRespawnUi(now,1);
         Check(requested&&intermission,"round outcome survives intermission while input is blocked");
+        BannerSurface capture;
+        surface=&capture;
+        textures[0]=30; textures[1]=31;
+        for (unsigned outcome:{0u,1u})
+        {
+            Send("MPToCL",Bytes({25,8+outcome}));
+            for (const auto [w,h]:std::array<std::pair<int,int>,6>{{
+                {1280,720},{1920,1080},{2560,1440},{3840,2160},{3440,1440},{1024,768}}})
+            {
+                capture.width=w; capture.height=h; capture.calls=0;
+                DrawScenarioRespawnUi(now+.5f,1);
+                Paint();
+                const auto rect=csol::scenario_respawn_ui::OutcomeRect(w,h);
+                Check(capture.calls==1&&capture.current==30+int(outcome)&&capture.alpha==255&&
+                    capture.area==std::array<int,4>{rect.x,rect.y,rect.x+rect.width,rect.y+rect.height},
+                    "production VGUI endpoint fits both images after repeated screen changes");
+            }
+        }
+        textures[0]=textures[1]=0;
+        surface=nullptr;
         Send("InitHUD",Bytes({0}));
         Check(!state.Active()&&!state.Mask()&&!localized&&!TryScenarioHealingSlot(5),"same-map reconnect fully resets and releases slots");
         Check(state.Budget().initial==-2&&state.Budget().remaining==-2&&budgetText.empty()&&budgetTitle.empty(),
@@ -234,6 +279,28 @@ int wmain(int argc,wchar_t**argv)
         Send("HudIcon",Bytes({2,0}));
         Check(!state.Active()&&state.Mask()==2&&state.Items()[1].count==-1,"session is reset before accepting new early mask");
         Check(state.Budget().initial==-2&&budgetText.empty(),"new-session synchronization retires old retry snapshot before next message");
+        itemSprite=17;
+        for(unsigned i=0;i<4;++i) Send("MPToCL",Item(i,0,10));
+        Send("HudIcon",Bytes({15,0}));
+        draw.clear();
+        DrawScenarioRespawnUi(now,0);
+        Check(draw.size()==16,"four available items with one multiply sign and two digits each");
+        for(unsigned i=0;i<4&&draw.size()==16;++i)
+        {
+            const int top=std::array{1,29,57,90}[i], y=std::array{273,316,359,402}[i];
+            const auto* icon=draw.data()+4*i;
+            Check(icon[0].sprite==17&&icon[0].x==10&&icon[0].y==y&&icon[0].rect.top==top&&
+                icon[0].rect.bottom==top+27&&icon[0].tint==std::array{130,180,27},"four native rows");
+            Check(icon[1].x==79&&icon[1].y==y+5&&icon[1].tint==std::array{91,125,18}&&
+                icon[2].x==92&&icon[2].rect.left==27&&icon[3].x==105&&icon[3].rect.left==14,
+                "double tint and original multiply-by-ten glyphs");
+        }
+        Send("HudIcon",Bytes({13,0}));
+        draw.clear(); DrawScenarioRespawnUi(now,0);
+        Check(draw.size()==12&&draw[4].y==359&&draw[8].y==402,"hidden zero stock leaves original row spacing");
+        Send("InitHUD",Bytes({0}));
+        Check(!ScenarioItemHudActive(),"ordinary server retains native buy-zone coordinates");
+
         ShutdownScenarioRespawnUi();Check(!state.Active()&&!surface&&!extension&&!requested,"shutdown retires UI state");
         std::cout<<"scenario_respawn_client checks="<<checks<<" failures="<<failures<<'\n';return failures?1:0;
     }

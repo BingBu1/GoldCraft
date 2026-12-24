@@ -33,7 +33,8 @@ public:
 private:
     struct Work {Request request;Reply reply;bool recovered{},finished{},failedNotice{};};
     void Run(std::stop_token);
-    void DrainRewards();
+    void RetireAcknowledged(const std::deque<EventId>&);
+    void FinishQueuedWork();
     void Publish(Notice,std::stop_token);
     static constexpr std::size_t QueueLimit=256,PendingLimit=10000;
     EventId ledger_;

@@ -29,6 +29,10 @@
 #include "scenario_money.h"
 #include "scenario_recovery_notice.h"
 #include "scenario_drops.h"
+#ifdef GOLDCRAFT_POSTGRES
+#include "scenario_item_bridge.h"
+#include "scenario_inventory_capacity.h"
+#endif
 #include "scenario_entity_lookup.h"
 #include "scenario_runtime.h"
 #include "scenario_death_services.h"
@@ -276,7 +280,7 @@ public:
 class CCSOLScenarioRules final : public CHalfLifeMultiplay, public csol::scenario::TriggerWaveEvents
 {
 public:
-    enum class Phase { Loading, Selecting, Waiting, Starting, Playing, Advancing, Completing, Failed, Complete, FreePlay };
+    enum class Phase { Loading, Selecting, Waiting, Starting, Playing, Advancing, Completing, Failed, Complete, FreePlay, Retry };
     explicit CCSOLScenarioRules(csol::scenario::RulesProfile profile)
         : m_runtime(std::make_shared<CCSOLScenarioRuntime>(profile))
     {
@@ -298,6 +302,342 @@ public:
     }
     std::shared_ptr<CCSOLScenarioRuntime> Runtime() const { return m_runtime; }
     bool ConsumablesPrepared() const { return Ready() && m_itemsPrepared && !m_bRoundTerminating; }
+#ifdef GOLDCRAFT_POSTGRES
+    // Only the main thread allocates a rules object. Its serial is different
+    // even when a replacement map starts at the same round and engine time.
+    inline static std::uint64_t s_inventoryMap{};
+    const std::uint64_t m_inventoryMap{++s_inventoryMap};
+    float m_inventoryPoll{};
+    std::array<float, MAX_CLIENTS+1> m_nextItemHint{};
+    bool m_resuming{};
+    using Item = csol::scenario::consumables::Item;
+    using ItemEffect = csol::scenario::consumables::Effect;
+    using ItemResult = csol::scenario::consumables::Applied;
+    using ItemSnapshot = csol::scenario::consumables::HostSnapshot;
+
+    // Keep the engine lookup/Steam approval boundary outside SDK Read and
+    // Prepare. Normal frames do no inventory SQL once the four counts arrive.
+    void SyncItems(CBasePlayer& player, bool replay)
+    {
+        namespace loot = csol::scenario::loot;
+        auto* items = loot::Items();
+        if (!items || !Ready() || player.m_iTeam != CT || player.has_disconnected ||
+            player.m_bJustConnected || (player.pev->flags & (FL_PROXY | FL_FAKECLIENT))) return;
+        const auto slot = loot::BindItems(player, EntityAccess());
+        if (!slot || !Ready() || loot::Items() != items) return;
+        if (replay) items->Replay(slot);
+        if (Ready() && loot::Items() == items && !items->Loaded(slot)) items->Refresh(slot);
+    }
+
+    bool ReadItems(unsigned slot, ItemSnapshot& out) const
+    {
+        namespace loot = csol::scenario::loot;
+        if (!Ready() || !gpGlobals || !slot || slot > MAX_CLIENTS || m_replaySettings) return false;
+        CBasePlayer* player{};
+        const auto owner = loot::BoundOwner(slot, player);
+        if (!owner || !player || player->m_iTeam != CT || player->m_bJustConnected ||
+            player->m_iJoiningState != JOINED) return false;
+        const EHANDLE handle(player);
+        const auto session = m_runtime->session;
+        const auto state = m_runtime->players->Find(handle);
+        const auto* tables = session->Map().Tables();
+        const auto round = session->Map().RoundGeneration();
+        if (!round || !tables || !state) return false;
+        out = {};
+        out.entity = player;
+        out.runtime = m_runtime;
+        auto& value = out.value;
+        value.stamp = {*owner, m_inventoryMap, round};
+        value.now = gpGlobals->time;
+        value.team = player->m_iTeam;
+        value.deadflag = player->pev->deadflag;
+        value.health = player->pev->health;
+        value.maximumHealth = state->profile.weaponEffectsBlocked21F2 ?
+            state->specialRecoveryMaximum.value_or(0.0f) : player->pev->max_health;
+        value.scenario = true;
+        value.subtype = tables->scenarioType;
+        value.option1C4 = m_runtime->room.moneyOption.value_or(-1);
+        value.terminating = m_bRoundTerminating || m_phase != Phase::Playing ||
+            m_restarting || m_completing || m_applyingFinish || m_resuming;
+        value.useItemsEnabled = !value.terminating && ConsumablesPrepared();
+        if (m_phase == Phase::Retry && !m_restarting && !m_resuming)
+        {
+            value.retryPhase = m_continuation.OfferedPhase();
+            value.retriesRemaining = m_continuation.Remaining();
+        }
+        const auto& life = m_respawns[slot];
+        // Late selection arms the same clock at selection time. Its stale
+        // native m_fDeadTime must not shorten or extend the paid R window.
+        value.deathTime = life.clock.Started();
+        value.deathThinkAllowed = !value.terminating && m_aliveCt > 0 &&
+            player->m_iMenu != Menu_ChooseAppearance && player->pev->iuser1 != 0 &&
+            life.player.Get<CBasePlayer>() == player && life.round == round &&
+            life.userid == owner->userid && life.spawns == player->m_iNumSpawns && life.clock.Armed();
+        value.respawnClockEnabled = IsGameStarted();
+        const auto players = session->Players();
+        const auto upgrades = players ? players->Upgrades(handle) : nullptr;
+        if (const auto* progress = upgrades ? upgrades->State() : nullptr)
+            value.baseTotalLevel = progress->level;
+        csol::scenario::ConfigError error;
+        if (!session->Difficulty().Parameter(15, 6, value.difficultyColumn6, error) ||
+            !session->Difficulty().Parameter(15, 7, value.cooldown.difficultyColumn7, error)) return false;
+        // MP 107AA390: component12 level > 1 adds (level-1) * "<key>Add".
+        // The account-only modifiers 16/17/18 are separate optional inputs.
+        const auto& levels = state->profile.equipment.addonLevels;
+        if (!levels.empty())
+        {
+            const auto equipment = session->Equipment();
+            for (int type : {17, 18})
+            {
+                const auto level = levels.find(type);
+                if (level == levels.end() || level->second <= 0) continue;
+                if (!equipment || equipment->addons.size() <= static_cast<std::size_t>(type)) return false;
+                const auto& addon = equipment->addons[type];
+                const bool recovery = type == 17;
+                float amount = addon.Parameter(recovery ? "CoolTime" : "Percent");
+                if (level->second > 1)
+                    amount += float(level->second - 1) * addon.Parameter(recovery ? "CoolTimeAdd" : "PercentAdd");
+                if (recovery) value.cooldown.recoverySecondsReduction = amount;
+                else value.cooldown.revivalAbilityResult = ((100.0f - amount) / 100.0f) *
+                    (180.0f * value.cooldown.difficultyColumn7);
+            }
+        }
+        return true;
+    }
+
+    bool PrepareItem(const ItemEffect& effect) const
+    {
+        ItemSnapshot snapshot;
+        if (!csol::scenario::loot::ItemsOnline() || !ReadItems(effect.stamp.owner.slot, snapshot) ||
+            snapshot.value.stamp != effect.stamp || m_respawning || m_completing ||
+            m_applyingFinish || m_restarting || m_resuming || m_adminMapVote != AdminMapVote::Idle ||
+            m_mapVoteStarted || m_iSpawnPointCount_CT <= 0) return false;
+        const auto& value = snapshot.value;
+        if (effect.item == Item::Retry)
+            return value.retryPhase && effect.retryPhase == value.retryPhase && m_aliveCt == 0 &&
+                value.retriesRemaining != 0 && value.deadflag != DEAD_NO;
+        return effect.item == Item::Revival && value.deathThinkAllowed && value.deadflag == DEAD_DEAD &&
+            !value.terminating && !m_automaticSpawn.Get();
+    }
+
+    ItemResult SpendRevival(const ItemEffect& effect)
+    {
+        namespace loot = csol::scenario::loot;
+        const unsigned index = effect.stamp.owner.slot;
+        ItemSnapshot snapshot;
+        if (!PrepareItem(effect) || !ReadItems(index, snapshot) || snapshot.value.stamp != effect.stamp)
+            return ItemResult::Declined;
+        auto& player = *snapshot.entity;
+        const EHANDLE handle(&player);
+        const auto& life = m_respawns[index];
+        const auto generation = life.clock.Generation();
+        const auto access = EntityAccess();
+        const auto current = [&]()
+        {
+            if (!Ready() || !access->Allowed() || EntityAccess() != access ||
+                handle.Get<CBasePlayer>() != &player || m_runtime->session->Map().RoundGeneration() != effect.stamp.round ||
+                m_phase != Phase::Playing || m_bRoundTerminating || m_replaySettings) return false;
+            CBasePlayer* same{};
+            return loot::BoundOwner(index, same) == effect.stamp.owner && same == &player &&
+                player.pev->deadflag == DEAD_DEAD && life.clock.Armed() && life.clock.Generation() == generation;
+        };
+        struct Permit
+        {
+            CCSOLScenarioRules& rules;
+            ~Permit()
+            {
+                rules.m_respawning = false;
+                rules.m_automaticSpawn = static_cast<CBaseEntity*>(nullptr);
+                rules.m_automaticSpawnRound = rules.m_automaticSpawnLife = 0;
+            }
+        } permit{*this};
+        m_respawning = true;
+        if (!RefreshRevivalTeam() || !current() || !Spawnable(player) || !current()) return ItemResult::Declined;
+        m_automaticSpawn = handle;
+        m_automaticSpawnRound = effect.stamp.round;
+        m_automaticSpawnLife = generation;
+        if (!FPlayerCanRespawn(&player) || !current() || m_automaticSpawnLife != generation ||
+            !RefreshRevivalTeam() || !current()) return ItemResult::Declined;
+        // Native RoundRespawn consumes this permit, exits observer, calls
+        // the actual equipment/HP pipeline, clears button and nextthink.
+        player.RoundRespawn();
+        if (!Ready() || !access->Allowed() || EntityAccess() != access ||
+            handle.Get<CBasePlayer>() != &player || player.pev->deadflag != DEAD_NO ||
+            player.pev->health <= 0 || m_runtime->session->Map().RoundGeneration() != effect.stamp.round ||
+            loot::BindItems(player, access) != index) return ItemResult::Indeterminate;
+        CBasePlayer* same{};
+        const auto after = loot::BoundOwner(index, same);
+        const auto& before = effect.stamp.owner;
+        return after && same == &player && after->account == before.account && after->userid == before.userid &&
+            after->connection == before.connection && after->life != before.life ?
+            ItemResult::Yes : ItemResult::Indeterminate;
+    }
+
+    bool HasRetry(CBasePlayer& player)
+    {
+        namespace loot = csol::scenario::loot;
+        auto* items = loot::Items();
+        if (!items || !loot::ItemsOnline() || !Ready() || player.m_iTeam != CT ||
+            player.pev->deadflag == DEAD_NO || player.m_iJoiningState != JOINED) return false;
+        const auto slot = loot::BindItems(player, EntityAccess());
+        std::int64_t count{};
+        return slot && Ready() && items == loot::Items() && items->Count(slot, Item::Retry, count) && count > 0;
+    }
+
+    bool BeginRetry()
+    {
+        if (!csol::scenario::loot::ItemsOnline() || m_continuation.Active() ||
+            m_continuation.Remaining() == 0) return false;
+        const auto* tables = m_runtime->session->Map().Tables();
+        if (!tables || tables->scenarioType == 5) return false;
+        const int subtype = tables->scenarioType;
+        bool eligible{};
+        ForPlayers([&](CBasePlayer& player) { if (!eligible) eligible = HasRetry(player); });
+        if (!Ready() || m_phase != Phase::Playing || m_aliveCt != 0 ||
+            !m_continuation.Begin(gpGlobals->time, subtype, eligible)) return false;
+        m_phase = Phase::Retry;
+        m_completionLocked = true;
+        m_iNumTerroristWins = 1;
+        m_bRoundTerminating = true;
+        m_flRestartRoundTime = 0;
+        const auto messages = m_runtime->session->Messages();
+        if (!messages.SendRoundOutcome(false) && Ready())
+            CSOL_RejectGameRules("Scenario retry outcome could not be sent.");
+        return true;
+    }
+
+    ItemResult SpendRetry(const ItemEffect& effect)
+    {
+        ItemSnapshot snapshot;
+        if (!PrepareItem(effect) || !ReadItems(effect.stamp.owner.slot, snapshot) ||
+            snapshot.value.stamp != effect.stamp || m_displayRound >= 255 ||
+            !m_continuation.Accept(effect.retryPhase, gpGlobals->time)) return ItemResult::Declined;
+        const auto session = m_runtime->session;
+        const auto current = [&]()
+        {
+            return Ready() && m_phase == Phase::Retry && m_runtime->session == session &&
+                session->Map().RoundGeneration() == effect.stamp.round && !m_replaySettings;
+        };
+        const auto messages = session->Messages();
+        const int round = static_cast<int>(m_displayRound + 1);
+        snapshot.entity->AddAccount(32000, RT_NONE, true);
+        if (!current() || !messages.SendRetryCountdown(-1) || !current() ||
+            !messages.SendRetryAnnouncement(effect.stamp.owner.slot, round) || !current() ||
+            !PublishRetryBudget() || !current()) return ItemResult::Indeterminate;
+        return ItemResult::Yes;
+    }
+
+    void ResumeRetry()
+    {
+        if (!Ready() || m_phase != Phase::Retry || m_replaySettings || m_resuming) return;
+        const auto session = m_runtime->session;
+        const auto* tables = session->Map().Tables();
+        if (!tables) return;
+        m_iNumTerroristWins = 0;
+        if (tables->scenarioType == 3)
+        {
+            // MP 1138197F uses the full restart virtual only for subtype 3.
+            RestartRound();
+            return;
+        }
+        const auto round = session->Map().RoundGeneration();
+        const auto access = EntityAccess();
+        struct Resume
+        {
+            bool& flag;
+            ~Resume() { flag = false; }
+        } resume{m_resuming};
+        m_resuming = true;
+        m_phase = Phase::Playing;
+        m_completionLocked = false;
+        m_bRoundTerminating = false;
+        m_iRoundWinStatus = WINSTATUS_NONE;
+        m_flRestartRoundTime = 0;
+        const auto current = [&]()
+        {
+            return Ready() && m_phase == Phase::Playing && m_runtime->session == session &&
+                session->Map().RoundGeneration() == round && access->Allowed() &&
+                EntityAccess() == access && !m_replaySettings;
+        };
+        // Re-enter only the native player lifecycle. Keep the current
+        // room, TRG state, live entities, elapsed time and wave cursor.
+        ForPlayers([&](CBasePlayer& player)
+        {
+            const EHANDLE handle(&player);
+            if (!current() || !Spawnable(player) || !current() || handle.Get<CBasePlayer>() != &player ||
+                !PreparePlayer(player) || !current() || handle.Get<CBasePlayer>() != &player) return;
+            player.m_iNumSpawns = 0;
+            player.m_bTeamChanged = false;
+            player.RoundRespawn();
+        });
+        if (!current()) return;
+        for (const char* name : {"zs_follower", "zs_follower_trigger"})
+        {
+            CBaseEntity* previous{};
+            while (current())
+            {
+                auto* entity = CSOL_FindScenarioEntity(previous, name, access);
+                if (!entity || !current() || entity == previous) break;
+                const EHANDLE retained(entity);
+                entity->Restart();
+                if (!current() || retained.Get<CBaseEntity>() != entity) break;
+                previous = entity;
+            }
+        }
+        if (!current()) return;
+        ForPlayers([&](CBasePlayer& player)
+        {
+            if (!current() || player.m_iTeam != CT || player.pev->deadflag != DEAD_NO || player.has_disconnected)
+                return;
+            const EHANDLE handle(&player);
+            if (!CSOL_RefillRetryAmmo(player, access) || !current() || handle.Get<CBasePlayer>() != &player) return;
+            const int capacity = CSOL_PlayerArmorCapacity(&player);
+            if (current() && handle.Get<CBasePlayer>() == &player && !player.has_disconnected &&
+                player.pev->deadflag == DEAD_NO)
+            {
+                player.pev->armorvalue = float(capacity);
+                player.m_iKevlar = ARMOR_VESTHELM;
+            }
+        });
+        if (current()) RefreshRevivalTeam();
+    }
+
+    void UpdateRetry()
+    {
+        if (m_phase != Phase::Retry || !Ready()) return;
+        namespace loot = csol::scenario::loot;
+        const auto session = m_runtime->session;
+        const auto round = session->Map().RoundGeneration();
+        const auto* items = loot::Items();
+        const auto pending = items && loot::ItemsOnline() &&
+            items->RetryPending(m_inventoryMap, round, m_continuation.OfferedPhase());
+        const auto step = m_continuation.Tick(gpGlobals->time, pending);
+        if (step.resume) { ResumeRetry(); return; }
+        if (!step.offer) return;
+        const auto messages = session->Messages();
+        const auto current = [&]()
+        {
+            return Ready() && m_phase == Phase::Retry && m_runtime->session == session &&
+                session->Map().RoundGeneration() == round && !m_replaySettings;
+        };
+        if (!messages.SendRetryCountdown(*step.offer))
+        {
+            if (current()) CSOL_RejectGameRules("Scenario retry countdown could not be sent.");
+            return;
+        }
+        if (step.hint && current()) ForPlayers([&](CBasePlayer& player)
+        {
+            const EHANDLE handle(&player);
+            if (current() && HasRetry(player) && current() && handle.Get<CBasePlayer>() == &player)
+                messages.SendRevivalHint(player.edict(), true);
+        });
+        if (step.expired && current())
+        {
+            m_phase = Phase::Completing;
+            TerminateRound(1.5f, WINSTATUS_TERRORISTS);
+        }
+    }
+#endif
     bool PublishPlayerClips(CBasePlayer* player = nullptr)
     {
         CSOLScenarioSdkScope scope(this);
@@ -665,8 +1005,20 @@ public:
         if (!m_itemsPrepared && m_phase == Phase::Playing && IsGameStarted() &&
             !m_bRoundTerminating && std::isfinite(gpGlobals->time) && gpGlobals->time >= m_freezeUntil - 1.0f)
             m_itemsPrepared = true;
+#ifdef GOLDCRAFT_POSTGRES
+        if (csol::scenario::loot::Items() && Ready() && gpGlobals->time >= m_inventoryPoll)
+        {
+            m_inventoryPoll = gpGlobals->time + 2.0f;
+            ForPlayers([&](CBasePlayer& player) { SyncItems(player, false); });
+            if (!Ready()) return;
+        }
+#endif
         CheckWinConditions();
         if (!Ready()) return;
+#ifdef GOLDCRAFT_POSTGRES
+        UpdateRetry();
+        if (!Ready()) return;
+#endif
         if (!UpdateCustomTime()) return;
         // The movement owner captures its policy during the map's resource
         // preparation. It advances before the scenario gameplay manager.
@@ -1011,6 +1363,9 @@ public:
     void ScenarioCheckWinConditions()
     {
         if (!SelectionReady() || m_completing || m_applyingFinish) return;
+#ifdef GOLDCRAFT_POSTGRES
+        if (m_resuming) return;
+#endif
         const auto runtime = m_runtime;
         int aliveT{}, aliveCt{}, deadT{}, deadCt{};
         InitializePlayerCounts(aliveT, aliveCt, deadT, deadCt);
@@ -1032,6 +1387,9 @@ public:
         }
         else if (m_phase == Phase::Playing && !m_bFreezePeriod && m_aliveCt == 0)
         {
+#ifdef GOLDCRAFT_POSTGRES
+            if (BeginRetry() || !Ready() || m_phase != Phase::Playing || m_aliveCt != 0) return;
+#endif
             // MP 11381350 -> 1138B240 uses a seven-second final loss
             // when the team has no retry item. Hand the deadline to the
             // host's finish policy so observers can enter the next game.
@@ -1674,6 +2032,28 @@ public:
         const auto access = session->Map().EntityAccess();
         const auto round = session->Map().RoundGeneration();
         const EHANDLE handle(&player);
+#ifdef GOLDCRAFT_POSTGRES
+        // Death Think runs before the observer branch. MP checks the team
+        // offer first, even while the round is terminating. Alive R is native.
+        if (player.pev->deadflag != DEAD_NO && player.m_iTeam == CT && !m_resuming)
+        {
+            if (auto* items = csol::scenario::loot::Items(); items && csol::scenario::loot::ItemsOnline())
+            {
+                const bool reload = (player.pev->button & IN_RELOAD) != 0;
+                const int index = player.entindex();
+                if (!Ready() || handle.Get<CBasePlayer>() != &player || !access->Allowed()) return false;
+                if (index > 0 && index <= MAX_CLIENTS && (reload || (player.pev->deadflag == DEAD_DEAD &&
+                    m_phase == Phase::Playing && gpGlobals->time >= m_nextItemHint[index])))
+                {
+                    m_nextItemHint[index] = gpGlobals->time + 1.0f;
+                    const auto bound = csol::scenario::loot::BindItems(player, access);
+                    if (bound && csol::scenario::loot::Items() == items && Ready() && handle.Get<CBasePlayer>() == &player)
+                        items->DeathFrame(bound, player.pev->button, false);
+                    if (!Ready() || handle.Get<CBasePlayer>() != &player || !access->Allowed()) return false;
+                }
+            }
+        }
+#endif
         auto* slot = RespawnState(player, false);
         if (!slot || !slot->clock.Armed()) return OwnsRules();
         const auto life = slot->clock.Generation();
@@ -2747,6 +3127,63 @@ private:
 };
 }
 
+#ifdef GOLDCRAFT_POSTGRES
+namespace csol::scenario::consumables
+{
+namespace
+{
+class LiveItems final : public Gateway
+{
+    static CCSOLScenarioRules* Rules()
+    {
+        return dynamic_cast<CCSOLScenarioRules*>(g_pGameRules);
+    }
+public:
+    bool Read(unsigned slot, HostSnapshot& value) const override
+    {
+        const auto* rules = Rules();
+        return rules && rules->ReadItems(slot, value);
+    }
+    std::optional<persistence::Owner> Owner(unsigned slot) const override
+    {
+        CBasePlayer* player{};
+        return loot::BoundOwner(slot, player);
+    }
+    bool PrepareRevival(const Effect& effect) const override
+    {
+        const auto* rules = Rules();
+        return rules && rules->PrepareItem(effect);
+    }
+    bool PrepareRetry(const Effect& effect) const override { return PrepareRevival(effect); }
+
+    Applied ApplyRevival(const Effect& effect) noexcept override
+    {
+        auto* rules = Rules();
+        try { return rules ? rules->SpendRevival(effect) : Applied::Declined; }
+        catch (...) { return Applied::Indeterminate; }
+    }
+    Applied ApplyRetry(const Effect& effect) noexcept override
+    {
+        auto* rules = Rules();
+        try { return rules ? rules->SpendRetry(effect) : Applied::Declined; }
+        catch (...) { return Applied::Indeterminate; }
+    }
+    void StorageNotice(const Stamp& stamp, persistence::Outcome outcome) noexcept override
+    {
+        CBasePlayer* player{};
+        if (loot::BoundOwner(stamp.owner.slot, player) == stamp.owner && player)
+            ClientPrint(player->pev, HUD_PRINTTALK, persistence::Message(outcome));
+    }
+};
+}
+Gateway& LiveGateway()
+{
+    static LiveItems gateway;
+    return gateway;
+}
+}
+#endif
+
 CSOLScenarioSdkScope::CSOLScenarioSdkScope() : CSOLScenarioSdkScope(g_pGameRules)
 {
     // FreeGameRules may already have unpublished the map. Entry without a raw
@@ -3146,6 +3583,10 @@ bool CSOL_UpdateScenarioHud(CBasePlayer& player, bool force)
         const auto record = FindScenarioRules(g_pGameRules);
         if (!record || record->retired || record->runtime->Closing()) return false;
         auto* rules = dynamic_cast<CCSOLScenarioRules*>(record->rules);
+#ifdef GOLDCRAFT_POSTGRES
+        if (rules) rules->SyncItems(player, true);
+        if (!scope.Current() || handle.Get<CBaseEntity>() != &player) return false;
+#endif
         if (!rules || !rules->PublishPlayerClips(&player) || !scope.Current() ||
             handle.Get<CBaseEntity>() != &player || !rules->PublishRoundClock(&player) || !scope.Current() ||
             handle.Get<CBaseEntity>() != &player || !rules->PublishRetryBudget(&player) || !scope.Current() ||
@@ -3258,6 +3699,24 @@ void CSOL_ScenarioPlayerSpawnStarted(CBasePlayer& player)
 bool CSOL_ScenarioCharacterSkillCommand(CBasePlayer& player, const char* command)
 {
     if (!command) return false;
+#ifdef GOLDCRAFT_POSTGRES
+    if (!Q_strcmp(command, "useitem"))
+    {
+        CSOLScenarioSdkScope scope;
+        if (!scope.Scenario()) return false;
+        if (!scope.Current() || !g_engfuncs.pfnCmd_Argc || !g_engfuncs.pfnCmd_Argv ||
+            CMD_ARGC_() != 2 || !scope.Current()) return true;
+        const char* name = CMD_ARGV_(1);
+        if (!scope.Current() || !name) return true;
+        const bool partial = !Q_strcmp(name, "zbs3");
+        if (!partial && Q_strcmp(name, "zbs10")) return false;
+        const auto slot = csol::scenario::loot::BindItems(player, scope.EntityAccess());
+        if (slot && scope.Current() && csol::scenario::loot::ItemsOnline())
+            if (auto* items = csol::scenario::loot::Items())
+                items->Command(slot, "useitem", partial ? "zbs3" : "zbs10");
+        return true;
+    }
+#endif
     const bool kick = !Q_strcmp(command, "csol_kick");
     const bool cheer = !Q_strcmp(command, "cheer");
     const bool sprintOn = !Q_strcmp(command, "sprintON");

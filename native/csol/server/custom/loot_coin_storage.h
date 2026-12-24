@@ -10,6 +10,13 @@ class CSOLScenarioEntityAccess;
 
 namespace csol::scenario::loot
 {
+// Exactly four of forty equiprobable integer outcomes. Zero is a plain
+// coin credit, including every public supply. Only personal boxes roll.
+constexpr unsigned BonusForTicket(int ticket)
+{
+    return ticket >= 1 && ticket <= 4 ? static_cast<unsigned>(ticket) : 0;
+}
+
 enum class PickupState { Saving, Saved, Failed };
 
 struct PickupReceipt
@@ -25,5 +32,5 @@ void NotifyCredit(CBasePlayer& player, int amount);
 std::optional<std::int64_t> ReadBalance(CBasePlayer& player,
     std::shared_ptr<const CSOLScenarioEntityAccess> access);
 std::shared_ptr<const PickupReceipt> Credit(CBasePlayer& player,
-    std::shared_ptr<const CSOLScenarioEntityAccess> access, int amount);
+    std::shared_ptr<const CSOLScenarioEntityAccess> access, int amount, unsigned bonus = 0);
 }

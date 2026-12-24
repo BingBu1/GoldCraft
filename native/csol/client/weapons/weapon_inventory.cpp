@@ -198,9 +198,9 @@ void Cycle(int slot,int direction,xcommand_t original)
         if(original)original();
         return;
     }
-    if((slot==4 || slot==5) && TryScenarioHealingSlot(slot+1))
+    if((slot==4 || slot==5 || slot==7) && TryScenarioHealingSlot(slot+1))
     {
-        if(slot==4)selected=0;
+        if(slot==7)selected=0;
         return;
     }
     if(slot==6 && TryActivateScenarioAbility())return;

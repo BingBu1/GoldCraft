@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "../../../scenario/core/scenario_respawn_resources.hpp"
+#include "../../../scenario/core/image_panel.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -246,8 +247,8 @@ inline std::array<int, 3> HintColor(unsigned character, unsigned characters, uns
         (mix * target[2] + 40 * (255 - mix)) >> 8};
 }
 
-struct Consumable { int count{-1}; double cooldownEnd{}; float cooldown{}; };
-struct Rect { int x{}, y{}, width{}, height{}; };
+struct Consumable { int count{-1}; float cooldownEnd{}, inverseCooldown{}; };
+using Rect = scenario_hud::ImageRect;
 struct RetryLayout { Rect banner, numbers; };
 inline RetryLayout RetryRects(int width, int height)
 {
@@ -283,13 +284,18 @@ inline std::wstring FormatRetryAnnouncement(std::wstring_view format, std::wstri
     }
     return text;
 }
-inline Rect OutcomeRect(int width, int height)
+inline Rect OutcomePanel(int width, int height)
 {
     if (width <= 0 || height <= 0) return {};
     // 029AD4F0 -> 029C2320 flags18, scale1; native image size410x73.
     return {int((512 - 410 / 2) * (float(width) / 1024)),
         int((165 - 73 / 2) * (float(height) / 768)),
         int(410 * (float(width) / 1024)), int(73 * (float(height) / 768))};
+}
+inline Rect OutcomeRect(int width, int height)
+{
+    // 029C23FE enables fitToPanel on both RoundClear and RoundFail.
+    return scenario_hud::FitImageRect(OutcomePanel(width, height), 410, 73);
 }
 class State
 {
@@ -322,13 +328,19 @@ public:
             active_ = true; budget_ = m.budget; return true;
         }
         if (m.index >= items_.size() || !std::isfinite(m.cooldown) || m.cooldown < 0 ||
-            m.count < -32768 || m.count > 32767 || !std::isfinite(now + m.cooldown)) return false;
+            m.count < -32768 || m.count > 32767 || !std::isfinite(float(now) + m.cooldown) ||
+            (m.cooldown != 0 && !std::isfinite(-1.f / m.cooldown))) return false;
         active_ = true;
         auto& item = items_[m.index];
         item.count = m.count;
         // A zero-cooldown count update does not erase a running cooldown in
         // the original consumer; only nonzero updates call 02A5D6D0.
-        if (m.cooldown != 0) { item.cooldown = m.cooldown; item.cooldownEnd = now + m.cooldown; }
+        if (m.cooldown != 0)
+        {
+            // 02A5B14D -> 02A5D81F and 02A5D85E. The game clock is float.
+            item.inverseCooldown = -1.f / m.cooldown;
+            item.cooldownEnd = float(now) + m.cooldown;
+        }
         return true;
     }
     bool SetMask(std::span<const std::byte> b)
@@ -375,8 +387,10 @@ public:
     {
         if (index >= items_.size() || !std::isfinite(now)) return 27;
         const auto& item = items_[index];
-        if (!item.cooldown) return 0;
-        return int(27 * std::clamp((item.cooldownEnd - now) / item.cooldown, 0.0, 1.0));
+        if (!item.inverseCooldown || float(now) >= item.cooldownEnd) return 0;
+        // 02A4BF71..BFBD: clip the top rows before the second additive draw.
+        const float rows = -(item.cooldownEnd - float(now)) * item.inverseCooldown;
+        return int(27.f * std::clamp(rows, 0.f, 1.f));
     }
     // Called only after AMXX/engine menus have had first refusal. Keep R as
     // IN_RELOAD: MP chooses personal revival260 or round retry300 itself.
@@ -405,6 +419,7 @@ namespace csol::client
 void InitializeScenarioRespawnUi();
 void ResetScenarioRespawnUi();
 void ScenarioRespawnUiFrame();
+bool ScenarioItemHudActive();
 void ScenarioRespawnUiVideoInit();
 void DrawScenarioRespawnUi(float time, int intermission);
 void ShutdownScenarioRespawnUi();

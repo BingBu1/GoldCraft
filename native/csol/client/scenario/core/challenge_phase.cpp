@@ -199,8 +199,8 @@ void PaintPhase()
     if (night && view.health > 0 && !view.spectator &&
         (OwnsLantern() || NightFlashlightSlotAvailable()))
     {
-        const std::wstring_view hint = OwnsLantern() ? L"[5] 提灯" :
-            NightFlashlightHeld() ? L"[F] 开关" : L"[5] 手电筒";
+        const std::wstring_view hint = OwnsLantern() ? L"[8] 提灯" :
+            NightFlashlightHeld() ? L"[F] 开关" : L"[8] 手电筒";
         Text(hint.data(), int(hint.size()), textX + timeWidth + p.padding/2, p.y + p.height / 2);
     }
 }

@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS goldcraft_inventory.account (
     coins bigint NOT NULL DEFAULT 0 CHECK(coins BETWEEN 0 AND 9000000000000000),
     revision bigint NOT NULL DEFAULT 0 CHECK(revision>=0)
 );
+-- Existing R13d rows participate on their first approved login as well.
+ALTER TABLE goldcraft_inventory.account ADD COLUMN IF NOT EXISTS
+    scenario_started boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS goldcraft_inventory.item (
     steam_id bigint NOT NULL REFERENCES goldcraft_inventory.account,
     asset text NOT NULL REFERENCES goldcraft_inventory.asset,
@@ -53,6 +56,7 @@ DECLARE
     saved goldcraft_inventory.event%ROWTYPE;
     source goldcraft_inventory.event%ROWTYPE;
     current_coins bigint; current_item bigint:=0; current_revision bigint;
+    started boolean;
     result text:='applied';
 BEGIN
     IF p_ledger IS DISTINCT FROM (SELECT ledger FROM goldcraft_inventory.schema_version WHERE singleton AND version=1) THEN
@@ -63,7 +67,8 @@ BEGIN
         OR p_amount<0 OR p_amount>9000000000000000
         OR (p_operation=0 AND (p_amount<>0 OR p_reference IS NOT NULL))
         OR (p_operation<>0 AND p_amount=0)
-        OR (p_operation=1 AND p_asset<>'')
+        OR (p_operation=1 AND p_asset<>'' AND (p_amount>1000 OR p_asset NOT IN
+            ('csol_item_258','csol_item_259','csol_item_260','csol_item_300')))
         OR (p_operation IN (2,3,4) AND p_asset !~ '^[a-z0-9_]{1,48}$')
         OR ((p_operation=4)<>(p_reference IS NOT NULL)) OR p_reference=p_event THEN
         RETURN QUERY SELECT 'invalid',0::bigint,0::bigint,0::bigint,false; RETURN;
@@ -81,8 +86,20 @@ BEGIN
         END IF; RETURN;
     END IF;
     INSERT INTO goldcraft_inventory.account(steam_id) VALUES(p_steam) ON CONFLICT DO NOTHING;
-    SELECT a.coins,a.revision INTO current_coins,current_revision
+    SELECT a.coins,a.revision,a.scenario_started INTO current_coins,current_revision,started
         FROM goldcraft_inventory.account a WHERE steam_id=p_steam FOR UPDATE;
+    -- Serialize the one-time bundle with every mutation. Do not turn a
+    -- zero balance into a new grant, even on a pre-existing item account.
+    -- The generic inventory also runs without the optional scenario catalog.
+    IF NOT started AND (SELECT count(*) FROM goldcraft_inventory.asset
+            WHERE (name,original_item_id) IN (('csol_item_258',258),('csol_item_259',259),
+                ('csol_item_260',260),('csol_item_300',300)))=4 THEN
+        INSERT INTO goldcraft_inventory.item(steam_id,asset,quantity)
+            SELECT p_steam,name,10 FROM goldcraft_inventory.asset
+            WHERE original_item_id IN (258,259,260,300)
+            ON CONFLICT DO NOTHING;
+        UPDATE goldcraft_inventory.account SET scenario_started=true WHERE steam_id=p_steam;
+    END IF;
     IF p_asset<>'' THEN
         IF NOT EXISTS(SELECT 1 FROM goldcraft_inventory.asset WHERE name=p_asset) THEN
             RETURN QUERY SELECT 'invalid',current_coins,0::bigint,current_revision,false; RETURN;
@@ -93,8 +110,13 @@ BEGIN
     IF p_operation=0 THEN
         RETURN QUERY SELECT 'applied',current_coins,current_item,current_revision,false; RETURN;
     ELSIF p_operation=1 THEN
-        IF p_amount>9000000000000000-current_coins THEN result:='invalid';
-        ELSE current_coins:=current_coins+p_amount; END IF;
+        -- The optional bonus is part of the same box and idempotency key.
+        IF p_amount>9000000000000000-current_coins OR
+            (p_asset<>'' AND current_item>=9000000000000000) THEN result:='invalid';
+        ELSE
+            current_coins:=current_coins+p_amount;
+            IF p_asset<>'' THEN current_item:=current_item+1; END IF;
+        END IF;
     ELSIF p_operation=2 THEN
         IF p_amount>9000000000000000-current_item THEN result:='invalid';
         ELSE current_item:=current_item+p_amount; END IF;

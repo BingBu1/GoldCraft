@@ -20,7 +20,7 @@ PREFLIGHT = r"""    $coinSetup=Under $package 'CoinSetup.exe'
         exit 0
     }
     if(!$EnableCoins -and !$coinInstalled -and !$env:GOLDCRAFT_CSO_PERSISTENCE_ROOT -and !$PSBoundParameters.ContainsKey('TargetDirectory')){
-        $answer=Read-Host '本机已装 PostgreSQL 18，是否现在创建永久金币库？输入 Y 启用，回车仅更新程序'
+        $answer=Read-Host '本机已装 PostgreSQL 18，是否现在创建永久金币和道具库？输入 Y 启用，回车仅更新程序'
         if($answer -match '^(y|yes)$'){$EnableCoins=$true}
     }
     $coinNew=$false
@@ -30,18 +30,21 @@ PREFLIGHT = r"""    $coinSetup=Under $package 'CoinSetup.exe'
             Write-Host "将连接本机 PostgreSQL 端口 $CoinPort，管理员 $CoinAdmin。请使用平时开服的 Windows 账号。"
             if(!$CoinAdminPassfile){Write-Host '如需密码，请在接下来的提示中输入数据库管理员密码。输入时屏幕不显示字符。'}
         }
+        if($coinInstalled){Write-Host '检测到旧版时将原库升级，沿用原账户和金币。此时才需要在隐藏提示中输入本机数据库管理员密码。'}
         $coinArgs=@('--init',$target,[string]$CoinPort,$CoinAdmin)
         if($CoinAdminPassfile){$coinArgs+='--admin-passfile'}
         & $coinSetup @coinArgs
         if($LASTEXITCODE -ne 0){throw 'Coin setup failed before any server stop or file replacement. Keep existing database and private files.'}
         $coinNew=!$coinInstalled
-        Write-Host '金币库已核验。开服后请在服务端控制台输入 csol_coin_status 查看连接状态。'
+        Write-Host '永久金币和四种道具库已核验。开服后请在服务端控制台输入 csol_coin_status 查看连接状态。'
     }elseif($coinInstalled){
-        Write-Host 'Existing coin configuration retained. Check csol_coin_status after server startup.'
+        & $coinSetup --check $target
+        if($LASTEXITCODE -ne 0){throw 'Use Install-Coins.cmd to upgrade or verify the original R13d ledger before updating the game.'}
+        Write-Host 'Existing coin and item configuration verified.'
     }elseif($env:GOLDCRAFT_CSO_PERSISTENCE_ROOT){
         Write-Host 'Existing external database configuration retained. No new database created.'
     }else{
-        Write-Warning '本次仅更新游戏。未启用永久金币，换图会清空临时余额。要创建金币库请运行 Install-Coins.cmd。'
+        Write-Warning '本次仅更新游戏。未启用永久金币和四种道具，换图会清空临时金币。要创建金币库请运行 Install-Coins.cmd。'
     }
     if(!$coinNew -and !$rows.Count -and (!$journal -or $journal.status -ne 'prepared')){Write-Host 'Already current. No files copied.';exit 0}"""
 

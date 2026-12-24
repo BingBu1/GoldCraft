@@ -136,7 +136,8 @@ struct Fixture {
  }
  explicit Fixture(const std::filesystem::path& root, bool prepareGuest = false, bool nightShop = false,
   int appliedDifficulty = 1, bool machineguns = false, bool legendary = false,
-  const std::string& navigation = {})
+  const std::string& navigation = {}, const std::string& progression = {},
+  Vector playerStart = Vector(0,0,0))
   : guestPurchase(prepareGuest) {
   Require(!active,"one actual rebuy SDK fixture per process");active=this;
   engine.files=oberon_chain::BaseResources();
@@ -192,7 +193,7 @@ struct Fixture {
   // Authored non-map profile capacity; no production eligibility predicate is changed.
   std::string levels="level,experience,unused,health,damage,speed,armor,ammo\r\n";
   for(int i=0;i<=100;++i)levels+=std::to_string(i)+",100,0,1,1,1,1,1000\r\n";
-  engine.files["resource/ZBSVER2/ZBS_neededexp.cso"]=difficulty_test::Encrypt(levels);
+  engine.files["resource/ZBSVER2/ZBS_neededexp.cso"]=progression.empty()?difficulty_test::Encrypt(levels):progression;
   engine.files["resource/item.csv"]+="504,Balrog9,balrog9,Equipment,11,4017\r\n689,Balrog9B,balrog9b,Equipment,11,4029\r\n483,DragonSword,dragonsword,Equipment,11,4016\r\n363,SkullAxe,skullaxe,Equipment,11,4010\r\n525,k3,k3,Equipment,5,197\r\n";
   auto menu=root/"menu.json";
   const auto menuText=std::filesystem::exists(menu)?Read(menu):Resource(root,PresentationResource);
@@ -373,7 +374,7 @@ struct Fixture {
   for(const char* name:{"playerspawn","zombiespawn","zbstrigger"})for(int id:{1,2,30}){
    if(std::strcmp(name,"zbstrigger")&&id!=1)continue;
    auto* ed=Engine::Create(Engine::String(name));auto* entity=CBaseEntity::Instance(ed);
-   if(auto* p=dynamic_cast<CCSOLPlayerSpawn*>(entity)){p->m_iId=id;p->m_iTeam=CT;}
+   if(auto* p=dynamic_cast<CCSOLPlayerSpawn*>(entity)){p->m_iId=id;p->m_iTeam=CT;ed->v.origin=playerStart;}
    if(auto* p=dynamic_cast<CCSOLMonsterSpawn*>(entity)){p->m_iId=id;p->m_iTeam=TERRORIST;p->m_iMaxSpawn=5;}
    if(auto* p=dynamic_cast<CCSOLScenarioTrigger*>(entity)){p->m_iId=id;ed->v.model=Engine::String("*1");}
    Require(engine.api.pfnSpawn(ed)==0,"actual map marker dispatch");ed->v.mins=Vector(-8,-8,-8);ed->v.maxs=Vector(8,8,8);

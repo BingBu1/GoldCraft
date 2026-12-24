@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "message_table.hpp"
+#include "image_panel.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -76,7 +77,6 @@ inline constexpr std::array<ImageDefaults,4> ImageChannels{{
     {10,512,164,512,128},{11,512,222,256,256},
     {12,512,176,256,128},{17,512,218,571,142},
 }};
-struct ImageRect { int x{},y{},width{},height{}; };
 ImageRect DialogueImageRect(unsigned channel,int screenWidth,int screenHeight);
 class State
 {

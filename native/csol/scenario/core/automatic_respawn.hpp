@@ -46,6 +46,7 @@ public:
     }
     void Cancel() { armed_ = false; claimed_ = false; due_ = false; nextNotice_ = 0; }
     bool Armed() const { return armed_; }
+    float Started() const { return started_; }
     std::uint64_t Generation() const { return generation_; }
     Step Poll(float now, float delay)
     {

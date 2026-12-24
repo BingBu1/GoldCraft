@@ -10,6 +10,7 @@ void InitializeWeapons();
 void ShutdownWeapons();
 void ResetWeapons(bool forgetRegistration);
 void WeaponVideoInit();
+void PrepareScenarioHudSprites();
 int AtAttackKnifeHudId();
 int AtAttackFuel();
 void ClearAtAttackFuel();

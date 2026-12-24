@@ -152,6 +152,13 @@ bool Service::Eligible(const Player& player, Item item, bool receipt) const
             player.health > 0 && player.maximumHealth > player.health &&
             player.now > state.until[Index(item)];
     if (player.team != 2) return false;
+    // A DB answer can arrive on the frame the free clock becomes due,
+    // before Gate has run PlayerDeathThink. Never charge that free spawn.
+    float delay = 10.0f;
+    if (player.subtype != 5 && !player.fixedTenSecondRespawn &&
+        !AutomaticDelay(player.baseTotalLevel, player.difficultyColumn6, delay)) return false;
+    if (!FiniteNonnegative(player.deathTime) || !FiniteNonnegative(player.deathTime + delay) ||
+        player.now >= player.deathTime + delay) return false;
     return player.deathThinkAllowed && player.deadflag == 2 && player.option1C4 >= 0 && player.option1C4 != 0x320 &&
         ((HasTimedRevival(player.subtype) && player.respawnClockEnabled) || player.subtype == 5) &&
         (player.subtype == 5 || player.now >= state.until[Index(Item::Revival)]);
@@ -330,6 +337,46 @@ void Service::Publish(const Player& player, Item item, float cooldown)
     if (inventory.known) host_.Inventory(player.stamp, item, cooldown, DisplayCount(inventory.count));
 }
 
+void Service::Visibility(const Player& player, bool force)
+{
+    // MP 114FD0A8..114FD0FE, mode 15. MPToCL quantities and HudIcon
+    // are separate channels. Only positive signed counts enable icons.
+    auto& state = players_[player.stamp.owner.slot];
+    std::uint16_t mask{};
+    for (unsigned i = 0; i < state.inventory.size(); ++i)
+        if (state.inventory[i].known && state.inventory[i].count > 0)
+            mask |= static_cast<std::uint16_t>(1u << i);
+    if (!force && state.visibility == mask) return;
+    state.visibility = mask;
+    host_.Visibility(player.stamp, mask);
+}
+
+bool Service::Loaded(unsigned slot) const
+{
+    if (slot == 0 || slot >= players_.size()) return false;
+    const auto& state = players_[slot];
+    if (!identities_.Current(state.stamp.owner)) return false;
+    for (const auto& inventory : state.inventory) if (!inventory.known) return false;
+    return true;
+}
+
+void Service::Award(unsigned slot, const persistence::Notice& notice)
+{
+    if (busy_ || notice.kind != persistence::NoticeKind::Finished || notice.request.ledger != ledgerId_ ||
+        notice.reply.outcome != persistence::Outcome::Applied ||
+        (notice.request.operation != persistence::Operation::CreditCoins &&
+         notice.request.operation != persistence::Operation::RefundDebit)) return;
+    const auto asset = std::find(Assets.begin(), Assets.end(), notice.request.asset);
+    if (asset == Assets.end()) return;
+    Busy guard(busy_);
+    Player current;
+    if (!Read(slot, current) || current.stamp.owner.account != notice.request.account ||
+        !identities_.Current(current.stamp.owner)) return;
+    auto copy = notice;
+    copy.request.owner = current.stamp.owner;
+    UpdateInventory(copy, static_cast<Item>(asset - Assets.begin()));
+}
+
 bool Service::Replay(unsigned slot)
 {
     if (busy_) return false;
@@ -341,6 +388,7 @@ bool Service::Replay(unsigned slot)
         const float remaining = index < 3 ? std::max(0.0f, players_[slot].until[index] - player.now) : 0.0f;
         Publish(player, static_cast<Item>(index), remaining);
     }
+    Visibility(player, true);
     return true;
 }
 
@@ -380,6 +428,7 @@ void Service::UpdateInventory(const persistence::Notice& notice, Item item)
     if (notice.reply.revision == inventory.revision && inventory.known) return;
     inventory = {notice.reply.itemCount, notice.reply.revision, true};
     Publish(player, item, 0); // Zero changes quantity only in the original HUD.
+    Visibility(player, false);
 }
 
 void Service::Release(Transaction& transaction)
@@ -446,6 +495,7 @@ void Service::Settle(Transaction& transaction, const persistence::Notice& notice
     if (claim != persistence::ClaimResult::Granted) { Refund(transaction); return; }
     // Nothing that can invoke gameplay runs between Claim and Apply.
     const auto applied = host_.Apply(effect);
+    if (applied == Applied::Declined) { Refund(transaction); return; }
     transaction.stage = applied == Applied::Yes ? Stage::Ack : Stage::Uncertain;
     if (applied != Applied::Yes)
     {
