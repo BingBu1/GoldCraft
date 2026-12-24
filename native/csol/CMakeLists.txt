@@ -91,6 +91,7 @@ include(damage_vgui.cmake)
 option(CSOL_BUILD_DAMAGE_TESTS "Build offline damage consumer/session checks" OFF)
 if(CSOL_BUILD_DAMAGE_TESTS)
     add_executable(csol_damage_client_tests ../../tests/csol-damage-display/client.cpp
+        ../../tests/csol-damage-display/session_stub.cpp
         client/scenario/core/damage_display.cpp client/scenario/core/damage_styles.cpp client/scenario/core/damage_numbers.cpp client/session.cpp client/scenario/core/loot_marker.cpp)
     target_compile_features(csol_damage_client_tests PRIVATE cxx_std_20)
     target_include_directories(csol_damage_client_tests PRIVATE ${CSOL_DAMAGE_INCLUDES})

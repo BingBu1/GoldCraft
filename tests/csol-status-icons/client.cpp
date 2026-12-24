@@ -12,8 +12,10 @@
 
 namespace fixture
 {
+extern unsigned sessionBegins,sessionEnds;
 int checks{},forwards{},registrations{},prepares{},resets{},draws{},sessionResets{};
-float now=10,hud=1;
+float now=10,hud=1,drawScale{};
+bool showVitals{},showWeapon{};
 int width=1280,height=720;
 bool screen=true,existing=true;
 std::string level="maps/zs_deadend.bsp";
@@ -52,26 +54,15 @@ namespace csol::client
 {
 cl_enginefunc_t engine{};metahook_api_t* api{};
 void ClearScene(){++fixture::sessionResets;}
-void ResetWeapons(bool){}
-void ResetCamera(){}
-void ResetProjectiles(){}
-void ResetCharacters(){}
-void ResetScenarioKill(){}
-void ResetSirenWave(){}
-void ResetScenarioEffects(){}
-void ResetCharacterSkillEffects(){}
-void ResetScenarioSmoke(){}
-void ResetEliteVisuals(){}
-void ResetScenarioUpgrades(){}
-void ResetScenarioAbilities(){}
-void ResetBossHealth(){}
-void ResetScenarioRoundHud(){}
-void ResetScenarioRespawnUi(){}
-void ResetPlayerClips(){}
+void ResetDamageDisplay(){}
 void ResetStatusIconGraphics(){++fixture::resets;}
 void PrepareStatusIconGraphics(const status::StatusIcons&){++fixture::prepares;}
-void DrawStatusIconGraphics(const status::StatusIcons& icons,int width,int height)
+bool HudStyleVitalsVisible(){return fixture::showVitals;}
+bool HudStyleWeaponVisible(){return fixture::showWeapon;}
+float HudStyleScale(){return 1.25f;}
+void DrawStatusIconGraphics(const status::StatusIcons& icons,int width,int height,float hudScale)
 {
+    fixture::drawScale=hudScale;
     ++fixture::draws;fixture::count=icons.VisibleCount();
     std::array<status::Quad,status::Capacity*2> data;
     std::array<status::ImageSize,status::ImageCount> images;
@@ -118,6 +109,9 @@ void OwnershipAndOptions()
     Check(quads[9].left==787&&quads[10].left==463&&quads[10].top==656&&quads[29].top==620);
     Send(Remove(0));Send(Add(100));Draw(10);Check(count==30);
     Send(Remove(34));Draw(10);Check(count==30); // overflow add never became owned
+    Check(drawScale==0);
+    showVitals=true;Draw(10);Check(drawScale==1.25f);showVitals=false;
+    showWeapon=true;Draw(10);Check(drawScale==1.25f);showWeapon=false;
     const auto previousDraws=draws;hud=0;Draw(20);Check(draws==previousDraws);hud=1;Draw(20);Check(count==30);
 }
 void LifetimeAndLayout()
@@ -144,6 +138,7 @@ void Lifecycle()
     level="maps/zs_deadend.bsp";SynchronizeFrameSession();Draw(101);Check(count==1);
     const auto session=sessionResets;level="maps/cs_assault.bsp";Send(Add(2));Draw(102);
     Check(sessionResets==session+1&&count==1&&quads.size()==1&&quads[0].alpha==1);
+    Check(sessionBegins==sessionEnds && sessionEnds==unsigned(sessionResets));
     level.clear();SynchronizeFrameSession();Draw(103);Check(!count);
     level="maps/zs_deadend.bsp";Send(Add(3));now=200;SynchronizeFrameSession();now=199.8f;SynchronizeFrameSession();Draw(104);Check(count==1);
     now=100;SynchronizeFrameSession();Draw(100);Check(count==1); // Clock correction is not a new connection.

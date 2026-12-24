@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../runtime.hpp"
+#include "../../user_message_chain.hpp"
 #include "../../resource_refresh.hpp"
 #include "damage_display.hpp"
 #include <algorithm>
@@ -90,9 +91,9 @@ void InitializeDamagePreferences()
 void InitializeDamageDisplay()
 {
     InitializeDamagePreferences();
-    const auto old = api->HookUserMsg(damage::MessageName, ReceiveDamage);
-    if (old != ReceiveDamage) previous = old;
-    if (!old) engine.pfnHookUserMsg(damage::MessageName, ReceiveDamage);
+    // HUD_Init can retain the MPToCL chain. Installing the same consumer again
+    // would make its later wrappers part of its own downstream path.
+    InstallChainedUserMessage(damage::MessageName, ReceiveDamage, previous);
 }
 void ResetDamageDisplay() { numbers.Reset(); activeSkin = -1; }
 void DamageDisplayFrame()
