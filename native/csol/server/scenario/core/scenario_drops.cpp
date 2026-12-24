@@ -272,6 +272,9 @@ private:
     friend class CCSOLScenarioDrops;
     std::shared_ptr<CCSOLScenarioDrops> m_owner;
     std::shared_ptr<const loot::PickupReceipt> m_receipt;
+    EHANDLE m_creditRecipient;
+    std::uint64_t m_creditGeneration{};
+    int m_creditLife{};
     std::uint64_t m_round{};
     float m_retry{};
     bool m_claimed{};
@@ -505,8 +508,19 @@ void CCSOLRoadSupply::CheckCredit()
         return;
     }
     const bool saved = m_receipt->state == loot::PickupState::Saved;
+    const auto user = m_creditRecipient;
+    const auto generation = m_creditGeneration;
+    const int life = m_creditLife;
+    m_creditRecipient = EHANDLE{};
     m_receipt.reset();
-    if (saved) { Finish(); return; }
+    if (saved)
+    {
+        Finish();
+        auto* player = scope.Current() ? owner->Recipient(user, generation) : nullptr;
+        if (HumanSurvivor(player) && player->IsAlive() && player->m_iNumSpawns == life)
+            EMIT_SOUND_DYN(player->edict(), CHAN_ITEM, PickupSound, 1.0f, 0.8f, 0, 100);
+        return;
+    }
     SetThink(nullptr);
     SetTouch(&CCSOLRoadSupply::Pickup);
 }
@@ -577,7 +591,8 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
         break;
     case Kind::Weapon:
     {
-        const int index = RANDOM_LONG(0, guns.count - 1);
+        const road::WeaponDraw draw(guns.ids.data(), guns.count, csol::scenario_arms::Svd);
+        const int index = draw.Index(RANDOM_LONG(0, draw.Tickets() - 1));
         if (!current() || index < 0 || index >= guns.count) return;
         struct Grant { CBasePlayer* player; int weapon; } grant{player,guns.ids[index]};
         granted = CSOL_WithInternalWeaponGrant(*player, +[](void* data)
@@ -596,6 +611,9 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
             auto receipt = loot::Credit(*player, owner->m_session->Map().EntityAccess(), amount);
             if (!receipt || !live()) return;
             m_receipt = std::move(receipt);
+            m_creditRecipient = user;
+            m_creditGeneration = generation;
+            m_creditLife = life;
             SetTouch(nullptr);
             SetThink(&CCSOLRoadSupply::CheckCredit);
             pev->nextthink = gpGlobals->time + .1f;
@@ -612,7 +630,9 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
     Finish();
     if (!notify || !scope.Current() || owner->Recipient(user, generation) != player ||
         player->m_iNumSpawns != life) return;
-    if (credited) loot::NotifyCredit(*player, credited);
+    EMIT_SOUND_DYN(player->edict(), CHAN_ITEM, PickupSound, 1.0f, 0.8f, 0, 100);
+    if (credited && scope.Current() && owner->Recipient(user, generation) == player &&
+        player->m_iNumSpawns == life) loot::NotifyCredit(*player, credited);
 }
 
 // EXPORT member-function definitions must have external linkage in the SDK.

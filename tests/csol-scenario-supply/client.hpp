@@ -237,6 +237,24 @@ void Markers()
     Check(!messages[road::Message](road::Message,2,packet.data()) && draw(0) == 3);
     Send(road::Message,{std::byte{0}}); Check(draw(0) == 0);
     Send(road::Message,packet); Check(draw(0) == 3);
+    for (int count = 4; count <= 7; ++count)
+    {
+        packet[0] = std::byte(count);
+        for (int value : {394*count, 0, -32})
+            for (int shift = 0; shift < 32; shift += 8)
+                packet.push_back(std::byte((unsigned(value*8)>>shift)&255));
+        Send(road::Message,packet);
+        Check(draw(0) == count && rectangles.size() == 9*count);
+        Check(distances.back() == std::to_string(10*count)+"m");
+    }
+    Check(packet.size() == 85 && !messages[road::Message](road::Message,84,packet.data()));
+    packet[0] = std::byte{8};
+    packet.resize(97);
+    Check(!messages[road::Message](road::Message,97,packet.data()) && draw(0) == 7);
+    packet.resize(73);
+    packet[0] = std::byte{6};
+    Send(road::Message,packet);
+    Check(draw(0) == 6 && distances.back() == "60m");
     Check(sounds.size() == 1);
     announce();
     Check(sounds.size() == 2 && sounds.back() == "zombi/zombi_box.wav");

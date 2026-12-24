@@ -9,7 +9,7 @@
 
 namespace csol::scenario::supply
 {
-inline constexpr std::size_t Limit = 3;
+inline constexpr std::size_t Limit = 7;
 inline constexpr char BoxModel[] = "models/supplybox.mdl";
 inline constexpr char Message[] = "CsoRoadSupply";
 // The original MPToCL cue is separate from the persistent marker snapshot.
@@ -48,7 +48,7 @@ struct Snapshot
 };
 
 
-// At most two existing markers can obstruct a candidate. The closest free
+// Up to six existing markers can obstruct a candidate. The closest free
 // point is either the projection itself or on an edge of a reserved label.
 struct MarkerLayout
 {
@@ -154,7 +154,33 @@ bool Road(World& world, Point start, float dx, float dy, Point& floor)
         }
     return world.Visible(floor);
 }
-inline constexpr int MinInterval = 30, MaxInterval = 45;
+// User-custom timing: wide jitter, resampled after each opportunity.
+inline constexpr int MinInterval = 45, MaxInterval = 80;
+
+// Keep the hero at 5% of weapon awards regardless of the number of
+// eligible ordinary guns. Each ordinary gun contributes 20 tickets:
+// one for the hero and 19 for itself. Without both tiers, draw uniformly.
+struct WeaponDraw
+{
+    int count, hero = -1;
+    static constexpr int TicketsPerGun = 20;
+
+    constexpr WeaponDraw(const int* ids, int size, int heroId) : count(size)
+    {
+        if (size > 1)
+            for (int i = 0; i < size; ++i)
+                if (ids[i] == heroId) { hero = i; break; }
+    }
+    constexpr int Tickets() const { return hero < 0 ? count : (count - 1) * TicketsPerGun; }
+    constexpr int Index(int ticket) const
+    {
+        if (ticket < 0 || ticket >= Tickets()) return -1;
+        if (hero < 0) return ticket;
+        if (ticket % TicketsPerGun == 0) return hero;
+        const int ordinary = ticket / TicketsPerGun;
+        return ordinary + (ordinary >= hero);
+    }
+};
 
 enum class Reward : std::uint8_t { Ammo, HealthArmor, Weapon, Coins, None };
 

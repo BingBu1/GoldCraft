@@ -153,12 +153,32 @@ int main()
         }
         assert(seen == mask);
     }
+    for (int size = 0; size <= 32; ++size)
+        for (int hero = -1; hero < size; ++hero)
+        {
+            std::array<int, 32> ids{}, hits{};
+            if (hero >= 0) ids[hero] = arms::Svd;
+            const WeaponDraw draw(ids.data(), size, arms::Svd);
+            assert(draw.Index(-1) == -1 && draw.Index(draw.Tickets()) == -1);
+            for (int ticket = 0; ticket < draw.Tickets(); ++ticket)
+            {
+                const int i = draw.Index(ticket);
+                assert(i >= 0 && i < size);
+                ++hits[i];
+            }
+            for (int i = 0; i < size; ++i)
+                if (hero < 0 || size == 1) assert(hits[i] == 1);
+                else if (i == hero) assert(100 * hits[i] == 5 * draw.Tickets());
+                else assert(hits[i] * (size - 1) * 100 == 95 * draw.Tickets());
+        }
+    std::puts("PASS eligible pools 0..32, 5% hero and uniform ordinary draws, singleton and invalid tickets");
     Clock timer;
     assert(!timer.Begin(7, false) && !timer.Due(100));
     assert(!timer.Begin(7, true) && timer.Due(100));
     timer.Blocked(100);
     assert(!timer.Due(100.99f) && timer.Due(101));
-    for (int gap = 30; gap <= 45; ++gap)
+    static_assert(MinInterval == 45 && MaxInterval == 80);
+    for (int gap = MinInterval; gap <= MaxInterval; ++gap)
     {
         timer.Schedule(200, gap);
         assert(!timer.Begin(7, true) && !timer.Due(200 + gap - .01f) && timer.Due(200 + gap));
@@ -225,7 +245,8 @@ int main()
     }
     std::puts("PASS 100 coincident marker groups, center, corners, edge clamps at four resolutions");
     Snapshot markers;
-    unsigned char packet[37]{1, 8,0,0,0, 0xf8,0xff,0xff,0xff, 0x40,0x9c,0,0};
+    static_assert(Limit == 7);
+    unsigned char packet[97]{1, 8,0,0,0, 0xf8,0xff,0xff,0xff, 0x40,0x9c,0,0};
     assert(markers.Read(packet, 13) && markers.count == 1);
     assert(markers.boxes[0][0] == 1 && markers.boxes[0][1] == -1 && markers.boxes[0][2] == 5000);
     for (int i = 0; i < 37; ++i) if (i != 13) assert(!markers.Read(packet, i));
@@ -233,8 +254,16 @@ int main()
     assert(!markers.Read(packet, 37) && markers.count == 1);
     packet[0] = 3;
     assert(markers.Read(packet, 37) && markers.count == 3);
+    for (int count = 4; count <= 7; ++count)
+    {
+        packet[0] = static_cast<unsigned char>(count);
+        assert(markers.Read(packet, 1 + 12*count) && markers.count == count);
+    }
+    for (int size = 0; size < 85; ++size) assert(!markers.Read(packet, size) && markers.count == 7);
+    packet[0] = 8;
+    assert(!markers.Read(packet, 97) && markers.count == 7);
     packet[0] = 0;
     assert(markers.Read(packet, 1) && markers.count == 0);
     std::puts("PASS walkable corridor, wall, gap, unsupported corner, tall step, occlusion and marker snapshots");
-    std::puts("PASS 100 opening rolls, 16 eligibility masks, 16 intervals, blocked/paused/round transitions");
+    std::puts("PASS 100 opening rolls, 16 eligibility masks, 36 intervals (45..80s), blocked/paused/round transitions");
 }

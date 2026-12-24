@@ -26,11 +26,12 @@ namespace fs = std::filesystem;
 
 std::vector<std::string> eventNames, fired;
 std::vector<std::vector<std::uint8_t>> snapshots, gunPackets;
-int startRoll{}, startDraws{}, delay = 30, rewardRoll{}, weaponRoll{}, hullCalls{};
+int startRoll{}, startDraws{}, delay = road::MinInterval, rewardRoll{}, weaponRoll{}, hullCalls{};
 bool wall{}, hole{}, blockedMuzzle{}, unsafeFloor{}, movingFloor{}, occupied{}, occluded{};
 bool seam{}, cornerSeam{}, hiddenSeam{}, thinRidge{};
 edict_t* alternateSupport{};
-int spawnCues{}, precachedCues{}, soundChannel{}, messageDest{};
+int spawnCues{}, pickupCues{}, precachedCues{}, soundChannel{}, messageDest{};
+auto originalEmit = g_engfuncs.pfnEmitSound;
 std::vector<int> soundBytes;
 auto originalEnd = g_engfuncs.pfnMessageEnd;
 int trailCount{}, blastCount{}, launchCount{};
@@ -177,7 +178,7 @@ void World(Fixture& f)
     };
     g_engfuncs.pfnRandomLong = [](int32 low,int32 high) -> int32 {
         if (low == 1 && high == 100 && startRoll) { ++startDraws; return startRoll; }
-        if (low == 30 && high == 45) return delay;
+        if (low == 45 && high == 80) return delay;
         if (low == 1 && high <= 4 && rewardRoll) return std::min(int(high),rewardRoll);
         if (low == 0 && high > 0 && weaponRoll) return std::min(int(high),weaponRoll);
         return low;
@@ -191,6 +192,18 @@ void World(Fixture& f)
         Require(event && event <= eventNames.size(),"registered fire event");
         Check(source == Fixture::active->player->edict() && flags == FEV_NOTHOST,"predicted local event isolated");
         fired.push_back(eventNames.at(event-1));
+    };
+    originalEmit = g_engfuncs.pfnEmitSound;
+    g_engfuncs.pfnEmitSound = [](edict_t* ed, int channel, const char* name, float volume,
+                               float attenuation, int flags, int pitch) {
+        if (!std::strcmp(name,"zombi/Get_Box.wav"))
+        {
+            Check(ed == Fixture::active->player->edict() && channel == CHAN_ITEM &&
+                  volume == 1 && attenuation == .8f && !flags && pitch == 100,
+                  "confirmed pickup uses original recipient, channel and sound parameters");
+            ++pickupCues;
+        }
+        originalEmit(ed, channel, name, volume, attenuation, flags, pitch);
     };
     f.engine.onSound = [](edict_t*,const char* name) {
         if (!std::strcmp(name,arm::LauncherSound)) ++launchCount;
@@ -592,26 +605,53 @@ void Clock(Fixture& f)
     gpGlobals->time += 1; drops.UpdateSupplies(true);
     Check(Boxes().empty() && !spawnCues,"engine refused creation, no spawn sound");
     g_engfuncs.pfnCreateNamedEntity = create;
-    gpGlobals->time += 1; delay = 30;
+    gpGlobals->time += 1; delay = road::MinInterval;
     drops.UpdateSupplies(true); Counts(f,1);
     Check(spawnCues == 1,"first successful spawn makes exactly one sound");
     Check(Boxes()[0]->v.origin.x > p.pev->origin.x && Boxes()[0]->v.origin.z == 0,"in front and on floor");
     p.pev->v_angle.y = 90;
-    gpGlobals->time += 29.5f; drops.UpdateSupplies(true); Counts(f,1);
-    delay = 45; gpGlobals->time += .5f; drops.UpdateSupplies(true); Counts(f,2);
+    gpGlobals->time += road::MinInterval - .5f; drops.UpdateSupplies(true); Counts(f,1);
+    delay = road::MaxInterval; gpGlobals->time += .5f; drops.UpdateSupplies(true); Counts(f,2);
     p.pev->v_angle.y = 180;
-    gpGlobals->time += 44.5f; drops.UpdateSupplies(true); Counts(f,2);
+    gpGlobals->time += road::MaxInterval - .5f; drops.UpdateSupplies(true); Counts(f,2);
     gpGlobals->time += .5f; drops.UpdateSupplies(true); Counts(f,3);
+    for (float yaw : {270.f, 45.f, 135.f, 225.f})
+    {
+        p.pev->v_angle.y = yaw;
+        const auto expected = Boxes().size() + 1;
+        gpGlobals->time += 80;
+        drops.UpdateSupplies(true);
+        Counts(f,expected);
+    }
+    Check(snapshots.back().size() == 85 && spawnCues == 7,"seven crates and seven cues");
     const int before = hullCalls;
-    gpGlobals->time += 180; drops.UpdateSupplies(true); Counts(f,3);
-    Check(before == hullCalls && spawnCues == 3,"full scene has no search, queued spawns or extra sound");
+    gpGlobals->time += 180; drops.UpdateSupplies(true); Counts(f,7);
+    Check(before == hullCalls && spawnCues == 7,"full scene has no search, queued spawns or extra sound");
     const auto updates = snapshots.size();
-    drops.RefreshSupplyMarkers(); drops.UpdateSupplies(true); Counts(f,3);
-    Check(snapshots.size() == updates+1 && spawnCues == 3,"marker resync never replays the cue");
+    drops.RefreshSupplyMarkers(); drops.UpdateSupplies(true); Counts(f,7);
+    Check(snapshots.size() == updates+1 && spawnCues == 7,"marker resync never replays the cue");
+    const auto boxes = Boxes();
+    auto claim = [&](edict_t* box, int left) {
+        Primary(f,arm::Svd).m_iClip = 1;
+        rewardRoll = 1;
+        CBaseEntity::Instance(box)->Touch(&p);
+        Require(box->v.flags & FL_KILLME, "every supply slot accepts a pickup");
+        drops.UpdateSupplies(true);
+        Counts(f,left);
+        Engine::Remove(box);
+    };
+    claim(boxes[3],6);
+    p.pev->v_angle.y = 315;
+    gpGlobals->time += 79.5f; drops.UpdateSupplies(true); Counts(f,6);
+    gpGlobals->time += .5f; drops.UpdateSupplies(true); Counts(f,7);
+    Check(spawnCues == 8 && pickupCues == 1,"only the newly freed slot refills at the next opportunity");
+    int left = 7;
+    for (auto* box : Boxes()) claim(box,--left);
+    Check(pickupCues == 8 && spawnCues == 8,"all seven slots and the replacement pay once");
     drops.UpdateSupplies(false); Counts(f,0);
     drops.UpdateSupplies(true); Counts(f,1);
     drops.UpdateSupplies(false); Counts(f,0);
-    Check(spawnCues == 4,"one sound on a new combat start, none during cleanup");
+    Check(spawnCues == 9 && pickupCues == 8,"new combat sounds once, cleanup is silent");
 }
 void Hazards(Fixture& f)
 {
@@ -668,14 +708,14 @@ void Pickup(Fixture& f,int roll)
     auto* box = Boxes().front();
     auto* supply = CBaseEntity::Instance(box);
     p.pev->flags |= FL_FAKECLIENT; supply->Touch(&p); p.pev->flags &= ~FL_FAKECLIENT;
-    Check(!(box->v.flags & FL_KILLME),"bot cannot take a team crate");
+    Check(!(box->v.flags & FL_KILLME) && pickupCues == 0,"bot cannot claim or play pickup sound");
     rewardRoll = roll;
     if (roll == 3)
     {
         f.rejectDeployId = arm::AK;
         supply->Touch(&p);
         Require(!(box->v.flags & FL_KILLME) && &Primary(f,arm::Svd) == &w &&
-            CSOL_SvdGrenades(w) == 3 && w.m_iClip == 2,"failed swap keeps public supply and old SVD");
+            CSOL_SvdGrenades(w) == 3 && w.m_iClip == 2 && pickupCues == 0,"failed swap keeps public supply, old SVD and remains silent");
         f.rejectDeployId = 0;
         gpGlobals->time += .5f;
     }
@@ -683,7 +723,7 @@ void Pickup(Fixture& f,int roll)
     Require(box->v.flags & FL_KILLME,"real pickup consumed one crate");
     drops.UpdateSupplies(true); Counts(f,0);
     supply->Touch(&p);
-    Check(spawnCues == 1,"pickup and retries never emit a second spawn cue");
+    Check(spawnCues == 1 && pickupCues == 1,"successful pickup sounds exactly once; duplicate Touch is silent");
     Check(rebuy_test::Equal(saved,p.m_rebuyStruct) && f.debits.empty() && p.m_iAccount == 16000,
           "public award neither bills nor alters F2");
     Check((roll == 2 ? p.pev->health == 220 && p.pev->armorvalue == armor :
@@ -702,6 +742,43 @@ void Pickup(Fixture& f,int roll)
     Engine::Remove(box);
     Check(!drops.RegisteredCount(),"private entity retirement leaves no live supply");
 }
+void Hero(Fixture& f)
+{
+    auto& p = *f.player;
+    const auto pool = CSOL_SupplyGuns(p);
+    const road::WeaponDraw draw(pool.ids.data(), pool.count, arm::Svd);
+    Require(draw.hero >= 0 && pool.count > 2, "unowned SVD EX is eligible");
+    std::array<int, 32> hits{};
+    for (int ticket = 0; ticket < draw.Tickets(); ++ticket)
+    {
+        const int index = draw.Index(ticket);
+        Require(index >= 0 && index < pool.count, "award stays within the real eligible pool");
+        Check(pool.ids[index] != arm::AK, "never select the already carried primary");
+        ++hits[index];
+    }
+    for (int i = 0; i < pool.count; ++i)
+        Check(pool.ids[i] == arm::Svd ? hits[i] * 100 == 5 * draw.Tickets() : hits[i] == 19,
+              "five percent hero, all ordinary guns equally likely");
+    // Keep both ammo and health eligible so the third choice is a weapon.
+    Primary(f, arm::AK).m_iClip = 1;
+    p.pev->health = 100;
+    p.pev->max_health = 220;
+    rewardRoll = 3;
+    f.runtime->drops->UpdateSupplies(true);
+    Counts(f, 1);
+    auto* box = Boxes().front();
+    auto* supply = CBaseEntity::Instance(box);
+    supply->Touch(&p);
+    Require(box->v.flags & FL_KILLME, "rare award consumed its public box");
+    auto& gun = Primary(f, arm::Svd);
+    Check(gun.m_iClip == 45 && CSOL_SvdGrenades(gun) == 60 && pickupCues == 1,
+          "rare supply grants the strengthened hero SVD with one pickup cue");
+    supply->Touch(&p);
+    Check(pickupCues == 1, "repeated Touch cannot replay hero pickup sound");
+    const auto next = CSOL_SupplyGuns(p);
+    Check(std::find(next.ids.begin(), next.ids.begin()+next.count, arm::Svd) == next.ids.begin()+next.count,
+          "carried hero is removed from the pool");
+}
 }
 int main(int argc,char** argv)
 {
@@ -714,7 +791,7 @@ int main(int argc,char** argv)
         rebuy_test::PreparePurchaseSettings(fs::absolute(argv[0]).parent_path()/(group+"-game"),false,false,group);
         Fixture f(root,false,false,2,false,false,group == "routes" ? DirectedNavigation() : std::string{});
         World(f); Load(f,root);
-        const int id = group == "ak" ? arm::AK : group == "mp7" ? arm::DualMP7 : arm::Svd;
+        const int id = (group == "ak" || group == "hero") ? arm::AK : group == "mp7" ? arm::DualMP7 : arm::Svd;
         Open(f,id);
         if (group == "ak" || group == "mp7" || group == "svd") AmmoAndSwitch(f,id);
         else if (group == "launcher") Launcher(f);
@@ -726,6 +803,7 @@ int main(int argc,char** argv)
         else if (group == "health") Pickup(f,2);
         else if (group == "weapon") Pickup(f,3);
         else if (group == "coins") Pickup(f,4);
+        else if (group == "hero") Hero(f);
         else Require(false,"unknown supply group");
     }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 2; }
