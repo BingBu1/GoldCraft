@@ -7,6 +7,7 @@
 #ifdef GOLDCRAFT_POSTGRES
 #include "../persistence/runtime_config.hpp"
 #include "../persistence/steam_identity.h"
+#include "../../../include/goldcraft/steam_approval_api.hpp"
 #include "../persistence/worker.hpp"
 #include "../scenario/core/scenario_entity_lookup.h"
 
@@ -95,30 +96,97 @@ void NotifyCredit(CBasePlayer& player, int amount)
     ClientPrint(player.pev, HUD_PRINTTALK, message);
 }
 
+namespace
+{
+void CoinStatus()
+{
+    if (!persistent) { SERVER_PRINT("[coins] map-only (no permanent account configured)\n"); return; }
+#ifdef GOLDCRAFT_POSTGRES
+    if (!storage) { SERVER_PRINT("[coins] unavailable: check private configuration\n"); return; }
+    auto& worker = storage->worker;
+    if (worker.State() == persistence::WorkerState::StorageFailed)
+    {
+        SERVER_PRINT("[coins] unavailable: outbox locked, damaged or inaccessible\n");
+        return;
+    }
+    const auto last = worker.LastOutcome();
+    const char* state = last == persistence::Outcome::Applied ? "verified" :
+        last == persistence::Outcome::Cancelled ? "waiting" :
+        last == persistence::Outcome::Unavailable ? "offline" :
+        last == persistence::Outcome::WrongLedger ? "wrong-ledger" : "rejected";
+    namespace approval = goldcraft::steamapproval;
+    const auto lookup = persistence::ResolveSteamApprovalLookup();
+    const auto* api = lookup ? static_cast<const approval::Api*>(lookup(approval::ApiName)) : nullptr;
+    const bool compatible = api && api->version == approval::ApiVersion && api->size == sizeof(*api) &&
+        api->getApproved && api->isCurrent;
+    char message[160]{};
+    Q_snprintf(message, sizeof(message), "[coins] PostgreSQL last=%s pending=%u engine=%s\n",
+        state, static_cast<unsigned>(worker.Pending()),
+        compatible ? "present" : "missing");
+    SERVER_PRINT(message);
+    worker.CheckNow();
+#else
+    SERVER_PRINT("[coins] unavailable: PostgreSQL was not compiled in\n");
+#endif
+}
+}
+
 void Initialize()
 {
     if (initialized) return;
     initialized = true;
+    if (g_engfuncs.pfnAddServerCommand) ADD_SERVER_COMMAND("csol_coin_status", CoinStatus);
     const char* directory = std::getenv("GOLDCRAFT_CSO_PERSISTENCE_ROOT");
     persistent = directory && *directory;
-    if (!persistent) return;
 #ifdef GOLDCRAFT_POSTGRES
     try
     {
         char gameDirectory[512]{};
-        GET_GAME_DIR(gameDirectory);
+        if (g_engfuncs.pfnGetGameDir) GET_GAME_DIR(gameDirectory);
         gameDirectory[sizeof(gameDirectory) - 1] = 0;
         if (*gameDirectory)
         {
             const auto game = std::filesystem::absolute(std::filesystem::u8path(gameDirectory)).lexically_normal();
-            const std::array roots{game, game.parent_path() / L"cstrike_downloads"};
-            const persistence::RuntimeFiles files{EnvironmentPath(L"GOLDCRAFT_CSO_PERSISTENCE_ROOT"),
-                EnvironmentPath(L"PGSERVICEFILE"), EnvironmentPath(L"PGPASSFILE")};
+            const auto server = game.parent_path();
+            const std::array roots{game, server / L"cstrike_downloads", server / L"launcher-public"};
             persistence::Configuration config;
             std::string diagnostic;
-            if (persistence::LoadRuntimeConfiguration(files, roots, config, diagnostic))
+            bool loaded{};
+            if (persistent)
             {
-                if (config.enabled) storage = std::make_unique<Storage>(config);
+                const persistence::RuntimeFiles files{EnvironmentPath(L"GOLDCRAFT_CSO_PERSISTENCE_ROOT"),
+                    EnvironmentPath(L"PGSERVICEFILE"), EnvironmentPath(L"PGPASSFILE")};
+                loaded = persistence::LoadRuntimeConfiguration(files, roots, config, diagnostic);
+            }
+            else
+            {
+                // The packaged dedicated server starts in <root>/cs. The
+                // installer creates a private sibling outside all game trees.
+                if (_wcsicmp(server.filename().c_str(), L"cs") ||
+                    _wcsicmp(game.filename().c_str(), L"cstrike")) return;
+                const auto local = server.parent_path() / persistence::CoinDirectory;
+                std::error_code error;
+                const auto status = std::filesystem::symlink_status(local, error);
+                if (status.type() == std::filesystem::file_type::not_found)
+                {
+                    if (g_engfuncs.pfnServerPrint) SERVER_PRINT("[coins] map-only. Run Install-Coins.cmd to enable PostgreSQL.\n");
+                    return;
+                }
+                // A broken or unreadable installation cannot silently award
+                // disposable map coins. Explicit service settings take precedence.
+                persistent = true;
+                if (std::getenv("PGPASSWORD") || std::getenv("PGSERVICE"))
+                    diagnostic = "Clear PGPASSWORD/PGSERVICE for the dedicated local coin login";
+                else loaded = persistence::LoadLocalCoins(local, roots, config, diagnostic);
+            }
+            if (loaded)
+            {
+                if (config.enabled)
+                {
+                    storage = std::make_unique<Storage>(config);
+                    if (g_engfuncs.pfnServerPrint)
+                        SERVER_PRINT("[coins] PostgreSQL configured. Run csol_coin_status to check the ledger.\n");
+                }
                 else persistent = false;
                 return;
             }
@@ -127,9 +195,10 @@ void Initialize()
         }
     }
     catch (...) {}
-    ALERT(at_console, "GoldCraft loot coins: PostgreSQL initialization failed.\n");
+    persistent = true;
+    if (g_engfuncs.pfnAlertMessage) ALERT(at_console, "GoldCraft loot coins: PostgreSQL initialization failed.\n");
 #else
-    ALERT(at_console, "GoldCraft loot coins: this build has no PostgreSQL support.\n");
+    if (persistent) ALERT(at_console, "GoldCraft loot coins: this build has no PostgreSQL support.\n");
 #endif
 }
 
@@ -173,11 +242,30 @@ void Poll()
         }
         if (notice->kind != persistence::NoticeKind::Finished &&
             notice->kind != persistence::NoticeKind::JournalFailed) continue;
+        // Recovered journal records have no live slot. A snapshot obtained
+        // immediately after reconnect can also precede an older credit. Only
+        // the same approved account may receive the newer absolute balance.
+        // Never deliver an old pickup notification to its next connection.
+        if (notice->kind == persistence::NoticeKind::Finished &&
+            request.operation == persistence::Operation::CreditCoins &&
+            notice->reply.outcome == persistence::Outcome::Applied)
+        {
+            for (auto& cached : service.balances)
+            {
+                if (cached.account == request.account && cached.revision >= 0 &&
+                    cached.revision < notice->reply.revision)
+                {
+                    cached.amount = notice->reply.coins;
+                    cached.revision = notice->reply.revision;
+                }
+            }
+        }
         if (request.owner.slot == 0 || request.owner.slot >= service.balances.size()) continue;
         auto& balance = service.balances[request.owner.slot];
         if (balance.account != request.account || balance.connection != request.owner.connection) continue;
         if (request.operation == persistence::Operation::Snapshot &&
-            notice->reply.outcome != persistence::Outcome::Unavailable)
+            (notice->kind == persistence::NoticeKind::JournalFailed ||
+             notice->reply.outcome != persistence::Outcome::Unavailable))
             balance.reading = false;
         if (notice->kind != persistence::NoticeKind::Finished) continue;
         if (notice->reply.outcome == persistence::Outcome::Applied && balance.revision <= notice->reply.revision)

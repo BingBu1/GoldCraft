@@ -26,6 +26,11 @@ def main():
     parser.add_argument('--environment', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--compiler-dir', type=Path, required=True)
+    database = parser.add_mutually_exclusive_group()
+    database.add_argument('--postgres-root', type=Path,
+                          help='Workspace prefix containing x86 libpq/OpenSSL headers and static libraries')
+    database.add_argument('--map-coins-only', action='store_true',
+                          help='Explicitly build a development server without PostgreSQL support')
     parser.add_argument('--msbuild', type=Path, required=True)
     parser.add_argument('--jobs', type=int, default=4, choices=range(1, 17))
     parser.add_argument('--process-budget', choices=('shared', 'per-build'), default='shared',
@@ -71,13 +76,25 @@ def main():
         '/p:ForceImportBeforeCppTargets=' + str(ROOT / 'native/server/GoldCraft.targets'),
         '/p:GoldCraftCommonLibrary=' + str(build / 'common/goldcraft_common.lib'),
         '/p:GoldCraftCsolWeaponTests=false', '/p:OutDir=' + str(build / 'regamedll') + '/']
+    postgres_inputs = []
+    standard = ROOT / '.tools/csol-persistence/installed/x86-goldcraft-pg'
+    if not args.postgres_root and not args.map_coins_only and standard.is_dir():
+        args.postgres_root = standard
+    if args.postgres_root:
+        prefix = args.postgres_root.resolve(strict=True)
+        if not prefix.is_relative_to(ROOT):
+            raise ValueError('PostgreSQL dependencies must stay in the workspace')
+        postgres_inputs = [prefix / 'include/libpq-fe.h', prefix / 'include/postgres_ext.h']
+        postgres_inputs.extend(prefix / 'lib' / name for name in
+                               ('libpq.lib', 'pgcommon.lib', 'pgport.lib', 'libssl.lib', 'libcrypto.lib'))
+        command.append('/p:GoldCraftPostgresRoot=' + str(prefix))
     if args.no_node_reuse:
         command.append('/nr:false')
     controls = [read_identity(path) for path in (Path(__file__), ROOT / 'tools/Build-CSOLCandidate.py',
                                                  ROOT / 'tests/csol-rebuy/run_sdk.py',
                                                  environment, build / 'Build-Isolated.targets', msbuild,
                                                  Path(compiler) / 'clang-cl.exe', Path(compiler) / 'lld-link.exe',
-                                                 Path(compiler) / 'llvm-lib.exe')]
+                                                 Path(compiler) / 'llvm-lib.exe', *postgres_inputs)]
     started, steps = time.monotonic(), []
     for name, job in [('common', ['cmake', '--build', str(build / 'common'), '--target', 'goldcraft_common', '--parallel', '1']),
                       ('msbuild', command)]:
@@ -96,8 +113,18 @@ def main():
         unchanged = False
         (out / 'source-drift.txt').write_text(str(error), 'utf8')
     linked = len(steps) == 2 and steps[-1]['exit'] == 0
+    runtime = artifact.read_bytes() if linked and artifact.is_file() else b''
+    postgres = all(token in runtime for token in (
+        b'goldcraft_inventory.coin_apply', b'goldcraft_inventory.coin_ledger',
+        b'GoldCraft.SteamApproval001', b'csol_coin_status'))
+    if not args.postgres_root:
+        print('Map-only coin build. Do not distribute it for permanent accounts.')
+    elif not postgres:
+        print('Missing PostgreSQL runtime in the linked server.')
     receipt = dict(steps=steps, inputsUnchanged=unchanged, controls=controls, sourceCopies=0,
-        success=linked and all(row['exit'] == 0 for row in steps) and unchanged,
+        postgresEnabled=postgres, postgresRequested=bool(args.postgres_root),
+        success=bool(runtime) and postgres == bool(args.postgres_root) and
+            all(row['exit'] == 0 for row in steps) and unchanged,
         revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         elapsedSeconds=time.monotonic() - started, processBudget=args.process_budget,
         jobs=args.jobs, nodeReuse=not args.no_node_reuse,

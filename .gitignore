@@ -5,6 +5,9 @@
 /dist/
 /server-packages/
 /server-package.local.json
+.bingsang-coins/
+.bingsang-coins.installing/
+pgpass.conf
 /build/
 /analysis/
 /amxx/zombie_plague/*/*.sma

@@ -27,6 +27,7 @@
       <LanguageStandard>stdcpp20</LanguageStandard>
       <ObjectFileName>$(IntDir)csol_custom_loot_coin_storage.obj</ObjectFileName>
       <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
+      <PreprocessorDefinitions Condition="'$(GoldCraftPostgresRoot)' != ''">GOLDCRAFT_POSTGRES;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\core\scenario_boss_room.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -275,6 +276,28 @@
       <AdditionalOptions>/utf-8 /wd4828 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'ReGameDLL' And '$(GoldCraftPostgresRoot)' != ''">
+    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\persistence\types.cpp;$(GoldCraftRoot)\native\csol\server\persistence\journal.cpp;$(GoldCraftRoot)\native\csol\server\persistence\worker.cpp;$(GoldCraftRoot)\native\csol\server\persistence\postgres.cpp;$(GoldCraftRoot)\native\csol\server\persistence\config.cpp;$(GoldCraftRoot)\native\csol\server\persistence\runtime_config.cpp;$(GoldCraftRoot)\native\csol\server\persistence\steam_identity.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ObjectFileName>$(IntDir)csol_persistence_%(Filename).obj</ObjectFileName>
+      <AdditionalIncludeDirectories>$(GoldCraftPostgresRoot)\include;$(GoldCraftRoot)\external\MetaHookSv-20261007\MetaHook\thirdparty\rapidjson\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\persistence\steam_identity_lookup.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <ObjectFileName>$(IntDir)csol_persistence_%(Filename).obj</ObjectFileName>
+      <AdditionalIncludeDirectories>$(GoldCraftRoot)\external\ReHLDS\rehlds\public\rehlds;$(GoldCraftRoot)\external\ReHLDS\rehlds\public;$(GoldCraftRoot)\external\ReHLDS\rehlds\common;$(GoldCraftRoot)\external\ReHLDS\rehlds\engine;$(GoldCraftRoot)\external\ReHLDS\rehlds\pm_shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+  </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(MSBuildProjectName)' == 'ReGameDLL' And '$(GoldCraftPostgresRoot)' != ''">
+    <Link>
+      <AdditionalDependencies>$(GoldCraftPostgresRoot)\lib\libpq.lib;$(GoldCraftPostgresRoot)\lib\pgcommon.lib;$(GoldCraftPostgresRoot)\lib\pgport.lib;$(GoldCraftPostgresRoot)\lib\libssl.lib;$(GoldCraftPostgresRoot)\lib\libcrypto.lib;secur32.lib;shell32.lib;crypt32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(GoldCraftCsolWeaponTests)' == 'true'">
     <ClCompile>
       <PreprocessorDefinitions>GOLDCRAFT_CSOL_WEAPON_TESTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>

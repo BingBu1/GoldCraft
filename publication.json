@@ -1,6 +1,14 @@
 {
   "format": 1,
   "files": [
+    "native/csol/server/persistence/README.md",
+    "native/csol/server/persistence/sql/003_loot_coins.sql",
+    "tests/csol-persistence/transactions.sql",
+    "tools/coin-store/build.py",
+    "tools/coin-store/files.hpp",
+    "tools/coin-store/installer.py",
+    "tools/coin-store/schema.py",
+    "tools/coin-store/setup.cpp",
     "docs/2026-12-24_路上补给与开局武器.md",
     "tools/Prepare-CSOLScenarioArms.py",
     "docs/release-20261224-r13c.md",

@@ -16,10 +16,15 @@ struct PgOptions {
     std::string hostAddress;
     std::chrono::milliseconds connectTimeout{4000},queryTimeout{4000};
     EventId ledger;
+    // Only the server-local installer selects this form. A deployment using
+    // an explicit private root keeps its existing libpq service unchanged.
+    std::string localPort, localPassfile;
 };
 class Store {
 public:
     virtual ~Store()=default;
+    // The default applies to legacy stores without a readiness query.
+    virtual std::optional<Outcome> Check(std::stop_token) { return {}; }
     virtual Reply Execute(const Request&,std::stop_token)=0;
 };
 std::unique_ptr<Store> MakePostgresStore(PgOptions);

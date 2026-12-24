@@ -25,17 +25,24 @@ public:
     bool Acknowledge(const EventId&);
     WorkerState State()const{return state_.load();}
     void RequestStop();
+    Outcome LastOutcome() const { return lastOutcome_.load(); }
+    std::size_t Pending() const { return pendingCount_.load(); }
+    void CheckNow() { check_.store(true); wake_.notify_all(); }
     // Destruction joins: only process shutdown may destroy the worker, never
     // a frame, map reload, disconnect, character change or respawn callback.
 private:
     struct Work {Request request;Reply reply;bool recovered{},finished{},failedNotice{};};
     void Run(std::stop_token);
-    bool Publish(Notice,std::stop_token);
+    void DrainRewards();
+    void Publish(Notice,std::stop_token);
     static constexpr std::size_t QueueLimit=256,PendingLimit=10000;
     EventId ledger_;
     Journal journal_;
     std::unique_ptr<Store> store_;
     std::atomic<WorkerState> state_{WorkerState::Starting};
+    std::atomic<Outcome> lastOutcome_{Outcome::Cancelled};
+    std::atomic<std::size_t> pendingCount_{};
+    std::atomic<bool> check_{true};
     std::mutex mutex_;
     std::condition_variable_any wake_;
     std::deque<Request> requests_;
