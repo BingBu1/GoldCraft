@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261224-r13c.md",
     "docs/release-20261224-r13b.md",
     "docs/release-20261223-r13a.md",
     "tools/Prepare-CSOLMachinegunHud.py",
