@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261224-r13d.md",
     "native/csol/server/persistence/README.md",
     "native/csol/server/persistence/sql/003_loot_coins.sql",
     "tests/csol-persistence/transactions.sql",
