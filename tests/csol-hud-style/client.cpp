@@ -706,14 +706,18 @@ int main(int argc,char** argv)
         capture.fontCreations==failedGlyphs+1&&!capture.texts.empty(),
         "actual timed retry discards only the failed glyph recipe and restores the HUD");
     HudStyleVideoInit();
-    if(argc==2)
+    if(argc==2 || argc==3)
     {
-        files.clear();const std::filesystem::path root=argv[1];
-        for(const auto& entry:std::filesystem::recursive_directory_iterator(root))if(entry.is_regular_file())
+        files.clear();
+        for(int index=1;index<argc;++index)
         {
-            std::ifstream input(entry.path(),std::ios::binary);
-            const std::vector<char> value(std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>{});
-            Put(entry.path().lexically_relative(root).generic_string(),std::string(value.begin(),value.end()));
+            const std::filesystem::path root=argv[index];
+            for(const auto& entry:std::filesystem::recursive_directory_iterator(root))if(entry.is_regular_file())
+            {
+                std::ifstream input(entry.path(),std::ios::binary);
+                const std::vector<char> value(std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>{});
+                Put(entry.path().lexically_relative(root).generic_string(),std::string(value.begin(),value.end()));
+            }
         }
         const auto& catalogBytes=files.at(csol::hud_style::CatalogPath);
         const auto expectedCatalog=csol::hud_style::ParseCatalog({reinterpret_cast<const char*>(catalogBytes.data()),catalogBytes.size()});
@@ -721,7 +725,15 @@ int main(int argc,char** argv)
         // owner. This branch instead registers the supplied real TTF through
         // production RegisterResourceFont and Windows GDI.
         privateFont=nullptr;
-        Prepare();PrepareMoney();Check(loaded&&moneyLoaded&&catalog.weapons.size()==expectedCatalog.weapons.size()&&catalog.portraits.size()==expectedCatalog.portraits.size(),"real export decoded with actual production parser and money loader");
+        Prepare();PrepareMoney();
+        std::size_t expectedWeapons=expectedCatalog.weapons.size();
+        for(const auto& card:csol::scenario_arms::Cards)
+        {
+            const auto* gun=csol::scenario_arms::Find(card.id);
+            expectedWeapons+=!expectedCatalog.weapons.contains(gun->classname);
+            Check(catalog.weapons.contains(gun->classname),"opening gun has a modern HUD entry");
+        }
+        Check(loaded&&moneyLoaded&&catalog.weapons.size()==expectedWeapons&&catalog.portraits.size()==expectedCatalog.portraits.size(),"real export decoded with actual production parser and money loader");
 #if CSOL_RESOURCE_REFRESH
         const auto registeredFonts=SnapshotResourceFonts();
         Check(registeredFonts.size()==1&&registeredFonts[0].owner==&privateFont&&
@@ -735,7 +747,36 @@ int main(int argc,char** argv)
         nativeHealth=nativeArmor=nullptr;Seed();SendMoney(32000,0);state.kind=csol::hud_style::AmmoKind::Magazine;
         for(const auto& [name,row]:catalog.weapons)
         {
+            const csol::scenario_arms::Weapon* opening=nullptr;
+            for(const auto& gun:csol::scenario_arms::Weapons)
+                if(name==gun.classname)opening=&gun;
+            // Base-only exports can lack the separately downloaded cards.
+            if(opening && argc==2 && !expectedCatalog.weapons.contains(name) && !files.contains(row.weapon))continue;
+            const auto oldId=definition.id;
+            if(opening)definition.id=state.id=opening->id;
             definition.name=name;PrepareSelection();Draw();
+            if(opening)
+            {
+                const bool launcher=opening->id==csol::scenario_arms::Svd;
+                Check(row.selectedKnown && weaponName==name && ammoImage.id && bool(secondaryImage.id)==launcher,
+                      "opening gun has its own image and expected ammo icons");
+                const auto beforeDraw=reads;
+                for(const int spent:{0,1,opening->clip})
+                {
+                    state.clip=opening->clip-spent;
+                    state.reserve=opening->reserve;
+                    state.secondary=launcher?(state.clip?60-spent:0):0;
+                    Draw();
+                    Check(HudStyleWeaponVisible() && WeaponDigits()==std::to_string(state.clip)+
+                          std::to_string(state.reserve)+(launcher?std::to_string(state.secondary):""),
+                          "opening gun renders primary and independent launcher totals through zero");
+                    if(launcher)Check(std::any_of(capture.quads.begin(),capture.quads.end(),[](const auto& q)
+                        {return q.texture==secondaryImage.id&&q.color==std::array<int,4>{114,197,255,255};}),
+                        "SVD launcher icon remains blue including at zero");
+                }
+                Check(reads==beforeDraw,"ammo changes draw from prepared resources");
+                std::cout<<"opening HUD "<<name<<" clip="<<opening->clip<<" verified\n";
+            }
             Check(weaponImage.id&&HudStyleWeaponVisible()==!row.ammo.empty(),"each exported weapon uses actual loader and replacement gate");
             Check(HudStyleMoneyVisible()&&MoneyAt(200)=="32000","every real weapon selection keeps independent money account");
             if(row.ammo.empty()){state.kind=csol::hud_style::AmmoKind::None;Draw();Check(HudStyleWeaponVisible(),"melee without ammo retains title and silhouette");state.kind=csol::hud_style::AmmoKind::Magazine;}
@@ -772,6 +813,7 @@ int main(int argc,char** argv)
             if(row.selectedKnown&&!row.selected.empty())
                 Check(selectionCards.at(definition.id).selectedImage.id>0,"every exported real weapon_s decodes through production preparation");
             selectionPending=0;Draw();state=saved;
+            if(opening)definition.id=state.id=oldId;
         }
         for(const auto& [id,path]:catalog.portraits){character.id=id;PrepareSelection();Check(portrait.id>0,"every generated portrait decodes through real TGA loader");}
         for(int id:{39,40}){character.id=id;PrepareSelection();BeginHudStyle(0,0);Check(!portrait.id&&HudStyleVitalsVisible(),"missing original portrait never substitutes wrong person or removes vitals");}

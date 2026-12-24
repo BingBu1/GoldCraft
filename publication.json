@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/2026-12-24_路上补给与开局武器.md",
     "tools/Prepare-CSOLScenarioArms.py",
     "docs/release-20261224-r13c.md",
     "docs/release-20261224-r13b.md",

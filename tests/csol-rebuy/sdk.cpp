@@ -135,10 +135,12 @@ struct Fixture {
   g_ReGameHookchains.m_CBasePlayerWeapon_DefaultDeploy.registerHook(Deploy,192);hooks=true;
  }
  explicit Fixture(const std::filesystem::path& root, bool prepareGuest = false, bool nightShop = false,
-  int appliedDifficulty = 1, bool machineguns = false, bool legendary = false)
+  int appliedDifficulty = 1, bool machineguns = false, bool legendary = false,
+  const std::string& navigation = {})
   : guestPurchase(prepareGuest) {
   Require(!active,"one actual rebuy SDK fixture per process");active=this;
   engine.files=oberon_chain::BaseResources();
+  if (!navigation.empty()) engine.files.at("maps/zs_deadend.nav") = navigation;
   if (legendary)
   {
    // This fixture starts each requested difficulty through the real loader.

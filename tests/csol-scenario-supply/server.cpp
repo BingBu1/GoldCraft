@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Exercise the shipping weapon factories and supply entities with the shared
+// scenario SDK engine. The fixture supplies only resources, clock and geometry.
+#define main RebuyFixtureMain
+#include "../csol-rebuy/sdk.cpp"
+#undef main
+#include "../../native/csol/server/weapons/wpn_scenario_arms.h"
+#include "../../native/csol/server/scenario/core/game_rules_gate.h"
+#include "../../native/csol/server/scenario/core/scenario_navigation.h"
+#include "../../native/csol/server/scenario/core/scenario_drops.h"
+#include "../../native/csol/server/scenario/core/scenario_chapter_carry.h"
+#include "../../native/csol/scenario/custom/road_supply.hpp"
+#include "../../native/csol/weapons/weapon_slots.hpp"
+#include <algorithm>
+#include <array>
+
+namespace supply_test
+{
+using rebuy_test::Fixture;
+using rebuy_test::Engine;
+using rebuy_test::Check;
+using rebuy_test::Require;
+namespace arm = csol::scenario_arms;
+namespace road = csol::scenario::supply;
+namespace fs = std::filesystem;
+
+std::vector<std::string> eventNames, fired;
+std::vector<std::vector<std::uint8_t>> snapshots, gunPackets;
+int startRoll{}, startDraws{}, delay = 30, rewardRoll{}, weaponRoll{}, hullCalls{};
+bool wall{}, hole{}, blockedMuzzle{}, unsafeFloor{}, movingFloor{}, occupied{}, occluded{};
+bool seam{}, cornerSeam{}, hiddenSeam{}, thinRidge{};
+edict_t* alternateSupport{};
+int spawnCues{}, precachedCues{}, soundChannel{}, messageDest{};
+std::vector<int> soundBytes;
+auto originalEnd = g_engfuncs.pfnMessageEnd;
+int trailCount{}, blastCount{}, launchCount{};
+int currentMessage{}, roadMessage{};
+auto originalBegin = g_engfuncs.pfnMessageBegin;
+auto originalByte = g_engfuncs.pfnWriteByte;
+auto originalLong = g_engfuncs.pfnWriteLong;
+bool firstByte{};
+
+void ObserveMessages(Fixture& f)
+{
+    originalEnd = g_engfuncs.pfnMessageEnd;
+    soundChannel = f.engine.messages.at("MPToCL");
+    originalBegin = g_engfuncs.pfnMessageBegin;
+    originalByte = g_engfuncs.pfnWriteByte;
+    originalLong = g_engfuncs.pfnWriteLong;
+    roadMessage = f.engine.messages.at(road::Message);
+    currentMessage = f.engine.messages.at(csol::WeaponCurrentMessage);
+    g_engfuncs.pfnMessageBegin = [](int dest, int id, const float* origin, edict_t* to) {
+        originalBegin(dest,id,origin,to);
+        firstByte = true;
+        if (id == soundChannel) { soundBytes.clear(); messageDest = dest; }
+        if (id == roadMessage)
+        {
+            Check(dest == MSG_ALL && !to, "reliable public snapshot, independent of entity visibility");
+            snapshots.emplace_back();
+        }
+        if (id == currentMessage) gunPackets.emplace_back();
+    };
+    g_engfuncs.pfnWriteByte = [](int value) {
+        const auto id = Fixture::active->message;
+        if (id == soundChannel) soundBytes.push_back(value);
+        if (id == roadMessage) snapshots.back().push_back(byte(value));
+        if (id == currentMessage) gunPackets.back().push_back(byte(value));
+        if (id == SVC_TEMPENTITY && firstByte)
+        {
+            trailCount += value == TE_BEAMFOLLOW;
+            blastCount += value == TE_EXPLOSION;
+        }
+        firstByte = false;
+        originalByte(value);
+    };
+    g_engfuncs.pfnMessageEnd = [] {
+        if (Fixture::active->message == soundChannel && !soundBytes.empty() && soundBytes[0] == 15)
+        {
+            Check(messageDest == MSG_BROADCAST && soundBytes == std::vector<int>({15,0}),
+                  "original two-byte all-player supply cue");
+            ++spawnCues;
+        }
+        originalEnd();
+    };
+    g_engfuncs.pfnWriteLong = [](int value) {
+        if (Fixture::active->message == roadMessage)
+            for (int shift=0; shift<32; shift+=8) snapshots.back().push_back(byte(unsigned(value)>>shift));
+        originalLong(value);
+    };
+}
+void Trace(const float* start,const float* end,int,edict_t* skip,TraceResult* hit)
+{
+    *hit = {};
+    hit->flFraction = 1;
+    hit->vecEndPos = Vector(end);
+    if (blockedMuzzle && skip == Fixture::active->player->edict()) {hit->fStartSolid = 1; return;}
+    if (occluded && start[2] > 50 && end[2] > 0) { hit->flFraction = .5f; return; }
+    if (thinRidge && start[2] > 0 && start[2] < .2f && start[2] == end[2])
+    {
+        hit->flFraction = .4f;
+        return;
+    }
+    if (start[2] < 0 && end[2] < 0)
+    {
+        hit->pHit = Engine::At(0);
+        hit->fStartSolid = 1;
+        const auto span = (Vector(start)-Vector(end)).Length2D();
+        hit->fAllSolid = !hole && !(seam && span > 80) && !(cornerSeam && span < 32);
+        return;
+    }
+    if (hole || start[2] <= 0 || end[2] >= 0) return;
+    hit->flFraction = start[2] / (start[2]-end[2]);
+    hit->vecPlaneNormal = Vector(0,0,1);
+    hit->vecEndPos = Vector(start) + (Vector(end)-Vector(start)) * hit->flFraction;
+    hit->pHit = Engine::At(0);
+    if (movingFloor) hit->pHit->v.classname = Engine::String("func_train");
+    if (alternateSupport && (std::abs(start[0]-320) > 40 || std::abs(start[1]-320) > 40))
+        hit->pHit = alternateSupport;
+}
+void World(Fixture& f)
+{
+    auto* world = Engine::At(0);
+    world->v.classname = Engine::String("worldspawn");
+    world->v.solid = SOLID_BSP;
+    auto* player = f.player;
+    player->pev->origin = Vector(320,320,36);
+    player->pev->view_ofs = Vector(0,0,28);
+    player->pev->mins = Vector(-16,-16,-36);
+    player->pev->maxs = Vector(16,16,36);
+    player->pev->max_health = 220;
+    player->pev->health = 130;
+    player->pev->flags |= FL_ONGROUND;
+    player->m_bCanShoot = true;
+    player->m_iFOV = 90;
+    auto* rules = CSGameRules();
+    rules->m_bFreezePeriod = FALSE;
+    rules->m_bRoundTerminating = false;
+    g_engfuncs.pfnAngleVectors = [](const float* v,float* a,float* b,float* c) {
+        Vector x,y,z;
+        AngleVectors(Vector(v),x,y,z);
+        if (a) { VectorCopy(x,a); }
+        if (b) { VectorCopy(y,b); }
+        if (c) { VectorCopy(z,c); }
+    };
+    g_engfuncs.pfnTraceLine = Trace;
+    g_engfuncs.pfnTraceHull = [](const float* start,const float* end,int ignore,int hull,edict_t* skip,TraceResult* hit) {
+        ++hullCalls;
+        if (skip == Fixture::active->player->edict() && hull == human_hull)
+            Check(ignore == dont_ignore_monsters,"walking sweep includes physical blockers");
+        *hit = {};
+        if (occupied && start[0] == end[0] && start[1] == end[1] &&
+            (std::abs(end[0]-320) > 80 || std::abs(end[1]-320) > 80)) hit->fStartSolid = 1;
+        hit->flFraction = wall && (start[0] != end[0] || start[1] != end[1]) ? .25f : 1.f;
+        hit->vecEndPos = Vector(start) + (Vector(end)-Vector(start)) * hit->flFraction;
+    };
+    g_engfuncs.pfnPointContents = [](const float* p) {
+        if (p[2] < 0)
+        {
+            const float dx = p[0]-320, dy = p[1]-320;
+            const float distance = dx*dx + dy*dy;
+            return hiddenSeam && distance >= 51*51 && distance <= 53*53 ? CONTENTS_EMPTY : CONTENTS_SOLID;
+        }
+        return unsafeFloor && p[2] < 2 && (std::abs(p[0]-320) > 40 || std::abs(p[1]-320) > 40)
+            ? CONTENTS_LAVA : CONTENTS_EMPTY;
+    };
+    g_engfuncs.pfnPrecacheSound = [](const char* path) {
+        if (!std::strcmp(path,"zombi/zombi_box.wav")) ++precachedCues;
+        return 1;
+    };
+    g_engfuncs.pfnFindEntityInSphere = [](edict_t* previous,const float* at,float radius) {
+        for (int i=previous?Engine::Index(previous)+1:1; i<Engine::self->nextEntity; ++i)
+        {
+            auto* ed = Engine::At(i);
+            if (!ed->free && (ed->v.origin-Vector(at)).LengthSquared() <= radius*radius) return ed;
+        }
+        return Engine::At(0);
+    };
+    g_engfuncs.pfnRandomLong = [](int32 low,int32 high) -> int32 {
+        if (low == 1 && high == 100 && startRoll) { ++startDraws; return startRoll; }
+        if (low == 30 && high == 45) return delay;
+        if (low == 1 && high <= 4 && rewardRoll) return std::min(int(high),rewardRoll);
+        if (low == 0 && high > 0 && weaponRoll) return std::min(int(high),weaponRoll);
+        return low;
+    };
+    g_engfuncs.pfnPrecacheEvent = [](int,const char* path) -> unsigned short {
+        eventNames.emplace_back(path);
+        return static_cast<unsigned short>(eventNames.size());
+    };
+    g_engfuncs.pfnPlaybackEvent = [](int flags, const edict_t* source,unsigned short event,float,
+                                    float*,float*,float,float,int,int,int,int) {
+        Require(event && event <= eventNames.size(),"registered fire event");
+        Check(source == Fixture::active->player->edict() && flags == FEV_NOTHOST,"predicted local event isolated");
+        fired.push_back(eventNames.at(event-1));
+    };
+    f.engine.onSound = [](edict_t*,const char* name) {
+        if (!std::strcmp(name,arm::LauncherSound)) ++launchCount;
+    };
+}
+
+void Load(Fixture& f,const fs::path& root)
+{
+    const auto media = root/"arms";
+    for (const auto& file : fs::recursive_directory_iterator(media))
+        if (file.is_regular_file())
+            f.engine.files[file.path().lexically_relative(media).generic_string()] = rebuy_test::Read(file.path());
+    // Exercise the extended registry even when a short fixture otherwise fits
+    // entirely below the native array bound.
+    for (int i=0; i<MAX_AMMO_SLOTS; ++i)
+    {
+        const auto name = Engine::String(("supply_test_ammo_"+std::to_string(i)).c_str());
+        AddAmmoNameToAmmoRegistry(STRING(name));
+    }
+    const auto texture = "models/texture/#128125MP7A1_PW.bmp";
+    const auto missing = f.engine.files.extract(texture);
+    Require(!missing.empty(),"real material dependency");
+    CSOL_PrecacheScenarioArms();
+    Check(!CSOL_ScenarioArmsReady() && eventNames.empty(),"incomplete material group fails before registration");
+    f.engine.files.emplace(texture,missing.mapped());
+    auto& model = f.engine.files.at(arm::Find(arm::Svd)->viewModel);
+    model.back() ^= 1;
+    CSOL_PrecacheScenarioArms();
+    Check(!CSOL_ScenarioArmsReady() && eventNames.empty(),"changed studio binary fails before registration");
+    model.back() ^= 1;
+    CSOL_PrecacheScenarioArms();
+    if (!CSOL_ScenarioArmsReady())
+        for (const auto& e : f.engine.events) if (e.starts_with("alert:")) std::cerr << e << '\n';
+    Require(CSOL_ScenarioArmsReady() && eventNames.size() == 5,"three factories and five fire events precached");
+    for (const auto& g : arm::Weapons)
+    {
+        const auto* info = CSOL_ItemInfo(g.id);
+        Require(info && info->iMaxClip == g.clip && info->iMaxAmmo1 == g.reserve &&
+            !std::strcmp(info->pszName,g.classname),"complete weapon definition");
+    }
+    Check(CBasePlayer::GetAmmoIndex("46mm") >= MAX_AMMO_SLOTS,"46mm actually in extended ammo storage");
+    auto& cue = f.engine.files.at("sound/zombi/zombi_box.wav");
+    Require(cue.size() == 74034,"original supply sound loaded from the staged resources");
+    cue.back() ^= 1;
+    CCSOLScenarioDrops::Precache();
+    Check(!f.engine.messages.contains(road::Message) && !precachedCues,"changed sound blocks incomplete supply registration");
+    cue.back() ^= 1;
+    const auto missingSound = f.engine.files.extract(road::SoundFile);
+    CCSOLScenarioDrops::Precache();
+    Check(!f.engine.messages.contains(road::Message) && !precachedCues,"missing sound cannot silently enable supplies");
+    f.engine.files.emplace(road::SoundFile,missingSound.mapped());
+    CCSOLScenarioDrops::Precache();
+    Require(f.engine.messages.contains(road::Message) && precachedCues == 1,"sound precached before public road message");
+    ObserveMessages(f);
+}
+
+CBasePlayerWeapon& Primary(Fixture& f,int id)
+{
+    auto* w = dynamic_cast<CBasePlayerWeapon*>(f.player->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]);
+    Require(w && w->m_iId == id && CSOL_ScenarioArm(*w) && w->m_pPlayer == f.player &&
+        w->pev->owner == f.player->edict() && !w->m_pNext,"single owned scenario primary");
+    return *w;
+}
+void Open(Fixture& f,int id)
+{
+    int pick = id == arm::AK ? 45 : id == arm::DualMP7 ? 90 : 91;
+    auto& p = *f.player;
+    p.pev->netname = Engine::String("supply fixture");
+    CSOL_PrecacheCharacters();
+    // Select a catalog entry through the same public path as trap_fixture.
+    // Exercise all grants, input and touches as a human CT.
+    p.pev->flags |= FL_FAKECLIENT;
+    Require(CSOL_EnsureScenarioBotCharacter(&p,f.runtime->session->Map().EntityAccess()),"select a valid character class");
+    p.pev->flags &= ~FL_FAKECLIENT;
+    Require(!CSOL_ScenarioPrepareSpawn(*CSGameRules(),p),"real scenario player spawn preparation");
+    startRoll = pick;
+    Require(CSOL_ScenarioGiveDefaultPrimary(p) == CSOLScenarioDefaultPrimary::Granted,"deferred opening admitted");
+    Check(!p.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT],"no transient K3 before random draw");
+    CSOL_ScenarioFinishDefaultEquipment(p);
+    auto& w = Primary(f,id);
+    Check(w.m_iClip == arm::Find(id)->clip && w.iMaxClip() == w.m_iClip && p.m_pActiveItem == &w,
+          "draw granted full active weapon");
+    Check(CSOL_SvdGrenades(w) == (id == arm::Svd ? 60 : -1),"private launcher count belongs to SVD only");
+    Check(p.m_iAccount == 16000 && f.debits.empty(),"opening is free");
+    CSOL_ScenarioFinishDefaultEquipment(p);
+    Check(startDraws == 1 && &Primary(f,id) == &w,"duplicate tail cannot reroll a start");
+    startRoll = 0;
+    // End the controlled preparation period without running a full map.
+    struct Match : CHalfLifeMultiplay
+    {
+        static void Begin(CHalfLifeMultiplay& rules) { rules.*(&Match::m_bGameStarted) = true; }
+    };
+    Match::Begin(*CSGameRules());
+    Require(CSGameRules()->IsGameStarted(),"controlled match in progress");
+}
+void VerifyPacket(Fixture& f,CBasePlayerWeapon& w,int secondary)
+{
+    auto& p = *f.player;
+    const int reserve = CSOL_AmmoCount(p,w.m_iPrimaryAmmoType);
+    p.m_fWeapon = FALSE;
+    CSOL_UpdateWeaponInventory(&p);
+    csol::WeaponCurrent current;
+    Require(!gunPackets.empty() && csol::DecodeWeaponCurrent(std::as_bytes(std::span(gunPackets.back())),current),
+            "current weapon message delivered");
+    Check(current.id == w.m_iId && current.clip == w.m_iClip && current.secondary == secondary &&
+          current.reserve == reserve,"reliable ammo state");
+    clientdata_t cd{};
+    g_engfuncs.pfnGetPhysicsInfoString = [](const edict_t*) { return ""; };
+    f.engine.api.pfnUpdateClientData(p.edict(),1,&cd);
+    Check(cd.m_iId == w.m_iId && cd.vuser4.y == reserve &&
+        (w.m_iPrimaryAmmoType < MAX_AMMO_SLOTS || cd.vuser4.x == -1),"stock-safe prediction reserve");
+    std::array<weapon_data_t,MAX_WEAPONS> data{};
+    Require(f.engine.api.pfnGetWeaponData(p.edict(),data.data()) == 1,"server prediction snapshot");
+    Check(data[0].m_iId == w.m_iId && data[0].m_iClip == w.m_iClip && data[0].iuser1 == secondary,
+          "real active weapon snapshot retains launch rounds");
+}
+
+void AmmoAndSwitch(Fixture& f,int id)
+{
+    auto& p = *f.player;
+    auto& w = Primary(f,id);
+    const auto& spec = *arm::Find(id);
+    const int secondary = id == arm::Svd ? 60 : 0;
+    CSOL_SetAmmoCount(p,w.m_iPrimaryAmmoType,spec.reserve);
+    VerifyPacket(f,w,secondary);
+    for (int i=0; i<spec.clip; ++i)
+    {
+        w.PrimaryAttack();
+        Check(w.m_iClip == spec.clip-1-i && w.m_flNextPrimaryAttack == UTIL_WeaponTimeBase()+spec.cycle,
+              "one round and exact cycle");
+        Check(fired.size() == std::size_t(i+1) &&
+              fired.back() == (id == arm::DualMP7 && (i&1) ? spec.secondEvent : spec.event),
+              "matching primary and alternating event");
+    }
+    Check(CSOL_SvdGrenades(w) == (secondary ? 60 : -1),"primary fire cannot spend grenades");
+    VerifyPacket(f,w,secondary);
+    w.m_flNextPrimaryAttack = w.m_flNextSecondaryAttack = -.001f;
+    p.pev->button = 0;
+    w.Reload();
+    Check(w.m_fInReload && p.m_flNextAttack == UTIL_WeaponTimeBase()+spec.reload,"native reload started");
+    p.m_flNextAttack = -.001f;
+    w.ItemPostFrame();
+    Check(!w.m_fInReload && w.m_iClip == spec.clip && CSOL_AmmoCount(p,w.m_iPrimaryAmmoType) == spec.reserve-spec.clip,
+          "native reload applies full clip including extended reserve");
+    VerifyPacket(f,w,secondary);
+    if (id == arm::AK)
+    {
+        w.SecondaryAttack(); Check(p.m_iFOV == 55,"zoom enters");
+        w.SecondaryAttack(); Check(p.m_iFOV == 90,"zoom exits");
+    }
+    if (id == arm::Svd)
+    {
+        Require(CSOL_RestoreSvdGrenades(w,17),"partial launcher state");
+        Check(!CSOL_RestoreSvdGrenades(w,-1) && !CSOL_RestoreSvdGrenades(w,61),"invalid launcher state rejected");
+        w.m_iClip = 12;
+        p.m_flNextAttack = w.m_flNextPrimaryAttack = w.m_flNextSecondaryAttack = -.001f;
+        w.Reload();
+        Require(w.m_fInReload,"partial reload admitted");
+        p.m_flNextAttack = -.001f;
+        w.ItemPostFrame();
+        Check(!w.m_fInReload && w.m_iClip == 45 && CSOL_AmmoCount(p,w.m_iPrimaryAmmoType) == 12 &&
+              CSOL_SvdGrenades(w) == 17,"reload moves only 33 primary rounds and grants no grenades");
+        VerifyPacket(f,w,17);
+        w.Holster(); Require(w.Deploy() && CSOL_SvdGrenades(w) == 17,"no free grenades on deploy");
+    }
+    const int left = CSOL_SvdGrenades(w);
+    const int ammo = CSOL_AmmoCount(p,w.m_iPrimaryAmmoType);
+    const auto saved = p.m_rebuyStruct;
+    const int removed = f.removes;
+    const int next = id == arm::AK ? arm::DualMP7 : arm::AK;
+    f.rejectDeployId = next;
+    Check(!CSOL_DeliverScenarioWeapon(&p,next) && f.removes > removed,"force real rollback after displacement");
+    Check(&Primary(f,id) == &w && p.m_pActiveItem == &w && w.pev->aiment == p.edict() &&
+          w.pev->movetype == MOVETYPE_FOLLOW,"old entity reattached and active");
+    Check(CSOL_AmmoCount(p,w.m_iPrimaryAmmoType) == ammo && w.m_iClip == spec.clip && CSOL_SvdGrenades(w) == left,
+          "rollback restores both ammunition stores");
+    Check(rebuy_test::Equal(saved,p.m_rebuyStruct) && f.debits.empty(),"no rebuy or money effects on failure");
+    f.rejectDeployId = 0;
+    Require(CSOL_DeliverScenarioWeapon(&p,next),"success after rejected deploy");
+    Check(&Primary(f,next) == p.m_pActiveItem && !CSOL_HasWeapon(&p,id),"success replaces just the original weapon");
+}
+
+class BlastTarget final : public CBaseEntity
+{
+public:
+    int hits{};
+    float damage{};
+    entvars_t* lastAttacker{};
+    entvars_t* lastInflictor{};
+    Vector BodyTarget(const Vector&) override { return pev->origin; }
+    BOOL TakeDamage(entvars_t* inflictor,entvars_t* attacker,float amount,int type) override
+    {
+        ++hits;
+        damage = amount;
+        lastAttacker = attacker;
+        lastInflictor = inflictor;
+        Check(type == 0x01000000,"rocket damage type");
+        return TRUE;
+    }
+};
+
+void Launcher(Fixture& f)
+{
+    auto& w = Primary(f,arm::Svd);
+    auto& p = *f.player;
+    const auto* gun = arm::Find(arm::Svd);
+    blockedMuzzle = true; w.SecondaryAttack(); blockedMuzzle = false;
+    Check(CSOL_SvdGrenades(w) == 60 && fired.empty(),"failed launch does not spend a round");
+    p.m_bCanShoot = false; w.SecondaryAttack(); p.m_bCanShoot = true;
+    Check(CSOL_SvdGrenades(w) == 60 && fired.empty(),"no round before attack permission");
+    w.m_iClip = 0;
+    CSOL_SetAmmoCount(p,w.m_iPrimaryAmmoType,0);
+    p.m_flNextAttack = -.001f;
+    p.pev->button = IN_ATTACK2;
+    auto* targetEdict = f.engine.Reserve(f.engine.nextEntity,"supply_blast_target");
+    auto* target = GetClassPtr<CCSEntity>(reinterpret_cast<BlastTarget*>(&targetEdict->v));
+    target->pev->takedamage = DAMAGE_YES;
+    for (int i=0; i<60; ++i)
+    {
+        const int next = f.engine.nextEntity;
+        w.m_flNextPrimaryAttack = w.m_flNextSecondaryAttack = -.001f;
+        w.ItemPostFrame();
+        Require(f.engine.nextEntity == next+1 && fired.size() == std::size_t(i+1) && fired.back() == gun->secondEvent,
+                "one native item frame produces one rocket and one fire event");
+        auto* ed = Engine::At(next);
+        Require(FClassnameIs(&ed->v,arm::SvdGrenadeClassname) && ed->v.owner == p.edict() &&
+                ed->v.dmg == 5800 && ed->v.movetype == MOVETYPE_BOUNCE && ed->v.gravity == .5f,
+                "live rocket identity, damage, launch and gravity");
+        Check(CSOL_SvdGrenades(w) == 59-i && w.m_iClip == 0 && !w.m_fInReload &&
+              w.m_flNextSecondaryAttack == UTIL_WeaponTimeBase()+.3f && w.m_flNextPrimaryAttack == w.m_flNextSecondaryAttack,
+              "single independent launcher debit and paired deadlines");
+        VerifyPacket(f,w,59-i);
+        p.pev->button = IN_ATTACK2;
+        w.ItemPostFrame();
+        Check(CSOL_SvdGrenades(w) == 59-i && f.engine.nextEntity == next+1,"cooldown suppresses additional shots");
+        p.pev->button = IN_ATTACK2;
+        auto* entity = CBaseEntity::Instance(ed);
+        entity->Touch(&p);
+        Check(!(ed->v.flags & FL_KILLME),"launcher ignores its owner");
+        gpGlobals->time += .1f;
+        entity->Think();
+        ed->v.origin = Vector(1000,1000,32);
+        // Alternating point-blank, half-radius and boundary impacts exercise
+        // real target discovery, attribution, falloff and one-shot retirement.
+        const int range = (i%3)*(arm::BlastRadius/2);
+        target->pev->origin = ed->v.origin + Vector(float(range),0,1);
+        const int priorHits = target->hits;
+        entity->Touch(nullptr);
+        if (range == arm::BlastRadius)
+            Check(target->hits == priorHits,"no damage at the outer radius");
+        else
+            Check(target->hits == priorHits+1 && target->lastAttacker == p.pev && target->lastInflictor == &ed->v &&
+                  std::abs(target->damage-(range ? 2900.f : 5800.f)) < .01f,
+                  "one attributed blast, 5800 at center and 2900 at half radius");
+        Check((ed->v.flags & FL_KILLME) && blastCount == 2*(i+1) && trailCount == i+1,
+              "trail and two impact layers retire the rocket");
+        Engine::Remove(ed);
+        gpGlobals->time += .2f;
+    }
+    w.m_flNextPrimaryAttack = w.m_flNextSecondaryAttack = -.001f;
+    w.ItemPostFrame();
+    Check(!CSOL_SvdGrenades(w) && fired.size() == 60 && launchCount == 60 && !w.m_fInReload,"no 61st launch");
+    Check(target->hits == 40,"twenty hits in each damaging band, none at boundary");
+    Engine::Remove(targetEdict);
+}
+void Carry(Fixture& f)
+{
+    auto& p = *f.player;
+    for (const int count : {17,0})
+    {
+        auto& gun = Primary(f,arm::Svd);
+        Require(CSOL_RestoreSvdGrenades(gun,count),"carry source launcher");
+        CSOL_SetAmmoCount(p,gun.m_iPrimaryAmmoType,37);
+        CSOL_ChapterCarryCapture(*f.runtime);
+        Require(CSOL_ChapterCarryPending(p),"actual player snapshot captured");
+        CSOL_ChapterCarryRestore(*f.runtime,p,true);
+        auto& restored = Primary(f,arm::Svd);
+        Check(CSOL_SvdGrenades(restored) == count && restored.m_iClip == 45 &&
+              CSOL_AmmoCount(p,restored.m_iPrimaryAmmoType) == 37 && !CSOL_ChapterCarryPending(p),
+              "chapter retains partial or empty launcher and reserve with full 45-round primary");
+    }
+}
+
+std::vector<edict_t*> Boxes()
+{
+    std::vector<edict_t*> list;
+    for (int i=5; i<Engine::self->nextEntity; ++i)
+    {
+        auto* ed = Engine::At(i);
+        if (!ed->free && !(ed->v.flags & FL_KILLME) && FClassnameIs(&ed->v,"csol_road_supply"))
+            list.push_back(ed);
+    }
+    return list;
+}
+void Counts(Fixture& f,std::size_t count)
+{
+    const auto items = Boxes();
+    Require(items.size() == count && !snapshots.empty(),"world count and public marker snapshot exist");
+    const auto& bytes = snapshots.back();
+    road::Snapshot packet;
+    Require(packet.Read(bytes.data(),int(bytes.size())) && packet.count == count,"actual reliable packet decodes");
+    for (auto* ed : items)
+    {
+        const auto match = [&](const road::Point& pos) {
+            return (Vector(pos.data())-ed->v.origin).Length() < .25f;
+        };
+        Check(ed->v.solid == SOLID_TRIGGER && !ed->v.owner && std::any_of(packet.boxes.begin(),
+            packet.boxes.begin()+count,match),"public trigger has a matching marker");
+    }
+}
+std::string DirectedNavigation()
+{
+    csol::scenario::NavigationFile nav;
+    nav.areas = {nav_loader_test::Area(1,320,320,0,72),
+                 nav_loader_test::Area(2,464,320,0,72),
+                 nav_loader_test::Area(3,176,320,0,72),
+                 nav_loader_test::Area(4,0,0,0,100)};
+    nav.areas[1].connections[WEST].push_back(1);
+    return nav_loader_test::Encode(nav);
+}
+
+void Routes(Fixture& f)
+{
+    auto& drops = *f.runtime->drops;
+    auto& p = *f.player;
+    const auto& world = f.runtime->session->ScenarioNavigation()->World();
+    const Vector a(320,320,1), b(464,320,1), c(176,320,1);
+    auto* here = world.AreaAt(a,18);
+    auto* east = world.AreaAt(b,18);
+    auto* west = world.AreaAt(c,18);
+    Require(here && east && west && here != east && here != west &&
+            !world.CanWalkTo(here,east,b) && world.CanWalkTo(east,here,a) &&
+            !world.CanWalkTo(here,west,c),"real directed and disconnected NAV fixture");
+    p.pev->v_angle.y = 0;
+    drops.UpdateSupplies(true);
+    Check(Boxes().empty() && !spawnCues,"one-way backwards, clear geometry alone cannot place");
+    p.pev->v_angle.y = 180;
+    gpGlobals->time += 1;
+    drops.UpdateSupplies(true);
+    Check(Boxes().empty() && !spawnCues,"unlinked area visible on same floor cannot place");
+    p.pev->origin.x = 464;
+    gpGlobals->time += 1;
+    drops.UpdateSupplies(true);
+    Counts(f,1);
+    Check(spawnCues == 1 && std::abs(Boxes()[0]->v.origin.x-320) < .1f,
+          "the same route in the allowed direction reaches the box and sounds once");
+    drops.UpdateSupplies(false);
+}
+
+void Clock(Fixture& f)
+{
+    auto& drops = *f.runtime->drops;
+    auto& p = *f.player;
+    Require(drops.Active() && f.runtime->session->ScenarioNavigation()->World().AreaAt(Vector(464,320,1),36),
+            "actual navigation covers the test lane");
+    drops.UpdateSupplies(false);
+    Check(Boxes().empty(),"no supply during preparation");
+    wall = true; drops.UpdateSupplies(true);
+    const auto queries = hullCalls;
+    Check(queries && Boxes().empty(),"wall prevents the first placement");
+    for (int i=0; i<64; ++i) drops.UpdateSupplies(true);
+    Check(queries == hullCalls,"no per-frame search after a blocked path");
+    wall = false; hole = true; gpGlobals->time += 1;
+    drops.UpdateSupplies(true); Check(Boxes().empty(),"no unsupported box");
+    hole = false;
+    const auto refuse = [&](bool& flag, const char* reason) {
+        flag = true;
+        gpGlobals->time += 1;
+        drops.UpdateSupplies(true);
+        Check(Boxes().empty() && spawnCues == 0,reason);
+        flag = false;
+    };
+    refuse(seam,"a gap between otherwise valid sample points interrupts the ground trace");
+    refuse(cornerSeam,"a narrow floor cut under the crate interrupts a diagonal");
+    refuse(hiddenSeam,"all-solid trace can stop at a BSP split before the actual cut");
+    refuse(thinRidge,"a narrow raised brush interrupts a flat run");
+    alternateSupport = f.engine.Reserve(f.engine.nextEntity++,"func_wall");
+    alternateSupport->v.solid = SOLID_BSP;
+    gpGlobals->time += 1;
+    drops.UpdateSupplies(true);
+    Check(Boxes().empty() && !spawnCues,"separate floor brush cannot mask a seam");
+    Engine::Remove(alternateSupport);
+    alternateSupport = nullptr;
+    refuse(unsafeFloor,"hazard between player and box");
+    refuse(movingFloor,"moving platform never supports a static crate");
+    Engine::At(0)->v.classname = Engine::String("worldspawn");
+    refuse(occupied,"destination must fit the standing player hull");
+    refuse(occluded,"blocked eye trace cannot announce a box");
+    p.pev->origin.z += 128;
+    gpGlobals->time += 1; drops.UpdateSupplies(true);
+    Check(Boxes().empty() && spawnCues == 0,"wrong floor cannot bind a lower area");
+    p.pev->origin.z -= 128;
+    p.pev->flags &= ~FL_ONGROUND;
+    gpGlobals->time += 1; drops.UpdateSupplies(true);
+    Check(Boxes().empty() && spawnCues == 0,"airborne player cannot lead a spawn");
+    p.pev->flags |= FL_ONGROUND;
+    const auto create = g_engfuncs.pfnCreateNamedEntity;
+    g_engfuncs.pfnCreateNamedEntity = [](int) -> edict_t* { return nullptr; };
+    gpGlobals->time += 1; drops.UpdateSupplies(true);
+    Check(Boxes().empty() && !spawnCues,"engine refused creation, no spawn sound");
+    g_engfuncs.pfnCreateNamedEntity = create;
+    gpGlobals->time += 1; delay = 30;
+    drops.UpdateSupplies(true); Counts(f,1);
+    Check(spawnCues == 1,"first successful spawn makes exactly one sound");
+    Check(Boxes()[0]->v.origin.x > p.pev->origin.x && Boxes()[0]->v.origin.z == 0,"in front and on floor");
+    p.pev->v_angle.y = 90;
+    gpGlobals->time += 29.5f; drops.UpdateSupplies(true); Counts(f,1);
+    delay = 45; gpGlobals->time += .5f; drops.UpdateSupplies(true); Counts(f,2);
+    p.pev->v_angle.y = 180;
+    gpGlobals->time += 44.5f; drops.UpdateSupplies(true); Counts(f,2);
+    gpGlobals->time += .5f; drops.UpdateSupplies(true); Counts(f,3);
+    const int before = hullCalls;
+    gpGlobals->time += 180; drops.UpdateSupplies(true); Counts(f,3);
+    Check(before == hullCalls && spawnCues == 3,"full scene has no search, queued spawns or extra sound");
+    const auto updates = snapshots.size();
+    drops.RefreshSupplyMarkers(); drops.UpdateSupplies(true); Counts(f,3);
+    Check(snapshots.size() == updates+1 && spawnCues == 3,"marker resync never replays the cue");
+    drops.UpdateSupplies(false); Counts(f,0);
+    drops.UpdateSupplies(true); Counts(f,1);
+    drops.UpdateSupplies(false); Counts(f,0);
+    Check(spawnCues == 4,"one sound on a new combat start, none during cleanup");
+}
+void Hazards(Fixture& f)
+{
+    auto& drops = *f.runtime->drops;
+    for (const auto* name : {"trigger_hurt", "trigger_push", "trigger_teleport",
+                             "trigger_changelevel", "trigger_nextmap"})
+    {
+        auto* brush = Engine::Create(Engine::String(name));
+        Require(brush && CBaseEntity::Instance(brush), "SDK trigger identity");
+        brush->v.solid = SOLID_TRIGGER;
+        brush->v.absmin = Vector(353,-500,-80);
+        brush->v.absmax = Vector(354,900,140);
+        const int before = spawnCues;
+        drops.UpdateSupplies(true);
+        Check(Boxes().empty() && spawnCues == before,"cannot send players through an unsafe volume");
+        brush->v.solid = SOLID_NOT;
+        gpGlobals->time += 1;
+        drops.UpdateSupplies(true);
+        Check(Boxes().empty() && spawnCues == before,"script-controlled trigger can reactivate");
+        brush->v.absmin.z += 260;
+        brush->v.absmax.z += 260;
+        gpGlobals->time += 1;
+        drops.UpdateSupplies(true);
+        Counts(f,1);
+        Check(spawnCues == before+1,"another floor is independent of the hazard");
+        auto* box = Boxes().front();
+        drops.UpdateSupplies(false);
+        Engine::Remove(box);
+        Engine::Remove(brush);
+        gpGlobals->time += 1;
+    }
+}
+void Pickup(Fixture& f,int roll)
+{
+    auto& drops = *f.runtime->drops;
+    auto& p = *f.player;
+    auto& w = Primary(f,arm::Svd);
+    auto* sidearm = f.Own("weapon_usp",PISTOL_SLOT,WEAPON_USP);
+    sidearm->m_iClip = 1;
+    CSOL_SetAmmoCount(p,sidearm->m_iPrimaryAmmoType,3);
+    w.m_iClip = 2;
+    CSOL_SetAmmoCount(p,w.m_iPrimaryAmmoType,5);
+    Require(CSOL_RestoreSvdGrenades(w,3),"depleted independent magazine");
+    const auto saved = p.m_rebuyStruct;
+    const auto balance = drops.CoinBalance(p);
+    Require(balance.has_value(),"real local coin ledger");
+    p.pev->max_health = 220; p.pev->health = 130; p.pev->armorvalue = 0;
+    const auto armor = CSOL_PlayerArmorCapacity(&p);
+    const auto guns = CSOL_SupplyGuns(p);
+    Require(guns.count >= 2 && guns.ids[0] == arm::AK &&
+        std::find(guns.ids.begin(),guns.ids.begin()+guns.count,arm::Svd) == guns.ids.begin()+guns.count,
+        "pool contains real alternatives and excludes current gun");
+    drops.UpdateSupplies(true); Counts(f,1);
+    auto* box = Boxes().front();
+    auto* supply = CBaseEntity::Instance(box);
+    p.pev->flags |= FL_FAKECLIENT; supply->Touch(&p); p.pev->flags &= ~FL_FAKECLIENT;
+    Check(!(box->v.flags & FL_KILLME),"bot cannot take a team crate");
+    rewardRoll = roll;
+    if (roll == 3)
+    {
+        f.rejectDeployId = arm::AK;
+        supply->Touch(&p);
+        Require(!(box->v.flags & FL_KILLME) && &Primary(f,arm::Svd) == &w &&
+            CSOL_SvdGrenades(w) == 3 && w.m_iClip == 2,"failed swap keeps public supply and old SVD");
+        f.rejectDeployId = 0;
+        gpGlobals->time += .5f;
+    }
+    supply->Touch(&p);
+    Require(box->v.flags & FL_KILLME,"real pickup consumed one crate");
+    drops.UpdateSupplies(true); Counts(f,0);
+    supply->Touch(&p);
+    Check(spawnCues == 1,"pickup and retries never emit a second spawn cue");
+    Check(rebuy_test::Equal(saved,p.m_rebuyStruct) && f.debits.empty() && p.m_iAccount == 16000,
+          "public award neither bills nor alters F2");
+    Check((roll == 2 ? p.pev->health == 220 && p.pev->armorvalue == armor :
+           p.pev->health == 130 && p.pev->armorvalue == 0),"heal and armor only for matching reward");
+    if (roll == 1)
+    {
+        Check(w.m_iClip == 45 && CSOL_SvdGrenades(w) == 60 && CSOL_AmmoCount(p,w.m_iPrimaryAmmoType) == w.iMaxAmmo1(),
+              "ammo fills 45-round primary, reserve and all 60 grenades");
+        Check(sidearm->m_iClip == sidearm->iMaxClip() && CSOL_AmmoCount(p,sidearm->m_iPrimaryAmmoType) == sidearm->iMaxAmmo1(),
+              "same pickup fills secondary weapon");
+        VerifyPacket(f,w,60);
+    }
+    if (roll == 3) Check(p.m_pActiveItem == &Primary(f,arm::AK),"free weapon deployed once");
+    const auto range = CSOL_ReadLootCoinRange(f.runtime->session->Difficulty().SelectedRow());
+    Check(drops.CoinBalance(p) == *balance+(roll == 4 ? range[0] : 0),"coin credit follows difficulty exactly once");
+    Engine::Remove(box);
+    Check(!drops.RegisteredCount(),"private entity retirement leaves no live supply");
+}
+}
+int main(int argc,char** argv)
+{
+    using namespace supply_test;
+    try
+    {
+        Require(argc == 3,"explicit supply group and resource directory");
+        const std::string group = argv[1];
+        const auto root = fs::absolute(argv[2]);
+        rebuy_test::PreparePurchaseSettings(fs::absolute(argv[0]).parent_path()/(group+"-game"),false,false,group);
+        Fixture f(root,false,false,2,false,false,group == "routes" ? DirectedNavigation() : std::string{});
+        World(f); Load(f,root);
+        const int id = group == "ak" ? arm::AK : group == "mp7" ? arm::DualMP7 : arm::Svd;
+        Open(f,id);
+        if (group == "ak" || group == "mp7" || group == "svd") AmmoAndSwitch(f,id);
+        else if (group == "launcher") Launcher(f);
+        else if (group == "carry") Carry(f);
+        else if (group == "clock") Clock(f);
+        else if (group == "routes") Routes(f);
+        else if (group == "hazards") Hazards(f);
+        else if (group == "ammo") Pickup(f,1);
+        else if (group == "health") Pickup(f,2);
+        else if (group == "weapon") Pickup(f,3);
+        else if (group == "coins") Pickup(f,4);
+        else Require(false,"unknown supply group");
+    }
+    catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 2; }
+    std::cout << "behaviorChecks=" << rebuy_test::behaviorChecks << " checks=" << sdk_test::checks
+              << " failures=" << sdk_test::failures << '\n';
+    return sdk_test::failures ? 1 : 0;
+}
