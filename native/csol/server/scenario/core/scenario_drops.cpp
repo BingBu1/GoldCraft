@@ -7,6 +7,8 @@
 #include "scenario_inventory_capacity.h"
 #include "../../weapons/weapon_service.h"
 #include "../../buy_menu.h"
+#include "../../../buy_menu.hpp"
+#include "../../../weapons/scenario_arms_hud.hpp"
 #include "../../weapons/ammo_registry.h"
 #include "../../weapons/weapon_slots.h"
 #include "../../weapons/wpn_cannon.h"
@@ -201,6 +203,39 @@ struct BoolGuard
     explicit BoolGuard(bool& active) : flag(active) { flag = true; }
     ~BoolGuard() { flag = false; }
 };
+
+void NotifySupplyWeapon(CBasePlayer& player, int weapon)
+{
+    if (weapon == csol::scenario_arms::Svd)
+    {
+        hudtextparms_t gold{};
+        gold.channel = 3;
+        gold.x = -1.0f;
+        gold.y = 0.30f;
+        gold.r1 = 255;
+        gold.g1 = 215;
+        gold.b1 = 0;
+        gold.holdTime = 3.0f;
+        gold.fadeoutTime = 0.3f;
+        UTIL_HudMessage(&player, gold, "【稀有补给】获得英雄武器：强化 SVD EX");
+        return;
+    }
+
+    // Opening guns have HUD cards but no shop entry. Name the actual
+    // granted ID, including a secondary even if the primary stays active.
+    const char* title = nullptr;
+    for (const auto& card : csol::scenario_arms::Cards)
+        if (card.id == weapon) { title = card.title; break; }
+    if (!title)
+    {
+        const auto* item = csol::buy::Find(weapon);
+        if (item) title = item->name;
+    }
+    char message[128];
+    if (title) Q_snprintf(message, sizeof(message), "【补给箱】获得武器：%s\n", title);
+    else Q_snprintf(message, sizeof(message), "【补给箱】获得武器：#%d\n", weapon);
+    ClientPrint(player.pev, HUD_PRINTTALK, message);
+}
 
 // Query and commit use the same caps. Never lower boosted values, fill an
 // earned special meter, cancel an in-progress reload or mint HE grenades.
@@ -545,10 +580,11 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
         return scope.Current() && owner->SupplyCurrent(round) &&
             self.Get<CBaseEntity>() == this && !(pev->flags & FL_KILLME) && !m_claimed;
     };
-    const auto current = [&] {
-        return live() && owner->Recipient(user, generation) == player && player->m_iNumSpawns == life &&
-            HumanSurvivor(player) && player->IsAlive();
+    const auto recipient = [&] {
+        return scope.Current() && owner->Recipient(user, generation) == player &&
+            player->m_iNumSpawns == life && HumanSurvivor(player) && player->IsAlive();
     };
+    const auto current = [&] { return live() && recipient(); };
     // Touch can be called repeatedly in the same frame or reenter through
     // a purchase hook. No nested pickup or account write may win the race.
     m_retry = gpGlobals->time + .5f;
@@ -574,6 +610,7 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
     if (!current()) return;
     bool granted{};
     int credited{};
+    int weapon{};
     switch (reward)
     {
     case Kind::Ammo:
@@ -594,7 +631,8 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
         const road::WeaponDraw draw(guns.ids.data(), guns.count, csol::scenario_arms::Svd);
         const int index = draw.Index(RANDOM_LONG(0, draw.Tickets() - 1));
         if (!current() || index < 0 || index >= guns.count) return;
-        struct Grant { CBasePlayer* player; int weapon; } grant{player,guns.ids[index]};
+        weapon = guns.ids[index];
+        struct Grant { CBasePlayer* player; int weapon; } grant{player,weapon};
         granted = CSOL_WithInternalWeaponGrant(*player, +[](void* data)
         {
             const auto& request = *static_cast<const Grant*>(data);
@@ -608,7 +646,8 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
         if (!current() || amount < limits[0] || amount > limits[1]) return;
         if (loot::Persistent())
         {
-            auto receipt = loot::Credit(*player, owner->m_session->Map().EntityAccess(), amount);
+            auto receipt = loot::Credit(*player, owner->m_session->Map().EntityAccess(), amount,
+                loot::PickupSource::RoadSupply);
             if (!receipt || !live()) return;
             m_receipt = std::move(receipt);
             m_creditRecipient = user;
@@ -626,13 +665,19 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
     default: return;
     }
     if (!granted || !live()) return;
-    const bool notify = current();
+    const bool notify = recipient();
     Finish();
-    if (!notify || !scope.Current() || owner->Recipient(user, generation) != player ||
-        player->m_iNumSpawns != life) return;
+    if (!notify || !recipient()) return;
     EMIT_SOUND_DYN(player->edict(), CHAN_ITEM, PickupSound, 1.0f, 0.8f, 0, 100);
-    if (credited && scope.Current() && owner->Recipient(user, generation) == player &&
-        player->m_iNumSpawns == life) loot::NotifyCredit(*player, credited);
+    if (!recipient()) return;
+    switch (reward)
+    {
+    case Kind::Ammo: ClientPrint(player->pev, HUD_PRINTTALK, "【补给箱】主副武器弹药已补满\n"); break;
+    case Kind::HealthArmor: ClientPrint(player->pev, HUD_PRINTTALK, "【补给箱】生命值与护甲已补满\n"); break;
+    case Kind::Weapon: NotifySupplyWeapon(*player, weapon); break;
+    case Kind::Coins: loot::NotifyCredit(*player, credited, loot::PickupSource::RoadSupply); break;
+    default: break;
+    }
 }
 
 // EXPORT member-function definitions must have external linkage in the SDK.
@@ -884,7 +929,8 @@ void CCSOLScenarioDropItem::ItemTouch(CBaseEntity* other)
         const int amount = m_boxCoins;
         if (loot::Persistent())
         {
-            auto receipt = loot::Credit(*recipient, owner->m_session->Map().EntityAccess(), amount, m_boxBonus);
+            auto receipt = loot::Credit(*recipient, owner->m_session->Map().EntityAccess(), amount,
+                loot::PickupSource::Personal, m_boxBonus);
             if (owner->Active() && self.Get<CBaseEntity>() == this && !m_removing)
                 m_coinReceipt = std::move(receipt);
             return;
@@ -909,7 +955,7 @@ void CCSOLScenarioDropItem::CompletePickup(CBasePlayer* recipient, bool creditCo
     if (CanReceive(recipient))
         EMIT_SOUND_DYN(recipient->edict(), CHAN_ITEM, PickupSound, 1.0f, 0.8f, 0, 100);
     if (localCredit > 0 && owner->Active() && player.Get<CBasePlayer>() == recipient && owner->Active())
-        loot::NotifyCredit(*recipient, localCredit);
+        loot::NotifyCredit(*recipient, localCredit, loot::PickupSource::Personal);
     if (owner->SameMap() && self.Get<CBaseEntity>() == this && !m_removing)
         UTIL_Remove(this);
 }

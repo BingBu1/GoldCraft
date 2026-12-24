@@ -39,6 +39,11 @@ int currentMessage{}, roadMessage{};
 auto originalBegin = g_engfuncs.pfnMessageBegin;
 auto originalByte = g_engfuncs.pfnWriteByte;
 auto originalLong = g_engfuncs.pfnWriteLong;
+auto originalString = g_engfuncs.pfnWriteString;
+std::vector<std::string> notices;
+std::vector<int> noticeBytes;
+int textMessage{};
+bool privateMessage{};
 bool firstByte{};
 
 void ObserveMessages(Fixture& f)
@@ -48,10 +53,17 @@ void ObserveMessages(Fixture& f)
     originalBegin = g_engfuncs.pfnMessageBegin;
     originalByte = g_engfuncs.pfnWriteByte;
     originalLong = g_engfuncs.pfnWriteLong;
+    originalString = g_engfuncs.pfnWriteString;
+    textMessage = f.engine.messages.at("TextMsg");
     roadMessage = f.engine.messages.at(road::Message);
     currentMessage = f.engine.messages.at(csol::WeaponCurrentMessage);
     g_engfuncs.pfnMessageBegin = [](int dest, int id, const float* origin, edict_t* to) {
         originalBegin(dest,id,origin,to);
+        if (id == textMessage || id == SVC_TEMPENTITY)
+        {
+            privateMessage = dest == MSG_ONE && to == Fixture::active->player->edict();
+            noticeBytes.clear();
+        }
         firstByte = true;
         if (id == soundChannel) { soundBytes.clear(); messageDest = dest; }
         if (id == roadMessage)
@@ -63,6 +75,7 @@ void ObserveMessages(Fixture& f)
     };
     g_engfuncs.pfnWriteByte = [](int value) {
         const auto id = Fixture::active->message;
+        if (id == textMessage || id == SVC_TEMPENTITY) noticeBytes.push_back(value);
         if (id == soundChannel) soundBytes.push_back(value);
         if (id == roadMessage) snapshots.back().push_back(byte(value));
         if (id == currentMessage) gunPackets.back().push_back(byte(value));
@@ -73,6 +86,22 @@ void ObserveMessages(Fixture& f)
         }
         firstByte = false;
         originalByte(value);
+    };
+    g_engfuncs.pfnWriteString = [](const char* value) {
+        const std::string_view text(value);
+        if (text.starts_with("【补给箱】") || text.starts_with("【稀有补给】") || text.starts_with("战利品到账"))
+        {
+            Check(privateMessage, "only the collector gets a reliable award notice");
+            if (text.starts_with("【稀有补给】"))
+                Check(Fixture::active->message == SVC_TEMPENTITY && noticeBytes.size() == 11 &&
+                      noticeBytes[0] == TE_TEXTMESSAGE && noticeBytes[3] == 255 &&
+                      noticeBytes[4] == 215 && noticeBytes[5] == 0, "hero HUD is gold");
+            else
+                Check(Fixture::active->message == textMessage && noticeBytes == std::vector<int>{HUD_PRINTTALK},
+                      "ordinary supply uses the collector's chat");
+            notices.emplace_back(text);
+        }
+        originalString(value);
     };
     g_engfuncs.pfnMessageEnd = [] {
         if (Fixture::active->message == soundChannel && !soundBytes.empty() && soundBytes[0] == 15)
@@ -644,6 +673,7 @@ void Clock(Fixture& f)
     p.pev->v_angle.y = 315;
     gpGlobals->time += 79.5f; drops.UpdateSupplies(true); Counts(f,6);
     gpGlobals->time += .5f; drops.UpdateSupplies(true); Counts(f,7);
+    Check(notices.size() == 1, "refill and marker resync never replay an award");
     Check(spawnCues == 8 && pickupCues == 1,"only the newly freed slot refills at the next opportunity");
     int left = 7;
     for (auto* box : Boxes()) claim(box,--left);
@@ -651,6 +681,7 @@ void Clock(Fixture& f)
     drops.UpdateSupplies(false); Counts(f,0);
     drops.UpdateSupplies(true); Counts(f,1);
     drops.UpdateSupplies(false); Counts(f,0);
+    Check(notices.size() == 8, "one notice per collected crate, none on cleanup");
     Check(spawnCues == 9 && pickupCues == 8,"new combat sounds once, cleanup is silent");
 }
 void Hazards(Fixture& f)
@@ -709,6 +740,7 @@ void Pickup(Fixture& f,int roll)
     auto* supply = CBaseEntity::Instance(box);
     p.pev->flags |= FL_FAKECLIENT; supply->Touch(&p); p.pev->flags &= ~FL_FAKECLIENT;
     Check(!(box->v.flags & FL_KILLME) && pickupCues == 0,"bot cannot claim or play pickup sound");
+    Check(notices.empty(), "no reward notice for a bot or an unclaimed crate");
     rewardRoll = roll;
     if (roll == 3)
     {
@@ -716,6 +748,7 @@ void Pickup(Fixture& f,int roll)
         supply->Touch(&p);
         Require(!(box->v.flags & FL_KILLME) && &Primary(f,arm::Svd) == &w &&
             CSOL_SvdGrenades(w) == 3 && w.m_iClip == 2 && pickupCues == 0,"failed swap keeps public supply, old SVD and remains silent");
+        Check(notices.empty(), "failed swap does not falsely announce a weapon");
         f.rejectDeployId = 0;
         gpGlobals->time += .5f;
     }
@@ -739,6 +772,11 @@ void Pickup(Fixture& f,int roll)
     if (roll == 3) Check(p.m_pActiveItem == &Primary(f,arm::AK),"free weapon deployed once");
     const auto range = CSOL_ReadLootCoinRange(f.runtime->session->Difficulty().SelectedRow());
     Check(drops.CoinBalance(p) == *balance+(roll == 4 ? range[0] : 0),"coin credit follows difficulty exactly once");
+    const std::string expected[] = {
+        "【补给箱】主副武器弹药已补满\n", "【补给箱】生命值与护甲已补满\n",
+        "【补给箱】获得武器：旋风AK\n", "【补给箱】获得 " + std::to_string(range[0]) + " 金币\n"};
+    Check(notices.size() == 1 && notices.front() == expected[roll-1],
+          "one private notice matches the delivered reward even after a duplicate touch");
     Engine::Remove(box);
     Check(!drops.RegisteredCount(),"private entity retirement leaves no live supply");
 }
@@ -775,6 +813,8 @@ void Hero(Fixture& f)
           "rare supply grants the strengthened hero SVD with one pickup cue");
     supply->Touch(&p);
     Check(pickupCues == 1, "repeated Touch cannot replay hero pickup sound");
+    Check(notices.size() == 1 && notices.front() == "【稀有补给】获得英雄武器：强化 SVD EX",
+          "one rare notice names the exact hero weapon without a second chat line");
     const auto next = CSOL_SupplyGuns(p);
     Check(std::find(next.ids.begin(), next.ids.begin()+next.count, arm::Svd) == next.ids.begin()+next.count,
           "carried hero is removed from the pool");

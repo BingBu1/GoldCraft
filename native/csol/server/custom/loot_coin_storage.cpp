@@ -141,12 +141,13 @@ std::optional<persistence::Owner> BoundOwner(unsigned slot, CBasePlayer*& player
 }
 #endif
 
-void NotifyCredit(CBasePlayer& player, int amount)
+void NotifyCredit(CBasePlayer& player, int amount, PickupSource source)
 {
     if (amount <= 0 || !player.pev || player.has_disconnected || !(player.pev->flags & FL_CLIENT) ||
         (player.pev->flags & (FL_FAKECLIENT | FL_PROXY | FL_DORMANT | FL_KILLME))) return;
     char message[64];
-    Q_snprintf(message, sizeof(message), "战利品到账：+%d 金币\n", amount);
+    Q_snprintf(message, sizeof(message), source == PickupSource::RoadSupply
+        ? "【补给箱】获得 %d 金币\n" : "战利品到账：+%d 金币\n", amount);
     ClientPrint(player.pev, HUD_PRINTTALK, message);
 }
 
@@ -309,7 +310,7 @@ void Poll()
             }
         }
         const auto receipt = service.receipts.find(request.event);
-        bool notify{};
+        std::optional<PickupSource> notify;
         if (receipt != service.receipts.end())
         {
             if (notice->kind == persistence::NoticeKind::Durable)
@@ -322,8 +323,9 @@ void Poll()
             else if (notice->kind == persistence::NoticeKind::Finished &&
                      notice->reply.outcome != persistence::Outcome::Unavailable)
             {
-                notify = !notice->recovered && request.operation == persistence::Operation::CreditCoins &&
-                    notice->reply.outcome == persistence::Outcome::Applied;
+                if (!notice->recovered && request.operation == persistence::Operation::CreditCoins &&
+                    notice->reply.outcome == persistence::Outcome::Applied)
+                    notify = receipt->second->source;
                 service.receipts.erase(receipt);
             }
         }
@@ -373,7 +375,7 @@ void Poll()
                 current->userid == request.owner.userid && current->account == request.account &&
                 access->Allowed() && handle.Get<CBasePlayer>() == player && access->Allowed())
             {
-                NotifyCredit(*player, static_cast<int>(request.amount));
+                NotifyCredit(*player, static_cast<int>(request.amount), *notify);
                 if (storage.get() != &service) return;
                 static constexpr const char* bonus[] = {
                     "战利品额外获得：30% 生命恢复剂 ×1\n", "战利品额外获得：全效生命恢复剂 ×1\n",
@@ -427,7 +429,7 @@ std::optional<std::int64_t> ReadBalance(CBasePlayer& player,
 }
 
 std::shared_ptr<const PickupReceipt> Credit(CBasePlayer& player,
-    std::shared_ptr<const CSOLScenarioEntityAccess> access, int amount, unsigned bonus)
+    std::shared_ptr<const CSOLScenarioEntityAccess> access, int amount, PickupSource source, unsigned bonus)
 {
 #ifdef GOLDCRAFT_POSTGRES
     if (storage && bonus <= consumables::Assets.size() && storage->receipts.size() < 256 && amount > 0 && amount <= 1000)
@@ -437,6 +439,7 @@ std::shared_ptr<const PickupReceipt> Credit(CBasePlayer& player,
         const auto event = persistence::EventId::Generate();
         if (!event) return {};
         auto receipt = std::make_shared<PickupReceipt>();
+        receipt->source = source;
         const auto [position, inserted] = storage->receipts.emplace(*event, receipt);
         if (!inserted) return {};
         auto request = MakeRequest(*storage, *owner, persistence::Operation::CreditCoins, *event, amount);
@@ -448,6 +451,7 @@ std::shared_ptr<const PickupReceipt> Credit(CBasePlayer& player,
     (void)player;
     (void)access;
     (void)amount;
+    (void)source;
     (void)bonus;
 #endif
     return {};
