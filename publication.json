@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261223-r13a.md",
     "tools/Prepare-CSOLMachinegunHud.py",
     "tests/csol-character-skill-ui-completion/CMakeLists.txt",
     "tests/csol-beam-entity/CMakeLists.txt",
