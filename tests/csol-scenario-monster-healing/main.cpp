@@ -57,7 +57,7 @@ struct Fixture
     {
         while(pool.AvailableCount())
         {
-            int priority=pool.CategoryCount(0) < pool.Capacity - 6 ? 0 : pool.CategoryCount(1) < 4 ? 1 : 2;
+            int priority=pool.CategoryCount(0) < pool.CategoryLimits[0] ? 0 : pool.CategoryCount(1) < 4 ? 1 : 2;
             Add(Vector(1000,1000,1000),priority);
         }
         const auto* type=monster.Type();const auto lease=pool.Lease(monster);

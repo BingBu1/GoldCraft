@@ -69,6 +69,7 @@ void Defaults()
         Check(value->Enabled(descriptor.id) == descriptor.defaultValue, "feature getter matches documented transition default");
         Check(descriptor.id == Feature::Kick || descriptor.id == Feature::NightPlayerLights ||
             descriptor.id == Feature::ZombieGibs || descriptor.id == Feature::BlindBox ||
+            descriptor.id == Feature::RandomHorde ||
             descriptor.id == Feature::ZombieKillMoneyCap || descriptor.id == Feature::NightEquipment ||
             descriptor.id == Feature::AmmoRefill || descriptor.id == Feature::LootCoins || !descriptor.defaultValue,
             "only the implemented and explicitly enabled features are on by default");
@@ -197,6 +198,51 @@ void RoundTrip()
 }
 std::string Grouped(std::string_view groups)
 { return "{\"version\":2,\"features\":{" + std::string(groups) + "}}"; }
+void HordeSettings()
+{
+    const auto defaults = [](const SnapshotPtr& s)
+    {
+        Check(s->Enabled(Feature::RandomHorde) && s->Number(Setting::HordeIntervalSeconds) == 60 &&
+            s->Number(Setting::HordeProbability) == .05 && s->Number(Setting::HordeDurationSeconds) == 30 &&
+            s->Integer(Setting::HordeExtraZombies) == 200, "horde defaults are independent and usable");
+    };
+    defaults(Read(Document()));
+    defaults(Read(Grouped({})));
+    const std::string legacy = Grouped(R"("random_horde":{"enabled":false,
+        "comment":"永夜随机尸潮；阶段怪量开启后，尸潮期间放宽普通怪上限。","values":{
+        "horde_interval_seconds":{"value":null,"comment":"永夜首次重复刷怪、上次未触发或上次尸潮结束后的抽样间隔，单位秒。"},
+        "horde_probability":{"value":null,"comment":"每次抽样尸潮概率，取值0至1。"},
+        "horde_duration_seconds":{"value":null,"comment":"单次尸潮放宽普通怪上限的持续秒数。"},
+        "horde_extra_zombies":{"value":8,"comment":"尸潮期间增加的普通怪上限，默认8；仍受地图普通怪池限制。"}}})");
+    const auto migrated = Read(legacy);
+    defaults(migrated);
+    defaults(Read(Serialize(*migrated)));
+    defaults(Read(Grouped(R"("random_horde":{"enabled":false,
+        "comment":"随机尸潮；间隔、0到1概率和持续时间必须明确。","values":{
+        "horde_interval_seconds":{"value":null,"comment":"随机尸潮抽样间隔秒数，必须为正。"},
+        "horde_probability":{"value":null,"comment":"每次抽样尸潮概率，0到1而非百分整数。"},
+        "horde_duration_seconds":{"value":null,"comment":"单次尸潮持续秒数，必须为正。"}}})")));
+    auto edited = legacy;
+    edited.replace(edited.find("null"), 4, "45");
+    const auto manual = Read(Serialize(*Read(edited)));
+    Check(!manual->Enabled(Feature::RandomHorde) && manual->Number(Setting::HordeIntervalSeconds) == 45 &&
+        manual->Number(Setting::HordeProbability) == .05 && manual->Integer(Setting::HordeExtraZombies) == 8,
+        "any edited numeric value keeps the old explicit switch and extra amount");
+    Check(!Read(Document(R"("random_horde":false)"))->Enabled(Feature::RandomHorde) &&
+        !Read(Grouped(R"("random_horde":{"enabled":false,"comment":"服主关闭","values":{}})"))->Enabled(Feature::RandomHorde),
+        "explicitly disabled configurations remain disabled");
+    for (const int probability : {0,1})
+    {
+        auto data = Document(R"("random_horde":true)", R"("horde_interval_seconds":2,"horde_duration_seconds":9,"horde_extra_zombies":0,"horde_probability":)" + std::to_string(probability));
+        const auto configured = Read(Serialize(*Read(data)));
+        Check(configured->Number(Setting::HordeProbability) == probability &&
+            configured->Number(Setting::HordeIntervalSeconds) == 2 && configured->Number(Setting::HordeDurationSeconds) == 9 &&
+            configured->Integer(Setting::HordeExtraZombies) == 0, "explicit endpoints and zero extra round-trip");
+    }
+    Reject(Document({}, R"("horde_interval_seconds":0)"), "no zero delay");
+    Reject(Document({}, R"("horde_duration_seconds":0)"), "no empty duration");
+    Reject(Document({}, R"("horde_probability":-0.01)"), "no negative probability");
+}
 void GroupedVersion2()
 {
     const auto legacy = Read(Document(R"("kick":false)", R"("blind_box_price_1":10,"blind_box_price_2":20,"blind_box_price_3":30)",
@@ -366,7 +412,7 @@ void FeatureRequirements()
 {
     for (const auto& descriptor : Features())
     {
-        if (descriptor.id != Feature::ZombiePopulation && descriptor.id != Feature::RandomHorde) continue;
+        if (descriptor.id != Feature::ZombiePopulation) continue;
         const std::string enabled = "\"" + std::string(descriptor.key) + "\":true";
         Reject(Document(enabled), "enabling feature with unknown required parameters is explicit failure");
     }
@@ -468,7 +514,7 @@ int main(int argc, char** argv)
             if (!defaults.Finish(value, error)) throw std::runtime_error(error.message);
             std::cout << Serialize(*value); return 0;
         }
-        Defaults(); InputValidation(); RoundTrip(); FeatureRequirements(); DraftValidation(); HotReads(); GroupedVersion2(); BlindBoxPools();
+        Defaults(); HordeSettings(); InputValidation(); RoundTrip(); FeatureRequirements(); DraftValidation(); HotReads(); GroupedVersion2(); BlindBoxPools();
     }
     catch (const std::exception& error) { ++failures; std::cerr << "ERROR " << error.what() << '\n'; }
     std::cout << "checks=" << checks << " failures=" << failures << '\n';

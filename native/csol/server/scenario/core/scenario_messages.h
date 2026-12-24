@@ -25,7 +25,7 @@ enum class CSOLScenarioVisual : std::uint8_t
 {
     BossSkillHint, BossSkillStart, TentacleModel, TentacleDebris, TentacleShake,
     BossImpact, BossBlood, BossBloodScreen, TeddyGround, TeddyAttackModel,
-    TeddySparks, TeddyMeteor, TeddyBlackhole, TeddySlide, OberonDebris, Count
+    TeddySparks, TeddyMeteor, TeddyBlackhole, TeddySlide, OberonDebris, HordeTip, Count
 };
 
 // Register while preparing the selected scenario, before sending events. The
@@ -90,6 +90,7 @@ public:
     bool SendRespawnCountdown(edict_s* recipient, bool automatic, int seconds) const;
     bool SendRespawnUnavailable(edict_s* recipient) const;
     bool SendRevivalHint(edict_s* recipient, bool retry) const;
+    bool SendHordeTip(unsigned index) const;
     // Original ZBSVer2 0x1C displays channel 6's "revival not cooled" text.
     bool SendRespawnReloadWait(edict_s* recipient, int seconds) const;
     // Original MPToCL 27/15 and 27/16 are all-client broadcasts.

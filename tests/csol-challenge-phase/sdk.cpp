@@ -66,7 +66,7 @@ void Settings(bool enabled, bool monsterBuffs = false, bool population = false)
             draft.Set(Setting::HordeIntervalSeconds, 2, error) &&
             draft.Set(Setting::HordeProbability, .5, error) &&
             draft.Set(Setting::HordeDurationSeconds, 2, error) &&
-            draft.Set(Setting::HordeExtraZombies, 2, error), "configure opt-in wave limits and night horde");
+            draft.Set(Setting::HordeExtraZombies, 2, error), "configure custom wave limits and a short horde interval");
     }
     Require(draft.Finish(snapshot,error), "finish the persisted gameplay settings");
     const auto path=std::filesystem::current_path()/"cstrike/addons/goldcraft/config/gameplay.json";
@@ -826,6 +826,7 @@ void MonsterPopulation()
         Require(waves.ActiveWaves().size() == 1 && waves.ActiveWaves().front() == 1,
             "real player scan activates the authored TRG wave");
     };
+    c.f.engine.Set("csol_custom_random_horde", "0");
     expectCount(120, 0, 0, "preparation thaw does not dispatch an early wave");
     activateWave(120);
     expectCount(120.625f, 1, 1, "noon admits one ordinary monster for one human despite a fake client");
@@ -836,6 +837,7 @@ void MonsterPopulation()
     expectCount(123, 3, 3, "a second real player increases the very next wave allowance");
     teammate->m_iTeam = SPECTATOR;
     expectCount(124, 3, 3, "spectating removes the extra allowance without despawning a live monster");
+    c.f.engine.Set("csol_custom_random_horde", "1");
     expectCount(125, 3, 3, "night starts with its ordinary allowance");
     expectCount(126, 3, 3, "first night lottery waits for its configured interval");
     Expect(hordeDraws == 0, "no probability draw exists before the first night deadline");
@@ -898,11 +900,12 @@ void MonsterPopulation()
     expectCount(replayCombat + .625f, 0, 0, "replayed noon uses the configured cap without the previous horde");
     expectCount(replayCombat + 1.25f, 1, 1, "same-map replay independently dispatches the one-shot");
     expectCount(replayCombat + 2, 1, 1, "next challenge dusk has no inherited horde");
-    expectCount(replayCombat + 3, 1, 1, "the live zero dusk cap continues to block repeated spawns");
-    expectCount(replayCombat + 4, 1, 1, "dusk does not start a horde lottery");
-    expectCount(replayCombat + 5, 1, 1, "next challenge night does not inherit the still-unexpired horde");
-    expectCount(replayCombat + 6, 1, 1, "next challenge night waits for its own lottery");
-    expectCount(replayCombat + 7, 2, 2, "next challenge starts its own horde on the new deadline");
+    expectCount(replayCombat + 3, 2, 2, "new challenge lottery starts during dusk on its own deadline");
+    expectCount(replayCombat + 4, 2, 2, "the horde cap still respects the configured increment");
+    expectCount(replayCombat + 5, 2, 2, "night inherits the active dusk horde");
+    retire(1);
+    expectCount(replayCombat + 6, 2, 2, "night refills the raised cap without another lottery");
+    expectCount(replayCombat + 7, 2, 2, "the configured horde cap remains stable");
     c.f.engine.Set("csol_custom_random_horde", "0");
     expectCount(replayCombat + 8, 2, 2, "turning the horde off immediately restores the normal night cap");
     c.f.engine.Set("csol_custom_time_cycle", "0");

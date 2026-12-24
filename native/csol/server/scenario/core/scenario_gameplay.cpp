@@ -3,6 +3,7 @@
 #include "scenario_gameplay.h"
 #include "scenario_entity_lookup.h"
 #include "../../custom/gameplay_settings.h"
+#include "../../../scenario/custom/horde_tips.hpp"
 #include "../../../scenario/core/wave_events.hpp"
 #include "../../../scenario/core/map_support.hpp"
 
@@ -54,6 +55,8 @@ bool CCSOLScenarioGameplay::Activate()
     if (!m_spawns.BeginMap()) return Fail("scenario player spawn manager could not start");
     m_spawnGroupOffset = 0;
     m_error = {};
+    ResetHorde();
+    m_nextHordeTip = 0;
     ++m_generation;
     m_active = true;
     return true;
@@ -67,7 +70,11 @@ bool CCSOLScenarioGameplay::BeginRound(std::size_t roundIndex, float now, float 
     struct ResetScope { bool& flag; ~ResetScope() { flag = false; } } scope{m_resetting};
     m_resetting = true;
     ++m_generation;
-    if (replay) SetPopulationPhase(csol::scenario::custom::Phase::Ended);
+    if (replay)
+    {
+        SetPopulationPhase(csol::scenario::custom::Phase::Ended);
+        ResetHorde();
+    }
     const auto generation = m_generation;
     // Death callbacks carry this dispatcher's generation. Cancel them before
     // resetting slots, then release caches which still borrow those slots.
@@ -99,19 +106,22 @@ void CCSOLScenarioGameplay::SetPopulationPhase(csol::scenario::custom::Phase pha
     if (m_populationPhase == phase && m_populationCycle == cycle) return;
     m_populationPhase = phase;
     m_populationCycle = cycle;
+    // Day/night transitions affect base limits only. The lottery belongs to
+    // the challenge, including when the day/night clock is disabled.
+}
+
+void CCSOLScenarioGameplay::ResetHorde() noexcept
+{
     m_hordeCooldownFrom.reset();
     m_hordeStartedAt.reset();
+    m_hordeTipPending = false;
 }
 
 std::optional<std::size_t> CCSOLScenarioGameplay::ReadOrdinaryWaveLimit()
 {
     const auto phase = m_populationPhase;
     const auto controls = CSOL_ReadMonsterPopulation(phase);
-    if (!controls || !controls->horde)
-    {
-        m_hordeCooldownFrom.reset();
-        m_hordeStartedAt.reset();
-    }
+    if (!controls || !controls->horde) ResetHorde();
     if (!controls) return {};
     const auto generation = m_generation;
     const auto stillCurrent = [&]
@@ -132,7 +142,8 @@ std::optional<std::size_t> CCSOLScenarioGameplay::ReadOrdinaryWaveLimit()
                 ++humans;
         }
     }
-    int limit = controls->base + humans * controls->perPlayer;
+    constexpr int normal = CCSOLMonsterPool::CategoryLimits[0];
+    const int limit = std::min(normal, controls->base.value_or(normal) + humans * controls->perPlayer);
     if (controls->horde)
     {
         const auto& horde = *controls->horde;
@@ -142,6 +153,7 @@ std::optional<std::size_t> CCSOLScenarioGameplay::ReadOrdinaryWaveLimit()
         {
             m_hordeCooldownFrom = *m_hordeStartedAt + horde.durationSeconds;
             m_hordeStartedAt.reset();
+            m_hordeTipPending = false;
         }
         // One lottery at a real wave opportunity, even if the server missed
         // several intervals. A running horde never rolls again or overlaps.
@@ -152,11 +164,17 @@ std::optional<std::size_t> CCSOLScenarioGameplay::ReadOrdinaryWaveLimit()
                 RANDOM_FLOAT(0, 1) : 1.0f;
             if (!stillCurrent()) return {};
             if (horde.probability == 1 || (roll >= 0 && roll < horde.probability))
+            {
                 m_hordeStartedAt = now;
+                m_hordeTipPending = true;
+            }
         }
-        if (m_hordeStartedAt) limit += horde.extraZombies;
+        if (m_hordeStartedAt)
+            return std::min<std::size_t>(limit + horde.extraZombies, CCSOLMonsterPool::Capacity);
     }
-    return std::min(limit, CCSOLMonsterPool::CategoryLimits[0]);
+    // Without a phase cap, keep MP's original point-quota-before-39 order.
+    if (!controls->base) return {};
+    return limit;
 }
 
 void CCSOLScenarioGameplay::Dispatch(void* context, const csol::scenario::WaveRow& row,
@@ -187,20 +205,36 @@ void CCSOLScenarioGameplay::Dispatch(void* context, const csol::scenario::WaveRo
     // Mode15's loader initializes runtime row+58 to 1; only mode17 reads
     // the additional CSV column. Do not borrow zombiRatio as this argument.
     std::optional<std::size_t> limit;
-    if (row.interval > 0 && self.m_populationPhase != csol::scenario::custom::Phase::Ended)
+    if (row.interval > 0)
     {
         if (!self.m_ordinaryWaveLimitRead)
         {
-            self.m_ordinaryWaveLimitRead = true;
-            self.m_ordinaryWaveLimit = self.ReadOrdinaryWaveLimit();
-            if (self.m_generation != generation || !self.Active()) return;
+            const auto* tables = self.m_session.Map().Tables();
+            const auto* kind = tables ? tables->monsterTypes.Find(type) : nullptr;
+            if (kind && kind->priority == 0 && CSOL_AppliesOrdinaryMonsterPhaseRules(*kind))
+            {
+                self.m_ordinaryWaveLimitRead = true;
+                self.m_ordinaryWaveLimit = self.ReadOrdinaryWaveLimit();
+                if (self.m_generation != generation || !self.Active()) return;
+            }
         }
-        limit = self.m_ordinaryWaveLimit;
+        if (self.m_ordinaryWaveLimitRead) limit = self.m_ordinaryWaveLimit;
     }
-    const auto result = self.m_factory.Spawn(TERRORIST, type, row.spawnPoint, 1, limit);
+    bool spawnedOrdinary{};
+    const auto result = self.m_factory.Spawn(TERRORIST, type, row.spawnPoint, 1, limit,
+        self.m_hordeTipPending && limit ? &spawnedOrdinary : nullptr);
     if (self.m_generation != generation || !self.Active()) return;
     if (result == CSOLMonsterSpawnResult::Failed)
         self.Fail(self.m_factory.Error().message.c_str());
+    else if (spawnedOrdinary)
+    {
+        // Commit once, before the message callback can retire this session.
+        self.m_hordeTipPending = false;
+        const auto index = self.m_nextHordeTip;
+        self.m_nextHordeTip = (index + 1) % csol::scenario::custom::HordeTips.size();
+        if (!self.m_session.Messages().SendHordeTip(index) && self.m_generation == generation && self.Active())
+            self.m_session.Messages().WarnVisualFailure(CSOLScenarioVisual::HordeTip);
+    }
 }
 
 bool CCSOLScenarioGameplay::Update(CHalfLifeMultiplay& rules, float thinkTime,
@@ -288,6 +322,7 @@ CCSOLPlayerSpawn* CCSOLScenarioGameplay::SelectSpawn(CBasePlayer& player)
 bool CCSOLScenarioGameplay::Deactivate()
 {
     m_active = false;
+    ResetHorde();
     ++m_generation;
     // Always cancel before the enclosing Session releases old-map edicts.
     if (!m_deaths.Reset()) return Fail(m_deaths.Error().message.c_str());

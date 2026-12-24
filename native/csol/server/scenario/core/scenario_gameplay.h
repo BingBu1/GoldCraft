@@ -52,6 +52,7 @@ private:
     bool Fail(const char* reason);
     bool OwnerCurrent() const;
 
+    void ResetHorde() noexcept;
     std::optional<std::size_t> ReadOrdinaryWaveLimit();
     // Services and session outlive this composition and every pinned behavior.
     CCSOLScenarioSession& m_session;
@@ -71,5 +72,6 @@ private:
     std::uint64_t m_populationCycle{};
     std::optional<double> m_hordeCooldownFrom, m_hordeStartedAt;
     std::optional<std::size_t> m_ordinaryWaveLimit;
-    bool m_ordinaryWaveLimitRead{};
+    bool m_ordinaryWaveLimitRead{}, m_hordeTipPending{};
+    unsigned m_nextHordeTip{};
 };

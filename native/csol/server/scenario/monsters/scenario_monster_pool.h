@@ -14,7 +14,6 @@
 
 #include <array>
 #include <cstdint>
-#include <deque>
 #include <memory>
 #include <optional>
 #include <span>
@@ -177,7 +176,12 @@ public:
     static constexpr std::size_t SpecialSlot(CSOLSpecialKind kind) { return Capacity + static_cast<std::size_t>(kind); }
     static constexpr std::size_t CombatCapacity = Capacity + CSOLSpecialClassnames.size();
     bool AttachSpecial(CSOLSpecialKind kind, CCSOLScenarioMonster& monster, const csol::scenario::MonsterType& type);
-    static constexpr std::array<int, 3> CategoryLimits{static_cast<int>(Capacity), 4, 2};
+    // MP 113EE580 / 113EE4E0. Only priority zero has a hard category gate.
+    static constexpr std::array<int, 3> CategoryLimits{39, 4, 2};
+    static constexpr std::size_t NormalCapacity = 45;
+    enum class Budget { Normal, Horde };
+    static constexpr std::size_t OrdinaryLimit(Budget budget)
+    { return budget == Budget::Horde ? Capacity : CategoryLimits[0]; }
     CCSOLMonsterPool() = default;
     ~CCSOLMonsterPool();
     CCSOLMonsterPool(const CCSOLMonsterPool&) = delete;
@@ -200,7 +204,7 @@ public:
         int point, csol::scenario::SpawnPoints& points,
         std::span<const std::size_t> protectedSlots = {},
         const csol::scenario::MonsterType** previousType = nullptr,
-        const CCSOLScenarioMessages* messages = nullptr);
+        const CCSOLScenarioMessages* messages = nullptr, Budget budget = Budget::Normal);
     // Death animation selection/rewards belong to the behavior. This records
     // the original immediate non-solid state and delayed pool return.
     bool BeginDeath(CCSOLScenarioMonster& monster, float freeAt,
@@ -221,7 +225,11 @@ public:
     std::uint64_t Lease(const CCSOLScenarioMonster& monster) const;
     std::uint64_t Generation() const { return m_generation; }
     std::size_t ActiveCount() const { return m_active; }
-    std::size_t AvailableCount() const { return m_idle.size(); }
+    std::size_t AvailableCount(Budget budget = Budget::Normal) const
+    {
+        if (budget == Budget::Horde) return m_idle.count + m_reserve.count;
+        return m_idle.count && m_active < NormalCapacity ? NormalCapacity - m_active : 0;
+    }
     std::size_t CategoryCount(std::size_t priority) const;
     CSOLMonsterPoolState State() const { return m_state; }
     const std::string& Error() const { return m_error; }
@@ -254,7 +262,34 @@ private:
     void RemoveOwned();
     std::array<Slot, CombatCapacity> m_slots{};
     std::array<std::size_t, 3> m_category{};
-    std::deque<std::size_t> m_idle;
+    // Keep the normal FIFO separate so a regular full-pool eviction reuses
+    // its victim instead of silently borrowing the first horde-only edict.
+    // Both queues are fixed at construction. Death and respawn never allocate.
+    template<std::size_t N> struct IdleQueue
+    {
+        std::array<std::uint8_t, N> slots{};
+        std::size_t head{}, count{};
+        void Push(std::size_t slot)
+        {
+            slots[(head + count) % N] = static_cast<std::uint8_t>(slot);
+            ++count;
+        }
+        std::size_t Pop()
+        {
+            const auto slot = slots[head];
+            head = (head + 1) % N;
+            --count;
+            return slot;
+        }
+    };
+    static_assert(Capacity > NormalCapacity && Capacity <= 256);
+    IdleQueue<NormalCapacity> m_idle;
+    IdleQueue<Capacity - NormalCapacity> m_reserve;
+    void ReturnSlot(std::size_t slot)
+    {
+        if (slot < NormalCapacity) m_idle.Push(slot);
+        else m_reserve.Push(slot);
+    }
     std::size_t m_active{};
     std::size_t m_registered{};
     // Do not reset across Shutdown/Initialize or ForgetMap on this owner.

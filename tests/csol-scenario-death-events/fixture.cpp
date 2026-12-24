@@ -223,7 +223,7 @@ CCSOLScenarioMonster& Fixture::Monster(int priority, int id, int suffix)
 void Fixture::Reborrow(CCSOLScenarioMonster& monster)
 {
     while (pool.AvailableCount()) {
-        const int priority = pool.CategoryCount(0) < pool.Capacity - 6 ? 0 : pool.CategoryCount(1) < 4 ? 1 : 2;
+        const int priority = pool.CategoryCount(0) < pool.CategoryLimits[0] ? 0 : pool.CategoryCount(1) < 4 ? 1 : 2;
         Monster(priority, static_cast<int>(types.size()) + 100);
     }
     const auto* type = monster.Type(); const auto lease = pool.Lease(monster);

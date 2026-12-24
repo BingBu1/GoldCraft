@@ -20,7 +20,7 @@ bool Parked(const CCSOLScenarioMonster& monster)
 }
 void CheckCounts(const PoolFixture& fixture, std::size_t total, std::size_t p0, std::size_t p1, std::size_t p2)
 {
-    Check(fixture.pool.ActiveCount() == total && fixture.pool.AvailableCount() + total == CCSOLMonsterPool::Capacity,
+    Check(fixture.pool.ActiveCount() == total && fixture.pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) + total == CCSOLMonsterPool::Capacity,
         "borrowed plus idle slots remain exactly 200");
     Check(fixture.pool.CategoryCount(0) == p0 && fixture.pool.CategoryCount(1) == p1 &&
         fixture.pool.CategoryCount(2) == p2 && fixture.pool.CategoryCount(3) == 0,
@@ -61,6 +61,19 @@ void Initialization()
 }
 void AllocationAndCapacity()
 {
+    {
+        PoolFixture f;
+        auto borrow = [&](unsigned kind)
+        { return f.pool.Acquire(f.types.at(kind), 7, f.points); };
+        for (int i = 0; i < 39; ++i) Check(borrow(0) != nullptr, "normal ordinary slots");
+        Check(!borrow(0) && f.pool.AvailableCount() == 6, "ordinary 40 is refused before total capacity");
+        for (int i = 0; i < 6; ++i) Check(borrow(1) != nullptr, "nominal priority 4 remains a soft limit");
+        Check(!f.pool.AvailableCount() && f.pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) == 155,
+            "pool reserves 155 slots for random hordes");
+        Check(!borrow(0) && f.pool.ActiveCount() == 45, "normal requests have no access to reserve");
+        Check(f.pool.Free(*f.pool.At(4)) && borrow(0) == f.pool.At(4), "normal fill keeps original FIFO");
+        Check(f.Acquire(0) == f.pool.At(45) && !borrow(0), "one authorized horde borrow cannot leak its budget");
+    }
     {
         PoolFixture fixture;
         for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity; ++i)
@@ -301,11 +314,11 @@ void FailureAndIdentity()
         else fixture.engine.spawnFault = static_cast<Engine::SpawnFailure>(fault - 2);
         Check(!fixture.pool.Initialize() && fixture.pool.State() == CSOLMonsterPoolState::Failed && !fixture.pool.Error().empty(),
             "allocation or Spawn fault cannot publish a partial Ready pool");
-        Check(fixture.pool.ActiveCount() == 0 && fixture.pool.AvailableCount() == 0 && !fixture.pool.At(0),
+        Check(fixture.pool.ActiveCount() == 0 && fixture.pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) == 0 && !fixture.pool.At(0),
             "partial initialization failure clears previous pool records and queue");
         Check(!fixture.pool.Initialize(), "failed pool needs explicit shutdown before retry");
         fixture.engine.failAt = 0; fixture.engine.createFault = {}; fixture.engine.spawnFault = {}; fixture.engine.wrongPrivate = false;
-        Check(fixture.pool.Shutdown() && fixture.pool.Initialize() && fixture.pool.AvailableCount() == CCSOLMonsterPool::Capacity,
+        Check(fixture.pool.Shutdown() && fixture.pool.Initialize() && fixture.pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) == CCSOLMonsterPool::Capacity,
             "explicit shutdown enables clean retry with 200 newly owned slots");
     }
     for (int invalidation = 0; invalidation < 5; ++invalidation)
@@ -395,7 +408,7 @@ void DestructionAndForwardingGuards()
         if (duringPrecache) fixture.engine.onPrecache = invalidate;
         else fixture.engine.onModel = [&](edict_t*) { invalidate(); };
         Check(!fixture.pool.Initialize() && fixture.pool.State() == CSOLMonsterPoolState::Failed &&
-            !fixture.pool.At(0) && fixture.pool.AvailableCount() == 0,
+            !fixture.pool.At(0) && fixture.pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) == 0,
             "precache or model callback can destroy replace or retire its current entity without stale post-callback writes");
         Check(fixture.engine.modelCalls.size() == (duringPrecache ? 6u : 7u) &&
             fixture.engine.modelReads == 6,
@@ -416,7 +429,7 @@ void DestructionAndForwardingGuards()
             !fixture.pool.Error().empty(),
             "later Spawn cannot publish Ready after an earlier slot is destroyed or marked for removal");
         fixture.engine.onModel = {};
-        Check(!fixture.pool.At(0) && fixture.pool.ActiveCount() == 0 && fixture.pool.AvailableCount() == 0,
+        Check(!fixture.pool.At(0) && fixture.pool.ActiveCount() == 0 && fixture.pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) == 0,
             "failed late validation removes every registered record and idle queue");
         Check(fixture.pool.Shutdown() && fixture.pool.Initialize(),
             "explicit shutdown recovers after prior-slot destruction during initialization");
@@ -531,7 +544,7 @@ void MapLifecycleAndGuards()
     fixture.engine.DestroyWorld();
     Check(fixture.pool.ForgetMap() && fixture.pool.State() == CSOLMonsterPoolState::Empty && fixture.pool.Error().empty(),
         "ForgetMap after engine destroys previous edicts dereferences no stale map handles");
-    Check(fixture.pool.Initialize() && fixture.pool.AvailableCount() == CCSOLMonsterPool::Capacity && fixture.engine.creates == 2 * CCSOLMonsterPool::Capacity,
+    Check(fixture.pool.Initialize() && fixture.pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) == CCSOLMonsterPool::Capacity && fixture.engine.creates == 2 * CCSOLMonsterPool::Capacity,
         "same-name or different map session can initialize 200 fresh identities");
 }
 }

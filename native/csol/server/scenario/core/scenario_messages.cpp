@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_messages.h"
+#include "../../../scenario/custom/horde_tips.hpp"
 #include "scenario_zombie_gibs.h"
 #include "../../damage_numbers.h"
 #include "../../../scenario/core/scenario_abilities.hpp"
@@ -113,7 +114,7 @@ void CCSOLScenarioMessages::WarnVisualFailure(CSOLScenarioVisual visual, const c
     static constexpr const char* names[]{
         "Boss skill hint", "Boss skill start", "Tentacle model", "Tentacle debris", "Tentacle shake",
         "Boss impact", "Boss blood", "Boss blood screen", "Teddy ground", "Teddy attack model",
-        "Teddy sparks", "Teddy Meteor", "Teddy blackhole", "Teddy slide", "Oberon debris"
+        "Teddy sparks", "Teddy Meteor", "Teddy blackhole", "Teddy slide", "Oberon debris", "Horde tip"
     };
     static_assert(std::size(names) == static_cast<unsigned>(CSOLScenarioVisual::Count) && std::size(names) <= 32);
     const auto index = static_cast<unsigned>(visual);
@@ -1083,6 +1084,22 @@ bool CCSOLScenarioMessages::SendRespawnCountdown(edict_s* recipient, bool automa
 bool CCSOLScenarioMessages::SendRespawnUnavailable(edict_s* recipient) const
 {
     return SendRespawnText(recipient, "#CSO_ZBS_CantRespawnAnymore", nullptr);
+}
+
+bool CCSOLScenarioMessages::SendHordeTip(unsigned index) const
+{
+    using csol::scenario::custom::HordeTips;
+    if (g_scenarioMessageOpen || !m_respawnHintMessageId || index >= HordeTips.size() ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd ||
+        !g_engfuncs.pfnWriteByte || !g_engfuncs.pfnWriteString) return false;
+    const int id = m_respawnHintMessageId;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ALL, id, nullptr, static_cast<edict_t*>(nullptr));
+    WRITE_STRING(HordeTips[index].wire.data());
+    WRITE_BYTE(1);
+    WRITE_BYTE(0);
+    MESSAGE_END();
+    return true;
 }
 
 bool CCSOLScenarioMessages::SendRevivalHint(edict_s* recipient, bool retry) const

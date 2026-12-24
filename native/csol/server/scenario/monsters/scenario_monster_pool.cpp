@@ -582,7 +582,8 @@ void CCSOLMonsterPool::RemoveOwned()
         }
         slot = {};
     }
-    m_idle.clear();
+    m_idle = {};
+    m_reserve = {};
     m_active = 0;
     m_registered = 0;
     m_category = {};
@@ -627,7 +628,7 @@ bool CCSOLMonsterPool::Initialize()
         m_slots[i].identity = monster;
         ++m_registered;
         Park(*monster);
-        m_idle.push_back(i);
+        ReturnSlot(i);
     }
     // A later Spawn callback can remove an earlier slot. Do not overwrite its
     // failure notification with Ready after validating only the newest entity.
@@ -670,7 +671,8 @@ bool CCSOLMonsterPool::ForgetMap()
     ++m_generation;
     m_slots = {};
     m_damageInflictor = static_cast<CBaseEntity*>(nullptr);
-    m_idle.clear();
+    m_idle = {};
+    m_reserve = {};
     m_active = 0;
     m_category = {};
     m_state = CSOLMonsterPoolState::Empty;
@@ -739,7 +741,7 @@ bool CCSOLMonsterPool::Return(std::size_t slot, bool clearCallbacks)
         record.borrowed = false;
         --m_active;
         --m_category[record.priority];
-        m_idle.push_back(slot);
+        ReturnSlot(slot);
     }
     else if (clearCallbacks)
     {
@@ -787,7 +789,8 @@ bool CCSOLMonsterPool::RestartRound()
 
 CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterType& type,
     int point, csol::scenario::SpawnPoints& points, std::span<const std::size_t> protectedSlots,
-    const csol::scenario::MonsterType** previousType, const CCSOLScenarioMessages* messages)
+    const csol::scenario::MonsterType** previousType, const CCSOLScenarioMessages* messages,
+    Budget budget)
 {
     if (previousType) *previousType = nullptr;
     CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(this));
@@ -801,16 +804,22 @@ CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterTyp
         return nullptr;
     }
     const auto priority = static_cast<std::size_t>(type.priority);
-    if (priority == 0 && m_category[0] >= CategoryLimits[0]) return nullptr;
+    if (priority == 0 && m_category[0] >= OrdinaryLimit(budget)) return nullptr;
     if (m_lastLease == std::numeric_limits<std::uint64_t>::max())
     {
         Fail("scenario monster lease identity exhausted");
         return nullptr;
     }
-    if (m_idle.empty() && priority != 0)
+    const auto limit = budget == Budget::Horde ? Capacity : NormalCapacity;
+    if (m_active >= limit)
     {
+        if (priority == 0) return nullptr;
+        // MP 11384DA0. After a horde, allow at most a one-for-one
+        // priority replacement until excess survivors die naturally.
+        const auto before = m_active;
         for (std::size_t i = 0; i < Capacity; ++i)
         {
+            if (!m_slots[i].borrowed) continue;
             const auto* oldType = At(i)->m_type;
             if (!oldType || oldType->priority != 0 ||
                 std::find(protectedSlots.begin(), protectedSlots.end(), i) != protectedSlots.end()) continue;
@@ -844,11 +853,11 @@ CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterTyp
             { Fail("scenario evicted monster effect cleanup cancelled"); return nullptr; }
             break;
         }
+        if (m_active >= before) return nullptr;
     }
-    if (m_idle.empty()) return nullptr;
+    if (!m_idle.count && !m_reserve.count) return nullptr;
     Operation operation(m_busy);
-    const auto index = m_idle.front();
-    m_idle.pop_front();
+    const auto index = m_idle.count ? m_idle.Pop() : m_reserve.Pop();
     auto* monster = At(index);
     auto& slot = m_slots[index];
     slot.lease = ++m_lastLease;

@@ -5,7 +5,7 @@
 
 namespace csol::scenario
 {
-// Custom wave limit. Ordinary monsters may fill the pool. Higher priorities
-// retain the existing eviction policy, without reserving idle slots.
+// Physical storage for the largest random horde. Mode 15 normally admits
+// only 45 wave monsters. Independent special slots do not spend this budget.
 inline constexpr std::size_t WaveMonsterCapacity = 200;
 }

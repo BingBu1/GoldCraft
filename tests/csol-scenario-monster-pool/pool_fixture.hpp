@@ -158,7 +158,7 @@ struct PoolFixture
     }
     CCSOLScenarioMonster* Acquire(std::size_t priority, int point = 7,
         std::span<const std::size_t> protectedSlots = {})
-    { return pool.Acquire(types.at(priority), point, points, protectedSlots); }
+    { return pool.Acquire(types.at(priority), point, points, protectedSlots, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde); }
     void Fill(std::size_t ordinary = CCSOLMonsterPool::Capacity - 6)
     {
         for (std::size_t i = 0; i < ordinary; ++i) if (!Acquire(0)) throw std::runtime_error("ordinary fill failed");

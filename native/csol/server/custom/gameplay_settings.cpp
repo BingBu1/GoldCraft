@@ -360,24 +360,31 @@ custom::MonsterPhaseBuff CSOL_ReadMonsterPhaseBuff(custom::Phase phase)
 }
 std::optional<custom::MonsterPopulationControls> CSOL_ReadMonsterPopulation(custom::Phase phase)
 {
-    if (phase == custom::Phase::Ended || !CSOL_CustomFeatureEnabled(custom::Feature::ZombiePopulation))
-        return {};
     using Setting = custom::Setting;
-    const auto base = LiveNumber(custom::Daytime(phase) ? Setting::MiddayZombieBase :
-        phase == custom::Phase::Dusk ? Setting::DuskZombieBase : Setting::NightZombieBase);
-    const auto perPlayer = LiveNumber(Setting::ZombiesPerPlayer);
-    if (!base || !perPlayer) return {};
-
-    custom::MonsterPopulationControls result{static_cast<int>(*base), static_cast<int>(*perPlayer), {}};
-    if (phase == custom::Phase::Night && CSOL_CustomFeatureEnabled(custom::Feature::RandomHorde))
+    custom::MonsterPopulationControls result;
+    if (custom::TimedPhase(phase) && CSOL_CustomFeatureEnabled(custom::Feature::ZombiePopulation))
+    {
+        const auto base = LiveNumber(custom::Daytime(phase) ? Setting::MiddayZombieBase :
+            phase == custom::Phase::Dusk ? Setting::DuskZombieBase : Setting::NightZombieBase);
+        const auto perPlayer = LiveNumber(Setting::ZombiesPerPlayer);
+        if (base && perPlayer)
+        {
+            result.base = static_cast<int>(*base);
+            result.perPlayer = static_cast<int>(*perPlayer);
+        }
+    }
+    // Phase::Ended is also the normal state when time cycling is off.
+    // Only a running combat wave advances the independent horde timer.
+    if (CSOL_CustomFeatureEnabled(custom::Feature::RandomHorde))
     {
         const auto interval = LiveNumber(Setting::HordeIntervalSeconds);
         const auto probability = LiveNumber(Setting::HordeProbability);
         const auto duration = LiveNumber(Setting::HordeDurationSeconds);
         const auto extra = LiveNumber(Setting::HordeExtraZombies);
-        if (interval && probability && duration && extra)
+        if (interval && probability && duration && extra && *extra > 0)
             result.horde = custom::HordeControls{*interval, *probability, *duration, static_cast<int>(*extra)};
     }
+    if (!result.base && !result.horde) return {};
     return result;
 }
 bool CSOL_ReadNightLightingControls(custom::NightLightingConfig& output)

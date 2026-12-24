@@ -172,7 +172,7 @@ public:
           m_deaths(deaths), m_services(services), m_messages(messages), m_owner(owner), m_hasOwner(owner != nullptr) {}
 
     CSOLMonsterSpawnResult Spawn(int team, int requestedType, int point, int rowArgument,
-        std::optional<std::size_t> ordinaryWaveLimit = {});
+        std::optional<std::size_t> ordinaryWaveLimit = {}, bool* spawnedOrdinary = nullptr);
     // MP11384CF0: team1/type32800/rowArgument1, with a distinct follower flag.
     // Pin the immutable synthetic record until every pool borrow is reset.
     // Output is empty on every non-Spawned result; no global last-spawn slot.
@@ -214,7 +214,8 @@ private:
         const csol::scenario::SpawnPoint& location, const csol::scenario::MonsterType& type,
         bool useRecordIdentity, const csol::scenario::RoundMonsterDeltas& delta,
         bool eliteFollower = false, EHANDLE* created = nullptr,
-        std::shared_ptr<csol::scenario::ChampionLease> champion = {});
+        std::shared_ptr<csol::scenario::ChampionLease> champion = {},
+        CCSOLMonsterPool::Budget budget = CCSOLMonsterPool::Budget::Normal);
     bool FireSpawnTargets(CSOLMonsterSpawnCall& call, int recordId);
     bool ResolveSequences(CSOLMonsterSpawnCall& call, const csol::scenario::MonsterType& type,
         csol::scenario::MonsterSequences& output, bool refreshOberon = false);

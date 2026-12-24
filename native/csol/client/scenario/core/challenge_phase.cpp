@@ -11,6 +11,7 @@
 #include "night_player_lights.hpp"
 #include "../../weapons/weapon_inventory.hpp"
 #include "../../../scenario/custom/phase_snapshot.hpp"
+#include "../../../scenario/custom/horde_tips.hpp"
 #include "../../../scenario/custom/phase_art.hpp"
 #include "../../../image_codec.hpp"
 #include "../../../scenario/core/scenario_upgrades.hpp"
@@ -34,7 +35,7 @@ IVGUI2Extension* extension{};
 MenuFontCache fonts;
 vgui::HFont font{};
 HANDLE privateFont{};
-pfnUserMsgHook previous{},previousInit{},previousHide{};
+pfnUserMsgHook previous{},previousInit{},previousHide{},previousHordeHint{};
 cvar_t* hudDraw{};
 constexpr std::array StaticPhases{custom::Phase::Noon, custom::Phase::Dusk, custom::Phase::Dawn};
 std::array<int,StaticPhases.size()> textures{};
@@ -58,6 +59,14 @@ constexpr std::array<std::wstring_view,3> NightTips{
 };
 double tipUntil{};
 unsigned tipIndex{};
+double hordeUntil{};
+unsigned hordeIndex{};
+struct TipSize { int width{}, height{}; };
+std::array<TipSize, NightTips.size()> nightSizes{};
+std::array<TipSize, custom::HordeTips.size()> hordeSizes{};
+TipSize tagSize{};
+ULONGLONG artRetryAfter{};
+bool PhaseVisible(){return known && custom::TimedPhase(display.phase) && nightTexture != 0;}
 bool Owner(){return ownerThread&&ownerThread==GetCurrentThreadId();}
 double Now(){return double(GetTickCount64())*.001;}
 void Release()
@@ -66,17 +75,14 @@ void Release()
     if(surface&&nightTexture)surface->DeleteTextureByID(nightTexture);
     nightTexture=0;nightFrame=0;animationStart=0;
     textures={};prepared=false;font=0;screenWidth=screenHeight=0;seconds=-1;lastPhase=custom::Phase::Ended;
-    retryAfter=0;requested=false;
+    retryAfter=artRetryAfter=0;requested=false;
 }
-void Prepare(int width,int height)
+// No night atlas is needed for a horde on a server with its clock off.
+// Keep font setup independent of both the atlas and its retry deadline.
+void PrepareArt()
 {
-    if(!surface||!ResourceReadsAllowed())return;
-    const auto next=custom::PhaseLayout(width,height);
-    if(!next.width)return;
-    if(prepared&&width==screenWidth&&height==screenHeight)return;
-    if(width!=screenWidth||height!=screenHeight)prepared=false;
-    if(GetTickCount64()<retryAfter)return;
-    retryAfter=GetTickCount64()+5000;
+    if(nightTexture||GetTickCount64()<artRetryAfter)return;
+    artRetryAfter=GetTickCount64()+5000;
     try
     {
         for(unsigned i=0;i<textures.size();++i)if(!textures[i])
@@ -97,6 +103,21 @@ void Prepare(int width,int height)
             surface->DrawSetTextureRGBA(texture,image.RGBA.data(),image.Width,image.Height,1,true);
             nightTexture=texture;
         }
+    }
+    catch(const std::exception& error){engine.Con_DPrintf("CSOLSupport: phase art: %s\n",error.what());}
+}
+void Prepare(int width,int height,bool timed)
+{
+    if(!surface||!ResourceReadsAllowed())return;
+    const auto next=custom::PhaseLayout(width,height);
+    if(!next.width)return;
+    if(timed)PrepareArt();
+    if(prepared&&width==screenWidth&&height==screenHeight)return;
+    if(width!=screenWidth||height!=screenHeight)prepared=false;
+    if(GetTickCount64()<retryAfter)return;
+    retryAfter=GetTickCount64()+5000;
+    try
+    {
         if(!privateFont)
         {
             const auto bytes=ReadResource(upgrades::FontPath);DWORD count{};
@@ -107,6 +128,11 @@ void Prepare(int width,int height)
         const auto preparedFont=fonts.Get(*surface,"DFYuanW9-GB",next.fontHeight,0,vgui::FONTFLAG_ANTIALIAS);
         if(!preparedFont)throw std::runtime_error("cannot configure challenge phase font");
         for(unsigned i=0;i<Names.size();++i)surface->GetTextSize(preparedFont,Names[i],labelWidth[i],labelHeight[i]);
+        const auto measure=[&](const wchar_t* text,TipSize& size)
+        {surface->GetTextSize(preparedFont,text,size.width,size.height);};
+        measure(L"TIPS",tagSize);
+        for(unsigned i=0;i<nightSizes.size();++i)measure(NightTips[i].data(),nightSizes[i]);
+        for(unsigned i=0;i<hordeSizes.size();++i)measure(custom::HordeTips[i].text.data(),hordeSizes[i]);
         font=preparedFont;layout=next;screenWidth=width;screenHeight=height;prepared=true;seconds=-1;retryAfter=0;
     }
     catch(const std::exception& error){engine.Con_DPrintf("CSOLSupport: challenge phase: %s\n",error.what());}
@@ -115,15 +141,10 @@ void Text(const wchar_t* text,int count,int x,int y)
 {
     surface->DrawSetTextPos(x,y);surface->DrawPrintText(text,count);
 }
-void Paint()
+void PaintPhase()
 {
-    if(!requested)return;requested=false;
-    if(!prepared||!known||!custom::TimedPhase(display.phase)||gameUI||console||
-        BuyMenuVisible()||CharacterMenuVisible()||ScenarioMapVoteVisible()||(hidden&4)||(hudDraw&&hudDraw->value==0))return;
-    const auto root=surface->GetEmbeddedPanel();if(!root)return;
     const auto& p=layout;const unsigned phase=custom::PhaseOrder(display.phase);
     const bool night=display.phase==custom::Phase::Night;
-    surface->PushMakeCurrent(root,false);
     surface->DrawSetColor(13,19,28,205);surface->DrawFilledRect(p.x,p.y,p.x+p.width,p.y+p.height);
     surface->DrawSetColor(255,255,255,255);
     surface->DrawSetTexture(night ? nightTexture : textures[display.phase==custom::Phase::Dawn ? 2 : phase]);
@@ -152,25 +173,38 @@ void Paint()
             NightFlashlightHeld() ? L"[F] 开关" : L"[5] 手电筒";
         Text(hint.data(), int(hint.size()), textX + timeWidth + p.padding/2, p.y + p.height / 2);
     }
-    if (night && tipUntil > Now())
-    {
-        const auto tip = NightTips[tipIndex];
-        constexpr wchar_t tag[] = L"TIPS";
-        int tipWidth{}, tipHeight{}, tagWidth{}, tagHeight{};
-        surface->GetTextSize(font, tip.data(), tipWidth, tipHeight);
-        surface->GetTextSize(font, tag, tagWidth, tagHeight);
-        const int x = (screenWidth - tagWidth - p.padding - tipWidth) / 2;
-        const int y = p.y + p.height + p.padding;
-        if (x >= p.padding && y + tipHeight + p.padding <= screenHeight)
-        {
-            surface->DrawSetColor(13,19,28,225);
-            surface->DrawFilledRect(x-p.padding,y-p.padding/2,
-                x+tagWidth+tipWidth+2*p.padding,y+std::max(tipHeight,tagHeight)+p.padding/2);
-            surface->DrawSetTextColor(255,195,132,255); Text(tag,4,x,y);
-            surface->DrawSetTextColor(239,244,251,255);
-            Text(tip.data(),int(tip.size()),x+tagWidth+p.padding,y);
-        }
-    }
+}
+
+int PaintTip(std::wstring_view tip, TipSize size, int y)
+{
+    const int padding=layout.padding;
+    const int width=tagSize.width+padding+size.width;
+    const int height=std::max(tagSize.height,size.height);
+    const int x=(screenWidth-width)/2;
+    if(x<padding || y+height+padding>screenHeight)return y;
+    surface->DrawSetColor(13,19,28,225);
+    surface->DrawFilledRect(x-padding,y-padding/2,x+width+padding,y+height+padding/2);
+    surface->DrawSetTextColor(255,195,132,255);
+    Text(L"TIPS",4,x,y);
+    surface->DrawSetTextColor(239,244,251,255);
+    Text(tip.data(),int(tip.size()),x+tagSize.width+padding,y);
+    return y+height+2*padding;
+}
+void Paint()
+{
+    if(!requested)return;requested=false;
+    const double now=Now();
+    const bool timed=PhaseVisible(), horde=hordeUntil>now;
+    if(!prepared||(!timed&&!horde)||gameUI||console||
+        BuyMenuVisible()||CharacterMenuVisible()||ScenarioMapVoteVisible()||(hidden&4)||(hudDraw&&hudDraw->value==0))return;
+    const auto root=surface->GetEmbeddedPanel();if(!root)return;
+    surface->PushMakeCurrent(root,false);
+    if(timed)PaintPhase();
+    surface->DrawSetTextFont(font);
+    int y=layout.y+layout.height+layout.padding;
+    if(horde)y=PaintTip(custom::HordeTips[hordeIndex].text,hordeSizes[hordeIndex],y);
+    if(timed && display.phase==custom::Phase::Night && tipUntil>now)
+        PaintTip(NightTips[tipIndex],nightSizes[tipIndex],y);
     surface->DrawFlushText();surface->PopMakeCurrent(root);++draws;
 }
 class Overlay final:public IVGUI2Extension_BaseUICallbacks
@@ -212,6 +246,31 @@ int Receive(const char* name,int size,void* bytes)
     }
     return previous?previous(name,size,bytes):1;
 }
+int HordeHint(const char* name,int size,void* bytes)
+{
+    if(Owner() && bytes && size>=3 && size<=192)
+    {
+        const std::string_view packet(static_cast<const char*>(bytes),std::size_t(size));
+        if(packet.ends_with(std::string_view("\0\1\0",3)))
+        {
+            const auto label=packet.substr(0,packet.size()-3);
+            for(unsigned i=0;i<custom::HordeTips.size();++i)
+            {
+                if(label!=custom::HordeTips[i].wire)continue;
+                SynchronizeSession();
+                const auto now=Now();
+                if(i!=hordeIndex || now>=hordeUntil)
+                {
+                    hordeIndex=i;
+                    hordeUntil=now+6;
+                }
+                return 1;
+            }
+        }
+    }
+    // Unrelated HudTextArgs messages, including revival, retain their owner.
+    return previousHordeHint?previousHordeHint(name,size,bytes):1;
+}
 int Init(const char* name,int size,void* bytes)
 {ResetChallengePhase();return previousInit?previousInit(name,size,bytes):1;}
 int Hide(const char* name,int size,void* bytes)
@@ -223,6 +282,7 @@ void InitializeChallengePhase()
     // GoldSrc registration alone leaves this key absent from the connect userinfo.
     if (engine.pfnClientCmd) engine.pfnClientCmd("setinfo csol_time2 1\n");
     InstallChainedUserMessage(custom::PhaseMessage,Receive,previous);
+    InstallChainedUserMessage("HudTextArgs",HordeHint,previousHordeHint);
     InstallChainedUserMessage("InitHUD",Init,previousInit);InstallChainedUserMessage("HideWeapon",Hide,previousHide);
     hudDraw=engine.pfnGetCvarPointer?engine.pfnGetCvarPointer("hud_draw"):nullptr;
     if(!extension)
@@ -237,12 +297,13 @@ void InitializeChallengePhase()
 void ChallengePhaseFrame()
 {
     if(!Owner())return;
-    const auto value=state.Sample(Now());known=value.has_value();
-    if(!value){requested=false;return;}
-    display=*value;
-    if(!custom::TimedPhase(display.phase)){requested=false;return;}
-    int width{},height{};if(surface)surface->GetScreenSize(width,height);Prepare(width,height);
-    if(!prepared)return;
+    const auto frameTime=Now();
+    const auto value=state.Sample(frameTime);known=value.has_value();
+    if(value)display=*value;
+    const bool timed=known&&custom::TimedPhase(display.phase);
+    if(!timed && hordeUntil<=frameTime){requested=false;return;}
+    int width{},height{};if(surface)surface->GetScreenSize(width,height);Prepare(width,height,timed);
+    if(!prepared||!timed)return;
     const auto now=GetTickCount64();
     if(display.phase==custom::Phase::Night)
     {
@@ -259,10 +320,10 @@ void ChallengePhaseFrame()
     else std::swprintf(timeText.data(),timeText.size(),L"%02d:%02d",seconds/60,seconds%60);
     surface->GetTextSize(font,timeText.data(),timeWidth,timeHeight);
 }
-void ResetChallengePhase(){if(!Owner())return;state.Reset();known=requested=false;hidden=0;seconds=-1;lastPhase=custom::Phase::Ended;animationStart=0;nightFrame=0;tipUntil=0;tipIndex=unsigned(NightTips.size()-1);}
+void ResetChallengePhase(){if(!Owner())return;state.Reset();known=requested=false;hidden=0;seconds=-1;lastPhase=custom::Phase::Ended;animationStart=0;nightFrame=0;tipUntil=hordeUntil=0;hordeIndex=0;tipIndex=unsigned(NightTips.size()-1);}
 void ChallengePhaseVideoInit(){if(Owner())Release();}
 void InvalidateChallengePhaseResources(){ChallengePhaseVideoInit();}
-void DrawChallengePhase(int intermission){requested=Owner()&&!intermission&&prepared&&known&&custom::TimedPhase(display.phase);}
+void DrawChallengePhase(int intermission){requested=Owner()&&!intermission&&prepared&&(PhaseVisible()||hordeUntil>Now());}
 void ShutdownChallengePhase()
 {
     if(!Owner())return;ResetChallengePhase();Release();

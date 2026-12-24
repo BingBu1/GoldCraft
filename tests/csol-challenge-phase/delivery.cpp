@@ -238,13 +238,14 @@ void TestDelivery()
             r.m_runtime->gameplay->cycle == cycle, "same environment and population cycle");
         const auto population = CSOL_ReadMonsterPopulation(r.m_runtime->gameplay->phase);
         if (expected == P::Ended) {
-            Check(!population, "challenge completion disables population controls");
+            Check(population && !population->base && population->horde,
+                "the clock-off reader has no phase cap and no influence on lottery availability");
         } else {
             const int base = expected == P::Night ? 37 : expected == P::Dusk ? 23 : 11;
             Check(population && population->base == base && population->perPlayer == 2,
                 "dawn and noon use the daylight population, dusk and night keep distinct values");
-            Check(population && population->horde.has_value() == (expected == P::Night),
-                "only night permits a random horde");
+            Check(population && population->horde.has_value(),
+                "each timed phase permits random hordes");
         }
         Check(activeStamina == (expected != P::Ended) &&
             (expected != P::Dawn || stamina == P::Noon), "dawn uses daylight stamina");
@@ -305,7 +306,15 @@ void TestDelivery()
     populationEnabled = false;
     for (const auto phase : {P::Noon, P::Dusk, P::Night, P::Dawn, P::Ended})
         Check(!CSOL_ReadMonsterPopulation(phase), "disabled population never overrides map limits");
-    populationEnabled = hordesEnabled = true;
+    hordesEnabled = true;
+    for (const auto phase : {P::Noon, P::Dusk, P::Night, P::Dawn, P::Ended})
+    {
+        const auto h = CSOL_ReadMonsterPopulation(phase);
+        Check(h && !h->base && h->horde && h->horde->probability == .75 &&
+            h->horde->intervalSeconds == 45 && h->horde->durationSeconds == 10 &&
+            h->horde->extraZombies == 8, "admin horde values work without phase population");
+    }
+    populationEnabled = true;
 }
 }
 

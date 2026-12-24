@@ -16,7 +16,9 @@ std::vector<std::byte> atlasBytes;
 struct Surface final:fixture::Surface
 {
     int nextTexture{10};unsigned uploads{},createdFonts{},configuredFonts{},filled{},texts{};
-    unsigned flashlightSelectHints{}, flashlightToggleHints{};
+    unsigned flashlightSelectHints{}, flashlightToggleHints{}, tags{}, jokes{}, nightJokes{}, measures{};
+    int textY{}, jokeY{}, nightY{};
+    void DrawSetTextPos(int,int y)override{textY=y;}
     std::map<vgui::HFont,int> heights;
     std::vector<std::array<int,4>> rectangles;
     vgui::VPANEL GetEmbeddedPanel()override{return 1;}
@@ -30,7 +32,12 @@ struct Surface final:fixture::Surface
     bool AddGlyphSetToFont(vgui::HFont h,const char*,int tall,int,int,int,int,int,int)override
     {++configuredFonts;heights[h]=tall;return true;}
     int GetFontTall(vgui::HFont h)override{return heights[h];}
-    void GetTextSize(vgui::HFont h,const wchar_t* text,int& w,int& t)override{t=heights[h];w=int(std::wcslen(text))*t/2;}
+    void GetTextSize(vgui::HFont h,const wchar_t* text,int& w,int& t)override
+    {
+        ++measures;
+        t=heights[h]; w=0;
+        while(*text)w+=(*text++>=0x3000?t:t/2);
+    }
     void DrawFilledRect(int,int,int,int)override{++filled;}
     void DrawTexturedRect(int x,int y,int r,int b)override{rectangles.push_back({x,y,r,b});}
     void DrawTexturedPolygon(vgui::VGuiVertex* vertices,int count)override
@@ -42,6 +49,11 @@ struct Surface final:fixture::Surface
     {
         ++texts;
         const std::wstring_view label(text, length);
+        tags += label == L"TIPS";
+        for(const auto& item:csol::scenario::custom::HordeTips)
+            if(label==item.text){++jokes;jokeY=textY;}
+        for(const auto& item:csol::client::NightTips)
+            if(label==item){++nightJokes;nightY=textY;}
         flashlightSelectHints += label == L"[5] 手电筒";
         flashlightToggleHints += label == L"[F] 开关";
     }
@@ -71,36 +83,93 @@ int main(int argc,char** argv)
     std::ifstream art(argv[3],std::ios::binary|std::ios::ate);Check(bool(art),"authored atlas opens");
     const auto artSize=art.tellg();test_phase::atlasBytes.resize(artSize);art.seekg(0);art.read(reinterpret_cast<char*>(test_phase::atlasBytes.data()),artSize);Check(bool(art),"authored atlas fully read");
     test_phase::Surface fake;surface=&fake;ownerThread=GetCurrentThreadId();
+    auto hint=[](std::string_view label)
+    {
+        std::string msg(label);
+        msg.append("\0\1\0",3);
+        return msg;
+    };
+    static unsigned forwarded{};
+    previousHordeHint=[](const char*,int,void*){++forwarded;return 7;};
+    auto send=[](std::string& b){return HordeHint("HudTextArgs",int(b.size()),b.data());};
+    auto message=hint(custom::HordeTips.front().wire);
+    auto revival=hint("#CSO_ZBS_UseRevivalItem");
+    auto unrelated=hint("TIPS  different plugin");
+    auto invalid=message;invalid.back()=1;
+    Check(send(revival)==7&&send(unrelated)==7&&send(invalid)==7&&
+        HordeHint("HudTextArgs",0,nullptr)==7&&send(message)==1&&forwarded==4,
+        "revival, unrelated, truncated and nonzero-argument hints keep their chain");
+    const auto until=hordeUntil;
+    Check(until>Now()&&until<=Now()+6&&send(message)==1&&hordeUntil==until,
+        "a duplicate reliable delivery does not extend the hint");
+    ChallengePhaseFrame();DrawChallengePhase(0);Paint();
+    Check(!known&&prepared&&fake.tags==1&&fake.jokes==1&&fake.filled==1&&fake.texts==2&&
+        test_phase::reads==1&&fake.uploads==0&&fake.rectangles.empty(),
+        "clock-off horde uses just the real font, no night atlas or clock icon");
+    const auto measured=fake.measures;
+    allocation_probe::calls=0;allocation_probe::active=true;
+    for(unsigned i=0;i<100;++i){ChallengePhaseFrame();DrawChallengePhase(0);Paint();}
+    allocation_probe::active=false;
+    Check(fake.jokes==101&&fake.tags==101&&test_phase::reads==1&&!allocation_probe::calls&&
+        !fake.uploads&&fake.measures==measured,"100 clock-off hint frames reuse measured labels and do no I/O");
+    for(auto* menu:{&test_phase::buy,&test_phase::characters,&test_phase::vote})
+    {*menu=true;DrawChallengePhase(0);Paint();*menu=false;}
+    DrawChallengePhase(1);Paint();hidden=4;DrawChallengePhase(0);Paint();hidden=0;
+    Check(fake.jokes==101,"menus, intermission and HideWeapon suppress clock-off hints");
+    for(const auto& t:custom::HordeTips)
+    {
+        auto line=hint(t.wire);
+        Check(send(line)==1,"every server line recognized");
+        for(const auto [w,h]:{std::pair{320,240},{640,480},{1280,960},{1920,1080},{3840,2160}})
+        {
+            fake.width=w;fake.height=h;const auto before=fake.jokes;
+            ChallengePhaseFrame();DrawChallengePhase(0);Paint();
+            Check(fake.jokes==before+1&&fake.jokeY>=0&&fake.jokeY<h,"horde text fits on screen");
+        }
+    }
+    hordeUntil=Now();const auto expired=fake.jokes;ChallengePhaseFrame();DrawChallengePhase(0);Paint();
+    Check(fake.jokes==expired,"expiry hides the horde label on its own");
+    send(message);Init("InitHUD",0,nullptr);ChallengePhaseFrame();DrawChallengePhase(0);Paint();
+    Check(fake.jokes==expired&&!hordeUntil,"new map clears a pending horde without any phase packet");
+    fake.width=1280;fake.height=960;
+    fake.filled=fake.texts=0;
+    const auto cachedFonts=fake.createdFonts;
     const auto packet=custom::EncodePhase({custom::Phase::Noon,false,1,1,180});
     Receive(custom::PhaseMessage,int(packet->size()),const_cast<std::byte*>(packet->data()));
     ChallengePhaseFrame();Check(prepared&&font&&privateFont&&accepted==1,"actual message prepares real GDI font and procedural icons");
-    Check(fake.uploads==3&&test_phase::reads==2&&fake.createdFonts==1,"cold path reads font/atlas and uploads two static icons plus one atlas");
+    Check(fake.uploads==4&&test_phase::reads==2&&fake.createdFonts==cachedFonts,"cold path reads font/atlas and uploads three static icons plus one atlas");
     DrawChallengePhase(0);Paint();Check(fake.filled==1&&fake.texts==2&&fake.rectangles.size()==1,"actual Paint draws one icon and both phase/countdown labels");
     const auto bounds=fake.rectangles.back();Check(bounds[2]-bounds[0]==bounds[3]-bounds[1],"actual VGUI icon keeps equal axes");
     fake.rectangles.reserve(256);allocation_probe::calls=0;allocation_probe::active=true;
     for(unsigned i=0;i<100;++i){ChallengePhaseFrame();DrawChallengePhase(0);Paint();}
     allocation_probe::active=false;
     Check(allocation_probe::calls==0,"actual warm Frame/Paint performs no C++ heap allocations");
-    Check(fake.uploads==3&&test_phase::reads==2&&fake.createdFonts==1,"warm frames do not read files, upload textures or allocate font handles");
+    Check(fake.uploads==4&&test_phase::reads==2&&fake.createdFonts==cachedFonts,"warm frames do not read files, upload textures or allocate font handles");
     for(const auto [w,h]:{std::pair{640,480},{1024,768},{1920,1080},{1920,1200},{2560,1080},{3840,2160},{1280,960}})
     {
         fake.width=w;fake.height=h;ChallengePhaseFrame();DrawChallengePhase(0);Paint();const auto r=fake.rectangles.back();
         Check(r[0]>=0&&r[1]>=0&&r[2]<=w&&r[3]<=h&&r[2]-r[0]==r[3]-r[1],"real consumer remains on-screen and square across viewport changes");
     }
-    Check(fake.createdFonts<=11&&fake.uploads==3&&test_phase::reads==2,"resolution tiers keep a bounded font cache and immutable art");
+    Check(fake.createdFonts<=11&&fake.uploads==4&&test_phase::reads==2,"resolution tiers keep a bounded font cache and immutable art");
     const unsigned before=fake.filled;
     for(auto* menu:{&test_phase::buy,&test_phase::characters,&test_phase::vote}){*menu=true;DrawChallengePhase(0);Paint();*menu=false;}
     Check(fake.filled==before,"all custom menus suppress phase drawing");
     view.health=0;ChallengePhaseFrame();DrawChallengePhase(0);Paint();Check(fake.filled==before+1,"individual death retains map phase display");
     const auto saved=state.Sample(Now());InvalidateChallengePhaseResources();Check(!prepared&&state.Sample(Now())->challenge==saved->challenge,"resource retirement preserves authoritative phase");
-    const unsigned fontsBefore=fake.createdFonts;ChallengePhaseFrame();Check(prepared&&fake.uploads==6&&test_phase::reads==3&&fake.createdFonts==fontsBefore,"resource rebuild rereads atlas and reuses immutable GDI/font handles");
-    const auto night=custom::EncodePhase({custom::Phase::Night,false,2,1,0});
+    const unsigned fontsBefore=fake.createdFonts;ChallengePhaseFrame();Check(prepared&&fake.uploads==8&&test_phase::reads==3&&fake.createdFonts==fontsBefore,"resource rebuild rereads atlas and reuses immutable GDI/font handles");
+    const auto night=custom::EncodePhase({custom::Phase::Night,false,2,1,270,true});
     Receive(custom::PhaseMessage,int(night->size()),const_cast<std::byte*>(night->data()));ChallengePhaseFrame();
-    Check(display.phase==custom::Phase::Night&&std::wstring_view(timeText.data())==L"持续至本局结束","actual night renders a lifetime label instead of a countdown");
+    Check(display.phase==custom::Phase::Night&&std::wstring_view(timeText.data())==L"04:30","night countdown starts at four and a half minutes");
+    send(message);const auto nightMeasures=fake.measures;
+    DrawChallengePhase(0);Paint();
+    Check(fake.jokes==expired+1&&fake.nightJokes==1&&fake.nightY>fake.jokeY,
+        "a horde and night entry remain visible on separate rows");
     allocation_probe::calls=0;allocation_probe::active=true;
     for(unsigned i=0;i<100;++i){ChallengePhaseFrame();DrawChallengePhase(0);Paint();}
     allocation_probe::active=false;
-    Check(allocation_probe::calls==0&&fake.uploads==6&&test_phase::reads==3,"100 actual animated night frames perform no new allocations, file reads or texture uploads");
+    Check(allocation_probe::calls==0&&fake.uploads==8&&test_phase::reads==3,"100 actual animated night frames perform no new allocations, file reads or texture uploads");
+    Check(fake.measures==nightMeasures,"neither tip is measured in warm Paint");
+    hordeUntil=0;
     view.health = 100;
     test_phase::flashlightAvailable = true;
     test_phase::flashlightHeld = true;

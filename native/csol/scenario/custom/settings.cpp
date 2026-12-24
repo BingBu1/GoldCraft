@@ -37,7 +37,7 @@ constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::DuskBuff, "dusk_buff", "csol_custom_dusk_buff", "黄昏普通怪的基础移速和回血；开关和数值在本图即时生效。", false, Scope::Immediate},
     {Feature::NightBuff, "night_buff", "csol_custom_night_buff", "永夜普通怪的基础伤害、移速和回血；开关和数值在本图即时生效。", false, Scope::Immediate},
     {Feature::ZombiePopulation, "zombie_population", "csol_custom_zombie_population", "阶段普通怪上限为基础值加每位真人增量；下一次刷怪时生效。", false, Scope::Immediate},
-    {Feature::RandomHorde, "random_horde", "csol_custom_random_horde", "永夜随机尸潮；阶段怪量开启后，尸潮期间放宽普通怪上限。", false, Scope::Immediate},
+    {Feature::RandomHorde, "random_horde", "csol_custom_random_horde", "全天随机尸潮。无需开启昼夜或阶段怪量，首只普通怪刷出时显示一次调侃提示。", true, Scope::Immediate},
     {Feature::DamageRefundCap, "damage_refund_cap", "csol_custom_damage_refund_cap", "返现上限对每位玩家与每只怪物的组合分别累计，新怪租约获得新额度。", false, Scope::NextMapSession},
     {Feature::NightPlayerLights, "night_player_lights", "csol_custom_night_player_lights", "永夜全员互见随身光；客户端管理灯池与跟随，服务器仅同步阶段和配置。自定义默认开启。", true, Scope::Immediate},
     {Feature::ZombieGibs, "zombie_gibs", "csol_custom_zombie_gibs", "开启僵尸爆尸。玩家击杀普通僵尸或精英时喷出4到5块碎片，尸体立即消失。当前地图即时生效。", true, Scope::Immediate},
@@ -83,9 +83,9 @@ constexpr std::array<SettingDescriptor, SettingCount> SettingRows{{
     {Setting::DuskZombieBase, Feature::ZombiePopulation, "dusk_zombie_base", "csol_custom_dusk_zombie_base", "黄昏普通怪基础上限。", ValueType::Integer, 0, 4096, {}, Scope::Immediate},
     {Setting::NightZombieBase, Feature::ZombiePopulation, "night_zombie_base", "csol_custom_night_zombie_base", "永夜普通怪基础上限。", ValueType::Integer, 0, 4096, {}, Scope::Immediate},
     {Setting::ZombiesPerPlayer, Feature::ZombiePopulation, "zombies_per_player", "csol_custom_zombies_per_player", "每位已加入战斗队伍的真人增加的普通怪上限。", ValueType::Integer, 0, 4096, {}, Scope::Immediate},
-    {Setting::HordeIntervalSeconds, Feature::RandomHorde, "horde_interval_seconds", "csol_custom_horde_interval_seconds", "永夜首次重复刷怪、上次未触发或上次尸潮结束后的抽样间隔，单位秒。", ValueType::Real, .001, 86400, {}, Scope::Immediate},
-    {Setting::HordeProbability, Feature::RandomHorde, "horde_probability", "csol_custom_horde_probability", "每次抽样尸潮概率，取值0至1。", ValueType::Real, 0, 1, {}, Scope::Immediate},
-    {Setting::HordeDurationSeconds, Feature::RandomHorde, "horde_duration_seconds", "csol_custom_horde_duration_seconds", "单次尸潮放宽普通怪上限的持续秒数。", ValueType::Real, .001, 86400, {}, Scope::Immediate},
+    {Setting::HordeIntervalSeconds, Feature::RandomHorde, "horde_interval_seconds", "csol_custom_horde_interval_seconds", "从首次重复刷怪、上次抽样未命中或上次尸潮结束起计时，默认间隔 60 秒。", ValueType::Real, .001, 86400, 60, Scope::Immediate},
+    {Setting::HordeProbability, Feature::RandomHorde, "horde_probability", "csol_custom_horde_probability", "每次抽样触发概率，取值 0 至 1，默认 0.05（5%）。", ValueType::Real, 0, 1, 0.05, Scope::Immediate},
+    {Setting::HordeDurationSeconds, Feature::RandomHorde, "horde_duration_seconds", "csol_custom_horde_duration_seconds", "每次尸潮持续秒数，默认 30 秒。结束后保留存活怪物。", ValueType::Real, .001, 86400, 30, Scope::Immediate},
     {Setting::DamageRefundMaximumPerMonster, Feature::DamageRefundCap, "damage_refund_max_per_monster", "csol_custom_damage_refund_max_per_monster", "每player-victim组合累计CS金钱上限，怪物新租约是新额度。GoldCraft自定义默认，非CSOL原值。", ValueType::Integer, 0, 32000, 1000, Scope::NextMapSession},
     {Setting::DuskLightLevel, Feature::TimeCycle, "dusk_light_level", "csol_custom_dusk_light_level", "黄昏光照字符的ASCII值，97最暗到122最亮；默认105为原版i档。", ValueType::Integer, 97, 122, 105, Scope::NextMapSession},
     {Setting::NightLightLevel, Feature::TimeCycle, "night_light_level", "csol_custom_night_light_level", "永夜最终光照档，不得高于黄昏；按用户要求默认98为更暗b档，99保留原版c档。", ValueType::Integer, 97, 122, 98, Scope::NextMapSession},
@@ -99,7 +99,7 @@ constexpr std::array<SettingDescriptor, SettingCount> SettingRows{{
     {Setting::NightPlayerLightRadius, Feature::NightPlayerLights, "night_player_light_radius", "csol_custom_night_player_light_radius", "随身光半径，GoldSrc单位16至512；自定义默认128，客户端更新位置。", ValueType::Real, 16, 512, 128, Scope::Immediate},
     {Setting::NightPlayerLightBrightness, Feature::NightPlayerLights, "night_player_light_brightness", "csol_custom_night_player_light_brightness", "随身光亮度0至255，0熄灭；自定义默认48，保留永夜黑暗和雾。", ValueType::Integer, 0, 255, 48, Scope::Immediate},
     {Setting::NightPlayerLightColor, Feature::NightPlayerLights, "night_player_light_color", "csol_custom_night_player_light_color", "随身光RGB颜色十进制0至16777215；自定义默认16777215为白色。", ValueType::Integer, 0, 16777215, 16777215, Scope::Immediate},
-    {Setting::HordeExtraZombies, Feature::RandomHorde, "horde_extra_zombies", "csol_custom_horde_extra_zombies", "尸潮期间增加的普通怪上限，默认8；仍受地图普通怪池限制。", ValueType::Integer, 0, 4096, 8, Scope::Immediate},
+    {Setting::HordeExtraZombies, Feature::RandomHorde, "horde_extra_zombies", "csol_custom_horde_extra_zombies", "尸潮期增加的普通怪额度，波次怪合计最多 200 只。默认放宽至上限，仍按地图点位和节奏刷怪。", ValueType::Integer, 0, 4096, 200, Scope::Immediate},
     {Setting::BloodSplashRadius, Feature::Blood, "blood_splash_radius", "csol_custom_blood_splash_radius", "血迹溅到攻击者的最大距离，默认128单位，0只在僵尸模型上显示。", ValueType::Real, 0, 1024, 128, Scope::Immediate},
     {Setting::ZombieGibChance, Feature::ZombieGibs, "zombie_gib_chance", "csol_custom_zombie_gib_chance", "普通击杀的爆尸概率（%）。", ValueType::Integer, 0, 100, 2, Scope::Immediate},
     {Setting::ZombieGibHeadChance, Feature::ZombieGibs, "zombie_gib_melee_head_chance", "csol_custom_zombie_gib_melee_head_chance", "武器爆头击杀的爆尸概率（%），默认 50。", ValueType::Integer, 0, 100, 50, Scope::Immediate},
@@ -291,6 +291,39 @@ bool ReadPools(const rapidjson::Value& object, int format, Draft& draft, Error& 
     }
     return true;
 }
+// Old installations wrote out an inactive placeholder before chances could
+// be configured. Recognize only those complete, untouched generated groups.
+// The normal parser still validates every field and rejects duplicates.
+bool LegacyHordeTemplate(const rapidjson::Value& group)
+{
+    if (group["enabled"].GetBool()) return false;
+    const auto& values = group["values"];
+    if (!values.IsObject() || (values.MemberCount() != 3 && values.MemberCount() != 4)) return false;
+    const auto& comment = group["comment"];
+    const std::string_view title(comment.GetString(), comment.GetStringLength());
+    const bool early = title == "随机尸潮；间隔、0到1概率和持续时间必须明确。";
+    if (!early && title != "永夜随机尸潮；阶段怪量开启后，尸潮期间放宽普通怪上限。") return false;
+    const auto matches = [&](const char* name, std::string_view description, bool extra = false)
+    {
+        const auto it = values.FindMember(name);
+        if (it == values.MemberEnd()) return extra && values.MemberCount() == 3;
+        const auto& leaf = it->value;
+        if (!leaf.IsObject() || !leaf.HasMember("value") || !leaf.HasMember("comment") ||
+            !leaf["comment"].IsString()) return false;
+        const auto& number = leaf["value"];
+        const auto& text = leaf["comment"];
+        return (extra ? number.IsInt() && number.GetInt() == 8 : number.IsNull()) &&
+            std::string_view(text.GetString(), text.GetStringLength()) == description;
+    };
+    return matches("horde_interval_seconds", early ? "随机尸潮抽样间隔秒数，必须为正。" :
+               "永夜首次重复刷怪、上次未触发或上次尸潮结束后的抽样间隔，单位秒。") &&
+        matches("horde_probability", early ? "每次抽样尸潮概率，0到1而非百分整数。" :
+               "每次抽样尸潮概率，取值0至1。") &&
+        matches("horde_duration_seconds", early ? "单次尸潮持续秒数，必须为正。" :
+               "单次尸潮放宽普通怪上限的持续秒数。") &&
+        matches("horde_extra_zombies", "尸潮期间增加的普通怪上限，默认8；仍受地图普通怪池限制。", true);
+}
+
 bool ReadGrouped(const rapidjson::Value& object, int format, Draft& draft, Error& error)
 {
     if (!object.IsObject()) return Fail(error, "features", "expected an object");
@@ -322,8 +355,9 @@ bool ReadGrouped(const rapidjson::Value& object, int format, Draft& draft, Error
                     !Fields(group, std::array<std::string_view, 3>{"enabled", "comment", "values"}, key, error)) return false;
         if (!group["enabled"].IsBool()) return Fail(error, key, "enabled must be a JSON boolean");
         if (!group["comment"].IsString()) return Fail(error, key, "explanation must be a string");
-        if (!draft.Set(*feature, group["enabled"].GetBool(), error) ||
-            !draft.SetComment(*feature, {group["comment"].GetString(), group["comment"].GetStringLength()}, error)) return false;
+        const bool hordeTemplate = *feature == Feature::RandomHorde && LegacyHordeTemplate(group);
+        if (!hordeTemplate && (!draft.Set(*feature, group["enabled"].GetBool(), error) ||
+            !draft.SetComment(*feature, {group["comment"].GetString(), group["comment"].GetStringLength()}, error))) return false;
         const auto& values = group["values"];
         if (!values.IsObject()) return Fail(error, key, "values must be an object");
         std::array<bool, SettingCount> valueSeen{};
@@ -352,10 +386,13 @@ bool ReadGrouped(const rapidjson::Value& object, int format, Draft& draft, Error
             const auto& leaf = entry.value;
             if (!Fields(leaf, std::array<std::string_view, 2>{"value", "comment"}, name, error)) return false;
             if (!leaf["comment"].IsString()) return Fail(error, name, "explanation must be a string");
+            if (hordeTemplate) continue;
             const auto& number = leaf["value"];
             if (number.IsNull())
             {
-                if (descriptor.defaultValue)
+                const bool oldHordeSetting = *setting == Setting::HordeIntervalSeconds ||
+                    *setting == Setting::HordeProbability || *setting == Setting::HordeDurationSeconds;
+                if (descriptor.defaultValue && !oldHordeSetting)
                     return Fail(error, name, "null is only valid for an optional setting without a default");
                 if (!draft.Set(*setting, std::nullopt, error)) return false;
             }

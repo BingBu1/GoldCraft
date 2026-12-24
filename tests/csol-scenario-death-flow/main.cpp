@@ -269,7 +269,7 @@ void Requests()
     }
     {
         Fixture f; std::vector<CCSOLScenarioMonster*> monsters;
-        for (std::size_t i = 0; i < CCSOLMonsterPool::Capacity; ++i) monsters.push_back(&f.Get(i < CCSOLMonsterPool::Capacity - 6 ? 0 : 1));
+        for (std::size_t i = 0; i < CCSOLMonsterPool::NormalCapacity; ++i) monsters.push_back(&f.Get(i < CCSOLMonsterPool::NormalCapacity - 6 ? 0 : 1));
         auto& a = *monsters[0]; const auto oldLease = f.pool.Lease(a);
         const auto global = f.requests.BeginTimedEvents(); Require(bool(global), "queued lease scope"); f.requests.Request(a, f.Args(11));
         Require(f.pool.Free(a), "return old lease"); auto& replacement = f.Get();

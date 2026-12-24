@@ -18,7 +18,7 @@ namespace
 using namespace sdk_test;
 using namespace csol::scenario;
 constexpr auto Capacity = CCSOLMonsterPool::Capacity;
-static_assert(Capacity == 200 && CCSOLMonsterPool::CategoryLimits[0] == 200);
+static_assert(Capacity == 200 && CCSOLMonsterPool::CategoryLimits[0] == 39 && CCSOLMonsterPool::NormalCapacity == 45);
 static_assert(custom::RefundCap::MonsterCount == Capacity);
 
 struct Clear : CCSOLSpawnClearDeaths
@@ -91,7 +91,7 @@ void CheckBonusReuse(CCSOLScenarioMap& map, CCSOLMonsterDeathRequests& deaths, C
         auto bonus = ordinary;
         bonus.skill = static_cast<std::int16_t>(skill);
         bonus.attackDamage = skill ? 10 : 0;
-        Require(pool.Free(monster) && pool.Acquire(bonus, 7, points) == &monster, "borrow bonus slot");
+        Require(pool.Free(monster) && pool.Acquire(bonus, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde) == &monster, "borrow bonus slot");
         monster.pev->deadflag = DEAD_NO;
         CSOLMonsterSpawnCall oldCall(map, pool, deaths, monster);
         CSOLMonsterSpawnState spawn;
@@ -106,7 +106,7 @@ void CheckBonusReuse(CCSOLScenarioMap& map, CCSOLMonsterDeathRequests& deaths, C
             == Result::Miss && victim.hits == before && state.melee.attack.deadline == gpGlobals->time + 99999,
             "bonus and skill 6 disable melee for the current life");
         const auto lease = spawn.lease;
-        Require(pool.Free(monster) && pool.Acquire(ordinary, 7, points) == &monster, "reuse the bonus edict");
+        Require(pool.Free(monster) && pool.Acquire(ordinary, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde) == &monster, "reuse the bonus edict");
         monster.pev->deadflag = DEAD_NO;
         spawn.lease = pool.Lease(monster);
         Require(spawn.lease != lease && !oldCall.Current(), "old attack must lose its lease");
@@ -198,7 +198,7 @@ void CheckOwners(Engine& engine, CCSOLMonsterPool& pool, MonsterType& ordinary, 
     edict->v.classname = oldClass;
     Require(current.CurrentActive() == monster && pool.Free(*monster) && !current.CurrentActive(),
         "returned slot cannot move");
-    Require(pool.Acquire(ordinary, 7, points) == monster, "reuse the only idle edict");
+    Require(pool.Acquire(ordinary, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde) == monster, "reuse the only idle edict");
     monster->pev->deadflag = DEAD_NO;
     CSOLMonsterSpawnCall replacement(map, pool, deaths, *monster);
     Require(replacement.CurrentActive() == monster && !replacement.CurrentActive(&current) &&
@@ -227,7 +227,7 @@ void Exercise()
     points.RegisterMonsterPoint({{}, {}, 1, 7, 77}, 1000);
     CCSOLMonsterPool pool;
     Require(pool.Initialize(), "initialize wave pool");
-    Require(pool.RegisteredCount() == Capacity && pool.AvailableCount() == Capacity, "all slots created");
+    Require(pool.RegisteredCount() == Capacity && pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) == Capacity, "all slots created");
     CCSOLScenarioMessages messages;
     Require(messages.Register(), "register real eviction notices");
     auto* recipient = engine->Reserve(1, "player");
@@ -249,7 +249,7 @@ void Exercise()
     std::size_t count{};
     for (std::size_t i = 0; i < Capacity; ++i)
     {
-        auto* monster = pool.Acquire(ordinary, 7, points);
+        auto* monster = pool.Acquire(ordinary, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde);
         Require(monster && monster->Slot() == i, "allocate ordinary FIFO");
         monster->pev->origin = center;
         monster->pev->maxs = Vector(16,16,36);
@@ -257,8 +257,8 @@ void Exercise()
         if (!grid.Register(*monster))
             throw std::runtime_error("register slot " + std::to_string(i) + " " + grid.Error());
     }
-    Require(!pool.Acquire(ordinary, 7, points) && pool.CategoryCount(0) == Capacity &&
-        !pool.AvailableCount() && pool.State() == CSOLMonsterPoolState::Ready, "reject ordinary 201");
+    Require(!pool.Acquire(ordinary, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde) && pool.CategoryCount(0) == Capacity &&
+        !pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) && pool.State() == CSOLMonsterPoolState::Ready, "reject ordinary 201");
     Require(grid.RefreshOccupancy() && grid.MovementNeighbors(center, result, count) &&
         count == Capacity, "all 200 neighbors in a single cell");
     for (std::size_t i = 0; i < count; ++i)
@@ -293,13 +293,39 @@ void Exercise()
     Require(pool.Acquire(boss, 7, points, {}, nullptr, &messages) == pool.At(0) &&
         pool.ActiveCount() == Capacity && pool.CategoryCount(0) == Capacity - 2 &&
         pool.CategoryCount(1) == 1 && pool.CategoryCount(2) == 1, "mixed wave stays within budget");
-    Require(pool.RestartRound() && grid.ResetGrid() && pool.AvailableCount() == Capacity &&
+    Require(pool.RestartRound() && grid.ResetGrid() && pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) == Capacity &&
         pool.ActiveCount() == 0 && grid.MovementNeighbors(center, result, count) && count == 0,
         "round reset clears grid and restores the entire FIFO");
     for (std::size_t i = 0; i < Capacity; ++i)
-        Require(pool.Acquire(ordinary, 7, points) == pool.At(i), "restart reuses existing edicts in order");
+        Require(pool.Acquire(ordinary, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde) == pool.At(i), "restart reuses existing edicts in order");
     Require(grid.Shutdown(), "release grid");
     CheckOwners(*engine, pool, ordinary, points);
+
+    // Survivors above 45 share the normal budget after expiry. A parked
+    // edict still remembers its last type and must not be evicted again.
+    Require(pool.Free(*pool.At(0)) && pool.Free(*pool.At(110)), "park two ordinary occupants");
+    Require(pool.ActiveCount() == 198 && !pool.AvailableCount() &&
+        !pool.Acquire(ordinary, 7, points), "no refill into spare slots after a horde");
+    std::array<std::size_t, Capacity> all{};
+    std::iota(all.begin(), all.end(), std::size_t{});
+    noticeIndex = -1;
+    Require(!pool.Acquire(elite, 7, points, all, nullptr, &messages) && noticeIndex == -1 &&
+        pool.ActiveCount() == 198, "no protected victim means no growth even with physical space");
+    const auto nextVictim = Engine::Index(pool.At(1)->edict());
+    Require(pool.Acquire(boss, 7, points, {}, nullptr, &messages) == pool.At(0) &&
+        noticeIndex == nextVictim && pool.ActiveCount() == 198 && !pool.Borrowed(*pool.At(1)),
+        "retired slot zero stays off the eviction list, boss replaces one live ordinary only");
+    Require(pool.RestartRound(), "restore normal mixed wave");
+    for (int i = 0; i < 39; ++i)
+        Require(pool.Acquire(ordinary, 7, points) != nullptr, "admit a regular ordinary");
+    Require(!pool.Acquire(ordinary, 7, points) && pool.AvailableCount() == 6, "hard gate at 39");
+    for (int i = 0; i < 6; ++i)
+        Require(pool.Acquire(elite, 7, points) != nullptr, "priority one can exceed its nominal four");
+    Require(pool.ActiveCount() == 45 && !pool.AvailableCount() &&
+        pool.AvailableCount(CCSOLMonsterPool::Budget::Horde) == 155,
+        "normal wave ends at 45 with a separate reserve");
+    Require(!pool.Acquire(boss, 7, points, all, nullptr, &messages) && pool.ActiveCount() == 45,
+        "unavailable normal victim cannot leak into the reserve");
     Require(pool.Shutdown(), "release entities");
     engine->Clear();
     Require(pool.ForgetMap(), "detach the past map");

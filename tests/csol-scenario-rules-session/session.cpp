@@ -99,7 +99,7 @@ void Lifecycle()
     int reentries{}; e.callback = [&] { ++reentries; DenyReentry(s); };
     Check(s.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "precache real five resources and pool"); e.callback = {};
     Check(reentries > CCSOLMonsterPool::Capacity && e.creates == CCSOLMonsterPool::Capacity && e.dispatches == CCSOLMonsterPool::Capacity, "load and creation callbacks exercised with one dispatch per slot");
-    Check(s.State() == CSOLScenarioSessionState::Precached && s.Monsters().AvailableCount() == CCSOLMonsterPool::Capacity && s.Models().Ready(), "precache commits state and resources");
+    Check(s.State() == CSOLScenarioSessionState::Precached && s.Monsters().AvailableCount() == CCSOLMonsterPool::NormalCapacity && s.Models().Ready(), "precache commits state and resources");
     auto model = std::find(e.order.begin(), e.order.end(), "model"), message = std::find(e.order.begin(), e.order.end(), "message"), pool = std::find(e.order.begin(), e.order.end(), "pool");
     Check(model != e.order.end() && model < message && message < pool, "models before message before pool");
     Check(!s.Precache(csol::scenario::RulesProfile::StandardVer2, "map_session_test"), "duplicate precache rejected"); e.Markers();

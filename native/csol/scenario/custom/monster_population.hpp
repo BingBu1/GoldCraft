@@ -13,7 +13,10 @@ struct HordeControls
 
 struct MonsterPopulationControls
 {
-    int base{}, perPlayer{};
+    // A missing phase limit leaves native wave accounting in charge.
+    // In particular, a disabled day/night clock never disables the lottery.
+    std::optional<int> base;
+    int perPlayer{};
     std::optional<HordeControls> horde;
 };
 }

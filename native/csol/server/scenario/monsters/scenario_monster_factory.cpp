@@ -261,9 +261,10 @@ const CSOLMonsterSpawnState* CCSOLMonsterFactory::State(const CCSOLScenarioMonst
 }
 
 CSOLMonsterSpawnResult CCSOLMonsterFactory::Spawn(int team, int requestedType, int point, int rowArgument,
-    std::optional<std::size_t> ordinaryWaveLimit)
+    std::optional<std::size_t> ordinaryWaveLimit, bool* spawnedOrdinary)
 {
     using Result = CSOLMonsterSpawnResult;
+    if (spawnedOrdinary) *spawnedOrdinary = false;
     const auto owner = m_owner.lock();
     if (m_hasOwner && (!owner || !owner->OwnerCurrent())) return Result::Cancelled;
     if (m_busy || !m_error.message.empty()) return Result::Failed;
@@ -285,11 +286,14 @@ CSOLMonsterSpawnResult CCSOLMonsterFactory::Spawn(int team, int requestedType, i
     if (!type) return Result::Skipped;
     // An opt-in recurring wave limit is checked before consuming spawn point
     // quota. Scripted one-shots and dedicated boss/elite rows use native gates.
-    if (ordinaryWaveLimit && type->priority == 0 && CSOL_AppliesOrdinaryMonsterPhaseRules(*type) &&
-        m_pool.CategoryCount(0) >= *ordinaryWaveLimit)
+    const bool ordinary = type->priority == 0 && CSOL_AppliesOrdinaryMonsterPhaseRules(*type);
+    if (ordinaryWaveLimit && ordinary && m_pool.CategoryCount(0) >= *ordinaryWaveLimit)
         return Result::Skipped;
+    using Budget = CCSOLMonsterPool::Budget;
+    const auto budget = ordinary && ordinaryWaveLimit && *ordinaryWaveLimit > CCSOLMonsterPool::CategoryLimits[0]
+        ? Budget::Horde : Budget::Normal;
     if (type->priority != 2 && !points.ConsumePointQuota(team, point)) return Result::Skipped;
-    if (type->priority == 0 && m_pool.CategoryCount(0) >= CCSOLMonsterPool::CategoryLimits[0])
+    if (type->priority == 0 && m_pool.CategoryCount(0) >= CCSOLMonsterPool::OrdinaryLimit(budget))
         return Result::Skipped;
     csol::scenario::RoundMonsterDeltas delta;
     if (!csol::scenario::ReadRoundMonsterDeltas(m_map.Tables()->rounds, *m_map.RoundIndex(), delta, m_error))
@@ -315,7 +319,10 @@ CSOLMonsterSpawnResult CCSOLMonsterFactory::Spawn(int team, int requestedType, i
             break;
         }
     }
-    return Create(team, requestedType, point, rowArgument, location, *type, false, delta);
+    const auto result = Create(team, requestedType, point, rowArgument, location, *type, false, delta,
+        false, nullptr, {}, budget);
+    if (spawnedOrdinary) *spawnedOrdinary = ordinary && result == Result::Spawned;
+    return result;
 }
 
 CSOLMonsterSpawnResult CCSOLMonsterFactory::SpawnElite(
@@ -512,7 +519,8 @@ bool CCSOLMonsterFactory::FireSpawnTargets(CSOLMonsterSpawnCall& call, int recor
 CSOLMonsterSpawnResult CCSOLMonsterFactory::Create(int team, int requestedType, int point,
     int rowArgument, const csol::scenario::SpawnPoint& location, const csol::scenario::MonsterType& type,
     bool useRecordIdentity, const csol::scenario::RoundMonsterDeltas& delta,
-    bool eliteFollower, EHANDLE* created, std::shared_ptr<csol::scenario::ChampionLease> champion)
+    bool eliteFollower, EHANDLE* created, std::shared_ptr<csol::scenario::ChampionLease> champion,
+    CCSOLMonsterPool::Budget budget)
 {
     using Result = CSOLMonsterSpawnResult;
     // Category2/4/5 and other maps have separate behavior contracts. Do not
@@ -566,7 +574,7 @@ CSOLMonsterSpawnResult CCSOLMonsterFactory::Create(int team, int requestedType, 
     try { spawnState = std::make_shared<CSOLMonsterSpawnState>(); }
     catch (...) { Fail("scenario spawn state allocation failed"); return Result::Failed; }
     auto* monster = m_pool.Acquire(type, point, m_map.SpawnPoints().Points(),
-        protectedSlots, &previousType, &m_messages);
+        protectedSlots, &previousType, &m_messages, budget);
     // Acquire can invoke effect cleanup while evicting an old slot. Its new
     // SpawnCall must not bless a generation installed by that callback.
     if (!sameSession())
