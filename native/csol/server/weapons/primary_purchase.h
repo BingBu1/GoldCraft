@@ -18,3 +18,4 @@ struct CSOLGunPurchaseAdapter
     bool oneShotTouch{};
 };
 bool CSOL_DeliverAdaptedGun(CBasePlayer&,const CSOLGunPurchaseAdapter&);
+bool CSOL_GrantStartingGun(CBasePlayer&,const CSOLGunPurchaseAdapter&);

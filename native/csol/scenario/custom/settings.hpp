@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "../../../guest/cof/arsenal.hpp"
+#include "../../../guest/cof/catalog.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -18,7 +21,7 @@ namespace csol::scenario::custom
 inline constexpr std::size_t MaximumBytes = 128 * 1024;
 enum class Feature : std::uint8_t
 { Kick, TimeCycle, BlindBox, Mastery, CofSprint, Blood, DuskBuff, NightBuff, ZombiePopulation, RandomHorde, DamageRefundCap, NightPlayerLights, ZombieGibs,
-    ZombieKillMoneyCap, LootCoins, NightEquipment, AmmoRefill, Count };
+    CofStart, ZombieKillMoneyCap, LootCoins, NightEquipment, AmmoRefill, Count };
 enum class Setting : std::uint8_t
 {
     MiddaySeconds, DuskSeconds, BlindBoxPrice1, BlindBoxPrice2, BlindBoxPrice3,
@@ -35,6 +38,7 @@ enum class Setting : std::uint8_t
     NightFogColor, NightFogStart, NightFogEnd, NightFogSkybox,
     SprintCostPerUnit, NightPlayerLightRadius, NightPlayerLightBrightness, NightPlayerLightColor,
     HordeExtraZombies, BloodSplashRadius, ZombieGibChance, ZombieGibHeadChance,
+    CofStartReserveMin, CofStartReserveMax,
     ZombieKillMoneyLimit,
     LootCoinsMin1, LootCoinsMax1,
     LootCoinsMin2, LootCoinsMax2,
@@ -58,6 +62,8 @@ struct BlindBoxEntry { std::string weapon; std::uint32_t weight{}; };
 struct BlindBoxDescriptor { BlindBox id; Setting price; std::string_view key, comment; };
 std::span<const BlindBoxDescriptor, BlindBoxCount> BlindBoxes() noexcept;
 std::optional<BlindBox> FindBlindBox(std::string_view key) noexcept;
+inline constexpr std::uint32_t MaximumCofStartWeight = 1000000;
+inline constexpr std::size_t CofStartWeaponCount = guest::cof::Firearms.size() + guest::cof::arsenal::Items.size();
 
 struct FeatureDescriptor
 {
@@ -95,6 +101,7 @@ public:
     std::string_view Comment(Setting setting) const noexcept;
     std::span<const BlindBoxEntry> Pool(BlindBox box) const noexcept;
     std::string_view Comment(BlindBox box) const noexcept;
+    std::uint32_t CofStartWeight(int weaponId) const noexcept;
 private:
     friend class Draft;
     std::array<bool, FeatureCount> features_{};
@@ -103,6 +110,7 @@ private:
     std::array<std::string, SettingCount> valueComments_;
     std::array<std::vector<BlindBoxEntry>, BlindBoxCount> pools_;
     std::array<std::string, BlindBoxCount> poolComments_;
+    std::array<std::uint32_t, CofStartWeaponCount> cofStartWeights_{};
 };
 using SnapshotPtr = std::shared_ptr<const Snapshot>;
 
@@ -121,6 +129,7 @@ public:
     bool SetComment(Setting setting, std::string_view value, Error& error);
     bool SetPool(BlindBox box, std::span<const BlindBoxEntry> entries, Error& error);
     bool SetComment(BlindBox box, std::string_view value, Error& error);
+    bool SetCofStartWeight(std::size_t index, std::uint32_t weight, Error& error);
     bool Finish(SnapshotPtr& output, Error& error) const;
 private:
     Snapshot value_;
@@ -142,6 +151,8 @@ private:
 // {weapon:catalog_alias,weight:integer0..1000000}]}}. Missing pools retain
 // authored defaults; an explicit empty pool disables its draws. At most64
 // unique aliases per pool. Aliases resolve against the actual server catalog.
+// cof_start optionally contains weights:{catalog_alias:integer0..1000000}.
+// Omitted weights default to 1. Zero removes the weapon from opening draws.
 bool Parse(std::string_view json, SnapshotPtr& output, Error& error);
 std::string Serialize(const Snapshot& snapshot);
 }

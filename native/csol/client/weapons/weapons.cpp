@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../scenario/core/maneuver_gear.hpp"
+#include "../../weapons/scenario_arms.hpp"
 #include "../../weapons/weapon_hud_paths.hpp"
 #include "weapons.hpp"
 #include "weapon_module.hpp"
@@ -561,6 +562,23 @@ void DrawMagazineAmmo(int intermission)
         originalSet(ammoIcon.handle,red,green,blue);
         originalDraw(current.ammoFrame>=0?current.ammoFrame:0,
             reserveX+reserveSpan,y-(ammoIcon.rect.bottom-ammoIcon.rect.top)/8,&ammoIcon.rect);
+    }
+    if(active==scenario_arms::Svd && scenario_arms::ValidGrenades(current.secondary))
+    {
+        // ammo2 shares the main atlas. Keep zero visible after the last launch.
+        constexpr wrect_t grenadeIcon{192,216,124,148};
+        const int iconX=screen.iWidth-width-(grenadeIcon.right-grenadeIcon.left);
+        const int row=y-height-height/4;
+        int value=current.secondary,x=iconX;
+        do
+        {
+            const auto& sprite=digits[value%10];
+            originalSet(sprite.handle,114,197,255);
+            originalDraw(0,x-=width,row,&sprite.rect);
+            value/=10;
+        } while(value);
+        originalSet(ammoIcon.handle,114,197,255);
+        originalDraw(0,iconX,row-(grenadeIcon.bottom-grenadeIcon.top)/8,&grenadeIcon);
     }
     ++hudDraws;
 }

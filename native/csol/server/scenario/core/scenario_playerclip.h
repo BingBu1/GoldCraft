@@ -24,6 +24,13 @@ public:
     // Full replay is for a newly connected client or a forced HUD reset.
     bool Update(const CCSOLScenarioMessages& messages, edict_t* recipient = nullptr, bool replay = false);
     bool Inject(playermove_t& move);
+    // SOLID_NOT movement brushes are invisible to an ordinary world sweep.
+    struct WalkClips
+    {
+        std::array<EHANDLE, csol::playerclip::Capacity> entities{};
+        std::size_t count{};
+    };
+    bool GetWalkClips(WalkClips& out);
 private:
     struct Clip
     {

@@ -27,6 +27,18 @@ constexpr std::string_view CsDefaults[]{"p228", "elites", "fn57", "usp", "glock"
 constexpr std::string_view CsolDefaults[]{"tknifeex2", "skull1", "skull2", "skull3", "skull5", "balrog11", "k3", "m249ex",
     "cannon", "beamgun", "beamgunle", "dragonsword", "skullaxe", "balrog3", "balrog3b",
     "balrog1", "balrog1b", "balrog5", "balrog5b", "balrog7", "balrog7b", "balrog9", "balrog9b", "chainsaw", "janus1", "sfsniper"};
+constexpr int FirstCofStartId = guest::cof::Firearms.front().hostId;
+constexpr auto CofStartAliases = [] {
+    std::array<std::string_view, CofStartWeaponCount> aliases{};
+    for (const auto& firearm : guest::cof::Firearms)
+        aliases[firearm.hostId - FirstCofStartId] = firearm.classname.substr(7);
+    for (const auto& item : guest::cof::arsenal::Items)
+        aliases[item.id - FirstCofStartId] = std::string_view(item.classname).substr(7);
+    return aliases;
+}();
+static_assert(std::all_of(CofStartAliases.begin(), CofStartAliases.end(),
+    [](std::string_view alias) { return alias.starts_with("cof_"); }));
+
 constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::Kick, "kick", "csol_custom_kick", "F范围踢击开关；关闭不删除配置，可再次开启。", true, Scope::Immediate},
     {Feature::TimeCycle, "time_cycle", "csol_custom_time_cycle", "即时开关时间阶段；开启从正午开始，关闭恢复地图环境；配套资源须已预载。", false, Scope::Immediate},
@@ -41,6 +53,7 @@ constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::DamageRefundCap, "damage_refund_cap", "csol_custom_damage_refund_cap", "返现上限对每位玩家与每只怪物的组合分别累计，新怪租约获得新额度。", false, Scope::NextMapSession},
     {Feature::NightPlayerLights, "night_player_lights", "csol_custom_night_player_lights", "永夜全员互见随身光；客户端管理灯池与跟随，服务器仅同步阶段和配置。自定义默认开启。", true, Scope::Immediate},
     {Feature::ZombieGibs, "zombie_gibs", "csol_custom_zombie_gibs", "开启僵尸爆尸。玩家击杀普通僵尸或精英时喷出4到5块碎片，尸体立即消失。当前地图即时生效。", true, Scope::Immediate},
+    {Feature::CofStart, "cof_start", "csol_custom_cof_start", "首次发默认装备和重新挑战时随机主枪，旋风AK 45%、双持MP7 45%、SVD EX 10%。weights仅控制CoF副枪和近战，0停抽，省略默认为1。", true, Scope::Immediate},
     {Feature::ZombieKillMoneyCap, "zombie_kill_money_cap", "csol_custom_zombie_kill_money_cap", "普通僵尸的直接击杀奖励按当前难度封顶，BOSS和精英发放完整奖励。", true, Scope::Immediate},
     {Feature::LootCoins, "loot_coins", "csol_custom_loot_coins", "本人拾取专属战利品箱时获得独立金币，M首页显示余额。", true, Scope::Immediate},
     {Feature::NightEquipment, "night_equipment", "csol_custom_night_equipment", "允许玩家在永夜期间购买提灯和照明弹。", true, Scope::Immediate},
@@ -103,6 +116,8 @@ constexpr std::array<SettingDescriptor, SettingCount> SettingRows{{
     {Setting::BloodSplashRadius, Feature::Blood, "blood_splash_radius", "csol_custom_blood_splash_radius", "血迹溅到攻击者的最大距离，默认128单位，0只在僵尸模型上显示。", ValueType::Real, 0, 1024, 128, Scope::Immediate},
     {Setting::ZombieGibChance, Feature::ZombieGibs, "zombie_gib_chance", "csol_custom_zombie_gib_chance", "普通击杀的爆尸概率（%）。", ValueType::Integer, 0, 100, 2, Scope::Immediate},
     {Setting::ZombieGibHeadChance, Feature::ZombieGibs, "zombie_gib_melee_head_chance", "csol_custom_zombie_gib_melee_head_chance", "武器爆头击杀的爆尸概率（%），默认 50。", ValueType::Integer, 0, 100, 50, Scope::Immediate},
+    {Setting::CofStartReserveMin, Feature::CofStart, "cof_start_reserve_min", "csol_custom_cof_start_reserve_min", "开局枪械每种备弹的随机下限。", ValueType::Integer, 0, 32000, 200, Scope::Immediate},
+    {Setting::CofStartReserveMax, Feature::CofStart, "cof_start_reserve_max", "csol_custom_cof_start_reserve_max", "开局枪械每种备弹的随机上限，受弹药容量限制。", ValueType::Integer, 0, 32000, 400, Scope::Immediate},
     {Setting::ZombieKillMoneyLimit, Feature::ZombieKillMoneyCap, "zombie_kill_money_limit", "csol_custom_zombie_kill_money_limit", "入门难度下单次击杀普通僵尸的 CS 金钱上限，每升一档难度加 50。", ValueType::Integer, 0, 32000, 50, Scope::Immediate},
     {Setting::LootCoinsMin1, Feature::LootCoins, "loot_coins_min_1", "csol_custom_loot_coins_min_1", "入门战利品箱金币下限。", ValueType::Integer, 1, 1000, 1, Scope::Immediate},
     {Setting::LootCoinsMax1, Feature::LootCoins, "loot_coins_max_1", "csol_custom_loot_coins_max_1", "入门战利品箱金币上限。", ValueType::Integer, 1, 1000, 10, Scope::Immediate},
@@ -291,6 +306,23 @@ bool ReadPools(const rapidjson::Value& object, int format, Draft& draft, Error& 
     }
     return true;
 }
+bool ReadCofStartWeights(const rapidjson::Value& object, Draft& draft, Error& error)
+{
+    if (!object.IsObject()) return Fail(error, "cof_start.weights", "expected an object");
+    std::array<bool, CofStartWeaponCount> seen{};
+    for (const auto& member : object.GetObject())
+    {
+        const std::string_view alias(member.name.GetString(), member.name.GetStringLength());
+        const auto found = std::find(CofStartAliases.begin(), CofStartAliases.end(), alias);
+        if (found == CofStartAliases.end()) return Fail(error, alias, "unknown CoF opening weapon");
+        const auto index = static_cast<std::size_t>(found - CofStartAliases.begin());
+        if (seen[index]) return Fail(error, alias, "duplicate CoF opening weapon");
+        seen[index] = true;
+        if (!member.value.IsUint()) return Fail(error, alias, "weight requires a nonnegative integer");
+        if (!draft.SetCofStartWeight(index, member.value.GetUint(), error)) return false;
+    }
+    return true;
+}
 // Old installations wrote out an inactive placeholder before chances could
 // be configured. Recognize only those complete, untouched generated groups.
 // The normal parser still validates every field and rejects duplicates.
@@ -350,9 +382,11 @@ bool ReadGrouped(const rapidjson::Value& object, int format, Draft& draft, Error
         if (seen[index]) return Fail(error, key, "duplicate feature identity");
         seen[index] = true;
         const auto& group = member.value;
-        const bool pools = *feature == Feature::BlindBox && group.IsObject() && group.HasMember("pools");
-        if (pools ? !Fields(group, std::array<std::string_view, 4>{"enabled", "comment", "values", "pools"}, key, error) :
-                    !Fields(group, std::array<std::string_view, 3>{"enabled", "comment", "values"}, key, error)) return false;
+        const std::string_view extra = *feature == Feature::BlindBox ? "pools" :
+            *feature == Feature::CofStart ? "weights" : "";
+        const bool hasExtra = !extra.empty() && group.IsObject() && group.HasMember(extra.data());
+        if (hasExtra ? !Fields(group, std::array<std::string_view, 4>{"enabled", "comment", "values", extra}, key, error) :
+                       !Fields(group, std::array<std::string_view, 3>{"enabled", "comment", "values"}, key, error)) return false;
         if (!group["enabled"].IsBool()) return Fail(error, key, "enabled must be a JSON boolean");
         if (!group["comment"].IsString()) return Fail(error, key, "explanation must be a string");
         const bool hordeTemplate = *feature == Feature::RandomHorde && LegacyHordeTemplate(group);
@@ -404,7 +438,11 @@ bool ReadGrouped(const rapidjson::Value& object, int format, Draft& draft, Error
             }
             if (!draft.SetComment(*setting, {leaf["comment"].GetString(), leaf["comment"].GetStringLength()}, error)) return false;
         }
-        if (pools && !ReadPools(group["pools"], format, draft, error)) return false;
+        if (hasExtra)
+        {
+            if (*feature == Feature::BlindBox && !ReadPools(group["pools"], format, draft, error)) return false;
+            if (*feature == Feature::CofStart && !ReadCofStartWeights(group["weights"], draft, error)) return false;
+        }
     }
     return true;
 }
@@ -446,9 +484,15 @@ std::span<const BlindBoxEntry> Snapshot::Pool(BlindBox box) const noexcept
 { const auto index = static_cast<std::size_t>(box); return index < pools_.size() ? std::span<const BlindBoxEntry>(pools_[index]) : std::span<const BlindBoxEntry>{}; }
 std::string_view Snapshot::Comment(BlindBox box) const noexcept
 { const auto index = static_cast<std::size_t>(box); return index < poolComments_.size() ? poolComments_[index] : std::string_view{}; }
+std::uint32_t Snapshot::CofStartWeight(int weaponId) const noexcept
+{
+    const auto index = static_cast<unsigned>(weaponId) - FirstCofStartId;
+    return index < cofStartWeights_.size() ? cofStartWeights_[index] : 0;
+}
 
 Draft::Draft()
 {
+    value_.cofStartWeights_.fill(1);
     for (const auto& descriptor : FeatureRows)
     {
         const auto index = static_cast<std::size_t>(descriptor.id);
@@ -523,6 +567,14 @@ bool Draft::SetComment(BlindBox box, std::string_view text, Error& error)
     if (!TextValid(text)) return Fail(error, BoxRows[index].key, "invalid pool explanation");
     value_.poolComments_[index] = text; error = {}; return true;
 }
+bool Draft::SetCofStartWeight(std::size_t index, std::uint32_t weight, Error& error)
+{
+    if (index >= CofStartWeaponCount) return Fail(error, "cof_start.weights", "unknown CoF opening weapon");
+    if (weight > MaximumCofStartWeight) return Fail(error, CofStartAliases[index], "weight outside 0..1000000");
+    value_.cofStartWeights_[index] = weight;
+    error = {};
+    return true;
+}
 bool Draft::Finish(SnapshotPtr& output, Error& error) const
 {
     for (const auto& descriptor : SettingRows)
@@ -542,6 +594,8 @@ bool Draft::Finish(SnapshotPtr& output, Error& error) const
         return Fail(error, "blind_box_price_1..3", "blind box prices must be strictly increasing");
     if (!increasing(Setting::MasteryThreshold1, Setting::MasteryThreshold2, Setting::MasteryThreshold3))
         return Fail(error, "mastery_threshold_1..3", "mastery thresholds must be strictly increasing");
+    if (value_.Number(Setting::CofStartReserveMin) > value_.Number(Setting::CofStartReserveMax))
+        return Fail(error, "cof_start_reserve_min", "starting reserve minimum exceeds maximum");
     for (auto index = static_cast<std::size_t>(Setting::LootCoinsMin1);
          index <= static_cast<std::size_t>(Setting::LootCoinsMin7); index += 2)
     {
@@ -635,6 +689,16 @@ std::string Serialize(const Snapshot& snapshot)
                     key("weight"); writer.Uint(entry.weight); writer.EndObject();
                 }
                 writer.EndArray(); writer.EndObject();
+            }
+            writer.EndObject();
+        }
+        if (feature.id == Feature::CofStart)
+        {
+            key("weights"); writer.StartObject();
+            for (std::size_t index = 0; index < CofStartAliases.size(); ++index)
+            {
+                key(CofStartAliases[index]);
+                writer.Uint(snapshot.CofStartWeight(FirstCofStartId + static_cast<int>(index)));
             }
             writer.EndObject();
         }

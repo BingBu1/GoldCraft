@@ -129,6 +129,21 @@ bool CCSOLScenarioPlayerClips::Update(const CCSOLScenarioMessages& messages,
     return true;
 }
 
+bool CCSOLScenarioPlayerClips::GetWalkClips(WalkClips& out)
+{
+    out.count = 0;
+    if (!Current() || m_busy || !m_collected) return false;
+    const Busy busy(m_busy);
+    for (std::size_t i = 0; i < m_count; ++i)
+    {
+        auto clip = m_clips[i];
+        bool alive{};
+        if (!Read(clip, alive)) return false;
+        if (alive) out.entities[out.count++] = clip.entity;
+    }
+    return Current();
+}
+
 bool CCSOLScenarioPlayerClips::Inject(playermove_t& move)
 {
     if (!Current() || m_busy || !m_collected) return false;

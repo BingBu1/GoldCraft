@@ -3,8 +3,10 @@
 
 #include "scenario_player_runtime.h"
 #include "scenario_death_owner.h"
+#include "../../../scenario/custom/road_supply.hpp"
 #include <map>
 #include <optional>
+
 
 // The original event 0x22 carries an opaque reward ID. A local request is not
 // an inventory grant: an explicit account/reward consumer must acknowledge it.
@@ -18,6 +20,7 @@ struct CSOLScenarioDropReward
 };
 
 class CCSOLScenarioDropItem;
+class CCSOLRoadSupply;
 
 class CCSOLScenarioDrops final : public std::enable_shared_from_this<CCSOLScenarioDrops>
 {
@@ -35,10 +38,12 @@ public:
     // Called while player identity is still valid, before map/round teardown.
     // Removing an unclaimed box follows the same event path as the original.
     void RemoveItems();
+    void UpdateSupplies(bool combat);
+    void RefreshSupplyMarkers() { if (m_supplyClock.active) m_markersDirty = true; }
     void Deactivate();
     // Live private objects, not handles queued for removal or reward tickets.
     std::size_t RegisteredCount() const { return m_registered; }
-    bool Busy() const { return m_removing; }
+    bool Busy() const { return m_removing || m_searching || m_claiming; }
     std::span<const CSOLScenarioDropReward> Rewards() const { return m_rewards; }
     // Issued tickets are not submitted event22 requests. Shutdown persistence
     // records them separately and never infers successful delivery.
@@ -50,6 +55,15 @@ public:
 
 private:
     friend class CCSOLScenarioDropItem;
+    friend class CCSOLRoadSupply;
+    bool SupplyCurrent(std::uint64_t round) const;
+    void ClearSupplies();
+    bool SpawnSupply(std::size_t slot, std::uint64_t round);
+    void PublishSupplies();
+    std::array<EHANDLE, csol::scenario::supply::Limit> m_supplies{};
+    csol::scenario::supply::Clock m_supplyClock;
+    std::vector<EHANDLE> m_supplyHazards;
+    bool m_hazardsReady{}, m_markersDirty{}, m_searching{}, m_claiming{};
     CBasePlayer* Recipient(const EHANDLE& player, std::uint64_t generation) const;
     // Register while the box is configured. Only an issued ticket can submit
     // after shutdown; this does not resolve a disconnected/recycled player.

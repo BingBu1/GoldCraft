@@ -40,6 +40,9 @@
 #include "scenario_grenade_blockers.h"
 #include "scenario_trigger.h"
 #include "../../weapons/scenario_weapon_state.h"
+#include "../../weapons/wpn_cannon.h"
+#include "../../weapons/guest_cof_host.hpp"
+#include "../../weapons/wpn_scenario_arms.h"
 #include "../../weapons/wpn_k3.h"
 #include "../../weapons/wpn_melee.h"
 #include "../../weapons/melee_purchase.h"
@@ -688,6 +691,12 @@ public:
             }
             if (!Ready()) return;
         }
+        if (const auto drops = m_runtime->drops)
+        {
+            drops->UpdateSupplies(m_phase == Phase::Playing && IsGameStarted() &&
+                !m_bFreezePeriod && !m_bRoundTerminating);
+            if (!Ready()) return;
+        }
         if (!PublishTeamKills()) return;
         CheckSurvivalTimeout();
         if (!Ready()) return;
@@ -1193,6 +1202,7 @@ public:
             if (runtime->drops) runtime->drops->RemoveItems();
             if (!oldRoundCurrent()) return;
             m_bCompleteReset = true;
+            m_startEquipment = {};
             m_respawns = {};
             m_automaticSpawn = static_cast<CBaseEntity*>(nullptr);
             m_automaticSpawnLife = m_automaticSpawnRound = 0;
@@ -1424,9 +1434,18 @@ public:
             if (OwnsRules()) CSOL_RejectGameRules("Scenario spawn health could not be applied.");
             return true;
         }
+        if (!current()) return true;
+        const auto index = player.entindex();
+        if (current() && player.m_iTeam == CT && index > 0 && index < static_cast<int>(m_startEquipment.size()))
+        {
+            auto& start = m_startEquipment[index];
+            if (!start.issued || start.player.Get<CBaseEntity>() != &player)
+                start = {handle, round, player.m_iNumSpawns, !joining.restoredPlayer &&
+                    CSOL_CustomFeatureEnabled(csol::scenario::custom::Feature::CofStart)};
+        }
         return false; // Continue the native equip/model stage inside its hook.
     }
-    bool GiveDefaultPrimary(CBasePlayer& player, const CSOLScenarioSdkScope& sdk)
+    bool GiveDefaultPrimary(CBasePlayer& player, const CSOLScenarioSdkScope& sdk, bool defer = true)
     {
         if (!Ready()) return false;
         const auto runtime = m_runtime;
@@ -1463,6 +1482,14 @@ public:
         if (!current() || !supported) return false;
         const int index = player.entindex();
         if (!current() || index < 1 || index >= static_cast<int>(m_givingDefaultPrimary.size())) return false;
+        auto& start = m_startEquipment[index];
+        if (defer && start.randomize && start.Matches(player, round) &&
+            g_engfuncs.pfnRandomLong && CSOL_ScenarioArmsReady() && current())
+        {
+            start.pending = true;
+            return current();
+        }
+        if (!current()) return false;
         if (m_givingDefaultPrimary[index])
         {
             CSOL_RejectGameRules("Scenario default primary equipment was re-entered.");
@@ -1526,7 +1553,79 @@ public:
             weapon->pev->owner != handle.Get()) return stop();
         if (!weapons->Current() || (amount && ammoResult != ammo) || CSOL_AmmoCount(player, ammo) != reserve + amount)
             return stop("Scenario default K3 reserve ammunition could not be applied.");
+        if (defer && start.randomize && start.Matches(player, round))
+            start.pending = true;
         return true;
+    }
+    void FinishDefaultEquipment(CBasePlayer& player, const CSOLScenarioSdkScope& sdk)
+    {
+        if (!Ready()) return;
+        const EHANDLE playerHandle(&player);
+        const int index = player.entindex();
+        if (!sdk.Current() || playerHandle.Get<CBaseEntity>() != &player ||
+            index < 1 || index >= static_cast<int>(m_startEquipment.size())) return;
+        const auto runtime = m_runtime;
+        const auto round = runtime->session->Map().RoundGeneration();
+        if (runtime->drops) runtime->drops->RefreshSupplyMarkers();
+        auto& entry = m_startEquipment[index];
+        if (!entry.Matches(player, round)) return;
+        const auto start = entry;
+        const auto current = [&]
+        {
+            return sdk.Current() && Ready() && m_runtime == runtime &&
+                runtime->session->Map().RoundGeneration() == round && start.Matches(player, round) &&
+                player.m_iTeam == CT && !player.has_disconnected && player.IsAlive();
+        };
+        if (!current()) return;
+        // A later CVAR change or revival cannot turn a completed spawn into an opening grant.
+        entry.issued = true;
+        entry.pending = false;
+        if (!start.pending) return;
+        const bool randomStart = CSOL_CustomFeatureEnabled(csol::scenario::custom::Feature::CofStart);
+        if (randomStart)
+        {
+            CSOL_GiveCofStarter(player, true);
+            // One draw only. Preserve map equipment and a carried primary.
+            if (current() && !player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] &&
+                CSOL_ScenarioArmsReady() && g_engfuncs.pfnRandomLong)
+            {
+                const int id = csol::scenario_arms::Starter(RANDOM_LONG(1, 100));
+                if (id && current() && !player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT])
+                    CSOL_GiveScenarioArm(player, id, true);
+            }
+        }
+        if (current() && !player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT])
+            GiveDefaultPrimary(player, sdk, false);
+        if (!current() || !randomStart || !g_engfuncs.pfnRandomLong) return;
+
+        const auto [minimum, maximum] = CSOL_ReadCofStartReserveRange();
+        const auto* const owner = playerHandle.Get();
+        int primaryAmmo = -1;
+        bool changed = false;
+        for (const int slot : {PRIMARY_WEAPON_SLOT, PISTOL_SLOT})
+        {
+            auto* gun = dynamic_cast<CBasePlayerWeapon*>(player.m_rgpPlayerItems[slot]);
+            if (!gun || gun->m_pPlayer != &player || gun->pev->owner != owner ||
+                (gun->pev->flags & FL_KILLME) || CSOL_ClipAmmo(gun)) continue;
+            const int ammo = gun->m_iPrimaryAmmoType;
+            if (ammo <= 0 || ammo >= CSOL_AmmoSlotCount() || ammo == primaryAmmo) continue;
+            const EHANDLE item(gun);
+            const int capacity = gun->iMaxAmmo1();
+            if (!current()) return;
+            if (capacity <= 0) continue;
+            const int upper = std::min(maximum, capacity);
+            const int lower = std::min(minimum, upper);
+            const long reserve = lower == upper ? lower : RANDOM_LONG(lower, upper);
+            if (!current()) return;
+            if (item.Get<CBaseEntity>() != gun || player.m_rgpPlayerItems[slot] != gun ||
+                gun->m_pPlayer != &player || gun->pev->owner != owner ||
+                (gun->pev->flags & FL_KILLME) || gun->m_iPrimaryAmmoType != ammo ||
+                reserve < lower || reserve > upper) continue;
+            CSOL_SetAmmoCount(player, ammo, static_cast<int>(reserve));
+            if (slot == PRIMARY_WEAPON_SLOT) primaryAmmo = ammo;
+            changed = true;
+        }
+        if (changed) player.TabulateAmmo();
     }
     bool CanRespawn(CBasePlayer& player) const
     {
@@ -1816,6 +1915,9 @@ public:
     }
     void RemovePlayer(CBasePlayer& player)
     {
+        const int index = player.entindex();
+        if (index > 0 && index < static_cast<int>(m_startEquipment.size()))
+            m_startEquipment[index] = {};
         for (auto& slot : m_respawns)
             if (slot.player.Get<CBaseEntity>() == &player) slot = {};
         const auto runtime = m_runtime;
@@ -2620,6 +2722,22 @@ private:
     csol::music::NightChoice m_timeMusicChoice{};
     float m_damageScale{1.0f}, m_damageScaleAt{};
     bool m_restarting{}, m_completionLocked{}, m_completing{}, m_applyingFinish{};
+    struct StartEquipment
+    {
+        EHANDLE player;
+        std::uint64_t round{};
+        int spawns{};
+        bool randomize{};
+        bool pending{};
+        bool issued{};
+
+        bool Matches(const CBasePlayer& candidate, std::uint64_t currentRound) const
+        {
+            return !issued && round == currentRound && player.Get<CBaseEntity>() == &candidate &&
+                spawns == candidate.m_iNumSpawns;
+        }
+    };
+    std::array<StartEquipment, 33> m_startEquipment{};
     std::array<bool, 33> m_givingDefaultPrimary{};
     std::array<RespawnSlot, 33> m_respawns{};
     EHANDLE m_automaticSpawn;
@@ -3702,6 +3820,7 @@ void CSOL_ScenarioFinishDefaultEquipment(CBasePlayer& player)
     if (!rules) return;
     const EHANDLE handle(&player);
     const int spawns = player.m_iNumSpawns;
+    rules->FinishDefaultEquipment(player, sdk);
 
     // Spawn 114EF060 -> 10826140 runs after equipment. The host also
     // prepares the CoF owner in CBasePlayer::Spawn before entering this tail.

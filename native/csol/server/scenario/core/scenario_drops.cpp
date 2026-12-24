@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_drops.h"
+#include "scenario_entity_lookup.h"
+#include "scenario_runtime.h"
+#include "scenario_playerclip.h"
+#include "scenario_inventory_capacity.h"
+#include "../../weapons/weapon_service.h"
+#include "../../buy_menu.h"
+#include "../../weapons/ammo_registry.h"
+#include "../../weapons/weapon_slots.h"
+#include "../../weapons/wpn_cannon.h"
+#include "../../weapons/wpn_scenario_arms.h"
 #include "game_rules_gate.h"
 #include "../../custom/gameplay_settings.h"
 #include "../../custom/loot_coin_storage.h"
@@ -43,6 +53,568 @@ bool CoinDropsEnabled()
 namespace loot = csol::scenario::loot;
 }
 
+
+// Public supplies have no player owner, expiry ticket or automatic payout.
+// Keep their lifecycle separate from the original zbsitem removal callback.
+namespace
+{
+namespace road = csol::scenario::supply;
+int roadMessage{};
+
+Vector ToVector(const road::Point& point)
+{
+    return Vector(point[0], point[1], point[2]);
+}
+
+struct RoadTrace
+{
+    const EHANDLE& player;
+    const CSOLScenarioEntityAccess& access;
+    Vector eye;
+    std::span<const EHANDLE> clips, hazards;
+    EHANDLE surface{};
+    bool bound{}, worldFloor{};
+
+    bool Clear(const road::Point& a, const road::Point& b) const
+    {
+        if (!access.Allowed() || !player.Get()) return false;
+        TraceResult hit{};
+        const auto start = ToVector(a), end = ToVector(b);
+        UTIL_TraceHull(start, end, dont_ignore_monsters, human_hull, player.Get(), &hit);
+        if (!access.Allowed() || hit.fAllSolid || hit.fStartSolid || hit.flFraction != 1) return false;
+        // SV_TouchLinks tests the player's absolute box before the trigger
+        // hull. Stay outside even a disabled volume that can be re-enabled
+        // by a script after the crate has spawned.
+        const auto overlaps = [&](const entvars_t& v) {
+            for (int i = 0; i < 3; ++i)
+            {
+                const float radius = i == 2 ? 37.f : 17.f;
+                if (std::max(a[i],b[i]) + radius < v.absmin[i] ||
+                    std::min(a[i],b[i]) - radius > v.absmax[i]) return false;
+            }
+            return true;
+        };
+        for (const auto& trigger : hazards)
+            if (const auto* ed = trigger.Get(); ed && !ed->free && !(ed->v.flags & FL_KILLME) &&
+                overlaps(ed->v)) return false;
+
+        // Scenario-only playerclip brushes participate in PM even though the
+        // engine's generic hull sweep ignores their SOLID_NOT entities.
+        for (const auto& brush : clips)
+        {
+            auto* ed = brush.Get();
+            if (!ed || ed->free || (ed->v.flags & FL_KILLME) || ed->v.solid != SOLID_NOT ||
+                ed->v.modelindex <= 0 || !g_engfuncs.pfnTraceModel) return false;
+            // ReHLDS links the bounds before its SOLID_NOT early return.
+            // A rotated or uninitialised box still needs an exact sweep.
+            const auto& v = ed->v;
+            if (v.angles == g_vecZero && v.absmin.x < v.absmax.x && v.absmin.y < v.absmax.y &&
+                v.absmin.z < v.absmax.z && !overlaps(v)) continue;
+            UTIL_TraceModel(start, end, human_hull, ed, &hit);
+            if (!access.Allowed() || brush.Get() != ed || hit.fStartSolid ||
+                hit.fAllSolid || hit.flFraction != 1) return false;
+        }
+        return true;
+    }
+    static bool StaticFloor(edict_t* entity)
+    {
+        return entity && !entity->free && entity->v.solid == SOLID_BSP &&
+            !(entity->v.flags & FL_KILLME) && (FClassnameIs(&entity->v, "worldspawn") ||
+                FClassnameIs(&entity->v, "func_wall"));
+    }
+    bool SolidBelow(const road::Point& a, const road::Point& b) const
+    {
+        if (!access.Allowed() || !player.Get()) return false;
+        const float z = std::min(a[2], b[2]) - .5f;
+        TraceResult hit{};
+        UTIL_TraceLine(Vector(a[0],a[1],z), Vector(b[0],b[1],z), ignore_monsters, player.Get(), &hit);
+        if (!access.Allowed() || !hit.fStartSolid || !hit.fAllSolid ||
+            !StaticFloor(hit.pHit) || surface.Get() != hit.pHit) return false;
+
+        // An all-solid trace can stop at the first solid/solid BSP split.
+        // Check the interior too, including narrow seams between the probes.
+        const float dx = b[0] - a[0], dy = b[1] - a[1];
+        const int samples = static_cast<int>(std::ceil(std::sqrt(dx * dx + dy * dy)));
+        for (int i = 1; i < samples; ++i)
+        {
+            const float t = float(i) / samples;
+            const Vector p(a[0] + t * dx, a[1] + t * dy, z);
+            if (worldFloor)
+            {
+                if (UTIL_PointContents(p) != CONTENTS_SOLID || !access.Allowed()) return false;
+            }
+            else
+            {
+                if (!player.Get()) return false;
+                UTIL_TraceLine(p, p, ignore_monsters, player.Get(), &hit);
+                if (!access.Allowed() || !hit.fStartSolid || !hit.fAllSolid ||
+                    !hit.pHit || hit.pHit != surface.Get()) return false;
+            }
+        }
+        if (!player.Get() || !surface.Get()) return false;
+        if (a[2] == b[2])
+        {
+            // Reject a thin raised brush between nominally level samples.
+            const float top = a[2] + .125f;
+            UTIL_TraceLine(Vector(a[0],a[1],top), Vector(b[0],b[1],top), ignore_monsters, player.Get(), &hit);
+            if (!access.Allowed() || hit.fStartSolid || hit.fAllSolid || hit.flFraction != 1) return false;
+        }
+        return true;
+    }
+    bool Support(road::Point& at, float range)
+    {
+        if (!access.Allowed() || !player.Get()) return false;
+        TraceResult hit{};
+        const auto start = ToVector(at);
+        UTIL_TraceLine(start, start - Vector(0,0,range), ignore_monsters, player.Get(), &hit);
+        if (!access.Allowed() || hit.fAllSolid || hit.fStartSolid || !(hit.flFraction < 1) ||
+            !(hit.vecPlaneNormal.z >= .7f) || !StaticFloor(hit.pHit)) return false;
+        // A narrow switch between the world and a separate floor brush
+        // can conceal a lip even when both surfaces look flat in isolation.
+        if (!bound)
+        {
+            surface.Set(hit.pHit);
+            bound = true;
+            worldFloor = FClassnameIs(&hit.pHit->v, "worldspawn");
+        }
+        else if (surface.Get() != hit.pHit) return false;
+        at[2] = hit.vecEndPos.z;
+        if (!std::isfinite(at[2])) return false;
+        const auto contents = UTIL_PointContents(hit.vecEndPos + Vector(0,0,1));
+        return access.Allowed() && contents == CONTENTS_EMPTY;
+    }
+    bool Visible(const road::Point& point) const
+    {
+        if (!access.Allowed() || !player.Get()) return false;
+        TraceResult hit{};
+        const auto center = ToVector(point) + Vector(0,0,8);
+        UTIL_TraceLine(eye, center, ignore_monsters, player.Get(), &hit);
+        if (!access.Allowed() || hit.fAllSolid || hit.fStartSolid || hit.flFraction != 1) return false;
+        const auto contents = UTIL_PointContents(center);
+        return access.Allowed() && contents == CONTENTS_EMPTY;
+    }
+};
+
+struct BoolGuard
+{
+    bool& flag;
+    explicit BoolGuard(bool& active) : flag(active) { flag = true; }
+    ~BoolGuard() { flag = false; }
+};
+
+// Query and commit use the same caps. Never lower boosted values, fill an
+// earned special meter, cancel an in-progress reload or mint HE grenades.
+bool RoadAmmo(CBasePlayer& player, bool apply)
+{
+    bool changed{};
+    for (const int slot : {PRIMARY_WEAPON_SLOT, PISTOL_SLOT})
+        for (auto* item = player.m_rgpPlayerItems[slot]; item; item = item->m_pNext)
+        {
+            auto* weapon = dynamic_cast<CBasePlayerWeapon*>(item);
+            if (!weapon || weapon->m_pPlayer != &player || weapon->pev->owner != player.edict() ||
+                (weapon->pev->flags & FL_KILLME)) continue;
+            const int ammo = weapon->m_iPrimaryAmmoType;
+            if (ammo > 0 && ammo < CSOL_AmmoSlotCount() && !CSOL_ClipAmmo(weapon))
+            {
+                const int cap = weapon->iMaxAmmo1();
+                if (cap > 0 && CSOL_AmmoCount(player, ammo) < cap)
+                {
+                    if (!apply) return true;
+                    CSOL_SetAmmoCount(player, ammo, cap);
+                    changed |= CSOL_AmmoCount(player, ammo) == cap;
+                }
+            }
+            const int maxClip = weapon->iMaxClip();
+            if (weapon->m_iClip >= 0 && weapon->m_iClip < maxClip && !weapon->m_fInSpecialReload)
+            {
+                if (!apply) return true;
+                weapon->m_iClip = maxClip;
+                changed = true;
+            }
+            const int grenades = CSOL_SvdGrenades(*weapon);
+            if (grenades >= 0 && grenades < csol::scenario_arms::SvdGrenadeCapacity)
+            {
+                if (!apply) return true;
+                changed |= CSOL_RefillSvdGrenades(*weapon);
+            }
+        }
+    if (changed) CSOL_UpdateWeaponInventory(&player);
+    return changed;
+}
+}
+
+class CCSOLRoadSupply final : public CBaseEntity
+{
+public:
+    void Spawn() override
+    {
+        pev->movetype = MOVETYPE_NONE;
+        pev->solid = SOLID_TRIGGER;
+        SET_MODEL(edict(), road::BoxModel);
+        UTIL_SetSize(pev, Vector(-13,-23,0), Vector(13,17,18));
+        SetTouch(nullptr);
+        SetThink(nullptr);
+    }
+    void OnDestroy() override
+    {
+        auto owner = std::move(m_owner);
+        if (owner)
+        {
+            owner->m_markersDirty = true;
+            --owner->m_registered;
+        }
+        m_receipt.reset();
+        CBaseEntity::OnDestroy();
+    }
+    void EXPORT Pickup(CBaseEntity* other);
+    void EXPORT CheckCredit();
+private:
+    friend class CCSOLScenarioDrops;
+    std::shared_ptr<CCSOLScenarioDrops> m_owner;
+    std::shared_ptr<const loot::PickupReceipt> m_receipt;
+    std::uint64_t m_round{};
+    float m_retry{};
+    bool m_claimed{};
+    void Finish();
+};
+LINK_ENTITY_TO_CLASS(csol_road_supply, CCSOLRoadSupply, CCSEntity)
+
+bool CCSOLScenarioDrops::SupplyCurrent(std::uint64_t round) const
+{
+    auto* rules = dynamic_cast<CHalfLifeMultiplay*>(g_pGameRules);
+    return Active() && !m_removing && m_supplyClock.active && round == m_supplyClock.round &&
+        m_session->Map().RoundGeneration() == round && rules && rules->IsGameStarted() &&
+        !rules->IsFreezePeriod() && !rules->m_bRoundTerminating;
+}
+
+void CCSOLScenarioDrops::ClearSupplies()
+{
+    m_supplyClock = {};
+    m_hazardsReady = false;
+    const auto boxes = m_supplies;
+    m_supplies = {};
+    m_markersDirty = true;
+    for (const auto& handle : boxes)
+    {
+        if (!SameMap()) return;
+        auto* box = dynamic_cast<CCSOLRoadSupply*>(handle.Get<CBaseEntity>());
+        if (!box || box->m_owner.get() != this || box->pev->flags & FL_KILLME) continue;
+        box->SetTouch(nullptr);
+        box->SetThink(nullptr);
+        UTIL_Remove(box);
+    }
+}
+
+void CCSOLScenarioDrops::PublishSupplies()
+{
+    if (!roadMessage || !m_markersDirty || !Active()) return;
+    road::Snapshot snapshot;
+    for (const auto& handle : m_supplies)
+    {
+        const auto* box = dynamic_cast<CCSOLRoadSupply*>(handle.Get<CBaseEntity>());
+        if (!box || box->m_claimed || box->m_owner.get() != this || box->pev->flags & FL_KILLME) continue;
+        const auto& pos = box->pev->origin;
+        snapshot.boxes[snapshot.count++] = {pos.x, pos.y, pos.z};
+    }
+    m_markersDirty = false;
+    MESSAGE_BEGIN(MSG_ALL, roadMessage);
+    WRITE_BYTE(static_cast<int>(snapshot.count));
+    for (std::size_t i = 0; i < snapshot.count; ++i)
+        for (float value : snapshot.boxes[i]) WRITE_LONG(static_cast<int>(value * 8));
+    MESSAGE_END();
+}
+
+void CCSOLScenarioDrops::UpdateSupplies(bool combat)
+{
+    if (!roadMessage || !Active() || Busy() || !gpGlobals || !std::isfinite(gpGlobals->time)) return;
+    const auto keep = shared_from_this();
+    BoolGuard guard(m_searching);
+    const auto round = m_session->Map().RoundGeneration();
+    if (m_supplyClock.active && (!combat || m_supplyClock.round != round)) ClearSupplies();
+    if (!Active() || m_session->Map().RoundGeneration() != round) return;
+    m_supplyClock.Begin(round, combat);
+    const auto now = gpGlobals->time;
+    if (m_supplyClock.Due(now) && SupplyCurrent(round) && g_engfuncs.pfnRandomLong)
+    {
+        auto index = m_supplies.size();
+        for (std::size_t i = 0; i < m_supplies.size(); ++i)
+        {
+            auto* box = dynamic_cast<CCSOLRoadSupply*>(m_supplies[i].Get<CBaseEntity>());
+            if (!box || box->m_owner.get() != this || box->pev->flags & FL_KILLME)
+            { index = i; break; }
+        }
+        if (index == m_supplies.size() || SpawnSupply(index, round))
+        {
+            if (!SupplyCurrent(round)) return;
+            const int delay = RANDOM_LONG(road::MinInterval, road::MaxInterval);
+            if (!SupplyCurrent(round)) return;
+            m_supplyClock.Schedule(now, delay);
+        }
+        else if (SupplyCurrent(round)) m_supplyClock.Blocked(now);
+    }
+    if (m_markersDirty) PublishSupplies();
+}
+
+bool CCSOLScenarioDrops::SpawnSupply(std::size_t slot, std::uint64_t round)
+{
+    const auto access = m_session->Map().EntityAccess();
+    const auto nav = m_session->ScenarioNavigation();
+    if (!nav || !nav->World().Ready() || !g_engfuncs.pfnTraceHull || !g_engfuncs.pfnTraceLine ||
+        !g_engfuncs.pfnPointContents || !g_engfuncs.pfnPEntityOfEntIndex ||
+        gpGlobals->maxClients < 1 || gpGlobals->maxClients > 32) return false;
+    const auto graph = nav->World().Generation();
+    const auto runtime = CSOL_ScenarioRuntimeForAccess(access.get());
+    if (!runtime || runtime->drops.get() != this || !runtime->playerClips) return false;
+    const auto clips = runtime->playerClips;
+    const auto valid = [&] { return SupplyCurrent(round) && nav->World().Ready() &&
+        nav->World().Generation() == graph && runtime->playerClips == clips; };
+    CCSOLScenarioPlayerClips::WalkClips obstacles;
+    if (!clips->GetWalkClips(obstacles) || !valid()) return false;
+    // Trigger brushes are not part of TraceHull. Enumerate authored
+    // volumes once per round and retain serial-checked handles only.
+    if (!m_hazardsReady)
+    {
+        m_supplyHazards.clear();
+        for (const char* name : {"trigger_hurt", "trigger_push", "trigger_teleport",
+                                 "trigger_changelevel", "trigger_nextmap"})
+        {
+            CBaseEntity* cursor{};
+            for (;;)
+            {
+                const auto result = CSOL_LookupScenarioEntity(cursor, name, access);
+                if (!result.valid || !valid()) return false;
+                if (!result.entity) break;
+                if (result.entity == cursor || m_supplyHazards.size() >= std::size_t(gpGlobals->maxEntities))
+                    return false;
+                cursor = result.entity;
+                m_supplyHazards.emplace_back(cursor);
+            }
+        }
+        m_hazardsReady = true;
+    }
+    const auto soundMessage = m_session->Messages().MessageId();
+    if (soundMessage < 64 || soundMessage > 255 || !g_engfuncs.pfnMessageBegin ||
+        !g_engfuncs.pfnWriteByte || !g_engfuncs.pfnWriteLong || !g_engfuncs.pfnMessageEnd) return false;
+    std::array<EHANDLE, 32> team{};
+    int count{};
+    for (int i = 1; i <= gpGlobals->maxClients; ++i)
+    {
+        auto* player = dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(i, access));
+        if (!valid()) return false;
+        if (HumanSurvivor(player) && player->IsAlive() && (player->pev->flags & FL_ONGROUND) &&
+            m_players->Find(EHANDLE(player))) team[count++] = player;
+    }
+    if (!count) return false;
+    const int first = RANDOM_LONG(0, count - 1);
+    if (!valid() || first < 0 || first >= count) return false;
+    Vector position;
+    bool found{};
+    // Work is bounded even in a sealed spawn room. The first ray follows
+    // the player's facing and subsequent rays spread over the forward arc.
+    for (int attempt = 0; attempt < 4 && !found; ++attempt)
+    {
+        const auto& who = team[(first + attempt) % count];
+        int distance = RANDOM_LONG(144, 352);
+        if (!valid()) return false;
+        const int turn = attempt ? RANDOM_LONG(-68,68) : 0;
+        if (!valid() || distance < 144 || distance > 352 || turn < -68 || turn > 68) return false;
+        auto* player = dynamic_cast<CBasePlayer*>(who.Get<CBaseEntity>());
+        if (!HumanSurvivor(player) || !player->IsAlive() || !(player->pev->flags & FL_ONGROUND) ||
+            player->pev->movetype == MOVETYPE_NOCLIP || !m_players->Find(who)) continue;
+        auto& v = *player->pev;
+        const auto feet = v.origin + Vector(0,0,v.mins.z + 1);
+        auto* from = nav->World().AreaAt(feet, 18.f);
+        if (!from || !std::isfinite(v.v_angle.y)) continue;
+        const float yaw = (v.v_angle.y + turn) * (3.14159265358979323846f / 180.f);
+        RoadTrace traces{who, *access, v.origin + v.view_ofs,
+            std::span(obstacles.entities).first(obstacles.count), m_supplyHazards};
+        road::Point floor{};
+        const road::Point start{v.origin.x, v.origin.y, v.origin.z + v.mins.z + 36.125f};
+        const bool walkable = road::Road(traces, start, std::cos(yaw) * distance, std::sin(yaw) * distance, floor);
+        if (!valid()) return false;
+        if (!walkable || who.Get<CBaseEntity>() != player || !HumanSurvivor(player) ||
+            !player->IsAlive() || !(v.flags & FL_ONGROUND) ||
+            (v.origin + Vector(0,0,v.mins.z + 1) - feet).LengthSquared() != 0) continue;
+        position = ToVector(floor);
+        // A valid area on the other side of a one-way link is insufficient.
+        // Check the actual floor layer and route in the player's direction.
+        const auto& world = nav->World();
+        auto* to = world.AreaAt(position + Vector(0,0,1), 18.f);
+        if (!to || !world.CanWalkTo(from, to, position)) continue;
+        found = true;
+        for (const auto& handle : m_supplies)
+            if (auto* existing = handle.Get<CBaseEntity>(); existing && !(existing->pev->flags & FL_KILLME) &&
+                (existing->pev->origin - position).LengthSquared() < 96.f * 96.f) found = false;
+    }
+    if (!found || !valid()) return false;
+    auto* entity = CREATE_NAMED_ENTITY(MAKE_STRING("csol_road_supply"));
+    if (!SameMap() || !entity || entity->free) return false;
+    const EHANDLE handle(entity);
+    if (FNullEnt(entity) || !SameMap()) return false;
+    auto* box = dynamic_cast<CCSOLRoadSupply*>(handle.Get<CBaseEntity>());
+    const auto discard = [&]()
+    {
+        if (SameMap())
+        {
+            if (auto* live = handle.Get<CBaseEntity>(); live && live == box && !(live->pev->flags & FL_KILLME))
+                UTIL_Remove(live);
+            else if (!box && handle.Get() && !handle.Get()->pvPrivateData) REMOVE_ENTITY(handle.Get());
+        }
+        return false;
+    };
+    if (!valid() || !box) return discard();
+    entity->v.origin = position;
+    entity->v.angles = g_vecZero;
+    entity->v.owner = nullptr;
+    const int spawned = DispatchSpawn(entity);
+    if (!valid() || spawned < 0 || handle.Get<CBaseEntity>() != box || box->pev->flags & FL_KILLME) return discard();
+    UTIL_SetOrigin(box->pev, position);
+    if (!valid() || handle.Get<CBaseEntity>() != box || box->pev->flags & FL_KILLME) return discard();
+    box->m_owner = shared_from_this();
+    box->m_round = round;
+    ++m_registered;
+    m_supplies[slot] = handle;
+    m_markersDirty = true;
+    box->SetTouch(&CCSOLRoadSupply::Pickup);
+    // MP 114BCBF4 / client 02810834. Only the creation event plays a cue.
+    // Later marker snapshots (including rejoin) carry no audio instruction.
+    MESSAGE_BEGIN(MSG_BROADCAST, soundMessage, nullptr, static_cast<edict_t*>(nullptr));
+    WRITE_BYTE(road::SoundOpcode);
+    WRITE_BYTE(road::SpawnCue);
+    MESSAGE_END();
+    return true;
+}
+
+void CCSOLRoadSupply::Finish()
+{
+    m_claimed = true;
+    SetTouch(nullptr);
+    SetThink(nullptr);
+    m_owner->m_markersDirty = true;
+    UTIL_Remove(this);
+}
+
+void CCSOLRoadSupply::CheckCredit()
+{
+    auto owner = m_owner;
+    CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(owner ? owner->m_session.get() : nullptr));
+    if (!owner || !scope.Current() || !owner->SupplyCurrent(m_round) || !m_receipt || m_claimed) return;
+    if (m_receipt->state == loot::PickupState::Saving)
+    {
+        pev->nextthink = gpGlobals->time + .1f;
+        return;
+    }
+    const bool saved = m_receipt->state == loot::PickupState::Saved;
+    m_receipt.reset();
+    if (saved) { Finish(); return; }
+    SetThink(nullptr);
+    SetTouch(&CCSOLRoadSupply::Pickup);
+}
+
+void CCSOLRoadSupply::Pickup(CBaseEntity* other)
+{
+    const auto owner = m_owner;
+    const auto round = m_round;
+    CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(owner ? owner->m_session.get() : nullptr));
+    if (!owner || !scope.Current() || owner->Busy() || !owner->SupplyCurrent(round) ||
+        m_receipt || m_claimed || (pev->flags & FL_KILLME) || gpGlobals->time < m_retry ||
+        !g_engfuncs.pfnRandomLong) return;
+    auto* player = dynamic_cast<CBasePlayer*>(other);
+    if (!HumanSurvivor(player) || !player->IsAlive()) return;
+    const EHANDLE self(this), user(player);
+    const auto state = owner->m_players->Find(user);
+    if (!state) return;
+    const auto generation = state->generation;
+    const int life = player->m_iNumSpawns;
+    BoolGuard claim(owner->m_claiming);
+    const auto live = [&] {
+        return scope.Current() && owner->SupplyCurrent(round) &&
+            self.Get<CBaseEntity>() == this && !(pev->flags & FL_KILLME) && !m_claimed;
+    };
+    const auto current = [&] {
+        return live() && owner->Recipient(user, generation) == player && player->m_iNumSpawns == life &&
+            HumanSurvivor(player) && player->IsAlive();
+    };
+    // Touch can be called repeatedly in the same frame or reenter through
+    // a purchase hook. No nested pickup or account write may win the race.
+    m_retry = gpGlobals->time + .5f;
+    const auto armor = float(CSOL_PlayerArmorCapacity(player));
+    if (!current()) return;
+    const auto health = player->pev->max_health;
+    const auto canHeal = [&] { return player->pev->health < health || player->pev->armorvalue < armor; };
+    road::Choices choices;
+    using Kind = road::Reward;
+    choices.Offer(Kind::Ammo, RoadAmmo(*player, false));
+    if (!current()) return;
+    choices.Offer(Kind::HealthArmor, canHeal());
+    const auto guns = CSOL_SupplyGuns(*player);
+    if (!current()) return;
+    choices.Offer(Kind::Weapon, guns.count > 0);
+    const auto limits = CSOL_ReadLootCoinRange(owner->m_session->Difficulty().SelectedRow());
+    const auto balance = owner->CoinBalance(*player);
+    if (!current()) return;
+    choices.Offer(Kind::Coins, limits[0] > 0 && limits[1] >= limits[0] && balance &&
+        *balance <= 9'000'000'000'000'000LL - limits[1]);
+    if (!choices.count) return;
+    const auto reward = choices.Pick(RANDOM_LONG(1, choices.count));
+    if (!current()) return;
+    bool granted{};
+    int credited{};
+    switch (reward)
+    {
+    case Kind::Ammo:
+        granted = RoadAmmo(*player, true);
+        break;
+    case Kind::HealthArmor:
+        if (!canHeal()) return;
+        if (player->pev->health < health) player->pev->health = health;
+        if (player->pev->armorvalue < armor)
+        {
+            player->pev->armorvalue = armor;
+            player->m_iKevlar = ARMOR_VESTHELM;
+        }
+        granted = true;
+        break;
+    case Kind::Weapon:
+    {
+        const int index = RANDOM_LONG(0, guns.count - 1);
+        if (!current() || index < 0 || index >= guns.count) return;
+        struct Grant { CBasePlayer* player; int weapon; } grant{player,guns.ids[index]};
+        granted = CSOL_WithInternalWeaponGrant(*player, +[](void* data)
+        {
+            const auto& request = *static_cast<const Grant*>(data);
+            return CSOL_DeliverScenarioWeapon(request.player,request.weapon);
+        }, &grant);
+        break;
+    }
+    case Kind::Coins:
+    {
+        const int amount = RANDOM_LONG(limits[0], limits[1]);
+        if (!current() || amount < limits[0] || amount > limits[1]) return;
+        if (loot::Persistent())
+        {
+            auto receipt = loot::Credit(*player, owner->m_session->Map().EntityAccess(), amount);
+            if (!receipt || !live()) return;
+            m_receipt = std::move(receipt);
+            SetTouch(nullptr);
+            SetThink(&CCSOLRoadSupply::CheckCredit);
+            pev->nextthink = gpGlobals->time + .1f;
+            return;
+        }
+        credited = owner->CreditLocal(*player, amount).value_or(0);
+        granted = credited > 0;
+        break;
+    }
+    default: return;
+    }
+    if (!granted || !live()) return;
+    const bool notify = current();
+    Finish();
+    if (!notify || !scope.Current() || owner->Recipient(user, generation) != player ||
+        player->m_iNumSpawns != life) return;
+    if (credited) loot::NotifyCredit(*player, credited);
+}
+
 // EXPORT member-function definitions must have external linkage in the SDK.
 class CCSOLScenarioDropItem final : public CBaseEntity
 {
@@ -72,6 +644,16 @@ LINK_ENTITY_TO_CLASS(zbsitem, CCSOLScenarioDropItem, CCSEntity)
 
 void CCSOLScenarioDrops::Precache()
 {
+    roadMessage = 0;
+    if (g_engfuncs.pfnGetFileSize && g_engfuncs.pfnRegUserMsg &&
+        g_engfuncs.pfnPrecacheSound && g_engfuncs.pfnPrecacheModel &&
+        CSOL_SupplyResourcesReady() &&
+        PRECACHE_MODEL(const_cast<char*>(road::BoxModel)) > 0 &&
+        PRECACHE_SOUND(const_cast<char*>(road::SpawnSound)) > 0)
+    {
+        const int id = REG_USER_MSG(road::Message, -1);
+        if (id >= 64 && id <= 255) roadMessage = id;
+    }
     PRECACHE_MODEL(const_cast<char*>(BoxModel));
     PRECACHE_MODEL(const_cast<char*>(EffectModel));
     PRECACHE_SOUND(const_cast<char*>(PickupSound));
@@ -185,6 +767,7 @@ void CCSOLScenarioDrops::RemoveItems()
         }
     } scope{*this};
     // Detach the container before engine callbacks; raw-free can reenter.
+    if (m_supplyClock.active) ClearSupplies();
     auto items = std::move(m_items);
     m_items.clear();
     for (const auto& handle : items)

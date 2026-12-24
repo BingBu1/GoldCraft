@@ -8,6 +8,7 @@
 #include "scenario_player_runtime.h"
 #include "scenario_player_upgrades.h"
 #include "../../weapons/weapon_service.h"
+#include "../../weapons/wpn_scenario_arms.h"
 #include "../../weapons/weapon_slots.h"
 
 #include <algorithm>
@@ -26,6 +27,7 @@ struct Snapshot
     int money{};                    // [279] 114D4EF0 (+3240)
     int frags{};                    // [280] int(pev->frags)
     int deaths{};                   // [281] +6352
+    int svdGrenades{-1}; // Separate host magazine, including an exhausted launcher.
     std::vector<int> weapons;       // [2..4] 44-byte records, id field only
     std::array<int, MAX_AMMO_SLOTS> ammo{}; // native save block
     std::vector<std::pair<std::string, int>> namedAmmo;
@@ -80,7 +82,12 @@ void CSOL_ChapterCarryCapture(CCSOLScenarioRuntime& runtime)
             snapshot.kevlar = player->m_iKevlar;
             for (int type = 0; type < MAX_ITEM_TYPES; ++type)
                 for (auto* item = player->m_rgpPlayerItems[type]; item; item = item->m_pNext)
+                {
                     snapshot.weapons.push_back(item->m_iId);
+                    if (item->m_iId == csol::scenario_arms::Svd)
+                        if (const auto* gun = dynamic_cast<const CBasePlayerWeapon*>(item))
+                            snapshot.svdGrenades = CSOL_SvdGrenades(*gun);
+                }
             std::copy(std::begin(player->m_rgAmmo), std::end(player->m_rgAmmo), snapshot.ammo.begin());
             for (int i = 1; i < CSOL_AmmoSlotCount(); ++i)
             {
@@ -157,8 +164,14 @@ void CSOL_ChapterCarryRestore(CCSOLScenarioRuntime& runtime, CBasePlayer& player
         if (!current()) return;
         for (const int weapon : snapshot.weapons)
         {
-            if (!CSOL_RestoreScenarioWeapon(&player, weapon) && !missingWeapon) missingWeapon = weapon;
+            bool restored = CSOL_RestoreScenarioWeapon(&player, weapon);
             if (!current()) return;
+            if (restored && weapon == csol::scenario_arms::Svd && snapshot.svdGrenades >= 0)
+            {
+                auto* gun = dynamic_cast<CBasePlayerWeapon*>(player.GetItemById(static_cast<WeaponIdType>(weapon)));
+                restored = gun && gun->m_pPlayer == &player && CSOL_RestoreSvdGrenades(*gun, snapshot.svdGrenades);
+            }
+            if (!restored && !missingWeapon) missingWeapon = weapon;
         }
         std::copy(snapshot.ammo.begin(), snapshot.ammo.end(), std::begin(player.m_rgAmmo));
         CSOL_ClearExtendedAmmo(player);

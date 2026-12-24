@@ -11,7 +11,7 @@ set(SDK "${METAHOOK_ROOT}/MetaHook/include")
 include("${WORKSPACE}/cmake/goldcraft-diagnostics.cmake")
 add_library(CSOLSupport SHARED client/plugin.cpp client/resources.cpp client/sequence_guard.cpp client/scene.cpp client/assets.cpp client/hands.cpp hand_adapter.cpp client/weapons/weapons.cpp client/weapons/weapon_module.cpp client/camera.cpp
     client/characters.cpp client/stock_hands.cpp character_catalog.cpp character_menu.cpp client/buy_menu.cpp buy_menu.cpp
-    client/weapons/projectiles.cpp client/weapons/cannon.cpp client/emotion_voice.cpp client/weapons/k3.cpp client/shared_random.cpp client/scenario/monsters/monster_impact.cpp client/weapons/gun_smoke.cpp client/scenario/core/scenario_music.cpp client/scenario/core/scenario_music_program.cpp scenario/core/scenario_music.cpp
+    client/weapons/projectiles.cpp client/weapons/cannon.cpp client/emotion_voice.cpp client/weapons/k3.cpp client/weapons/scenario_arms.cpp client/shared_random.cpp client/scenario/monsters/monster_impact.cpp client/weapons/gun_smoke.cpp client/scenario/core/scenario_music.cpp client/scenario/core/scenario_music_program.cpp scenario/core/scenario_music.cpp
     client/weapons/melee.cpp weapons/melee_attacks.cpp
     client/weapons/m249ex.cpp client/weapons/machineguns.cpp client/weapons/skull1.cpp client/weapons/skull2.cpp client/weapons/skull3.cpp client/weapons/balrog1.cpp client/weapons/balrog1_attachment.cpp client/weapons/balrog3.cpp client/weapons/chainsaw.cpp client/weapons/sfsniper.cpp client/weapons/sfsniper_scope.cpp client/weapons/janus1.cpp client/weapons/balrog5.cpp client/weapons/balrog7.cpp client/weapons/balrog9.cpp client/weapons/skull5.cpp client/weapons/balrog11.cpp client/weapons/balrog11_flame.cpp client/weapons/sniper_scope.cpp client/weapons/sniper_scope_host.cpp
     client/scenario/core/death_notices.cpp client/scenario/core/scenario_kill.cpp scenario/core/scenario_kill.cpp client/scenario/core/scenario_effects.cpp client/character_skill_effects.cpp client/character_skill_display.cpp
@@ -36,7 +36,7 @@ add_library(CSOLSupport SHARED client/plugin.cpp client/resources.cpp client/seq
     client/scenario/core/siren_wave.cpp client/scenario/core/siren_shock.cpp
     client/scenario/core/status_icons.cpp client/scenario/core/status_icons_gl.cpp client/scenario/core/wall_status.cpp client/overlay_layers.cpp client/crash_recorder.cpp
     client/scenario/core/damage_numbers.cpp client/scenario/core/damage_styles.cpp client/scenario/core/damage_display.cpp client/scenario/core/damage_options.cpp
-    client/weapons/weapon_inventory.cpp client/session.cpp client/crosshair.cpp client/pickup_history.cpp client/weapons/beamgun.cpp client/weapons/beamgun_scope.cpp weapons/beamgun_state.cpp weapons/weapon_slots.cpp
+    client/weapons/weapon_inventory.cpp client/session.cpp client/scenario/core/loot_marker.cpp client/crosshair.cpp client/pickup_history.cpp client/weapons/beamgun.cpp client/weapons/beamgun_scope.cpp weapons/beamgun_state.cpp weapons/weapon_slots.cpp
     model_codec.cpp sprite_codec.cpp model_json.cpp image_codec.cpp events.cpp dependencies.cpp model_source.cpp sequences.cpp texture_model.cpp
     "${SDK}/HLSDK/common/interface.cpp")
 target_compile_features(CSOLSupport PRIVATE cxx_std_20)
@@ -91,7 +91,7 @@ include(damage_vgui.cmake)
 option(CSOL_BUILD_DAMAGE_TESTS "Build offline damage consumer/session checks" OFF)
 if(CSOL_BUILD_DAMAGE_TESTS)
     add_executable(csol_damage_client_tests ../../tests/csol-damage-display/client.cpp
-        client/scenario/core/damage_display.cpp client/scenario/core/damage_styles.cpp client/scenario/core/damage_numbers.cpp client/session.cpp)
+        client/scenario/core/damage_display.cpp client/scenario/core/damage_styles.cpp client/scenario/core/damage_numbers.cpp client/session.cpp client/scenario/core/loot_marker.cpp)
     target_compile_features(csol_damage_client_tests PRIVATE cxx_std_20)
     target_include_directories(csol_damage_client_tests PRIVATE ${CSOL_DAMAGE_INCLUDES})
     target_compile_definitions(csol_damage_client_tests PRIVATE WIN32 NOMINMAX NO_MALLOC_OVERRIDE _CRT_SECURE_NO_WARNINGS)
@@ -120,7 +120,7 @@ if(CSOL_BUILD_STATUS_ICON_TESTS OR CSOL_BUILD_STATUS_ICON_GL_TESTS)
 endif()
 if(CSOL_BUILD_STATUS_ICON_TESTS)
     add_executable(csol_status_icon_client_tests ../../tests/csol-status-icons/client.cpp
-        client/scenario/core/status_icons.cpp client/session.cpp ../../tests/csol-damage-display/session_stub.cpp)
+        client/scenario/core/status_icons.cpp client/session.cpp client/scenario/core/loot_marker.cpp ../../tests/csol-damage-display/session_stub.cpp)
     target_compile_features(csol_status_icon_client_tests PRIVATE cxx_std_20)
     target_include_directories(csol_status_icon_client_tests PRIVATE ${STATUS_INCLUDES})
     target_compile_definitions(csol_status_icon_client_tests PRIVATE ${STATUS_DEFINITIONS})
@@ -258,7 +258,10 @@ if(CSOL_BUILD_SCENE_TESTS)
 endif()
 if(CSOL_BUILD_WEAPON_SLOT_TESTS)
     add_executable(csol_weapon_client_tests ../../tests/csol-weapon-slots/client.cpp
-        client/weapons/weapons.cpp client/weapons/weapon_module.cpp client/shared_random.cpp client/weapons/gun_smoke.cpp client/weapons/weapon_inventory.cpp client/session.cpp client/crosshair.cpp client/pickup_history.cpp client/weapons/beamgun.cpp client/weapons/cannon.cpp client/weapons/k3.cpp client/weapons/melee.cpp client/weapons/m249ex.cpp client/weapons/machineguns.cpp client/weapons/skull1.cpp client/weapons/skull2.cpp client/weapons/skull3.cpp client/weapons/balrog1.cpp client/weapons/balrog1_attachment.cpp client/weapons/balrog3.cpp client/weapons/chainsaw.cpp client/weapons/sfsniper.cpp client/weapons/sfsniper_scope.cpp client/weapons/janus1.cpp client/weapons/balrog5.cpp client/weapons/balrog7.cpp client/weapons/balrog9.cpp client/weapons/skull5.cpp client/weapons/balrog11.cpp weapons/melee_attacks.cpp weapons/beamgun_state.cpp weapons/weapon_slots.cpp ../../tests/csol-weapon-slots/session_edges.cpp)
+        client/weapons/weapons.cpp client/weapons/weapon_module.cpp client/shared_random.cpp client/weapons/gun_smoke.cpp client/weapons/weapon_inventory.cpp client/session.cpp client/scenario/core/loot_marker.cpp client/crosshair.cpp client/pickup_history.cpp client/weapons/beamgun.cpp client/weapons/cannon.cpp client/weapons/k3.cpp client/weapons/scenario_arms.cpp client/weapons/melee.cpp client/weapons/m249ex.cpp client/weapons/machineguns.cpp client/weapons/skull1.cpp client/weapons/skull2.cpp client/weapons/skull3.cpp client/weapons/balrog1.cpp client/weapons/balrog1_attachment.cpp client/weapons/balrog3.cpp client/weapons/chainsaw.cpp client/weapons/sfsniper.cpp client/weapons/sfsniper_scope.cpp client/weapons/janus1.cpp client/weapons/balrog5.cpp client/weapons/balrog7.cpp client/weapons/balrog9.cpp client/weapons/skull5.cpp client/weapons/sniper_scope.cpp client/weapons/balrog11.cpp weapons/melee_attacks.cpp weapons/beamgun_state.cpp weapons/weapon_slots.cpp ../../tests/csol-weapon-slots/session_edges.cpp)
+    target_sources(csol_weapon_client_tests PRIVATE ../../tests/csol-weapon-slots/classic_edges.cpp
+        image_codec.cpp "${METAHOOK_ROOT}/thirdparty/glew_fork/src/glew.c")
+    target_link_libraries(csol_weapon_client_tests PRIVATE opengl32 gdi32 windowscodecs ole32)
     target_compile_features(csol_weapon_client_tests PRIVATE cxx_std_20)
     get_target_property(CSOL_SLOT_INCLUDES CSOLSupport INCLUDE_DIRECTORIES)
     get_target_property(CSOL_SLOT_DEFINITIONS CSOLSupport COMPILE_DEFINITIONS)
@@ -273,6 +276,11 @@ if(CSOL_BUILD_WEAPON_SLOT_TESTS)
     target_compile_options(csol_cannon_effects_probe PRIVATE /utf-8 /W3)
     enable_testing()
     add_test(NAME csol_weapon_client COMMAND csol_weapon_client_tests)
+    add_test(NAME csol_scenario_supply_client COMMAND csol_weapon_client_tests --scenario-supply)
+    add_executable(csol_scenario_supply_tests ../../tests/csol-scenario-supply/main.cpp)
+    target_compile_features(csol_scenario_supply_tests PRIVATE cxx_std_20)
+    target_compile_options(csol_scenario_supply_tests PRIVATE /utf-8 /W3 /UNDEBUG)
+    add_test(NAME csol_scenario_supply COMMAND csol_scenario_supply_tests)
     add_executable(csol_cannon_math_tests ../../tests/csol-weapon-slots/cannon_math.cpp)
     target_include_directories(csol_cannon_math_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_features(csol_cannon_math_tests PRIVATE cxx_std_20)

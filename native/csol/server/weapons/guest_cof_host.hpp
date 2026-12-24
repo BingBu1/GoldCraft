@@ -17,6 +17,7 @@ void CSOL_ShutdownGuestCof() noexcept;
 void CSOL_GuestCofEntityRetiring(edict_s*) noexcept;
 void CSOL_GuestCofSpawnStarted(CBasePlayer&) noexcept;
 void CSOL_GuestCofSpawned(CBasePlayer&) noexcept;
+void CSOL_GiveCofStarter(CBasePlayer&, bool includeMelee);
 void CSOL_GuestCofModelChanging(CBasePlayer&) noexcept;
 void CSOL_GuestCofModelChanged(CBasePlayer&) noexcept;
 void CSOL_GuestCofUserInfoChanged(CBasePlayer&) noexcept;

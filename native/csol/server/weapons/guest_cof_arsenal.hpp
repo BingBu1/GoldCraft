@@ -10,3 +10,4 @@ int CSOL_CofArsenalPredictionFlags(CBasePlayerWeapon&) noexcept;
 bool CSOL_CofArsenalDeployed(const CBasePlayerWeapon&, int id) noexcept;
 const char* CSOL_CofArsenalWorldModel(const CBasePlayerItem*);
 bool CSOL_GiveCofArsenalGun(CBasePlayer&, int id);
+bool CSOL_GrantCofArsenalStarter(CBasePlayer&, int id);

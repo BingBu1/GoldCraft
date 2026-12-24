@@ -64,6 +64,7 @@
 #include "scenario/core/challenge_phase.hpp"
 #include "scenario/core/challenge_environment.hpp"
 #include "scenario/core/body_stains.hpp"
+#include "scenario/core/loot_marker.hpp"
 #include "scenario/core/siren_wave.hpp"
 #include "scenario/core/siren_shock.hpp"
 #include "scenario/core/night_player_lights.hpp"
@@ -415,6 +416,7 @@ static void Init()
     InitializeScenarioMusic();
     InitializeScenarioKill();
     InitializeScenarioEffects();
+    InitializeRoadSupplyMarkers();
     InitializeSirenWave();
     InitializeMonsterImpact();
     InitializeCharacterSkillEffects();
@@ -479,6 +481,7 @@ static int VidInit()
 }
 static void HudShutdown()
 {
+    ResetScenarioLootMarkers();
     // Retire owned panels before downstream destroys native VGUI interfaces.
     ShutdownBuyMenu();
     ShutdownCharacters();
@@ -567,6 +570,7 @@ static int Redraw(float time, int intermission)
     DrawWallStatus(intermission);
     DrawScenarioKill(time, intermission);
     DrawScenarioEffects(time, intermission);
+    DrawRoadSupplyMarkers(intermission);
     DrawScenarioUpgrades(time, intermission);
     DrawScenarioAbilities(time, intermission);
     DrawHumanKick(time, intermission);

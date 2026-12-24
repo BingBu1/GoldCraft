@@ -40,7 +40,8 @@ bool Available(custom::Feature feature)
         feature == custom::Feature::NightPlayerLights || feature == custom::Feature::CofSprint ||
         feature == custom::Feature::DuskBuff || feature == custom::Feature::NightBuff ||
         feature == custom::Feature::ZombiePopulation || feature == custom::Feature::RandomHorde ||
-        feature == custom::Feature::ZombieGibs || feature == custom::Feature::ZombieKillMoneyCap ||
+        feature == custom::Feature::CofStart || feature == custom::Feature::ZombieGibs ||
+        feature == custom::Feature::ZombieKillMoneyCap ||
         feature == custom::Feature::LootCoins || feature == custom::Feature::NightEquipment ||
         feature == custom::Feature::AmmoRefill;
 }
@@ -300,6 +301,11 @@ std::array<int, 2> CSOL_ReadLootCoinRange(unsigned difficulty)
     const auto offset = static_cast<unsigned>(custom::Setting::LootCoinsMin1) +
         2 * (std::clamp(difficulty, 1u, 7u) - 1);
     return ReadRange(static_cast<custom::Setting>(offset), static_cast<custom::Setting>(offset + 1));
+}
+
+std::array<int, 2> CSOL_ReadCofStartReserveRange()
+{
+    return ReadRange(custom::Setting::CofStartReserveMin, custom::Setting::CofStartReserveMax);
 }
 
 std::optional<int> CSOL_ReadAmmoRefillPrice()

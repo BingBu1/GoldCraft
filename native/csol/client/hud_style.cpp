@@ -10,6 +10,7 @@
 #include "characters.hpp"
 #include "scenario/core/scenario_upgrades.hpp"
 #include "../image_codec.hpp"
+#include "../weapons/scenario_arms_hud.hpp"
 #include <VGUI/ISurface.h>
 #include <VGUI/IScheme.h>
 #include <IVGUI2Extension.h>
@@ -207,6 +208,11 @@ void Prepare()
         titleFonts.InvalidateFailures();
         titleFont=titleFonts.Get(*surface,engineFontFamily,14,600,vgui::FONTFLAG_DROPSHADOW);
         if (!titleFont) throw std::runtime_error("cannot prepare CSOL EngineFont recipe");
+        // The server advertises these weapons only with complete art. Keep
+        // catalog-provided cards authoritative if a later pack has them.
+        for (const auto& row : scenario_arms::Cards)
+            candidate.weapons.try_emplace(scenario_arms::Find(row.id)->classname,
+                hud::WeaponArt{row.title,row.normal,row.primary,row.secondary,row.selected,true,{}});
         catalog=std::move(candidate); loaded=true;
     }
     catch (const std::exception& error)
@@ -627,7 +633,7 @@ void Paint()
             Sprite(ammoImage,screenWidth-(8+ammoImage.width)*s,screenHeight-41*s,ammoImage.width*s,ammoImage.height*s);
             surface->DrawSetColor(255,255,255,255);
         }
-        if (weapon.secondary>0 && secondaryImage.id)
+        if (secondaryImage.id && (weapon.secondary>0 || (weapon.id==scenario_arms::Svd && weapon.secondary==0)))
         {
             if (weapon.secondary==255) infinity(screenWidth-(206+36)*s,y,true);
             else Number(weapon.secondary,screenWidth-208*s,y,true,true);

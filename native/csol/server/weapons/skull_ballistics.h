@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../../weapons/scenario_arms.hpp"
 
 class CBasePlayer;
 class Vector;
@@ -17,3 +18,7 @@ Vector CSOL_Fire556AZ(CBasePlayer& player, const Vector& source, const Vector& f
 // MP bullet25 (762NatoBox): power35, distance4000, default entity continuation.
 Vector CSOL_FireBullet25(CBasePlayer& player, const Vector& source, const Vector& forward,
     float spread, int damage, float rangeModifier, unsigned seed);
+
+// MP 1141E6D0 cases 11 and 16 share the default non-brush continuation.
+Vector CSOL_FireScenarioBullet(CBasePlayer& player, const Vector& source, const Vector& forward,
+    float spread, int damage, unsigned seed, const csol::scenario_arms::Weapon& gun);

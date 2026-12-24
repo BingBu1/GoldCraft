@@ -2,10 +2,16 @@
 #include "../../native/csol/client/weapons/weapons.hpp"
 #include "../../native/csol/client/weapons/weapon_inventory.hpp"
 #include "client/pickup_history.hpp"
+#include "client/hud_style.hpp"
+#include "client/shared_random.hpp"
 #include "../../native/csol/client/weapons/beamgun.hpp"
 #include "../../native/csol/client/weapons/cannon.hpp"
 #include "../../native/csol/weapons/cannon.hpp"
 #include <event_api.h>
+#include <event_args.h>
+#include "client/scenario/core/loot_marker.hpp"
+#include "scenario/custom/road_supply.hpp"
+#include "weapons/scenario_arms.hpp"
 #include "../../native/csol/weapons/beamgun_prediction.hpp"
 #include "../../native/csol/weapons/beamgun_effects.hpp"
 #include <in_buttons.h>
@@ -414,6 +420,7 @@ void BeamPredictionChecks()
 {
     for(const int id:{725,726})
     {
+        Send(WeaponCurrentMessage,EncodeWeaponCurrent({id,1,80,200,100}));
         local_state_t from{};usercmd_t cmd{};cmd.msec=10;
         from.client.m_iId=id;from.client.health=100;from.client.iuser3=1;
         from.client.vuser4[1]=200;from.weapondata[0].m_iId=id;
@@ -468,6 +475,7 @@ void BeamSwitchChecks()
     for(int id:{725,726})for(int input:{IN_ATTACK,IN_ATTACK2})for(int run:{0,1})
     {
         ResetBeamgun();
+        Send(WeaponCurrentMessage,EncodeWeaponCurrent({id,1,80,200,100}));
         local_state_t from{};usercmd_t cmd{};cmd.msec=10;cmd.buttons=input;
         from.client.m_iId=id;from.client.health=100;from.client.iuser3=1;
         from.client.viewmodel=id;from.client.weaponanim=BeamChargeDraw;
@@ -491,6 +499,7 @@ void BeamSwitchChecks()
     model_t model{};weaponView={};weaponView.model=&model;weaponView.curstate.body=1;
     for(int id:{725,726})
     {
+        Send(WeaponCurrentMessage,EncodeWeaponCurrent({id,1,80,200,100}));
         std::strcpy(model.name,id==726?"models/v_beamgunle.mdl":"models/v_beamgun.mdl");
         for(const int sequence:{BeamDraw,BeamChargeDraw})
         {
@@ -663,7 +672,7 @@ void SelectionChecks(const WeaponDefinition& knife,const WeaponDefinition& beam,
     commands["invprev"]();Check(!(confirm()&IN_ATTACK)&&sent=="weapon_beamgunle");
     commands["slot2"]();commands["cancelselect"]();Check((confirm()&IN_ATTACK)&&sent.empty());
     const int previous=fallbacks;commands["cancelselect"]();Check(fallbacks==previous+1);
-    commands["slot2"]();now+=6;Check((confirm()&IN_ATTACK)&&sent.empty());
+    commands["slot2"]();now+=6;Check(!(confirm()&IN_ATTACK)&&sent=="weapon_tknifeex2");
     commands["slot2"]();own[220]=false;Owned(own);Check((confirm()&IN_ATTACK)&&sent.empty());own[220]=true;Owned(own);
     commands["slot2"]();Send(WeaponCurrentMessage,EncodeWeaponCurrent({28,1,30,90,0}));Check((confirm()&IN_ATTACK)&&sent.empty());
     for(int gate=0;gate<4;++gate){commands["slot2"]();view.health=gate==0?0:100;view.spectator=gate==1;
@@ -759,12 +768,17 @@ void BeamHudChecks()
 }
 #include "wide_ammo.hpp"
 #include "session_clock.hpp"
+#include "../csol-scenario-supply/client.hpp"
 }
 int main(int argc,char** argv)
 {
     using namespace csol;using namespace csol::client;
     metahook_api_t hooks{};api=&hooks;
-    hooks.HookUserMsg=[](const char* name,pfnUserMsgHook fn)->pfnUserMsgHook{messages[name]=fn;return Native;};
+    hooks.HookUserMsg=[](const char* name,pfnUserMsgHook fn)->pfnUserMsgHook{
+        const auto previous = messages.contains(name) ? messages.at(name) : Native;
+        messages[name] = fn;
+        return previous;
+    };
     hooks.HookCmd=[](const char* name,xcommand_t fn)->xcommand_t{commands[name]=fn;return Fallback;};
     engine.pfnHookUserMsg=[](const char* name,pfnUserMsgHook fn)->int{messages[name]=fn;return 1;};
     engine.pfnAddCommand=[](const char* name,xcommand_t fn)->int{commands[name]=fn;return 1;};
@@ -818,9 +832,21 @@ int main(int argc,char** argv)
     downstream.HUD_PostRunCmd=[](local_state_t* from,local_state_t* to,usercmd_t*,int,double,unsigned){
         ++predicts;Check(from->client.m_iId>=0&&from->client.m_iId<32);
         if(from->client.m_iId!=0)*to=*from;}; // Actual stock ID 0 exits without copying weapon state.
+    const bool supply = argc == 2 && !std::strcmp(argv[1],"--scenario-supply");
+    if(supply)supply_client::Setup();
     view.health=100;InitializeWeapons();InitializeWeaponInventory();Check(protocol.value==1);
+    if(supply)InitializeRoadSupplyMarkers();
     if(argc==3 && !std::strcmp(argv[1],"--wide-ammo")){WideAmmoChecks(argv[2]);return 0;}
     SynchronizeFrameSession();
+    if(supply)
+    {
+        try { return supply_client::Run(); }
+        catch(const std::exception& e)
+        {
+            std::cerr << "supply check " << checks << " failed: " << e.what() << '\n';
+            return 1;
+        }
+    }
     commands["slot1"]();Check(fallbacks==1);
     WeaponDefinition knife{220,1,6,14,-1,29,-1,1,24,"weapon_tknifeex2"};
     WeaponDefinition beam{725,0,8,15,16,200,100,80,0,"weapon_beamgun"};
@@ -893,11 +919,17 @@ int main(int argc,char** argv)
     usercmd_t cmd{};cmd.buttons=IN_ATTACK;WeaponInventoryCreateMove(.01f,&cmd,1);
     Check(sent=="weapon_ak47"&&!(cmd.buttons&IN_ATTACK));
     sent.clear();commands["slot2"]();now+=6;cmd.buttons=IN_ATTACK;WeaponInventoryCreateMove(.01f,&cmd,1);
-    Check(sent.empty()&&(cmd.buttons&IN_ATTACK));
+    // Selection persists until confirmation or cancellation (d5f834fe).
+    Check(sent=="weapon_tknifeex2"&&!(cmd.buttons&IN_ATTACK));
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({220,1,1,29,0}));
     Predict(220,220,IN_ATTACK);Check(animations==1);
     Predict(220,220,IN_ATTACK,0);Check(animations==1);
-    Predict(725,725,IN_ATTACK);Predict(726,726,IN_ATTACK);Predict(220,725,IN_ATTACK);Predict(28,0,0);
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({725,1,80,200,100}));
+    Predict(725,725,IN_ATTACK);
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({726,1,80,200,100}));
+    Predict(726,726,IN_ATTACK);Predict(220,725,IN_ATTACK);Predict(28,0,0);
     Check(animations==3&&predicts==6);
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({220,1,1,29,0}));
     PredictionPermissions();
     BeamPredictionChecks();
     BeamSwitchChecks();

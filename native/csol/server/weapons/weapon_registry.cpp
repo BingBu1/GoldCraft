@@ -21,6 +21,7 @@
 #include "../../weapons/balrog_guns.hpp"
 #include "wpn_skull3.h"
 #include "wpn_machineguns.h"
+#include "wpn_scenario_arms.h"
 #include "../../weapons/m249ex.hpp"
 #include "../../weapons/machineguns.hpp"
 #include "../../weapons/skull1.hpp"
@@ -104,7 +105,8 @@ void CSOL_RememberWeaponSlotPosition(CBasePlayerItem& item)
     auto* weapon = dynamic_cast<CBasePlayerWeapon*>(&item);
     if (!weapon || !weapon->m_pPlayer) return;
     byte position{};
-    if (CSOL_MachinegunIdentity(*weapon)) position = 1;
+    if (const auto* arm = CSOL_ScenarioArm(*weapon)) position = static_cast<byte>(arm->position);
+    else if (CSOL_MachinegunIdentity(*weapon)) position = 1;
     else if (CSOL_IsSkull3(*weapon))
         position = csol::skull3::Position(weapon->m_iId == csol::skull3::DualId);
     else if (CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) || CSOL_IsChainsaw(*weapon))
@@ -263,7 +265,8 @@ void CSOL_UpdateWeaponInventory(CBasePlayer* player)
             const auto ammo=[source](int id){return CSOL_AmmoCount(*source, id);};
             current.reserve=ammo(weapon->m_iPrimaryAmmoType);current.secondary=ammo(weapon->m_iSecondaryAmmoType);
             // Earned flame shots belong to the weapon, not buckbcs reserve.
-            if (CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon)) current.secondary=CSOL_Balrog11Charges(weapon);
+            if (const int grenades = CSOL_SvdGrenades(*weapon); grenades >= 0) current.secondary = grenades;
+            else if (CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon)) current.secondary=CSOL_Balrog11Charges(weapon);
         }
     }
     if(!cached.initialized || !player->m_fWeapon || current!=cached.current)
@@ -289,6 +292,13 @@ bool CSOL_AmmoPurchase(int id,int& price,int& count)
     }
     if(const auto* guest=::guest::cof::FindFirearm(id)) {
         price=guest->ammunitionPrice;count=guest->ammunitionCount;return true;
+    }
+    if (const auto* gun = csol::scenario_arms::Find(id))
+    {
+        const bool dual = gun->id == csol::scenario_arms::DualMP7;
+        price = dual ? 30 : 80;
+        count = dual ? 20 : 30;
+        return true;
     }
     if (csol::machineguns::Find(id)) { price=csol::machineguns::AmmoCost;count=csol::machineguns::AmmoBuyAmount;return true; }
     if (id == csol::m249ex::Id) { price=csol::m249ex::AmmoCost;count=csol::m249ex::AmmoBuyAmount;return true; }

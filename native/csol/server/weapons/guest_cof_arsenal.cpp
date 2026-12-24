@@ -11,6 +11,7 @@
 #include "weapon_call_guard.h"
 #include "weapon_slots.h"
 #include "primary_purchase.h"
+#include "melee_purchase.h"
 #include "../custom/action_stamina.h"
 #include "../custom/body_stains.h"
 #include "native/include/goldcraft/scenario_guest_weapon.hpp"
@@ -831,10 +832,24 @@ const char* CSOL_CofArsenalWorldModel(const CBasePlayerItem* item)
     const auto* gun=dynamic_cast<const CBasePlayerWeapon*>(item);
     return gun && CSOL_IsCofArsenal(*gun,item->m_iId) ? arsenal::Find(item->m_iId)->world : nullptr;
 }
+namespace
+{
+CSOLGunPurchaseAdapter ArsenalGunAdapter(const Definition& def)
+{
+    return {def.id, def.hudSlot + 1, def.classname, CSOL_CofArsenalReady,
+        CSOL_IsCofArsenal, CSOL_CofArsenalDeployed, false};
+}
+}
+bool CSOL_GrantCofArsenalStarter(CBasePlayer& player, int id)
+{
+    const auto* def = arsenal::Find(id);
+    if (!def) return false;
+    return def->Melee() ? CSOL_GrantStartingMelee(player, id) :
+        CSOL_GrantStartingGun(player, ArsenalGunAdapter(*def));
+}
 bool CSOL_GiveCofArsenalGun(CBasePlayer& player,int id)
 {
     const auto* def=arsenal::Find(id);
     if(!def || def->Melee())return false;
-    return CSOL_DeliverAdaptedGun(player,{id,def->hudSlot+1,def->classname,CSOL_CofArsenalReady,
-        CSOL_IsCofArsenal,CSOL_CofArsenalDeployed,false});
+    return CSOL_DeliverAdaptedGun(player, ArsenalGunAdapter(*def));
 }

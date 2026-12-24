@@ -101,3 +101,11 @@ Vector CSOL_FireBullet25(CBasePlayer& player, const Vector& source, const Vector
     return FirePenetratingBullet(player, source, forward, spread, ShotDistance, ShotPenetrations, damage, rangeModifier, seed,
         PenetrationPower, PenetrationDistance, false);
 }
+
+Vector CSOL_FireScenarioBullet(CBasePlayer& player, const Vector& source, const Vector& forward,
+    float spread, int damage, unsigned seed, const csol::scenario_arms::Weapon& gun)
+{
+    const bool dual = gun.id == csol::scenario_arms::DualMP7;
+    return FirePenetratingBullet(player, source, forward, spread, 8192.f, gun.penetration, damage,
+        gun.rangeModifier, seed, dual ? 25 : 39, dual ? 500.f : 5000.f, false);
+}

@@ -162,7 +162,8 @@ bool UnlinkFresh(CBasePlayer& player,CBasePlayerWeapon& weapon)
 }
 
 namespace {
-bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* adapter)
+bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* adapter,
+    bool starting = false)
 {
     CSOLScenarioSdkScope sdk;
     if(!sdk.Current() || !gpGlobals ||
@@ -191,7 +192,8 @@ bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* 
              weaponId==csol::balrog::gun3::Id||weaponId==csol::balrog::gun3::BId?CSOL_Balrog3Ready():
              weaponId==csol::m249ex::Id?CSOL_M249EXReady():CSOL_Balrog11Ready()) &&
             (sdk.Scenario()?players->Active() && players->Find(playerHandle)==state &&
-                state->generation==generation && buyer.m_iTeam==CT && CSOL_ScenarioCanBuy():CSOL_ZombieHuman(&buyer)) && samePlayer();
+                state->generation==generation && buyer.m_iTeam==CT &&
+                (starting || CSOL_ScenarioCanBuy()):!starting && CSOL_ZombieHuman(&buyer)) && samePlayer();
     };
     const auto identity=[&](const CBasePlayerWeapon& weapon,int id) {
         const EHANDLE handle(const_cast<CBasePlayerWeapon*>(&weapon));
@@ -312,8 +314,11 @@ bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* 
             if(!detached)continue;
             old->m_pNext=buyer.m_rgpPlayerItems[slot];buyer.m_rgpPlayerItems[slot]=old;
             old->m_pPlayer=&buyer;
+            // The box still owns the edict after unlinking it. Restore the
+            // native follow/owner fields before validating the custom binding.
             if(auto* restore=dynamic_cast<goldcraft::inventory::RestorableWeapon*>(old)) {
-                if(!restore->RestoreInventoryBinding(buyer))return false;
+                if(old->pev->owner!=playerHandle.Get())old->CBasePlayerItem::AttachToPlayer(&buyer);
+                if(!current() || live(it->handle)!=old || !restore->RestoreInventoryBinding(buyer))return false;
             } else old->AttachToPlayer(&buyer);
             if(!current())return false;
         }
@@ -414,6 +419,9 @@ bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* 
     if (!current()) return reject();
     CSOL_UpdateWeaponInventory(&buyer);
     if (!acquired()) return reject();
+    if (starting)
+        if (auto* replaced = dynamic_cast<CWeaponBox*>(live(box)))
+            replaced->Kill();
     return true;
 }
 
@@ -422,12 +430,22 @@ bool DeliverGun(CBasePlayer& buyer, int weaponId, const CSOLGunPurchaseAdapter* 
 
 bool CSOL_DeliverSkullBalrog(CBasePlayer& player,int weaponId) {return DeliverGun(player,weaponId,nullptr);}
 
-bool CSOL_DeliverAdaptedGun(CBasePlayer& player,const CSOLGunPurchaseAdapter& request)
+namespace {
+bool DeliverAdaptedGun(CBasePlayer& player,const CSOLGunPurchaseAdapter& request, bool starting)
 {
     const auto adapter=request;
     if(!CSOL_ExtendedWeapon(adapter.id) || (adapter.slot!=PRIMARY_WEAPON_SLOT && adapter.slot!=PISTOL_SLOT) ||
        !adapter.classname || !*adapter.classname || !adapter.ready || !adapter.identity || !adapter.deployed)return false;
-    return DeliverGun(player,adapter.id,&adapter);
+    return DeliverGun(player,adapter.id,&adapter,starting);
+}
+}
+bool CSOL_DeliverAdaptedGun(CBasePlayer& player,const CSOLGunPurchaseAdapter& request)
+{
+    return DeliverAdaptedGun(player,request,false);
+}
+bool CSOL_GrantStartingGun(CBasePlayer& player,const CSOLGunPurchaseAdapter& request)
+{
+    return DeliverAdaptedGun(player,request,true);
 }
 namespace {
 bool ScenarioStockGunRegistered(CBasePlayer& player, int weaponId) noexcept

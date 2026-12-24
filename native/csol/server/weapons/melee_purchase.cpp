@@ -199,7 +199,9 @@ int CSOL_NativeKnifeDeployment(CBasePlayerWeapon& weapon, int result)
     return result;
 }
 
-bool CSOL_DeliverMeleeWeapon(CBasePlayer& buyer, int weaponId)
+namespace
+{
+bool DeliverMeleeWeapon(CBasePlayer& buyer, int weaponId, bool starting)
 {
     CSOLScenarioSdkScope sdk;
     const bool nativeKnife = weaponId == WEAPON_KNIFE;
@@ -230,8 +232,9 @@ bool CSOL_DeliverMeleeWeapon(CBasePlayer& buyer, int weaponId)
         return samePlayer() &&
             buyer.IsAlive() && !buyer.HasShield() &&
             (sdk.Scenario() ? players->Active() && players->Find(playerHandle) == state &&
-                state->generation == generation && buyer.m_iTeam == CT && CSOL_ScenarioCanBuy() :
-                CSOL_ZombieHuman(&buyer)) && samePlayer();
+                state->generation == generation && buyer.m_iTeam == CT &&
+                (starting || CSOL_ScenarioCanBuy()) :
+                !starting && CSOL_ZombieHuman(&buyer)) && samePlayer();
     };
     if (!current()) return false;
     auto* prior = dynamic_cast<CBasePlayerWeapon*>(buyer.m_rgpPlayerItems[KNIFE_SLOT]);
@@ -443,4 +446,13 @@ bool CSOL_DeliverMeleeWeapon(CBasePlayer& buyer, int weaponId)
     if (current() && guestKnife)CSOL_RebuyMeleeSelected(buyer,weaponId);
     if (current()) CSOL_UpdateWeaponInventory(&buyer);
     return selected() ? true : reject();
+}
+}
+bool CSOL_DeliverMeleeWeapon(CBasePlayer& player, int weaponId)
+{
+    return DeliverMeleeWeapon(player, weaponId, false);
+}
+bool CSOL_GrantStartingMelee(CBasePlayer& player, int weaponId)
+{
+    return DeliverMeleeWeapon(player, weaponId, true);
 }

@@ -15,6 +15,7 @@ void CSOL_UpdateGameplayBodyStains() noexcept;
 void CSOL_ShutdownGameplaySettings();
 bool CSOL_CustomFeatureEnabled(csol::scenario::custom::Feature feature);
 int CSOL_ReadZombieGibChance(CSOLZombieGibKill kill);
+std::array<int, 2> CSOL_ReadCofStartReserveRange();
 std::optional<int> CSOL_ReadAmmoRefillPrice();
 int CSOL_ReadNightEquipmentPrice(bool lantern);
 std::array<int, 2> CSOL_ReadLootCoinRange(unsigned difficulty);

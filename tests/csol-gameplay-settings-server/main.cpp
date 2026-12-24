@@ -150,7 +150,7 @@ void Init()
                 id == int(custom::Feature::ZombiePopulation) || id == int(custom::Feature::RandomHorde) ||
                 id == int(custom::Feature::ZombieGibs) || id == int(custom::Feature::ZombieKillMoneyCap) ||
                 id == int(custom::Feature::NightEquipment) || id == int(custom::Feature::AmmoRefill) ||
-                id == int(custom::Feature::LootCoins) ||
+                id == int(custom::Feature::LootCoins) || id == int(custom::Feature::CofStart) ||
                 (id == int(custom::Feature::Blood) && stainDeltaReady)),
                 "only integrated feature capability is reported available");
     }

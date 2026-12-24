@@ -25,6 +25,7 @@
 #include "../scenario/core/scenario_session.h"
 #include "../scenario/monsters/scenario_monster_pool.h"
 #include <limits>
+#include "../custom/gameplay_settings.h"
 #include "native/guest/cof/catalog.hpp"
 #include "native/guest/cof/admission.hpp"
 #include "native/guest/cof/scenario_damage.hpp"
@@ -1159,14 +1160,19 @@ const char* CSOL_GuestCofWorldModel(const CBasePlayerItem& item) noexcept
     const auto* definition=weapon?FindFirearm(weapon->m_iId):nullptr;
     return definition&&CSOL_IsGuestCof(*weapon)?definition->worldModel.data():nullptr;
 }
-bool CSOL_DeliverGuestCof(CBasePlayer& player,int id)
+namespace
+{
+constexpr bool IsPrimary(const FirearmDefinition& weapon)
+{
+    return static_cast<unsigned>(weapon.identity) >= Pistols.size();
+}
+
+bool DeliverGuestCof(CBasePlayer& player, int id, bool starting)
 {
     const auto* definition=FindFirearm(id);
     if(!definition || !CSOL_GuestCofCanUse(player,id))return false;
-    const bool primary=definition->identity==Firearm::TMP||definition->identity==Firearm::MP5||
-        definition->identity==Firearm::M16||definition->identity==Firearm::G43||definition->identity==Firearm::Shotgun||
-        definition->identity==Firearm::Famas;
-    const CSOLGunPurchaseAdapter adapter{id,primary?PRIMARY_WEAPON_SLOT:PISTOL_SLOT,definition->classname.data(),CSOL_GuestCofCanUse,
+    const CSOLGunPurchaseAdapter adapter{id,IsPrimary(*definition)?PRIMARY_WEAPON_SLOT:PISTOL_SLOT,
+        definition->classname.data(),CSOL_GuestCofCanUse,
         [](const CBasePlayerWeapon& weapon,int wanted) noexcept {
             return weapon.m_iId==wanted&&CSOL_IsGuestCof(weapon);
         },
@@ -1194,5 +1200,80 @@ bool CSOL_DeliverGuestCof(CBasePlayer& player,int id)
                     (shotgun&&shotgun->Status()==ShotgunStatus::Applied)||
                     (famas&&(famas->Status()==FamasStatus::Applied||famas->Status()==FamasStatus::AppliedWithoutPresentation)));
         },true};
-    return CSOL_DeliverAdaptedGun(player,adapter);
+    return starting ? CSOL_GrantStartingGun(player, adapter) : CSOL_DeliverAdaptedGun(player, adapter);
+}
+}
+
+bool CSOL_DeliverGuestCof(CBasePlayer& player, int id)
+{
+    return DeliverGuestCof(player, id, false);
+}
+
+void CSOL_GiveCofStarter(CBasePlayer& player, bool includeMelee)
+{
+    namespace custom = csol::scenario::custom;
+    static_assert(custom::CofStartWeaponCount * custom::MaximumCofStartWeight <= std::numeric_limits<int>::max());
+    CSOLScenarioSdkScope scope;
+    const auto settings = CSOL_CustomSettings();
+    if (!scope.Scenario() || !scope.Current() || !settings || !g_engfuncs.pfnRandomLong) return;
+    const EHANDLE owner(&player);
+    const int spawns = player.m_iNumSpawns;
+    const auto current = [&]
+    {
+        return scope.Current() && owner.Get<CBaseEntity>() == &player &&
+            player.m_iNumSpawns == spawns && !player.has_disconnected &&
+            !(player.pev->flags & FL_KILLME) && player.m_iTeam == CT && player.IsAlive();
+    };
+    struct Candidate
+    {
+        int id;
+        int slot;
+        int weight;
+    };
+    std::array<Candidate, custom::CofStartWeaponCount> choices;
+    std::size_t count{};
+    if (auto* map = host.active; map && Current(map))
+    {
+        const MapCall call(*map);
+        for (const auto& weapon : Firearms)
+        {
+            if (!current() || !Current(map)) return;
+            const auto weight = settings->CofStartWeight(weapon.hostId);
+            if (!weight || IsPrimary(weapon) || !CSOL_GuestCofCanUse(player, weapon.hostId)) continue;
+            choices[count++] = {weapon.hostId, PISTOL_SLOT, static_cast<int>(weight)};
+        }
+    }
+    for (const auto& weapon : arsenal::Items)
+    {
+        if (!current()) return;
+        const auto weight = settings->CofStartWeight(weapon.id);
+        const int slot = weapon.hudSlot + 1;
+        if (slot == KNIFE_SLOT && !includeMelee) continue;
+        if (weight && slot != PRIMARY_WEAPON_SLOT && CSOL_CofArsenalReady(player, weapon.id))
+            choices[count++] = {weapon.id, slot, static_cast<int>(weight)};
+    }
+    for (const int slot : {PISTOL_SLOT, KNIFE_SLOT})
+    {
+        while (current())
+        {
+            int total{};
+            for (std::size_t i = 0; i < count; ++i)
+                if (choices[i].slot == slot) total += choices[i].weight;
+            if (!total) break;
+            int roll = RANDOM_LONG(1, total);
+            if (!current() || roll < 1 || roll > total) return;
+            std::size_t selected = count;
+            for (std::size_t i = 0; i < count; ++i)
+                if (choices[i].slot == slot && (roll -= choices[i].weight) <= 0)
+                {
+                    selected = i;
+                    break;
+                }
+            const int id = choices[selected].id;
+            choices[selected] = choices[--count];
+            const bool given = arsenal::Find(id) ? CSOL_GrantCofArsenalStarter(player, id) :
+                DeliverGuestCof(player, id, true);
+            if (given) break;
+        }
+    }
 }

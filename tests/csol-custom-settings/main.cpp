@@ -69,7 +69,7 @@ void Defaults()
         Check(value->Enabled(descriptor.id) == descriptor.defaultValue, "feature getter matches documented transition default");
         Check(descriptor.id == Feature::Kick || descriptor.id == Feature::NightPlayerLights ||
             descriptor.id == Feature::ZombieGibs || descriptor.id == Feature::BlindBox ||
-            descriptor.id == Feature::RandomHorde ||
+            descriptor.id == Feature::RandomHorde || descriptor.id == Feature::CofStart ||
             descriptor.id == Feature::ZombieKillMoneyCap || descriptor.id == Feature::NightEquipment ||
             descriptor.id == Feature::AmmoRefill || descriptor.id == Feature::LootCoins || !descriptor.defaultValue,
             "only the implemented and explicitly enabled features are on by default");
@@ -127,6 +127,12 @@ void Defaults()
     Check(value->Integer(Setting::LootCoinsMin1) == 1 && value->Integer(Setting::LootCoinsMax1) == 10 &&
         value->Integer(Setting::LootCoinsMin2) == 10 && value->Integer(Setting::LootCoinsMax2) == 50 &&
         value->Integer(Setting::LootCoinsMax7) == 1000, "default coin rewards follow the requested bounds");
+    Check(value->Enabled(Feature::CofStart) && value->Integer(Setting::CofStartReserveMin) == 200 &&
+        value->Integer(Setting::CofStartReserveMax) == 400, "default opening reserve is 200 to 400");
+    Reject(Document({}, R"("cof_start_reserve_min":401)"), "opening reserve range must be ordered");
+    const auto fixedStart = Read(Document({}, R"("cof_start_reserve_min":333,"cof_start_reserve_max":333)"));
+    Check(fixedStart->Integer(Setting::CofStartReserveMin) == 333 &&
+        fixedStart->Integer(Setting::CofStartReserveMax) == 333, "administrators can fix both endpoints");
     Reject(Document({}, R"("loot_coins_max_1":1001)"), "loot reward never exceeds a thousand");
     Reject(Document({}, R"("loot_coins_min_2":51)"), "inverted live reward range cannot be saved");
     Check(value->Number(Setting::MasteryReload1) == .85 && value->Integer(Setting::DamageRefundMaximumPerMonster) == 1000 &&
@@ -262,8 +268,9 @@ void GroupedVersion2()
         Require(document["features"].HasMember(key.c_str()), "generated group uses existing stable feature key");
         const auto& group = document["features"][key.c_str()];
         const bool blindBox = feature.id == Feature::BlindBox;
-        Require(group.IsObject() && group.MemberCount() == (blindBox ? 4u : 3u) &&
-            group.HasMember("pools") == blindBox && group.HasMember("enabled") &&
+        const bool cofStart = feature.id == Feature::CofStart;
+        Require(group.IsObject() && group.MemberCount() == ((blindBox || cofStart) ? 4u : 3u) &&
+            group.HasMember("pools") == blindBox && group.HasMember("weights") == cofStart && group.HasMember("enabled") &&
             group.HasMember("comment") && group.HasMember("values"), "feature toggle explanation and values are colocated");
         Check(group["enabled"].IsBool() && group["comment"].IsString() && group["values"].IsObject(),
             "group uses editable boolean and adjacent prose without a comments lookup");
@@ -408,6 +415,41 @@ void BlindBoxPools()
     Reject(groupedPools(R"({"csol":{"comment":"x","weapons":[{"weapon":"k3","weight":0.5}]}})"),
         "fractional weight is rejected");
 }
+void CofStartWeights()
+{
+    const auto groupedWeights = [](std::string_view weights) {
+        return Grouped(std::string(R"("cof_start":{"enabled":true,"comment":"开局装备","values":{},"weights":)") +
+            std::string(weights) + '}');
+    };
+    const auto defaults = Read(Document());
+    const auto tuned = Read(groupedWeights(R"({"cof_mp5":73,"cof_glock":0,"cof_nightstick":19,"cof_rifle":1000000})"));
+    Draft edit(*tuned);
+    Error error;
+    Require(edit.Set(Setting::CofStartReserveMin, 250, error), "edit the menu-controlled reserve");
+    SnapshotPtr saved;
+    Require(edit.Finish(saved, error), "the menu edit copies the opening weights");
+    const auto restored = Read(Serialize(*saved));
+    Check(restored->Integer(Setting::CofStartReserveMin) == 250, "the reserve edit persists with opening weights");
+    const auto check = [&](int id, std::uint32_t expected) {
+        Check(defaults->CofStartWeight(id) == 1, "each registered opening weapon defaults to equal weight");
+        Check(tuned->CofStartWeight(id) == expected && restored->CofStartWeight(id) == expected,
+            "relative opening weight survives save, menu edits and reload");
+    };
+    for (const auto& firearm : guest::cof::Firearms)
+        check(firearm.hostId, firearm.identity == guest::cof::Firearm::MP5 ? 73 :
+            firearm.identity == guest::cof::Firearm::Glock ? 0 : 1);
+    for (const auto& item : guest::cof::arsenal::Items)
+        check(item.id, item.id == guest::cof::arsenal::Nightstick ? 19 :
+            item.id == guest::cof::arsenal::Rifle ? MaximumCofStartWeight : 1);
+    Check(restored->CofStartWeight(-1) == 0 && restored->CofStartWeight(28) == 0,
+        "other weapons have no opening CoF weight");
+    Reject(groupedWeights(R"({"ak47":1})"), "only known CoF aliases are accepted");
+    Reject(groupedWeights(R"({"cof_mp5":1,"cof_mp5":2})"), "duplicate aliases are rejected");
+    Reject(groupedWeights(R"({"cof_mp5":-1})"), "negative weights are rejected");
+    Reject(groupedWeights(R"({"cof_mp5":1.5})"), "fractional weights are rejected");
+    Reject(groupedWeights(R"({"cof_mp5":1000001})"), "out-of-range weights are rejected");
+    Reject(groupedWeights(R"([{"cof_mp5":1}])"), "opening weights require a JSON object");
+}
 void FeatureRequirements()
 {
     for (const auto& descriptor : Features())
@@ -514,7 +556,7 @@ int main(int argc, char** argv)
             if (!defaults.Finish(value, error)) throw std::runtime_error(error.message);
             std::cout << Serialize(*value); return 0;
         }
-        Defaults(); HordeSettings(); InputValidation(); RoundTrip(); FeatureRequirements(); DraftValidation(); HotReads(); GroupedVersion2(); BlindBoxPools();
+        Defaults(); HordeSettings(); InputValidation(); RoundTrip(); FeatureRequirements(); DraftValidation(); HotReads(); GroupedVersion2(); BlindBoxPools(); CofStartWeights();
     }
     catch (const std::exception& error) { ++failures; std::cerr << "ERROR " << error.what() << '\n'; }
     std::cout << "checks=" << checks << " failures=" << failures << '\n';

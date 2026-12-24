@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <array>
 class CBasePlayer;
+struct CSOLSupplyGunPool
+{
+    std::array<int, 32> ids{};
+    int count{};
+};
+CSOLSupplyGunPool CSOL_SupplyGuns(CBasePlayer& player);
 bool CSOL_ZombieHuman(CBasePlayer* player);
 // Authenticated zombie role, including dead players with in-flight attacks.
 bool CSOL_ZombiePlayer(CBasePlayer* player);
