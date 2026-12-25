@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "../../../rooms/protocol.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <string_view>
+
+namespace csol::client::roomsui::layout {
+struct Rect {
+    int x,y,w,h;
+    constexpr int Right() const { return x+w; }
+    constexpr int Bottom() const { return y+h; }
+    constexpr bool Contains(int px,int py) const {
+        return px>=x && py>=y && px<Right() && py<Bottom();
+    }
+    constexpr Rect At(int dx,int dy,int width,int height) const {return {x+dx,y+dy,width,height};}
+};
+
+// Host adaptation. Keep the original dialog coordinates even on a 4:3 display.
+// Project shared edges once, so adjacent nine-slices cannot leave a pixel seam.
+struct Canvas {
+    int width{},height{},left{},top{};
+    int pixels{1},units{1};
+    int Pixels(int n) const {
+        return n<0?-((-n*pixels+units/2)/units):(n*pixels+units/2)/units;
+    }
+    int X(int x) const {return left+Pixels(x);}
+    int Y(int y) const {return top+Pixels(y);}
+    int Local(int value) const {
+        // Greatest unit whose rounded left edge is at or before this pixel.
+        return value<0?-((-value*units-units/2+pixels-1)/pixels):
+            ((value+1)*units-units/2-1)/pixels;
+    }
+    int LocalX(int x) const {return Local(x-left);}
+    int LocalY(int y) const {return Local(y-top);}
+    void Resize(int w,int h) {
+        width=w;height=h;
+        const bool narrow=w*720<h*1024;
+        units=narrow?1024:720;
+        pixels=std::max(1,narrow?w:h);
+        left=(w-Pixels(1280))/2;
+        top=(h-Pixels(720))/2;
+    }
+};
+
+inline constexpr Rect Hub{138,90,1004,413};
+inline constexpr Rect Directory=Hub;
+inline constexpr Rect Activity{138,513,1004,166};
+inline constexpr Rect Entrance(unsigned index) {return Hub.At(64+222*int(index),38,210,355);}
+inline constexpr int EntranceCount=4;
+struct EntranceFocus {
+    int index{};
+    void Point(int x,int y) {
+        for (int i=0;i<EntranceCount;++i)
+            if (Entrance(i).Contains(x,y)) {index=i;return;}
+    }
+    void Step(bool forward) {
+        index=(index+(forward?1:EntranceCount-1))%EntranceCount;
+    }
+};
+inline constexpr Rect Table=Directory.At(39,47,945,300);
+inline constexpr Rect Sheet{461,97,359,526};
+inline constexpr Rect RoomName=Sheet.At(108,92,197,23);
+inline constexpr Rect GameMode=Sheet.At(147,121,158,23);
+inline constexpr Rect MapName=Sheet.At(147,151,158,23);
+inline constexpr Rect Preview=Sheet.At(38,191,270,131);
+inline constexpr Rect Capacity=Sheet.At(147,325,158,23);
+inline constexpr Rect Difficulty=Sheet.At(147,355,158,23);
+inline constexpr Rect Protect=Sheet.At(44,390,98,23);
+inline constexpr Rect Secret=Sheet.At(147,390,158,23);
+inline constexpr Rect Confirm=Sheet.At(41,447,122,32);
+inline constexpr Rect Cancel=Sheet.At(187,447,122,32);
+inline constexpr Rect Gallery{174,105,932,510};
+inline constexpr Rect Grid=Gallery.At(53,19,638,432);
+inline constexpr Rect Details=Gallery.At(698,19,206,432);
+inline constexpr Rect DetailImage=Gallery.At(701,65,200,97);
+inline constexpr Rect AcceptMap=Gallery.At(715,352,172,41);
+inline constexpr Rect CancelMap=Gallery.At(715,394,172,41);
+inline constexpr Rect Track=Grid.At(623,0,14,431);
+inline constexpr Rect Dialog{449,234,382,252};
+inline constexpr Rect PromptField=Dialog.At(36,108,310,29);
+inline constexpr Rect Options{138,108,282,495};
+inline constexpr Rect Team{428,108,714,495};
+inline constexpr unsigned ListRows=10,TeamRows=16;
+inline constexpr int Columns=3,StepX=210,StepY=147,CardWidth=200,CardHeight=134;
+inline constexpr int TicketCount=int(std::size(bing::rooms::Maps));
+
+// The ballot includes intentional blank lines. Reflow only overlong lines
+// into free rows, keeping the mission objective above the confirmation row.
+using DescriptionLine=std::array<wchar_t,48>;
+using Description=std::array<DescriptionLine,8>;
+inline constexpr int DetailsTextY=DetailImage.Bottom()+46;
+inline constexpr int DetailsStep=18;
+static_assert(DetailsTextY+7*DetailsStep+9<AcceptMap.y);
+
+template<class Fits> Description WrapDescription(const Description& source,Fits fits) {
+    Description result{};
+    auto count=source.size();
+    while (count && !source[count-1][0]) --count;
+    std::size_t row=0;
+    for (std::size_t i=0;i<count;++i) {
+        const auto& original=source[i];
+        std::wstring_view line(original.data());
+        auto& left=result[row++];
+        left=original;
+        if (line.empty() || row+count-i>result.size() || fits(left.data())) continue;
+        // These short, pinned descriptions need at most one more line. A
+        // comma between the stage count and objective is a natural break.
+        auto split=[&](std::size_t at) {
+            if (!at || at>=line.size() || (line[at]>=0xdc00 && line[at]<=0xdfff) ||
+                std::wstring_view(L"。，：、！?？）]】").find(line[at])!=line.npos) return false;
+            auto rest=line.substr(at);
+            while (!rest.empty() && rest.front()==L' ') rest.remove_prefix(1);
+            if (rest.empty() || !fits(rest.data())) return false;
+            left[at]=0;
+            if (!fits(left.data())) {left[at]=line[at];return false;}
+            std::copy(rest.begin(),rest.end(),result[row++].begin());
+            return true;
+        };
+        const auto comma=line.find(L'，');
+        if (comma!=line.npos && split(comma+1)) continue;
+        for (auto at=line.size()-1;at>0;--at) if (split(at)) break;
+    }
+    return result;
+}
+
+// The network catalog has its own stable order. The ballot uses ticket IDs.
+inline constexpr auto BallotOrder=[] {
+    std::array<unsigned,TicketCount> order{};
+    for(unsigned i=0;i<order.size();++i) order[i]=i;
+    // The first season uses ascending original IDs. Subsequent releases append
+    // survival, difficulty and event variants in publication order.
+    std::sort(order.begin(),order.begin()+11,[](unsigned a,unsigned b) {
+        return bing::rooms::Maps[a].ticket<bing::rooms::Maps[b].ticket;
+    });
+    return order;
+}();
+
+struct Scroll {
+    int offset{};
+    static constexpr int Max=((TicketCount-1)/Columns)*StepY+CardHeight-Grid.h;
+    static_assert(Max>0);
+    void Set(int value) {offset=std::clamp(value,0,Max);}
+    void MoveRows(int rows) { Set(offset+std::clamp(rows,-TicketCount,TicketCount)*StepY); }
+    Rect Thumb() const {
+        constexpr int h=std::max(24,Track.h*Grid.h/(Grid.h+Max));
+        return Track.At(0,offset*(Track.h-h)/Max,Track.w,h);
+    }
+    void Drag(int pointerY,int grip) {
+        const int range=Track.h-Thumb().h;
+        const int y=std::clamp(pointerY-Track.y-grip,0,range);
+        Set((y*Max+range/2)/range);
+    }
+    Rect Card(int pos) const {
+        return Grid.At(pos%Columns*StepX,pos/Columns*StepY-offset,CardWidth,CardHeight);
+    }
+    void Reveal(unsigned map) {
+        auto it=std::find(BallotOrder.begin(),BallotOrder.end(),map);
+        if (it==BallotOrder.end()) return;
+        auto box=Card(int(it-BallotOrder.begin()));
+        if (box.y<Grid.y) Set(offset+box.y-Grid.y);
+        if (box.Bottom()>Grid.Bottom()) Set(offset+box.Bottom()-Grid.Bottom());
+    }
+    int Hit(int x,int y) const {
+        if (!Grid.Contains(x,y) || Track.Contains(x,y)) return -1;
+        int col=(x-Grid.x)/StepX;
+        int row=(y-Grid.y+offset)/StepY;
+        int index=row*Columns+col;
+        if (col>=Columns || index>=TicketCount || !Card(index).Contains(x,y)) return -1;
+        return int(BallotOrder[index]);
+    }
+};
+
+// Keep tentative choices out of the form until the player confirms. The map
+// protocol index is not the visible column, especially for event variants.
+struct MapPicker {
+    Scroll scroll;
+    bool active{};
+    unsigned candidate{};
+    void Open(unsigned initial) {
+        active=true;
+        scroll.Set(0);
+        Select(initial);
+    }
+    void Select(unsigned index) {
+        candidate=index;
+        scroll.Reveal(index);
+    }
+    void Move(int step,const bing::rooms::Grades& grades) {
+        auto i=std::find(BallotOrder.begin(),BallotOrder.end(),candidate);
+        if (i==BallotOrder.end() || !step) return;
+        int delta=std::clamp(step,-TicketCount,TicketCount);
+        int pos=std::clamp(int(i-BallotOrder.begin())+delta,0,TicketCount-1);
+        for (;pos>=0 && pos<TicketCount;pos+=step>0?1:-1) {
+            if (grades[BallotOrder[pos]]) {Select(BallotOrder[pos]);break;}
+        }
+    }
+    bool Apply(const bing::rooms::Grades& grades,unsigned& map,unsigned& grade) {
+        if (!active || candidate>=grades.size() || !grades[candidate]) return false;
+        map=candidate;
+        grade=std::clamp(grade,1u,unsigned(grades[map]));
+        active=false;
+        return true;
+    }
+    void Cancel() {active=false;}
+};
+
+// Same one-based values as the scenario difficulty ballot. The server
+// supplies the available range independently for every map.
+inline constexpr const wchar_t* GradeName(unsigned grade) {
+    constexpr const wchar_t* names[]{L"—",L"入门",L"普通",L"困难",L"噩梦",L"地狱",L"炼狱",L"炼狱Ⅰ"};
+    return grade<std::size(names)?names[grade]:names[0];
+}
+
+enum class Popup { Closed, Limit, Grade };
+struct Choices {
+    Popup type{Popup::Closed};
+    unsigned lo{},hi{},first{},cursor{};
+    static constexpr unsigned Visible=8;
+    static constexpr int Row=23;
+    void Close() {type=Popup::Closed;}
+    bool Open() const {return type!=Popup::Closed;}
+    unsigned Count() const {return std::min(hi-lo+1,Visible);}
+    void Show(Popup which,unsigned start,unsigned end,unsigned value) {
+        if (end<start || type==which) {Close();return;}
+        type=which;lo=start;hi=end;
+        cursor=std::clamp(value,lo,hi);
+        first=std::clamp(std::max(cursor,Visible/2)-Visible/2,lo,hi-Count()+1);
+    }
+    Rect Bounds() const {
+        auto box=type==Popup::Grade?Difficulty:Capacity;
+        int h=int(Count())*Row;
+        return {box.x,box.y-h,box.w,h};
+    }
+    void Move(int change) {
+        cursor=unsigned(std::clamp(int(cursor)+change,int(lo),int(hi)));
+        if (cursor<first) first=cursor;
+        if (cursor>=first+Count()) first=cursor-Count()+1;
+    }
+    void Point(int x,int y) {
+        if (const auto n=Hit(x,y)) cursor=n;
+    }
+    unsigned Hit(int x,int y) const {
+        auto box=Bounds();
+        return Open() && box.Contains(x,y)?first+unsigned((y-box.y)/Row):0;
+    }
+};
+
+constexpr bool CanJoin(const bing::rooms::Listing& room) {
+    return room.id && room.count<room.limit &&
+        (room.phase==bing::rooms::Phase::Waiting || room.phase==bing::rooms::Phase::Playing);
+}
+constexpr bool HasFreeSeat(const bing::rooms::Listing& room) {
+    return CanJoin(room) && !room.locked;
+}
+constexpr const bing::rooms::Listing* QuickRoom(const bing::rooms::View& view) {
+    if (view.current.id) return nullptr;
+    const bing::rooms::Listing* playing=nullptr;
+    for (unsigned i=0;i<view.count;++i) {
+        const auto& room=view.list[i];
+        if (!HasFreeSeat(room)) continue;
+        if (room.phase==bing::rooms::Phase::Waiting) return &room;
+        if (!playing) playing=&room;
+    }
+    return playing;
+}
+constexpr bool CanCreate(const bing::rooms::View& view) {
+    return !view.current.id && view.count<view.capacity &&
+        std::any_of(view.grades.begin(),view.grades.end(),[](auto x){return x!=0;});
+}
+} // namespace csol::client::roomsui::layout

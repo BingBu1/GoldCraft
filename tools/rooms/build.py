@@ -22,6 +22,21 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def lobby_art(args):
+    # The signed R14 manifest covers both DLLs, each with a 16 MiB cap.
+    # RoomLink can hold the ballot artwork before the first map is mounted.
+    if args.lobby_art == 'OFF':
+        return None
+    default = ROOT / 'sandbox/room-lobby/lobby.res'
+    if args.lobby_art == 'AUTO' and not default.exists():
+        return None
+    path = default if args.lobby_art == 'AUTO' else Path(args.lobby_art).absolute()
+    if (path.resolve() != path or path.suffix.lower() != '.res' or
+            digest(path) != '3fdcd45492729677f2c68332f0d1994169fc3c3776f54fdc537bbe712590b968'):
+        raise ValueError('Unexpected lobby.res. Rebuild with prepare_lobby.py using the verified R14 resources.')
+    return path
+
+
 def build(args):
     out = args.output.absolute()
     if out.resolve() != out or not out.is_relative_to(ROOT / 'build') or out.exists():
@@ -38,16 +53,27 @@ def build(args):
     kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
     kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x4000)
     targets = {'tests': ('room_tests.exe', [TESTS/'main.cpp']),
+               'layout': ('room_layout_tests.exe', [TESTS/'layout.cpp']),
                'link': ('RoomLink.dll', [ROOMS/'client.cpp']),
                'host': ('RoomHost.exe', [ROOMS/'host.cpp', ROOMS/'workers.cpp', ROOMS/'downloads.cpp', ROOMS/'publication.cpp',
                                           ROOMS/'settings.cpp', CORE/'config.cpp', CORE/'map_catalog.cpp', CORE/'spawn_points.cpp',
                                           ENGINE/'launcher_http.cpp', ENGINE/'http_download_server.cpp']),
                'probe': ('room_probe.exe', [TESTS/'probe.cpp'])}
     selected = args.target or ['tests', 'link', 'host', 'probe']
+    if 'tests' in selected and 'layout' not in selected:
+        selected = [*selected, 'layout']
     files = set([cc, ld, Path(__file__), *libs, *ROOMS.glob('*.hpp'), *(prefix/'include/openssl').glob('*.h'),
                  *RAPID.rglob('*.h')])
+    if 'layout' in selected:
+        files.add(ROOT/'native/csol/client/rooms/layout.hpp')
     for target in selected:
         files.update(targets[target][1])
+    artwork = lobby_art(args) if 'link' in selected else None
+    if artwork:
+        files.add(artwork)
+        print("RoomLink will include the verified lobby artwork.", flush=True)
+    elif 'link' in selected:
+        print("RoomLink will use the text fallback without lobby artwork.", flush=True)
     if 'host' in selected:
         if not args.release_public_key:
             raise ValueError('Host build requires --release-public-key from an issued server package')
@@ -77,6 +103,8 @@ def build(args):
                    '/I'+str(out), '/I'+str(RAPID), '/I'+str(ROOMS), '/Fo'+str(obj), source]
             sp.run(cmd, cwd=out, env=env, stdout=sys.stdout, stderr=sys.stderr, check=True, creationflags=sp.CREATE_NO_WINDOW)
             objects.append(obj)
+        if target == 'link' and artwork:
+            objects.append(artwork)
         flags = ['/dll'] if dll else ['/subsystem:console', '/manifest:embed', "/manifestuac:level='asInvoker' uiAccess='false'"]
         sp.run([ld, *flags, '/machine:x86', '/threads:2', '/opt:lldltojobs=2', '/opt:lldlto=3', '/opt:ref',
                 '/opt:icf', '/dynamicbase', '/nxcompat', '/out:'+str(out/binary), *objects, *libs,
@@ -89,7 +117,7 @@ def build(args):
             raise ValueError('Invalid image')
         products[binary] = digest(out/binary)
         print(binary, len(data), products[binary], flush=True)
-        if target == 'tests':
+        if target in ('layout', 'tests'):
             sp.run([out/binary], cwd=out, env=env, stdout=sys.stdout, stderr=sys.stderr, check=True, creationflags=sp.CREATE_NO_WINDOW, timeout=60)
     if any(digest(Path(p)) != h for p, h in inputs.items()):
         raise ValueError('Inputs changed during build')
@@ -100,8 +128,9 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--environment', type=Path, required=True)
     p.add_argument('--release-public-key', type=Path)
+    p.add_argument('--lobby-art', default='AUTO', help='AUTO, OFF, or a private lobby.res path')
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--compiler-dir', type=Path, required=True)
     p.add_argument('--ssl-root', type=Path, default=DEFAULT_PREFIX)
-    p.add_argument('--target', choices=['tests', 'host', 'link', 'probe'], action='append')
+    p.add_argument('--target', choices=['tests', 'host', 'link', 'probe', 'layout'], action='append')
     build(p.parse_args())

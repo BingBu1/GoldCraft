@@ -113,6 +113,51 @@ int wmain(int argc,wchar_t** argv) try {
     Request q;
     q.op=Op::Create;q.limit=10;q.grade=2;
     Set(q.title,"围栏训练队");
+    if (mode==L"lobby-ui") {
+        // Local UI exercise. The test directory coordinates teardown even if
+        // the graphical client stops early. Neither session starts a match.
+        Check(leader.state.view.capacity>=2 && !leader.state.view.count,"requires an empty two-room fixture");
+        Check(!fs::exists(dir/"release"),"stale lobby fixture");
+        Session publicHost(lib,port,dir,"守卫");
+        publicHost.Ready();
+        Request locked=q;
+        Set(locked.password,"1234");
+        Set(locked.title,"围栏小队");
+        leader.Action(locked);
+        q.map=2;
+        Set(q.title,"失落之城 · 一起通关");
+        publicHost.Action(q);
+        Check(leader.state.view.current.number==1 && publicHost.state.view.current.number==2,"unexpected slot order");
+        std::puts("LOBBY_UI_READY");
+        unsigned previous=0;
+        const auto end=Now()+300000;
+        while (!fs::exists(dir/"release") && Now()<end) {
+            for (auto* peer:{&leader,&publicHost}) peer->api.snapshot(peer->handle,&peer->state);
+            auto joined=[](const auto& s) {return s.state.view.current.id && s.state.view.count>1;};
+            const auto& first=leader.state.view;
+            const auto& second=publicHost.state.view;
+            unsigned current=unsigned(joined(leader)) | unsigned(joined(publicHost))*2;
+            if (joined(leader) && first.players[1].ready) current|=4;
+            if (joined(publicHost) && second.players[1].ready) current|=8;
+            if (first.current.id && first.self!=first.current.leader) current|=16;
+            if (second.current.id && second.self!=second.current.leader) current|=32;
+            if (current!=previous) {
+                std::printf("locked=%u open=%u ready=%u,%u transferred=%u,%u\n",current&1,(current>>1)&1,
+                    (current>>2)&1,(current>>3)&1,(current>>4)&1,(current>>5)&1);
+                previous=current;
+            }
+            if (joined(leader) && first.players[1].ready && first.self==first.current.leader) {
+                leader.Action(Op::Transfer,first.players[1].id);
+                leader.Action(Op::Ready);
+                std::puts("LOBBY_UI_TRANSFERRED");
+            }
+            Sleep(45);
+        }
+        Check(fs::exists(dir/"release"),"lobby fixture timed out");
+        for (auto* peer:{&leader,&publicHost})
+            if (peer->state.view.current.id) peer->Action(Op::Leave);
+        return 0;
+    }
     if (mode==L"invite") {
         leader.Action(q);
         leader.Wait([](auto& s){return s.view.count==2;},"manual UI join",150000);

@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "../../native/csol/client/rooms/layout.hpp"
+#include <cstdio>
+#include <utility>
+
+using namespace csol::client::roomsui::layout;
+using namespace bing::rooms;
+
+#define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr,"%d: %s\n",__LINE__,#expr); return 1; } } while (false)
+
+int main() {
+    // Brush seams and mouse hit tests must agree after fractional scaling.
+    constexpr std::pair<int,int> sizes[]{
+        {800,600},{1024,768},{1280,720},{1366,768},{1600,900},{1920,1080},
+        {1920,1200},{2560,1080},{2560,1440},{3440,1440},{3840,2160}
+    };
+    for (auto [w,h]:sizes) {
+        Canvas c;
+        c.Resize(w,h);
+        for (int x=0;x<w;++x) {
+            auto local=c.LocalX(x);
+            CHECK(c.X(local)<=x && c.X(local+1)>x);
+        }
+        for (int y=0;y<h;++y) {
+            auto local=c.LocalY(y);
+            CHECK(c.Y(local)<=y && c.Y(local+1)>y);
+        }
+        for (Rect r:{Hub,Directory,Activity,Sheet,Gallery,Team,Options,Grid,PromptField,Dialog}) {
+            CHECK(c.X(r.x)>=0 && c.X(r.Right())<=w && c.Y(r.y)>=0 && c.Y(r.Bottom())<=h);
+            CHECK(r.Contains(c.LocalX(c.X(r.x)),c.LocalY(c.Y(r.y))));
+            CHECK(r.Contains(c.LocalX(c.X(r.Right())-1),c.LocalY(c.Y(r.Bottom())-1)));
+            CHECK(!r.Contains(c.LocalX(c.X(r.Right())),c.LocalY(c.Y(r.Bottom()))));
+        }
+        CHECK(std::abs(c.X(Sheet.x)+c.X(Sheet.Right())-w)<=2+c.Pixels(1));
+    }
+    static_assert(Hub.w==1004 && Hub.h==413 && Table.w==945 && Table.h==300);
+    static_assert(Sheet.w==359 && Sheet.h==526 && Preview.w==270 && Preview.h==131);
+    static_assert(Gallery.w==932 && Gallery.h==510 && Grid.w==638 && Grid.h==432);
+    EntranceFocus focus;
+    CHECK(focus.index==0);
+    for (int i=0;i<EntranceCount;++i) {
+        auto r=Entrance(i);
+        CHECK(r.w==210 && r.h==355 && r.x-Hub.x==64+222*i && r.y-Hub.y==38);
+        focus.Point(r.x,r.Bottom()-1);
+        CHECK(focus.index==i);
+        focus.Step(true);
+        CHECK(focus.index==(i+1)%EntranceCount);
+        focus.Point(r.Right(),r.y);
+        CHECK(focus.index==(i+1)%EntranceCount);
+        focus.Step(false);
+        CHECK(focus.index==i);
+    }
+    focus.Point(801,333);
+    CHECK(focus.index==2);
+    focus.Point(1155,455);
+    CHECK(focus.index==2);
+    constexpr int tickets[]{74,75,76,77,85,98,101,106,113,146,255,16074,16075,16076,16086,16079,16087,16080,60101,60102};
+    static_assert(std::size(tickets)==TicketCount);
+    Scroll scroll;
+    for (int i=0;i<TicketCount;++i) {
+        auto index=BallotOrder[i];
+        CHECK(Maps[index].ticket==tickets[i]);
+        scroll.Reveal(index);
+        Rect r=scroll.Card(i);
+        CHECK(r.y>=Grid.y && r.Bottom()<=Grid.Bottom());
+        CHECK(scroll.Hit(r.x,r.y)==int(index));
+        CHECK(scroll.Hit(r.Right()-1,r.Bottom()-1)==int(index));
+        CHECK(scroll.Hit(r.Right(),r.Bottom()-1)==-1);
+    }
+    CHECK(scroll.offset==Scroll::Max);
+    CHECK(scroll.Thumb().Bottom()==Track.Bottom());
+    auto gap=scroll.Card(TicketCount);
+    CHECK(scroll.Hit(gap.x,gap.y)==-1);
+    for (int value=0;value<=Scroll::Max;++value) {
+        scroll.Set(value);
+        auto box=scroll.Thumb();
+        CHECK(box.y>=Track.y && box.Bottom()<=Track.Bottom());
+        CHECK(scroll.Hit(box.x,box.y)==-1);
+        CHECK(scroll.Hit(Grid.x,Grid.y-1)==-1);
+        CHECK(scroll.Hit(Grid.x,Grid.Bottom())==-1);
+        for (int i=0;i<TicketCount;++i) {
+            auto r=scroll.Card(i);
+            int y=std::max(Grid.y,r.y);
+            if (y<r.Bottom() && y<Grid.Bottom()) CHECK(scroll.Hit(r.x,y)==int(BallotOrder[i]));
+        }
+    }
+    scroll.Drag(Track.y-5,16);
+    CHECK(scroll.offset==0);
+    scroll.Drag(Track.Bottom()+20,16);
+    CHECK(scroll.offset==Scroll::Max);
+    scroll.MoveRows(-10000);
+    CHECK(scroll.offset==0);
+    scroll.MoveRows(10000);
+    CHECK(scroll.offset==Scroll::Max);
+
+    MapPicker picker;
+    Grades grades{};
+    grades.fill(5);
+    unsigned map=BallotOrder.front(),grade=4;
+    picker.Open(map);
+    picker.Select(BallotOrder.back());
+    picker.Cancel();
+    CHECK(!picker.Apply(grades,map,grade) && map==BallotOrder.front() && grade==4);
+    picker.Open(map);
+    grades[BallotOrder[1]]=0;
+    picker.Move(1,grades);
+    CHECK(picker.candidate==BallotOrder[2]);
+    picker.Move(3,grades);
+    CHECK(picker.candidate==BallotOrder[5]);
+    grades[picker.candidate]=0;
+    CHECK(!picker.Apply(grades,map,grade) && picker.active && grade==4);
+    grades[picker.candidate]=2;
+    CHECK(picker.Apply(grades,map,grade) && !picker.active && map==BallotOrder[5] && grade==2);
+    CHECK(!picker.Apply(grades,map,grade));
+
+    constexpr std::wstring_view names[]{L"入门",L"普通",L"困难",L"噩梦",L"地狱",L"炼狱",L"炼狱Ⅰ"};
+    for (unsigned n=1;n<=std::size(names);++n) CHECK(GradeName(n)==names[n-1]);
+    for (unsigned n:{0u,8u,255u}) CHECK(std::wstring_view(GradeName(n))==L"—");
+
+    Description event{};
+    event[0]={L"共 6 关，第 6 关挑战僵尸少女。"};
+    event[2]={L"噩梦之末[歼灭]"};
+    event[6]={L"难度:★★☆"};
+    auto fits=[](const wchar_t* text){return std::wstring_view(text).size()<=12;};
+    auto wrapped=WrapDescription(event,fits);
+    CHECK(std::wstring_view(wrapped[0].data())==L"共 6 关，");
+    CHECK(std::wstring_view(wrapped[1].data())==L"第 6 关挑战僵尸少女。");
+    CHECK(!wrapped[2][0] && wrapped[3]==event[2] && wrapped[7]==event[6]);
+    CHECK(WrapDescription(event,[](auto){return true;})==event);
+    event[7]={L"末行"};
+    CHECK(WrapDescription(event,fits)==event);
+
+    Choices choices;
+    for (unsigned lo=1;lo<=MaxMembers;++lo) {
+        for (unsigned value=lo;value<=MaxMembers;++value) {
+            choices.Show(Popup::Limit,lo,MaxMembers,value);
+            auto box=choices.Bounds();
+            CHECK(choices.first>=lo && choices.first+choices.Count()-1<=MaxMembers);
+            CHECK(choices.Hit(box.x,box.y)==choices.first);
+            CHECK(choices.Hit(box.x,box.Bottom()-1)==choices.first+choices.Count()-1);
+            CHECK(!choices.Hit(box.Right(),box.y) && !choices.Hit(box.x,box.Bottom()));
+            choices.Move(-50);
+            CHECK(choices.cursor==lo && choices.first==lo);
+            choices.Move(50);
+            CHECK(choices.cursor==MaxMembers && choices.first+choices.Count()-1==MaxMembers);
+            choices.Close();
+        }
+    }
+    choices.Show(Popup::Grade,1,0,1);
+    CHECK(!choices.Open());
+    choices.Show(Popup::Grade,1,7,5);
+    CHECK(choices.Open() && choices.cursor==5 && choices.Hit(Difficulty.x,Difficulty.y-1)==7);
+    auto list=choices.Bounds();
+    choices.Point(list.x,list.y+2*Choices::Row);
+    CHECK(choices.cursor==3);
+    choices.Move(1);
+    choices.Point(list.Right(),list.y);
+    CHECK(choices.cursor==4);
+    choices.Show(Popup::Grade,1,7,6);
+    CHECK(!choices.Open());
+
+    View v;
+    v.capacity=4;
+    CHECK(!QuickRoom(v) && !CanCreate(v));
+    v.grades=grades;
+    CHECK(CanCreate(v));
+    v.count=v.capacity;
+    for (unsigned i=0;i<v.count;++i) {
+        auto& room=v.list[i];
+        room.id=i+1;room.count=1;room.limit=3;room.phase=Phase::Waiting;
+    }
+    v.list[0].locked=1;
+    v.list[1].limit=1;
+    v.list[2].phase=Phase::Starting;
+    v.list[3].phase=Phase::Playing;
+    CHECK(!CanCreate(v) && QuickRoom(v)==&v.list[3]);
+    CHECK(CanJoin(v.list[0]) && !HasFreeSeat(v.list[0]));
+    CHECK(!CanJoin(v.list[1]) && !CanJoin(v.list[2]));
+    v.list[2].phase=Phase::Waiting;
+    CHECK(QuickRoom(v)==&v.list[2]);
+    v.list[2].locked=v.list[3].locked=1;
+    CHECK(!QuickRoom(v));
+    v.current.id=5;v.count=MaxMembers;
+    CHECK(!QuickRoom(v) && !CanCreate(v));
+    std::printf("Lobby passed: %zu resolutions, %d tickets, %d scroll positions, room and map selection.\n",
+                std::size(sizes),TicketCount,Scroll::Max+1);
+}

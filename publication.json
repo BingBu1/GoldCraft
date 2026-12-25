@@ -1,6 +1,9 @@
 {
   "format": 1,
   "files": [
+    "docs/room-lobby.md",
+    "tools/rooms/lobby_artwork.py",
+    "tools/rooms/prepare_lobby.py",
     "docs/rooms-oneclick.md",
     "tools/coin-store/local_admin.hpp",
     "tools/rooms/OneClick.cs",
