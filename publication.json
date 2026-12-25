@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261225-r14.md",
+    "docs/rooms.md",
     "tools/rooms/deliver.py",
     "tools/rooms/package.py",
     "tools/rooms/build.py",
