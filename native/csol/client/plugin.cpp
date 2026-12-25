@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime.hpp"
+#include "rooms/lobby_ui.hpp"
 #include "weapons/guest_cof.hpp"
 #include "weapons/guest_cof_input.hpp"
 #include "weapons/guest_cof_viewmodel.hpp"
@@ -385,6 +386,7 @@ static void Init()
     RefreshChainedUserMessageHeads(messageHeads);
     RefreshChainedCommandHeads(commandHeads);
     studioBoneCache=engine.pfnGetCvarPointer("r_studio_bone_caches");
+    roomsui::InitCommands();
     engine.pfnAddCommand("csol_info",Report);
     engine.pfnAddCommand("csol_scenario_hud_info",ScenarioHudInfo);
     InitializeScene();

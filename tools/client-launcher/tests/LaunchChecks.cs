@@ -7,6 +7,18 @@ static class LaunchChecks
 {
     public static async Task Run(Action<bool,string> check,string root)
     {
+        var plugin = new Asset("cstrike/metahook/plugins/CSOLSupport.dll",1,"test");
+        var link = new Asset("cstrike/metahook/dlls/RoomLink.dll",1,"test");
+        var rooms = new Release(2,"test",1,"test","127.0.0.1:27180",[plugin,link],[],["CSOLSupport.dll"]);
+        GameLaunch.RequireLobby(rooms);
+        foreach (var bad in new[] { rooms with { Schema=1 }, rooms with { Files=[plugin] },
+                     rooms with { Files=[link] }, rooms with { Plugins=[] } })
+        {
+            bool rejected=false;
+            try { GameLaunch.RequireLobby(bad); }
+            catch (InvalidDataException ex) { rejected=ex.Message.Contains("房间组件"); }
+            check(rejected,"reject a signed release without matching room components before installing");
+        }
         int calls=0;
         Task<IPAddress[]> Resolve(string host,CancellationToken cancel)
         {
@@ -16,9 +28,9 @@ static class LaunchChecks
         string first=await GameLaunch.ResolveAddress("tunnel-node.example.test:46344",Resolve,CancellationToken.None);
         check(first=="192.0.2.1:46344","hyphenated hostname becomes IPv4 with its game port preserved");
         var info=GameLaunch.StartInfo(root,first);
-        check(info.ArgumentList.SequenceEqual(new[]{"-game","cstrike","-insecure","+connect","192.0.2.1:46344"})&&
+        check(info.ArgumentList.SequenceEqual(new[]{"-game","cstrike","-insecure","-bsrooms","192.0.2.1:46344"})&&
               !info.UseShellExecute&&info.WorkingDirectory==root&&info.FileName==Path.Combine(root,"MetaHook.exe"),
-              "actual process arguments pass exactly one numeric connect target without a shell");
+              "open the in-game lobby with one numeric address and no automatic connect");
         check(await GameLaunch.ResolveAddress("tunnel-node.example.test:46344",Resolve,CancellationToken.None)=="192.0.2.2:46344",
               "later launch resolves DNS again after the tunnel address changes");
         check(await GameLaunch.ResolveAddress("192.0.2.9:27015",Resolve,CancellationToken.None)=="192.0.2.9:27015"&&calls==2,
@@ -58,7 +70,7 @@ static class LaunchChecks
         {
             attempts++;
             check(info.FileName == exe && info.WorkingDirectory == game &&
-                info.ArgumentList.SequenceEqual(new[] { "-game", "cstrike", "-insecure", "+connect", address }),
+                info.ArgumentList.SequenceEqual(new[] { "-game", "cstrike", "-insecure", "-bsrooms", address }),
                 "process target, game directory and arguments survive the Windows handoff");
             if (!info.UseShellExecute) throw new Win32Exception(740);
             check(info.Verb == "open", "Windows uses the game's ordinary open verb for consent");

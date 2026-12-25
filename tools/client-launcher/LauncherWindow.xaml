@@ -82,7 +82,7 @@
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel>
                         <TextBlock Text="服务器" Style="{StaticResource PageTitle}"/>
-                        <TextBlock Text="启动游戏时自动连接选中的服务器。" Style="{StaticResource MutedText}"/>
+                        <TextBlock Text="启动后进入所选服务器的房间大厅，可创建房间或加入队友。" Style="{StaticResource MutedText}"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="RefreshButton" Style="{StaticResource Action}" Content="刷新状态" Click="Refresh_Click" Margin="0,0,8,0"/>
@@ -152,7 +152,7 @@
                             <Button x:Name="EditServerButton" Style="{StaticResource Action}" Content="编辑" Click="EditServer_Click" Margin="8,0,7,0"/>
                             <Button x:Name="RemoveServerButton" Style="{StaticResource Action}" Content="移除收藏" Click="RemoveServer_Click"/>
                         </StackPanel>
-                        <TextBlock Text="收藏地址仅用于连接游戏，组件仍由冰桑提供签名更新。"
+                        <TextBlock Text="收藏地址只决定大厅入口，游戏组件仍由冰桑提供签名更新。"
                                    Style="{StaticResource MutedText}" FontSize="11" TextWrapping="Wrap" VerticalAlignment="Center"/>
                     </DockPanel>
                 </StackPanel>

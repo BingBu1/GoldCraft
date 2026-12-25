@@ -177,7 +177,9 @@ internal static class Program
 
         var released = Entry(core, final);
         var release = new Release(2, config.BundleId, 1, "fixture-v2", "127.0.0.1:27025",
-            [released], [], ["GoldCraft.dll"], config.EngineSha256, config.ClientSha256);
+            [released, Entry("cstrike/metahook/plugins/CSOLSupport.dll", final),
+             Entry("cstrike/metahook/dlls/RoomLink.dll", final)], [], ["GoldCraft.dll","CSOLSupport.dll"],
+            config.EngineSha256, config.ClientSha256);
         var signed = JsonData.Write(release);
         var envelope = JsonData.Write(new SignedEnvelope(Convert.ToBase64String(signed),
             Convert.ToBase64String(key.SignData(signed, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))));
@@ -201,6 +203,12 @@ internal static class Program
         Check(bundle.Installed(game)?.Version == "base" && launchArgs.Count == 0 && Enabled(),
             "canceled HTTP update cannot start or commit and rechecks the still-valid install");
 
+        byte[] old = JsonData.Write(release with { Files = [released], Plugins = ["GoldCraft.dll"] });
+        endpoint.Manifest = JsonData.Write(new SignedEnvelope(Convert.ToBase64String(old),
+            Convert.ToBase64String(key.SignData(old, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))));
+        await window.LaunchSelectedAsync();
+        Check(launchArgs.Count == 0 && bundle.Installed(game)?.Version == "base" && Enabled(),
+            "a valid old publication cannot silently start without a lobby or change the installation");
         endpoint.Manifest = "broken signature fixture"u8.ToArray();
         await window.LaunchSelectedAsync();
         Check(launchArgs.Count == 0 && bundle.Installed(game)?.Version == "base" && Enabled(),

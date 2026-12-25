@@ -7,6 +7,17 @@ namespace GoldCraft.Launcher;
 
 public static class GameLaunch
 {
+    // Only a verified publication may opt in. A previous installation can
+    // still contain a room DLL after the server has rolled its files back.
+    internal static void RequireLobby(Release release)
+    {
+        if (release.Schema != 2 || release.Plugins == null ||
+            !release.Plugins.Contains("CSOLSupport.dll", StringComparer.Ordinal) ||
+            !release.Files.Any(f => f.Path == "cstrike/metahook/plugins/CSOLSupport.dll") ||
+            !release.Files.Any(f => f.Path == "cstrike/metahook/dlls/RoomLink.dll"))
+            throw new InvalidDataException("服务器还没有发布房间组件，请服主先更新并开启房间服务。");
+    }
+
     public static Task<string> ResolveAddress(string address,CancellationToken cancel) =>
         ResolveAddress(address,(host,token)=>Dns.GetHostAddressesAsync(host,AddressFamily.InterNetwork,token),cancel);
 
@@ -41,9 +52,9 @@ public static class GameLaunch
         if(!IPAddress.TryParse(host,out var ip)||ip.AddressFamily!=AddressFamily.InterNetwork)
             throw new InvalidDataException("启动前需要解析游戏服务器地址。");
         var info=new ProcessStartInfo(SafeFiles.Under(game,"MetaHook.exe")){WorkingDirectory=game,UseShellExecute=false};
-        // Feed GoldSrc a numeric endpoint, matching a server-list connection.
+        // The game opens its lobby first. Only a confirmed selection issues connect.
         // Resolve every launch so tunnel DNS changes do not pin an obsolete IP.
-        foreach(string arg in new[]{"-game","cstrike","-insecure","+connect",resolvedAddress})info.ArgumentList.Add(arg);
+        foreach(string arg in new[]{"-game","cstrike","-insecure","-bsrooms",resolvedAddress})info.ArgumentList.Add(arg);
         return info;
     }
 

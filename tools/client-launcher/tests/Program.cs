@@ -107,16 +107,50 @@ if(args.Length>=3)
     Check(fullBundle.Installed(fullGame)!=null,"full shipped MetaHook payload installs and is launchable");
     var actual=Directory.EnumerateFiles(fullGame,"*",SearchOption.AllDirectories).Select(f=>Path.GetRelativePath(fullGame,f).Replace('\\','/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
     Check(fullConfig.Files.All(a=>actual.Contains(a.Path)),"every embedded asset present");
-    if(args.Length==4)
+    // Optionally apply successive signed releases from local launcher-public
+    // folders. Serve only the exact changed blobs over the loopback fixture.
+    foreach (var input in args.Skip(3))
     {
+        string manifest=SafeFiles.Plain(input);
         using var published=new Updates(fullConfig,endpoint.Url);
-        byte[] signed=File.ReadAllBytes(args[3]);
-        var shipped=published.VerifyRelease(signed,0);
-        Check(shipped.Files.Length==fullConfig.CorePaths.Length,"actual publication matches embedded signing key and core allowlist");
+        byte[] signed=File.ReadAllBytes(manifest);
+        var shipped=published.VerifyRelease(signed,fullBundle.Installed(fullGame)!.Sequence);
+        var paths=shipped.Files.Select(x=>x.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Check(fullConfig.CorePaths.All(paths.Contains),"actual publication includes embedded cores");
+        bool rooms=paths.Contains("cstrike/metahook/dlls/RoomLink.dll");
         endpoint.Files["/goldcraft/launcher/v1/manifest.json"]=signed;
-        int before=endpoint.BlobReads;
-        await published.Apply(fullGame,work,fullBundle,new Progress<string>(),CancellationToken.None);
-        Check(fullBundle.Installed(fullGame)?.Sequence==shipped.Sequence&&endpoint.BlobReads==before,"actual signed release accepted without redundant DLL download");
+        int before=endpoint.BlobReads,expected=0;
+        foreach(var asset in shipped.Files)
+        {
+            string disk=SafeFiles.Under(fullGame,asset.Path);
+            if(File.Exists(disk)&&SafeFiles.Hash(disk)==asset.Sha256)continue;
+            string rel="blobs/"+asset.Sha256+"/"+Path.GetFileName(asset.Path);
+            var data=File.ReadAllBytes(SafeFiles.Under(Path.GetDirectoryName(manifest)!,rel));
+            Check(data.Length==asset.Bytes&&hash(data)==asset.Sha256,"verified published blob");
+            endpoint.Files["/goldcraft/launcher/v1/"+rel]=data;
+            expected++;
+        }
+        if(!rooms)
+        {
+            try
+            {
+                await published.Apply(fullGame,work,fullBundle,new Progress<string>(),CancellationToken.None,requireLobby:true);
+                throw new Exception("lobby launcher accepted a standalone release");
+            }
+            catch(InvalidDataException){Check(endpoint.BlobReads==before,"missing lobby rejected before download");}
+        }
+        var applied=await published.Apply(fullGame,work,fullBundle,new Progress<string>(),CancellationToken.None,requireLobby:rooms);
+        Check(fullBundle.Installed(fullGame)?.Sequence==shipped.Sequence&&endpoint.BlobReads==before+expected,
+            "signed release accepted with only changed DLLs downloaded");
+        if(rooms)
+        {
+            GameLaunch.RequireLobby(applied);
+            var start=GameLaunch.StartInfo(fullGame,"127.0.0.1:27015");
+            Check(start.ArgumentList.Contains("-bsrooms")&&!start.ArgumentList.Contains("+connect"),"room startup");
+        }
+        await published.Apply(fullGame,work,fullBundle,new Progress<string>(),CancellationToken.None,requireLobby:rooms);
+        Check(endpoint.BlobReads==before+expected,"repeat update needs no downloads");
+        Console.WriteLine($"Verified publication {shipped.Sequence} with {expected} changed cores and zero repeat transfers.");
     }
 }
 const string privateEndpoint="http://downloads.example.test:28080/goldcraft/";

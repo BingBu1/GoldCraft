@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../runtime.hpp"
+#include "../../rooms/lobby_ui.hpp"
 #include "damage_display.hpp"
 #include "../../hd_spray.hpp"
 #include "../../../image_codec.hpp"
@@ -337,6 +338,7 @@ void ReleaseDamageUI()
     // BaseUI calls ClientVGUI_Shutdown before unhooking GameUI and unloading
     // vgui2.dll. Release DHANDLEs and textures while those interfaces live.
     if (!ready) return;
+    roomsui::Shutdown();
     ReleaseSprayOptions();
     for (auto& page : pages) if (page.Get()) delete page.Get();
     pages.clear();
@@ -372,7 +374,7 @@ public:
         g_pKeyValuesSystem=factory?static_cast<IKeyValuesSystem*>(factory(KEYVALUESSYSTEM_INTERFACE_VERSION,nullptr)):nullptr;
         ready=count>=3 && g_pVGuiSurface2 && g_pVGuiInput2 && g_pVGuiSchemeManager2 &&
             vgui::VGui_InitInterfacesList("CSOLSupport",factories,count);
-        if(ready){static wchar_t title[]=L"伤害数字";vgui::localize()->AddString("CSOL_DamageNumbers",title,"CSOLSupport");}
+        if(ready){roomsui::Initialize();static wchar_t title[]=L"伤害数字";vgui::localize()->AddString("CSOL_DamageNumbers",title,"CSOLSupport");}
     }
     void PreStart(cl_enginefuncs_s*,int,void*)override{}
     void Start(cl_enginefuncs_s*,int,void*)override{}
@@ -381,13 +383,13 @@ public:
     void ActivateGameUI(VGUI2Extension_CallbackContext*)override{}
     void ActivateDemoUI(VGUI2Extension_CallbackContext*)override{}
     void HasExclusiveInput(VGUI2Extension_CallbackContext*)override{}
-    void RunFrame(VGUI2Extension_CallbackContext*)override{SprayOptionsFrame();}
-    void ConnectToServer(const char*&,int&,int&,VGUI2Extension_CallbackContext*)override{ResetDamageDisplay();ResetSpray();}
-    void DisconnectFromServer(VGUI2Extension_CallbackContext*)override{ResetDamageDisplay();ResetSpray();}
+    void RunFrame(VGUI2Extension_CallbackContext* ctx)override{SprayOptionsFrame();if(ctx->IsPost)roomsui::Frame();}
+    void ConnectToServer(const char*&,int&,int& port,VGUI2Extension_CallbackContext* ctx)override{ResetDamageDisplay();ResetSpray();if(!ctx->IsPost)roomsui::ServerContact(port);}
+    void DisconnectFromServer(VGUI2Extension_CallbackContext* ctx)override{ResetDamageDisplay();ResetSpray();if(ctx->IsPost)roomsui::Disconnect();}
     void HideGameUI(VGUI2Extension_CallbackContext*)override{}
     void IsGameUIActive(VGUI2Extension_CallbackContext*)override{}
-    void LoadingStarted(const char*&,const char*&,VGUI2Extension_CallbackContext*)override{}
-    void LoadingFinished(const char*&,const char*&,VGUI2Extension_CallbackContext*)override{}
+    void LoadingStarted(const char*&,const char*&,VGUI2Extension_CallbackContext* ctx)override{if(!ctx->IsPost)roomsui::Loading(true);}
+    void LoadingFinished(const char*&,const char*&,VGUI2Extension_CallbackContext* ctx)override{if(ctx->IsPost)roomsui::Loading(false);}
     void StartProgressBar(const char*&,int&,VGUI2Extension_CallbackContext*)override{}
     void ContinueProgressBar(int&,float&,VGUI2Extension_CallbackContext*)override{}
     void StopProgressBar(bool&,const char*&,const char*&,VGUI2Extension_CallbackContext*)override{}
@@ -407,6 +409,7 @@ void InstallDamageOptions()
     g_pVGuiSchemeManager2=static_cast<vgui::ISchemeManager2*>(factory(VGUI_SCHEME2_INTERFACE_VERSION,nullptr));
     g_pVGuiInput2=static_cast<vgui::IInput2*>(factory(VGUI_INPUT2_INTERFACE_VERSION,nullptr));
     if(!extension)return;
+    roomsui::Register(extension);
     extension->RegisterGameUICallbacks(&gameCallbacks);
     extension->RegisterGameUIOptionDialogCallbacks(&optionCallbacks);
     extension->RegisterClientVGUICallbacks(&clientCallbacks);
@@ -430,7 +433,7 @@ void InvalidateDamageOptionResources()
 }
 void ShutdownDamageOptions()
 {
-    if(extension){extension->UnregisterGameUICallbacks(&gameCallbacks);extension->UnregisterGameUIOptionDialogCallbacks(&optionCallbacks);
+    if(extension){roomsui::Unregister(extension);extension->UnregisterGameUICallbacks(&gameCallbacks);extension->UnregisterGameUIOptionDialogCallbacks(&optionCallbacks);
         extension->UnregisterClientVGUICallbacks(&clientCallbacks);extension=nullptr;}
     ReleaseDamageUI();
 }

@@ -232,7 +232,7 @@ public partial class LauncherWindow : Window
             _ => ("需要安装或修复 MetaHook", "Muted")
         };
         GateBadge.Text = label;
-        GateBadge.ToolTip = installed ? "启动时会校验签名更新，再连接所选服务器。" : null;
+        GateBadge.ToolTip = installed ? "启动时校验签名更新，随后进入游戏内房间大厅。" : null;
         ComponentDot.Fill = Brush(color);
         ComponentText.Text = installed ? $"校验通过 · {UserMessages.Clean(gate.Installed!.Version, updateBase)}" : label;
         ComponentText.Foreground = Brush(color);
@@ -410,7 +410,7 @@ public partial class LauncherWindow : Window
         await RunOperationAsync(LauncherStep.Update, async (progress, token) =>
         {
             using var updates = new Updates(bundle.Config, updateBase);
-            var release = await Task.Run(() => updates.Apply(path, data, bundle, progress, token), token);
+            var release = await Task.Run(() => updates.Apply(path, data, bundle, progress, token, requireLobby: true), token);
             token.ThrowIfCancellationRequested();
             gate.MarkUpdateVerified();
             BeginStep(LauncherStep.Steam);
@@ -424,7 +424,7 @@ public partial class LauncherWindow : Window
                 SafeFiles.GameStopped(path);
                 startGame(path, address);
             });
-            SetStatus("游戏已启动，正在进入所选服务器。");
+            SetStatus("游戏已启动，正在打开房间大厅。");
         });
     }
 
@@ -646,7 +646,7 @@ public partial class LauncherWindow : Window
         public string Name { get; private set; } = bookmark?.Name ?? "冰桑大灾变";
         public string Mark => Bookmark == null ? "\uE968" : "\uE735";
         public string Detail => Bookmark?.Address ?? "默认服务器";
-        public string Status { get; private set; } = bookmark == null ? "正在获取状态…" : "收藏 · 直接连接";
+        public string Status { get; private set; } = bookmark == null ? "正在获取状态…" : "收藏 · 房间大厅";
         public string Map { get; private set; } = "—";
         public string Players { get; private set; } = "—";
         public Brush StatusBrush { get; private set; } = muted;

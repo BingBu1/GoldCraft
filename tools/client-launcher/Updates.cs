@@ -52,7 +52,7 @@ public sealed class Updates : IDisposable
         if(envelopeBytes.Length>ReleasePolicy.ManifestLimit)throw new InvalidDataException("更新清单过大。");
         return ReleasePolicy.Verify(config,JsonData.Read<SignedEnvelope>(envelopeBytes),previous);
     }
-    public async Task<Release> Apply(string game,string work,Bundle bundle,IProgress<string> progress,CancellationToken cancel)
+    public async Task<Release> Apply(string game,string work,Bundle bundle,IProgress<string> progress,CancellationToken cancel,bool requireLobby=false)
     {
         SafeFiles.GameStopped(game);
         using var gate=Transactions.Lock(game);Transactions.Recover(game);
@@ -62,6 +62,7 @@ public sealed class Updates : IDisposable
         byte[] envelopeBytes=await Small("manifest.json",ReleasePolicy.ManifestLimit,cancel);
         var envelope=JsonData.Read<SignedEnvelope>(envelopeBytes);
         var release=VerifyRelease(envelopeBytes,installed.Sequence);
+        if(requireLobby)GameLaunch.RequireLobby(release);
         var previous=installed.Publication==null?null:ReleasePolicy.Verify(config,installed.Publication,installed.Sequence);
         if(previous!=null&&release.Schema!=2)throw new InvalidDataException("不能退回旧版更新协议。");
         if(release.Sequence==installed.Sequence && (previous!=null

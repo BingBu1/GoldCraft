@@ -15,9 +15,10 @@ set(CSOL_DAMAGE_VGUI_DEFINITIONS VGUI_USE_SURFACE2 VGUI_USE_SCHEME2 VGUI_USE_INP
 target_include_directories(csol_damage_vgui PRIVATE ${CSOL_DAMAGE_INCLUDES} ${CSOL_DAMAGE_VGUI_INCLUDES})
 target_compile_definitions(csol_damage_vgui PRIVATE WIN32 _WINDOWS NOMINMAX _CRT_SECURE_NO_WARNINGS ${CSOL_DAMAGE_VGUI_DEFINITIONS})
 target_compile_options(csol_damage_vgui PRIVATE /W3 /wd4996)
-set_source_files_properties(client/scenario/core/damage_options.cpp client/characters.cpp client/buy_menu.cpp client/hd_spray_options.cpp client/scenario/core/scenario_map_vote.cpp PROPERTIES
+target_sources(CSOLSupport PRIVATE client/rooms/lobby_ui.cpp)
+set_source_files_properties(client/rooms/lobby_ui.cpp client/scenario/core/damage_options.cpp client/characters.cpp client/buy_menu.cpp client/hd_spray_options.cpp client/scenario/core/scenario_map_vote.cpp PROPERTIES
     INCLUDE_DIRECTORIES "${CSOL_DAMAGE_VGUI_INCLUDES}"
     COMPILE_DEFINITIONS "${CSOL_DAMAGE_VGUI_DEFINITIONS}")
-target_link_libraries(CSOLSupport PRIVATE csol_damage_vgui imm32 winmm)
+target_link_libraries(CSOLSupport PRIVATE csol_damage_vgui imm32 winmm shell32 ws2_32)
 set_property(SOURCE client/buy_menu.cpp client/scenario/core/scenario_map_vote.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES "${METAHOOK_ROOT}/MetaHook/thirdparty/sdl2-compat-fork/include")
