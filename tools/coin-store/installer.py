@@ -39,7 +39,8 @@ PREFLIGHT = r"""    $coinSetup=Under $package 'CoinSetup.exe'
         Write-Host '永久金币和四种道具库已核验。开服后请在服务端控制台输入 csol_coin_status 查看连接状态。'
     }elseif($coinInstalled){
         & $coinSetup --check $target
-        if($LASTEXITCODE -ne 0){throw 'Use Install-Coins.cmd once to enable automatic field updates on the original ledger. Keep your existing database and private folder.'}
+        if($LASTEXITCODE -eq 2){throw '这是已核验的旧账本。请关闭本窗口，运行同目录 Install-Coins.cmd，选择同一个服根，一次授权升级。保留原数据库和 .bingsang-coins。'}
+        if($LASTEXITCODE -ne 0){throw '原账本核验失败。请按上方错误检查 PostgreSQL 服务、端口、登录权限或账本标识。保留原数据库和 .bingsang-coins，游戏文件未替换。'}
         Write-Host 'Existing coin and item configuration verified.'
     }elseif($env:GOLDCRAFT_CSO_PERSISTENCE_ROOT){
         Write-Host 'Existing external database configuration retained. No new database created.'

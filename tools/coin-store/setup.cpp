@@ -271,7 +271,17 @@ int wmain(int argc, wchar_t** argv)
             !std::getenv("GOLDCRAFT_CSO_PERSISTENCE_ROOT"),
             "A conflicting database environment was found. Preserve any existing ledger and check the server account.");
         const std::wstring_view mode(argv[1]);
-        if (mode == L"--check" && argc == 3) Check(root, root / csol::persistence::CoinDirectory);
+        if (mode == L"--check" && argc == 3)
+        {
+            // Distinguish a positively identified older ledger from a failed
+            // login, a changed ledger or an unexpected privilege grant.
+            if (!Check(root, root / csol::persistence::CoinDirectory, true))
+            {
+                std::fputs("Existing ledger needs the one-time Install-Coins.cmd upgrade. "
+                    "Keep the original database and .bingsang-coins folder.\n", stderr);
+                return 2;
+            }
+        }
         else
         {
             Require(mode == L"--init" && (argc == 5 || argc == 6), "Invalid setup arguments.");
