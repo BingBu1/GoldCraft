@@ -1,10 +1,15 @@
-param([switch]$CsOnly)
+param([switch]$CsOnly,[switch]$Rooms)
+$script:updateRoomSupport=[bool]$Rooms
 $script:updateServerRoles = [ordered]@{cs='cs/hlds.exe'}
 if (!$CsOnly) { $script:updateServerRoles['minecraft']='runtime/java/bin/java.exe' }
 # Shared by server patch installers. Uses the existing package's graceful
 # stop/start scripts; never kills a game or guesses a process by name alone.
 function Get-UpdateProcesses([string]$Root) {
     $games = @(foreach ($image in $script:updateServerRoles.Values) { Under $Root $image })
+    if($script:updateRoomSupport){
+        $games+=@(Under $Root 'RoomHost.exe')
+        $workers=(Under $Root '.bingsang-rooms')+'\'
+    }
     $scripts=Under $Root 'scripts'
     $hosts=@('Run-Server.ps1','Start-Servers.ps1','Start-Scenario.ps1','Stop-Servers.ps1','Send-Console.ps1')
     $processNames = @('powershell.exe','pwsh.exe') + @($games | ForEach-Object { [IO.Path]::GetFileName($_) })
@@ -12,6 +17,9 @@ function Get-UpdateProcesses([string]$Root) {
     foreach($p in Get-CimInstance Win32_Process -Filter $filter -Property ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine){
         if($p.ProcessId -eq $PID){continue}
         if($p.ExecutablePath -in $games){$p;continue}
+        if($script:updateRoomSupport -and $p.ExecutablePath -and $p.Name -eq 'hlds.exe' -and
+           $p.ExecutablePath.StartsWith($workers,[StringComparison]::OrdinalIgnoreCase) -and
+           $p.ExecutablePath.Substring($workers.Length) -match '^slot-[0-9]{2}\\cs\\hlds\.exe$'){$p;continue}
         if($p.Name -notin @('powershell.exe','pwsh.exe')){continue}
         # Match the script actually executed by -File. A path supplied to an
         # operator's status tool or to the updater itself is just an argument.
@@ -87,8 +95,77 @@ function Invoke-UpdateServerScript([string]$Root,[string]$Name,[int]$TimeoutSeco
         }
     }finally{$process.Dispose()}
 }
+function Confirm-RoomFiles([string]$Root) {
+    # The updater has verified its manifest before any call to this function.
+    # Never execute a local supervisor or restart script with an unknown hash.
+    foreach($rel in @('RoomHost.exe','Start-Rooms.cmd')){
+        if(!$files.ContainsKey($rel)){throw 'No verified room runtime in this update.'}
+        $item=$files[$rel]
+        $sha=Hash (Under $Root $rel)
+        if(!$sha -or ($sha -cne $item.sha256 -and $sha -cnotin $item.priorSha256)){
+            throw "Room service file changed. No restart or stop attempted: $rel"
+        }
+    }
+}
+function Test-RoomReady([string]$Root,[int]$ProcessNumber) {
+    # Executable hash and exact root are checked by the caller. A PID by
+    # itself cannot authorize an update in a second installation.
+    $exe=Under $Root 'RoomHost.exe'
+    & $exe --status $Root ([string]$ProcessNumber) | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+function Stop-UpdateRoom([string]$Root,$Server,$Affected) {
+    Confirm-RoomFiles $Root
+    if($Server.CommandLine -notmatch '(?i)\s--serve\s*$' -or !(Test-RoomReady $Root $Server.ProcessId)){
+        throw 'Unmanaged or starting room service. Nothing was stopped.'
+    }
+    foreach($child in $Affected){
+        if($child.ProcessId -eq $Server.ProcessId){continue}
+        if($child.Name -ne 'hlds.exe' -or $child.ParentProcessId -ne $Server.ProcessId){
+            throw 'Another server or an unowned worker is running. Nothing was stopped.'
+        }
+    }
+    $exe=Under $Root 'RoomHost.exe'
+    $running=Get-Process -Id $Server.ProcessId -ErrorAction Stop
+    try{
+        if(!$running.Path -or (Plain $running.Path) -ne $exe -or $running.HasExited){throw 'Room service identity changed.'}
+        [void]$running.Handle
+        Write-Host 'Preflight passed. Draining all dedicated rooms and their account queues...'
+        & $exe --stop $Root ([string]$Server.ProcessId) | Out-Host
+        if($LASTEXITCODE -ne 0 -or !$running.WaitForExit(15000) -or $running.ExitCode -ne 0){
+            throw 'Room shutdown was not confirmed. No update files were replaced.'
+        }
+    }finally{$running.Dispose()}
+    Assert-UpdateStopped $Root
+}
+function Restart-UpdateRoom([string]$Root) {
+    # A full rollback to a pre-room release has only the original CS entry.
+    if(!(Test-Path -LiteralPath (Under $Root 'RoomHost.exe')) -and
+       !(Test-Path -LiteralPath (Under $Root 'Start-Rooms.cmd'))){
+        Invoke-UpdateServerScript $Root 'Start-Servers.ps1' 240 -Hidden
+        if(!(Get-UpdateRole $Root 'cs')){throw 'Unable to verify the restored standalone server.'}
+        Write-Host 'The restored release is running through its original standalone CS script.'
+        return
+    }
+    Confirm-RoomFiles $Root
+    $shell=Join-Path $env:SystemRoot 'System32/cmd.exe'
+    $process=Start-Process -FilePath $shell -ArgumentList '/d /c Start-Rooms.cmd --resume' -WorkingDirectory $Root -WindowStyle Hidden -PassThru
+    try{
+        $watch=[Diagnostics.Stopwatch]::StartNew()
+        do{
+            if($process.HasExited){throw 'Room startup failed. Run Check-Rooms.cmd in the server folder.'}
+            $active=@(Get-UpdateProcesses $Root | Where-Object {$_.Name -eq 'RoomHost.exe' -and $_.ParentProcessId -eq $process.Id})
+            if($active.Count -eq 1 -and (Test-RoomReady $Root $active[0].ProcessId)){
+                Write-Host 'The room service has restarted through Start-Rooms.cmd.'
+                return
+            }
+            Start-Sleep -Milliseconds 500
+        }while($watch.Elapsed.TotalSeconds -lt 300)
+        throw 'Room startup is taking longer than expected. Check the existing instance before retrying.'
+    }finally{$process.Dispose()}
+}
 function Begin-ServerUpdate([string]$Root,[switch]$NoRestart) {
-    $context=[pscustomobject]@{Root=$Root;Roles=@();Gate=$null;StartupGate=$null;NoRestart=[bool]$NoRestart;Hidden=$false;Diagnostics=$false}
+    $context=[pscustomobject]@{Root=$Root;Rooms=$false;Roles=@();Gate=$null;StartupGate=$null;NoRestart=[bool]$NoRestart;Hidden=$false;Diagnostics=$false}
     $stopCompleted=$false
     try {
         $folder=Under $Root '.bingsang-current-update'
@@ -102,6 +179,16 @@ function Begin-ServerUpdate([string]$Root,[switch]$NoRestart) {
             if($record){$context.Roles+=@([pscustomobject]@{Name=$role;Before=$record})}
         }
         $processes=@(Get-UpdateProcesses $Root)
+        if($script:updateRoomSupport){
+            $roomHost=@($processes | Where-Object {$_.Name -eq 'RoomHost.exe'})
+            if($roomHost.Count){
+                if($context.Roles.Count -or $roomHost.Count -ne 1){throw 'Mixed or duplicate services. No process was stopped.'}
+                Stop-UpdateRoom $Root $roomHost[0] $processes
+                $context.Rooms=$true
+                $stopCompleted=$true
+                return $context
+            }
+        }
         if(!$context.Roles.Count){
             if($processes.Count){throw 'Unmanaged server or supervisor is running. No process was stopped; use its original shutdown command.'}
             return $context
@@ -168,9 +255,14 @@ function End-ServerUpdate($Context,[bool]$SafeToStart) {
     if(!$Context){return}
     $previous=@{}
     try {
-        if(!$Context.Roles.Count){return}
+        if(!$Context.Rooms -and !$Context.Roles.Count){return}
         if(!$SafeToStart){Write-Warning 'Recovery is incomplete. Servers remain stopped; original backups were retained.';return}
         if($Context.NoRestart){Write-Host 'Servers remain stopped as requested (-NoRestart).';return}
+        if($Context.Rooms){
+            if($Context.StartupGate){$Context.StartupGate.Dispose();$Context.StartupGate=$null}
+            Restart-UpdateRoom $Context.Root
+            return
+        }
         # Original supervisors poll the role file while its replacement is
         # being published. Retire only the positively identified stopped run
         # under the original startup lock, so the new run publishes into an
