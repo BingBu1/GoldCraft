@@ -239,7 +239,16 @@ static void server_tests(){
     auto partial=connect_to(port);const char incomplete[]="GET /goldcraft/models/test.mdl HTTP/1.1\r\n";send(partial,incomplete,sizeof(incomplete)-1,0);
     auto timed=std::async(std::launch::async,[=]{return receive(partial);});CHECK(timed.wait_for(7s)==std::future_status::ready);CHECK(timed.get().status==400);
     auto cancelled=connect_to(port);send(cancelled,incomplete,sizeof(incomplete)-1,0);closesocket(cancelled);
-    CHECK(request(port,"/goldcraft/models/test.mdl").body==*data);CHECK(s.stats().rejected>=10);s.stop();
+    CHECK(request(port,"/goldcraft/models/test.mdl").body==*data);CHECK(s.stats().rejected>=10);
+    CHECK(!resource_name("sprites/sfscope.bik"));
+    CHECK(request(port,"/goldcraft/sprites/sfscope.bik").status==404);
+    s.stop();
+    CHECK(s.start("127.0.0.1",port,[&](const std::string&)->Body{return data;},true));
+    CHECK(request(port,"/goldcraft/sprites/sfscope.bik","Range: bytes=5-10\r\n").body==Bytes(data->begin()+5,data->begin()+11));
+    for(const auto* target:{"/goldcraft/sprites/sfscope.bik.bak","/goldcraft/sprites/other.bik",
+            "/goldcraft/configs/guest/cof/scenario_damage.json","/goldcraft/sprites/sub/sfscope.bik"})
+        CHECK(request(port,target).status==404);
+    s.stop();
 }
 static void store_tests(){
     Store store(16);store.publish({{"models/a.mdl",8},{"models/b.mdl",8},{"models/c.mdl",8},{"server.cfg",4},{"models/zero.mdl",0}});CHECK(store.stats().files==3);CHECK(store.request("server.cfg").status==LookupStatus::missing);

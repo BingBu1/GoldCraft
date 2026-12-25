@@ -79,6 +79,8 @@ def source_files():
              ROOT / 'tools/Inspect-EngineIdentity.py', ROOT / 'tools/Verify-CSOLPresentationPair.py', ROOT / 'native/csol/sequence_engine_10210.json',
              ROOT / 'native/client/precache_10210.json', ROOT / 'native/client/userinfo_10210.json'}
     paths.update((ROOT / 'tools').glob('Build-*'))
+    # The game plug-in and dedicated DLL also consume the room bridge ABI.
+    paths.update(ROOT / 'native/rooms' / name for name in ('worker_status.hpp', 'client_api.hpp', 'protocol.hpp'))
     for directory in SOURCE_DIRS:
         paths.update(path for path in (ROOT / directory).rglob('*') if path.is_file()
                      and (path.suffix.lower() in SOURCE_EXTENSIONS or path.name == 'CMakeLists.txt'))

@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <string_view>
+#include <type_traits>
+
+namespace bing::rooms {
+using Byte=std::uint8_t;
+using Id=std::uint32_t;
+using Bytes=std::span<const Byte>;
+constexpr unsigned MaxRooms=12, MaxMembers=32, ControlLimit=1152, WireLimit=1100;
+constexpr std::uint16_t Version=1;
+
+struct Map { int ticket; const char* bsp; const wchar_t* title; };
+// Protocol indices are stable. Variant tickets use their full base BSP.
+inline constexpr Map Maps[]={
+    {76,"zs_trap",L"地狱围栏 · 5 关"}, {85,"zs_chaos",L"生化魔方"},
+    {74,"zs_lostcity",L"失落之城 · 5 关"}, {75,"zs_2gate",L"黑暗之门 · 5 关"},
+    {77,"zs_lastclue",L"异乱之战"}, {98,"zs_deadend",L"穷途末路"},
+    {101,"zs_nightmare",L"噩梦之末 · 原版"}, {106,"zs_trace",L"剧毒之伤"},
+    {113,"zs_decoy",L"致命陷阱"}, {146,"zs_evacuate1",L"灾难先兆"},
+    {255,"at_attack",L"进击的巨人"}, {16074,"zs_lostcity",L"失落之城 · 50 关"},
+    {16075,"zs_2gate",L"黑暗之门 · 20 关"}, {16076,"zs_trap",L"地狱围栏 · 50 关"},
+    {16086,"zs_lostcity",L"失落之城 · 入门"}, {16079,"zs_lostcity",L"失落之城 · 噩梦"},
+    {16087,"zs_2gate",L"黑暗之门 · 入门"}, {16080,"zs_2gate",L"黑暗之门 · 噩梦"},
+    {60101,"zs_nightmare_event",L"噩梦之末 · 泰迪熊"}, {60102,"zs_nightmare_lightzombie",L"噩梦之末 · 僵尸少女"}
+};
+using Grades=std::array<Byte,std::size(Maps)>;
+enum class Type:Byte { Request=1,View,Payload };
+enum class Op:Byte { Poll,Create,Join,Ready,Start,Leave,Transfer,Kick,Close,Change };
+enum class Phase:Byte { Empty,Waiting,Starting,Playing,Closing };
+enum class Result:Byte { Ok,Gone,Full,Denied,WrongPassword,Invalid,Busy,NotReady,
+    StartFailed,Kicked,Idle,Stopped,RateLimit,Count };
+enum class Link:Byte { Off,Connecting,Online,Unreachable,ServerChanged,Fault };
+template<std::size_t N> using Text=std::array<char,N>;
+using Name=Text<24>;
+using Title=Text<40>;
+using Password=Text<33>;
+template<std::size_t N> std::string_view Read(const Text<N>& s) {
+    return {s.data(),std::size_t(std::find(s.begin(),s.end(),'\0')-s.begin())};
+}
+template<std::size_t N> bool Set(Text<N>& s,std::string_view text) {
+    if (text.size()>=N || text.find('\0')!=text.npos) return false;
+    s.fill(0);
+    std::copy(text.begin(),text.end(),s.begin());
+    return true;
+}
+template<std::size_t N> bool Valid(const Text<N>& s,bool empty=false) {
+    const auto text=Read(s);
+    if (text.size()>=N || (!empty && text.find_first_not_of(' ')==text.npos)) return false;
+    if (!std::all_of(s.begin()+text.size(),s.end(),[](char c){return c==0;})) return false;
+    for (unsigned char c:text) if (c<32 || c==127) return false;
+    return true;
+}
+struct Request {
+    Type type{Type::Request};
+    Op op{};
+    std::uint16_t version{Version};
+    Id serial{},room{},target{};
+    Byte map{},grade{},limit{},ready{};
+    Name name{};
+    Title title{};
+    Password password{};
+    Byte unlock{},reserved[2]{};
+};
+struct Listing {
+    Id id{},leader{};
+    Title title{};
+    Byte number{},map{},grade{},limit{},count{},locked{};
+    Phase phase{};
+    Byte reserved{};
+};
+struct Player { Id id{}; Name name{}; Byte ready{},reserved[3]{}; };
+struct View {
+    Type type{Type::View};
+    Result result{};
+    std::uint16_t version{Version};
+    Id reply{},self{},sequence{};
+    Grades grades{};
+    Byte count{},capacity{},reserved[2]{};
+    Listing current{};
+    std::array<Player,MaxMembers> players{};
+    std::array<Listing,MaxRooms> list{};
+};
+struct ClientState { View view{}; std::uint16_t proxyPort{}; Link link{}; bool pending{}; };
+// Little-endian, explicit padding. Neither pointers nor variable ABI types
+// cross the network or the DLL boundary.
+static_assert(std::endian::native==std::endian::little);
+static_assert(sizeof(Request)==120 && sizeof(Listing)==56 && sizeof(Player)==32);
+static_assert(offsetof(View,players)==96 && std::is_trivially_copyable_v<View>);
+static_assert(offsetof(View,players)+MaxMembers*sizeof(Player)<=ControlLimit);
+static_assert(offsetof(View,players)+MaxRooms*sizeof(Listing)<=ControlLimit);
+template<class T> Bytes AsBytes(const T& v) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    return {reinterpret_cast<const Byte*>(&v),sizeof(v)};
+}
+inline std::size_t Encode(const View& v,std::array<Byte,ControlLimit>& out) {
+    constexpr auto fixed=offsetof(View,players);
+    std::memcpy(out.data(),&v,fixed);
+    const bool inside=v.current.id!=0;
+    if (v.count>(inside?MaxMembers:MaxRooms)) return 0;
+    const auto n=(inside?sizeof(Player):sizeof(Listing))*v.count;
+    if (inside) std::memcpy(out.data()+fixed,v.players.data(),n);
+    else std::memcpy(out.data()+fixed,v.list.data(),n);
+    return fixed+n;
+}
+inline bool Decode(Bytes raw,View& out) {
+    constexpr auto fixed=offsetof(View,players);
+    if (raw.size()<fixed || raw.size()>ControlLimit) return false;
+    View v;
+    std::memcpy(&v,raw.data(),fixed);
+    if (v.type!=Type::View || v.version!=Version || v.result>=Result::Count ||
+        !v.self || !v.sequence || !v.capacity || v.capacity>MaxRooms) return false;
+    for (auto n:v.grades) if (n>7) return false;
+    const auto good=[&](const Listing& r) {
+        return r.id && r.leader && r.number && r.number<=v.capacity &&
+            r.count && r.count<=r.limit && r.limit<=MaxMembers &&
+            r.locked<=1 && r.map<v.grades.size() && r.grade && r.grade<=v.grades[r.map] &&
+            r.phase>=Phase::Waiting && r.phase<=Phase::Playing && Valid(r.title);
+    };
+    if (v.current.id) {
+        if (!good(v.current) || v.current.count!=v.count || raw.size()!=fixed+v.count*sizeof(Player)) return false;
+        std::memcpy(v.players.data(),raw.data()+fixed,raw.size()-fixed);
+        bool leader=false,self=false;
+        for (unsigned i=0;i<v.count;++i) {
+            const auto& p=v.players[i];
+            if (!p.id || !Valid(p.name) || p.ready>1) return false;
+            for (unsigned j=0;j<i;++j) if (v.players[j].id==p.id) return false;
+            leader|=p.id==v.current.leader;
+            self|=p.id==v.self;
+        }
+        if (!leader || !self) return false;
+    } else {
+        if (v.count>v.capacity || raw.size()!=fixed+v.count*sizeof(Listing)) return false;
+        std::memcpy(v.list.data(),raw.data()+fixed,raw.size()-fixed);
+        for (unsigned i=0;i<v.count;++i) if (!good(v.list[i])) return false;
+    }
+    out=v;
+    return true;
+}
+struct Payload { Type type{Type::Payload}; Byte index{}; std::uint16_t total{}; Id room{},datagram{}; };
+constexpr unsigned Fragment=WireLimit-sizeof(Payload),PacketLimit=8192;
+static_assert(sizeof(Payload)==12 && (PacketLimit+Fragment-1)/Fragment<=8);
+class Tunnel {
+    struct Partial {
+        Id number{};
+        unsigned size{},mask{};
+        std::array<Byte,PacketLimit> buffer;
+    };
+    std::array<Partial,4> frames_{};
+    Id next_{};
+public:
+    template<class F> void Send(Id room,Bytes bytes,F emit) {
+        if (!room || bytes.empty() || bytes.size()>PacketLimit) return;
+        if (++next_==0) ++next_;
+        std::array<Byte,WireLimit> buffer;
+        for (unsigned i=0;i*Fragment<bytes.size();++i) {
+            Payload p{Type::Payload,Byte(i),std::uint16_t(bytes.size()),room,next_};
+            auto n=(std::min)(bytes.size()-i*Fragment,std::size_t(Fragment));
+            std::memcpy(buffer.data(),&p,sizeof(p));
+            std::memcpy(buffer.data()+sizeof(p),bytes.data()+i*Fragment,n);
+            emit(Bytes{buffer.data(),n+sizeof(p)});
+        }
+    }
+    template<class F> void Receive(Id room,Bytes raw,F deliver) {
+        if (!room || raw.size()<=sizeof(Payload) || raw.size()>WireLimit) return;
+        Payload p;
+        std::memcpy(&p,raw.data(),sizeof(p));
+        const unsigned offset=p.index*Fragment;
+        if (p.type!=Type::Payload || p.room!=room || !p.datagram || !p.total ||
+            p.total>PacketLimit || offset>=p.total ||
+            raw.size()-sizeof(p)!=(std::min)(Fragment,p.total-offset)) return;
+        auto data=raw.subspan(sizeof(p));
+        if (p.total<=Fragment) { deliver(data); return; }
+        auto& f=frames_[p.datagram%frames_.size()];
+        if (f.number!=p.datagram) { f.number=p.datagram;f.size=p.total;f.mask=0; }
+        if (f.size!=p.total || (f.mask&(1u<<p.index))) return;
+        std::memcpy(f.buffer.data()+offset,data.data(),data.size());
+        f.mask|=1u<<p.index;
+        if (f.mask==((1u<<((p.total+Fragment-1)/Fragment))-1))
+            deliver(Bytes{f.buffer.data(),f.size});
+    }
+};
+}

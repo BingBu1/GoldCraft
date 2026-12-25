@@ -86,6 +86,8 @@ public:
     std::string_view MapName() const { return mapName_; }
     std::optional<std::uint16_t> AppliedDifficulty() const { return appliedDifficulty_; }
     const MapTables* Tables() const { return tables_ ? &*tables_ : nullptr; }
+    // Unlike the combat identity, this includes the selected survival variant.
+    std::optional<int> LoadedTicket() const { return tables_ ? mapId_ : std::nullopt; }
 
 private:
     bool BeginMapImpl(std::string_view mapName, ResourceFileApi files, ResourceError& error,

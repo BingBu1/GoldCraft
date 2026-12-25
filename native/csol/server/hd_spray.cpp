@@ -70,7 +70,11 @@ void CSOL_HDSprayReset(){
 }
 void CSOL_HDSprayActivate(){CSOL_HDSprayReset();if(!message)message=REG_USER_MSG(wire::Message,-1);
     static bool registered=false;if(!registered&&g_engfuncs.pfnCVarRegister){CVAR_REGISTER(&httpEnabled);registered=true;}
-    if(CVAR_GET_FLOAT("csol_spray_http")==0)return;
+    // A shared room origin serves game resources only. Keep per-player
+    // spray payloads on this room's existing reliable in-game channel.
+    char* control{};
+    if ((g_engfuncs.pfnEngCheckParm && ENG_CHECK_PARM("-bs_room_control",&control) && control) ||
+        CVAR_GET_FLOAT("csol_spray_http")==0) return;
     try{wire::Check(g_engfuncs.pfnCVarGetPointer&&CVAR_GET_POINTER("gc_spray_http_backend")&&CVAR_GET_POINTER("gc_spray_http_front"));
         wire::Check(httpServer.Start("127.0.0.1",0));CVAR_SET_FLOAT("gc_spray_http_backend",httpServer.Port());
     }catch(...){publicEndpoint.clear();advertisedPort=0;ALERT(at_console,"HD spray HTTP unavailable; using bounded game-channel transfers.\n");}

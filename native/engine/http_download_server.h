@@ -39,7 +39,9 @@ public:
     Server& operator=(const Server&) = delete;
     // Provider is invoked on a worker, and must return promptly on shutdown.
     // bind must be a numeric IPv4 address. Port 0 is for isolated tests only.
-    bool start(const std::string& bind, unsigned short port, Provider provider);
+    // Only the room gateway supplies the legacy scope as verified media.
+    // This does not add .bik to the v4 resource or VFS write policy.
+    bool start(const std::string& bind, unsigned short port, Provider provider, bool legacyScope = false);
     void stop();
     // Only the in-process game module's loopback service is reachable here.
     // Changing/clearing it cancels outstanding spray transfers on both sides.

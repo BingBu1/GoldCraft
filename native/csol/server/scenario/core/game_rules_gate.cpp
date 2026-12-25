@@ -68,6 +68,7 @@
 #include "../../../scenario/core/player_defense.hpp"
 #include "interface.h"
 #include "../../../../include/goldcraft/csol_scenario_admin_api.hpp"
+#include "../../room_worker.hpp"
 
 #include <array>
 #include <algorithm>
@@ -3371,6 +3372,7 @@ bool CSOL_RetireScenarioRules(CGameRules** rules)
 void CSOL_CollectRetiredScenarioRules()
 {
     if (sdkDepth || collectingRules) return;
+    csol::rooms::worker.Poll();
     if (std::none_of(scenarioRules.begin(), scenarioRules.end(),
         [](const auto& record) { return record->retired && !record->deleting; })) return;
     collectingRules = true;
@@ -3395,6 +3397,7 @@ void CSOL_ShutdownScenarioRules()
 {
     // ReHLDS has returned from FreeAllEntPrivateData before this callback.
     // Normal shutdown does not otherwise call FreeGameRules for current rules.
+    csol::rooms::worker.Detach();
     CSOL_RetireScenarioRules(&g_pGameRules);
     CSOL_CollectRetiredScenarioRules();
     csol::scenario::loot::Shutdown();
@@ -4028,6 +4031,10 @@ class ScenarioAdminService final : public csol::IScenarioAdminService
 public:
     bool DifficultyInfo(csol::ScenarioDifficultyInfo& output) const override
     {
+        return ReadInfo(output, false);
+    }
+    bool ReadInfo(csol::ScenarioDifficultyInfo& output, bool room) const
+    {
         CSOLScenarioSdkScope scope;
         if (!scope.Scenario() || !scope.Current() || CSOL_LockedGameMode() != 2 ||
             !CSOL_GameModeIsolationReady() || CSOL_RulesRejected()) return false;
@@ -4046,7 +4053,8 @@ public:
             return false;
         std::uint16_t requested{};
         if (!CSOL_RequestedScenarioDifficulty(requested) || requested > maximum) requested = 0;
-        output = {*tables->mapId, difficulty.SelectedRow(), requested, maximum};
+        const int id = room ? session->Map().LoadedTicket().value_or(*tables->mapId) : *tables->mapId;
+        output = {id, difficulty.SelectedRow(), requested, maximum};
         return true;
     }
 
@@ -4137,6 +4145,8 @@ bool CSOL_ScenarioThink(CHalfLifeMultiplay& rules)
     if (sdkScope.Scenario() && !sdkScope.Current()) return true;
     auto* scenario = dynamic_cast<CCSOLScenarioRules*>(&rules);
     if (!scenario) return false;
+    csol::rooms::worker.Report(scenarioAdmin);
+    if (!sdkScope.Current()) return true;
     csol::scenario::loot::Poll();
     if (!sdkScope.Current()) return true;
     scenario->ScenarioThink();

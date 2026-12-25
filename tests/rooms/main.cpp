@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "identity.hpp"
+#include <cstdio>
+#include <vector>
+
+using namespace bing::rooms;
+int checks;
+#define CHECK(x) do { ++checks; if (!(x)) { std::printf("FAILED line %d: %s\n",__LINE__,#x); return 1; } } while(false)
+int main() try {
+    Winsock ws;
+    Grades grades; grades.fill(6);
+    Lobby lobby(grades,2);
+    Member host,guest,other,fourth;
+    Request req;
+    Set(req.name,"测试队员");
+    for (auto* m:{&host,&guest,&other,&fourth}) CHECK(lobby.Dispatch(*m,req,0));
+    auto act=[&](Member& m,Op op,Id room=0,Id target=0) {
+        req.serial=m.last+1;req.room=room;req.target=target;req.op=op;
+        Check(lobby.Dispatch(m,req,6000),"dispatch");
+        return m.result;
+    };
+    Set(req.title,"围栏小队");Set(req.password,"room");
+    req.grade=6;req.limit=2;
+    CHECK(act(host,Op::Create)==Result::Ok);
+    auto first=host.room;
+    CHECK(first && lobby.Dispatch(host,req,2000) && host.room==first);
+    CHECK(act(host,Op::Create)==Result::Invalid);
+    req.map=1;
+    CHECK(act(other,Op::Create)==Result::Ok && other.room!=first);
+    CHECK(act(guest,Op::Create)==Result::Full);
+    req.password={};
+    CHECK(act(guest,Op::Join,first)==Result::WrongPassword);
+    Set(req.password,"room");
+    CHECK(act(guest,Op::Join,first)==Result::RateLimit);
+    CHECK(act(fourth,Op::Join,first)==Result::Ok);
+    CHECK(act(fourth,Op::Kick,first,host.player.id)==Result::Denied);
+    CHECK(act(host,Op::Start,first)==Result::NotReady);
+    req.ready=1;
+    CHECK(act(fourth,Op::Ready,first)==Result::Ok);
+    CHECK(act(host,Op::Change,first)==Result::Ok && !fourth.player.ready);
+    req.unlock=1;
+    CHECK(act(host,Op::Change,first)==Result::Invalid && lobby.Find(first)->info.locked);
+    req.password={};
+    CHECK(act(fourth,Op::Change,first)==Result::Denied);
+    CHECK(act(host,Op::Change,first)==Result::Ok && !lobby.Find(first)->info.locked && Read(lobby.Find(first)->password).empty());
+    req.unlock=0;
+    Set(req.password,"updated");
+    CHECK(act(host,Op::Change,first)==Result::Ok && lobby.Find(first)->info.locked);
+    req.password={};
+    CHECK(act(host,Op::Change,first)==Result::Ok && Read(lobby.Find(first)->password)=="updated");
+    CHECK(act(fourth,Op::Ready,first)==Result::Ok);
+    CHECK(act(host,Op::Start,first)==Result::Ok);
+    CHECK(act(host,Op::Start,first)==Result::Busy);
+    CHECK(act(host,Op::Transfer,first,fourth.player.id)==Result::Ok);
+    CHECK(act(fourth,Op::Kick,first,host.player.id)==Result::Ok && host.result==Result::Kicked);
+    CHECK(!host.room && fourth.room==first && lobby.Find(other.room)->info.count==1);
+    std::array<Byte,ControlLimit> packet;
+    auto v=lobby.Snapshot(guest);
+    auto n=Encode(v,packet);
+    View decoded;
+    CHECK(Decode({packet.data(),n},decoded) && decoded.count==2);
+    for (unsigned i=0;i<n;++i) CHECK(!Decode({packet.data(),i},decoded));
+    CHECK(act(fourth,Op::Leave,first)==Result::Ok && !lobby.Find(first));
+    CHECK(lobby.Rooms()[0].info.phase==Phase::Closing);
+    CHECK(act(guest,Op::Join,first)==Result::Gone);
+    lobby.Drop(other);
+    CHECK(!other.room && lobby.Rooms()[1].info.phase==Phase::Empty);
+    req.grade=7;
+    CHECK(act(other,Op::Create)==Result::Invalid);
+    req.grade=2;req.map=255;
+    CHECK(act(other,Op::Create)==Result::Invalid);
+    req.map=0;req.limit=32;req.password={};
+    CHECK(act(other,Op::Create)==Result::Ok);
+    std::array<Member,31> players{};
+    for (auto& m:players) {
+        Request q;
+        q.name=req.name;
+        CHECK(lobby.Dispatch(m,q,0) && act(m,Op::Join,other.room)==Result::Ok);
+    }
+    CHECK(act(host,Op::Join,other.room)==Result::Full);
+    n=Encode(lobby.Snapshot(other),packet);
+    CHECK(Decode({packet.data(),n},decoded) && decoded.count==32);
+    lobby.Drop(other);
+    CHECK(lobby.Find(players[0].room)->info.leader==players[0].player.id);
+
+    auto serverCtx=ServerIdentity(L"unit.identity");
+    auto clientCtx=NewContext(false);
+    Fingerprint saved{};
+    for (int round=0;round<2;++round) {
+        if (round) serverCtx=ServerIdentity(L"unit.identity");
+        Channel client(clientCtx.get(),0,false),server(serverCtx.get(),client.Tag(),true);
+        client.Start();
+        for(int i=0;i<12 && !(client.Ready()&&server.Ready());++i) {
+            client.Drain([&](Bytes p){server.Input(p,[](Bytes){});});
+            server.Drain([&](Bytes p){client.Input(p,[](Bytes){});});
+        }
+        if (!server.Ready() || !client.Ready()) ERR_print_errors_fp(stderr);
+        CHECK(client.Ready() && server.Ready());
+        Fingerprint pin{};
+        CHECK(client.Identity(pin) && (!round || saved==pin));
+        saved=pin;
+        unsigned received=0;
+        client.Write({packet.data(),n});
+        client.Drain([&](Bytes p){server.Input(p,[&](Bytes b){if (Decode(b,decoded)) ++received;});});
+        CHECK(received==1 && decoded.count==32);
+        Tunnel tx,rx;
+        std::array<Byte,PacketLimit> original;
+        for(unsigned j=0;j<original.size();++j) original[j]=Byte(j*31);
+        for(unsigned len:{1u,8u,1088u,1089u,1400u,4096u,8192u}) {
+            std::vector<std::vector<Byte>> frames;
+            tx.Send(first,{original.data(),len},[&](Bytes a){frames.emplace_back(a.begin(),a.end());});
+            std::reverse(frames.begin(),frames.end());
+            unsigned deliveries=0;
+            for(auto& frame:frames) {
+                server.Write(frame);
+                server.Drain([&](Bytes p){client.Input(p,[&](Bytes b){
+                    rx.Receive(first+1,b,[&](Bytes){throw std::runtime_error("cross-room packet");});
+                    rx.Receive(first,b,[&](Bytes data){
+                        if (data.size()==len && !std::memcmp(data.data(),original.data(),len)) ++deliveries;
+                    });
+                });});
+            }
+            CHECK(deliveries==1);
+        }
+    }
+    fs::remove(L"unit.identity");
+    std::printf("%d checks passed, native DTLS, 32 members, routing, room lifecycle\n",checks);
+    return 0;
+} catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}

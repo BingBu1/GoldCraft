@@ -207,6 +207,21 @@ void Initialize()
             const std::array roots{game, server / L"cstrike_downloads", server / L"launcher-public"};
             persistence::Configuration config;
             std::string diagnostic;
+            // Room workers live under <root>/.bingsang-rooms/slot-N/cs.
+            // Share the deployment's account service without cloning private
+            // files. Each worker keeps a stable, separately locked journal.
+            const auto parent = server.parent_path();
+            const bool room = parent.parent_path().filename() == L".bingsang-rooms";
+            const auto slot = parent.filename().wstring();
+            if (room && (server.filename() != L"cs" || game.filename() != L"cstrike" ||
+                slot.size() != 7 || !slot.starts_with(L"slot-") ||
+                slot[5] < L'0' || slot[5] > L'9' || slot[6] < L'0' || slot[6] > L'9' ||
+                slot == L"slot-00"))
+            {
+                persistent = true;
+                SERVER_PRINT("[coins] invalid room directory\n");
+                return;
+            }
             bool loaded{};
             if (persistent)
             {
@@ -220,7 +235,8 @@ void Initialize()
                 // installer creates a private sibling outside all game trees.
                 if (_wcsicmp(server.filename().c_str(), L"cs") ||
                     _wcsicmp(game.filename().c_str(), L"cstrike")) return;
-                const auto local = server.parent_path() / persistence::CoinDirectory;
+                const auto deployment = room ? parent.parent_path().parent_path() : parent;
+                const auto local = deployment / persistence::CoinDirectory;
                 std::error_code error;
                 const auto status = std::filesystem::symlink_status(local, error);
                 if (status.type() == std::filesystem::file_type::not_found)
@@ -239,6 +255,7 @@ void Initialize()
             {
                 if (config.enabled)
                 {
+                    if (room) config.outbox += L"-" + slot;
                     storage = std::make_unique<Storage>(config);
                     if (g_engfuncs.pfnServerPrint)
                         SERVER_PRINT("[coins] PostgreSQL configured. Run csol_coin_status to check the ledger.\n");

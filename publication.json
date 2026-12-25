@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "tools/rooms/build.py",
+    "tools/rooms/managed.py",
     "docs/release-20261225-r13g.md",
     "native/csol/server/persistence/sql/005_scenario_fields.sql",
     "tests/csol-persistence/scenario_fields.sql",

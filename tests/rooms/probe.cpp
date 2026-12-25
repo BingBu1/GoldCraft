@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "network.hpp"
+#include "client_api.hpp"
+#include <cstdio>
+#include <vector>
+#include <string>
+
+namespace {
+using namespace bing::rooms;
+struct Library {
+    HMODULE module{};
+    const ClientAPI* api{};
+    explicit Library(const fs::path& path) {
+        module=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        auto fn=module?reinterpret_cast<GetAPI>(GetProcAddress(module,"BingSangRoomLink")):nullptr;
+        Check(fn && Compatible(api=fn()),"RoomLink ABI unavailable");
+    }
+    ~Library() {FreeLibrary(module);}
+};
+struct Session {
+    const ClientAPI& api;
+    void* handle{};
+    ClientState state{};
+    Session(const Library& lib,unsigned port,const fs::path& dir,const char* label):api(*lib.api) {
+        Name name{};
+        Check(Set(name,label),"probe name");
+        handle=api.open("127.0.0.1",port,&name,dir.c_str());
+        Check(handle!=nullptr,"open");
+    }
+    Session(const Session&)=delete;
+    ~Session(){api.destroy(handle);}
+    template<class F> void Wait(F condition,const char* label,int timeout=15000) {
+        auto end=Now()+timeout;
+        do {
+            api.snapshot(handle,&state);
+            if (condition(state)) return;
+            if (state.link==Link::Fault || state.link==Link::Unreachable || state.link==Link::ServerChanged ||
+                state.view.result==Result::StartFailed) break;
+            Sleep(20);
+        } while (Now()<end);
+        std::fprintf(stderr,"probe %s: link=%u result=%u state=%u room=%u ack=%u\n",label,
+            unsigned(state.link),unsigned(state.view.result),unsigned(state.view.current.phase),state.view.current.id,state.view.reply);
+        throw std::runtime_error(label);
+    }
+    void Ready() {Wait([](auto& s){return s.link==Link::Online && s.view.self;},"lobby");}
+    void Action(Request q,Result expect=Result::Ok) {
+        auto before=state.view.reply;
+        if (!q.room && q.op!=Op::Create) q.room=state.view.current.id;
+        Check(api.submit(handle,&q),"request queued");
+        Check(!api.submit(handle,&q),"duplicate request accepted while pending");
+        Wait([&](auto& s){return s.view.reply==before+1 && !s.pending;},"response");
+        if (state.view.result!=expect) {
+            std::fprintf(stderr,"op=%u result=%u expected=%u\n",unsigned(q.op),unsigned(state.view.result),unsigned(expect));
+            throw std::runtime_error("unexpected server response");
+        }
+    }
+    void Action(Op op,Id target=0,Result expect=Result::Ok) {
+        Request q;
+        q.op=op;q.target=target;q.ready=1;
+        Action(q,expect);
+    }
+    void Play() {
+        Wait([](auto& s){return s.view.current.phase==Phase::Playing && s.proxyPort;},"room startup",170000);
+    }
+    void Query(const char* map) {
+        Socket game;
+        game.Bind(Loop(0));
+        game.Connect(Loop(state.proxyPort));
+        // The dedicated -nomaster fixture has no Steam server browser.
+        // Use ReHLDS SVC_Ping directly and compare the room ticket against
+        // the worker's live report, also checked through its HTTP endpoint.
+        constexpr char ping[]="\xff\xff\xff\xffping\n";
+        constexpr char reply[]="\xff\xff\xff\xffj";
+        std::array<Byte,PacketLimit> data{};
+        auto deadline=Now()+8000;
+        for (auto next=Tick{};Now()<deadline;Sleep(15)) {
+            if (Now()>=next) {game.Send(AsBytes(ping));next=Now()+600;}
+            int n=game.Receive(data);
+            if (n!=sizeof(reply) || std::memcmp(data.data(),reply,sizeof(reply))) continue;
+            api.snapshot(handle,&state);
+            Check(std::string_view(Maps[state.view.current.map].bsp)==map,"game reported another room's BSP");
+            std::printf("Room %u: game ping returned on proxy %u, live ticket %d (%s).\n",
+                state.view.current.id,state.proxyPort,Maps[state.view.current.map].ticket,map);
+            return;
+        }
+        throw std::runtime_error("ReHLDS SVC_Ping timeout");
+    }
+};
+}
+int wmain(int argc,wchar_t** argv) try {
+    setvbuf(stdout,nullptr,_IONBF,0);
+    Check(argc==5,"usage: room_probe <absolute-DLL> <port> <profile> <mode>");
+    Winsock sockets;
+    Library lib(argv[1]);
+    int port=_wtoi(argv[2]);
+    Check(port>0 && port<65536,"invalid port");
+    auto dir=fs::path(argv[3]);
+    MakeDirectory(dir);
+    auto mode=std::wstring_view(argv[4]);
+    Session leader(lib,port,dir,"房主");
+    if (mode==L"changed") {
+        leader.Wait([](auto& s){return s.link==Link::ServerChanged && !s.view.self;},"changed certificate");
+        std::puts("Changed identity blocked before lobby request.");
+        return 0;
+    }
+    leader.Ready();
+    auto grades=leader.state.view.grades;
+    std::printf("Online, %u slots. Grades:",leader.state.view.capacity);
+    for (unsigned i=0;i<grades.size();++i) std::printf(" %d=%u",Maps[i].ticket,grades[i]);
+    std::putchar('\n');
+    if (mode==L"list") return 0;
+    Check(std::all_of(grades.begin(),grades.end(),[](Byte n){return n>0;}),"missing map");
+    Request q;
+    q.op=Op::Create;q.limit=10;q.grade=2;
+    Set(q.title,"围栏训练队");
+    if (mode==L"invite") {
+        leader.Action(q);
+        leader.Wait([](auto& s){return s.view.count==2;},"manual UI join",150000);
+        leader.Action(Op::Transfer,leader.state.view.players[1].id);
+        leader.Action(Op::Ready);
+        leader.Wait([](auto& s){return s.view.count==1 || s.view.result==Result::Kicked ||
+            s.view.current.phase==Phase::Playing;},"UI play",150000);
+        return 0;
+    }
+    if (mode==L"classic") {
+        q.map=13;q.grade=4;
+        leader.Action(q);
+        leader.Action(Op::Start);
+        leader.Play();
+        Check(leader.state.view.current.map==13 && leader.state.view.current.grade==4,"ticket normalization");
+        leader.Query("zs_trap");
+        leader.Action(Op::Leave);
+        return 0;
+    }
+    Set(q.password,"1234");
+    leader.Action(q);
+    Id room=leader.state.view.current.id;
+    Session guest(lib,port,dir,"队员"),other(lib,port,dir,"另一队"),extra(lib,port,dir,"观察");
+    guest.Ready();other.Ready();extra.Ready();
+    q.op=Op::Join;q.room=room;
+    q.password={};
+    guest.Action(q,Result::WrongPassword);
+    Set(q.password,"1234");
+    Sleep(1050);
+    guest.Action(q);
+    guest.Action(Op::Start,0,Result::Denied);
+    leader.Action(Op::Start,0,Result::NotReady);
+    guest.Action(Op::Ready);
+    extra.Action(q);
+    leader.Action(Op::Kick,extra.state.view.self);
+    extra.Wait([](auto& s){return !s.view.current.id && s.view.result==Result::Kicked;},"kick");
+    leader.Action(Op::Transfer,guest.state.view.self);
+    leader.Action(Op::Ready);
+    q.op=Op::Create;q.room=0;q.map=1;q.grade=3;q.password={};
+    Set(q.title,"魔方训练队");
+    other.Action(q);
+    Check(other.state.view.current.id!=room,"duplicate room");
+    extra.Wait([](auto& s){return s.view.count==2 && !s.view.current.id;},"list");
+    std::puts("Four peers: password, permissions, readiness, leader transfer, kick, independent rooms passed.");
+    if (mode==L"control") return 0;
+    Check(mode==L"dual","invalid mode");
+    guest.Action(Op::Start);
+    other.Action(Op::Start);
+    leader.Play();guest.Play();other.Play();
+    Check(leader.state.view.current.id==room && guest.state.view.current.id==room &&
+          other.state.view.current.id!=room && other.state.view.current.map==1 &&
+          leader.state.view.current.grade==2 && other.state.view.current.grade==3,"wrong worker");
+    leader.Query("zs_trap");
+    guest.Query("zs_trap");
+    other.Query("zs_chaos");
+    q.op=Op::Join;q.room=other.state.view.current.id;
+    extra.Action(q);
+    extra.Play();
+    extra.Query("zs_chaos");
+    std::puts("DUAL_READY");
+    Sleep(16000);
+    guest.Action(Op::Kick,leader.state.view.self);
+    leader.Wait([](auto& s){return !s.proxyPort && s.view.result==Result::Kicked;},"revoke active relay");
+    guest.Action(Op::Leave);
+    extra.Wait([](auto& s){return s.view.current.map==1 && s.proxyPort && s.view.count==2;},"other room survived");
+    Sleep(3000);
+    other.Action(Op::Leave);
+    extra.Wait([](auto& s){return s.view.current.leader==s.view.self;},"leader inherited");
+    extra.Action(Op::Leave);
+    leader.Wait([](auto& s){return !s.view.count;},"empty lobby");
+    std::puts("Both rooms vacated. Independent game traffic verified.");
+    return 0;
+} catch (const std::exception& e) {std::fprintf(stderr,"probe failed: %s\n",e.what());return 1;}

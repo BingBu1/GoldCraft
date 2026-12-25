@@ -914,7 +914,8 @@ void CSOL_PrecacheGuestCof()
                 if (!Current(&current)) return;
             }
         }
-        PRECACHE_GENERIC(DamagePath);
+        // Server-only operator settings have already been parsed. Publishing
+        // this as a generic makes every fresh client request a private file.
     }
     catch (...) { EndImportedCofMap(); ALERT(at_error, "[CoF] Guest weapon initialization failed\n"); }
 }

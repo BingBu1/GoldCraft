@@ -100,6 +100,14 @@ void CSOL_InitGameModes()
         const bool valid = initialMode && initialMode[0] >= '0' && initialMode[0] <= '2' && !initialMode[1];
         CVAR_SET_STRING("csol_game_mode", valid ? initialMode : "invalid");
     }
+    // Room allocation precedes the first world. The selected grade must
+    // already be visible to Precache before server.cfg or +commands run.
+    char* grade{};
+    if (g_engfuncs.pfnEngCheckParm && ENG_CHECK_PARM("-bs_room_grade", &grade))
+    {
+        const bool valid = grade && grade[0] >= '1' && grade[0] <= '7' && !grade[1];
+        CVAR_SET_STRING("csol_scenario_difficulty", valid ? grade : "invalid");
+    }
     InitialScenarioMapId();
     registered = true;
 }

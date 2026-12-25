@@ -188,6 +188,7 @@ struct Server::Impl {
     Socket listener = invalid_socket;
     unsigned short bound_port = 0;
     Provider provider;
+    bool legacy_scope = false;
     std::thread acceptor;
     std::vector<std::thread> pool;
     std::mutex mutex;
@@ -394,7 +395,8 @@ struct Server::Impl {
         // conventional URL clients. Never strip a suffix as a fragment.
         if (target.substr(0, 11) != "/goldcraft/") { reply(socket, 404); return; }
         const auto name = decode(target.substr(11));
-        if (!resource_name(name) && !launcher_name(name)) { reply(socket, 404); return; }
+        if (!resource_name(name) && !launcher_name(name) &&
+            !(legacy_scope && name == "sprites/sfscope.bik")) { reply(socket, 404); return; }
         std::string range;
         bool saw_range = false, saw_if_range = false;
         for (auto pos = line + 2; pos < end;) {
@@ -454,7 +456,7 @@ struct Server::Impl {
 
 Server::Server() : impl_(new Impl) {}
 Server::~Server() { stop(); }
-bool Server::start(const std::string& bind, unsigned short port, Provider provider) {
+bool Server::start(const std::string& bind, unsigned short port, Provider provider, bool legacyScope) {
     stop();
     auto& c = *impl_;
 #ifdef _WIN32
@@ -480,6 +482,7 @@ bool Server::start(const std::string& bind, unsigned short port, Provider provid
 #endif
     if (getsockname(c.listener, reinterpret_cast<sockaddr*>(&address), &size)) { stop(); return false; }
     c.bound_port = ntohs(address.sin_port);
+    c.legacy_scope = legacyScope;
     c.provider = std::move(provider);
     c.stopping = false;
     for (std::size_t i = 0; i < workers; ++i) c.pool.emplace_back([&c] {
