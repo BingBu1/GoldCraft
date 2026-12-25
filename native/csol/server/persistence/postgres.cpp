@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "store.hpp"
 #include "runtime_config.hpp"
+#include "scenario_fields.hpp"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -19,7 +20,6 @@ namespace {
 using Clock=std::chrono::steady_clock;
 constexpr char Query[]="SELECT outcome,coins,item_count,revision,replayed FROM goldcraft_inventory.apply($1::uuid,$2::uuid,$3::bigint,$4::smallint,$5::text,$6::bigint,$7::uuid)";
 constexpr char CoinQuery[]="SELECT outcome,coins,item_count,revision,replayed FROM goldcraft_inventory.scenario_apply($1::uuid,$2::uuid,$3::bigint,$4::smallint,$5::text,$6::bigint,$7::uuid)";
-constexpr char CheckQuery[]="SELECT goldcraft_inventory.scenario_ledger()=$1::uuid";
 class Postgres final:public Store {
 public:
     explicit Postgres(PgOptions options):options_(std::move(options)){}
@@ -27,13 +27,17 @@ public:
     std::optional<Outcome> Check(std::stop_token stop) override {
         if (options_.localPort.empty()) return {};
         if (!Connect(stop)) return Outcome::Unavailable;
-        const auto id=options_.ledger.Text();
-        const char* values[]{id.c_str()};
-        return QueryStore(CheckQuery,1,values,true,stop).outcome;
+        return PrepareFields(stop);
     }
     Reply Execute(const Request& request,std::stop_token stop)override{
         if(!request.Valid()||request.ledger!=options_.ledger)return{Outcome::Invalid};
         if(!Connect(stop))return{Outcome::Unavailable};
+        if(!options_.localPort.empty()&&!prepared_){
+            const auto ready=PrepareFields(stop);
+            // No operation was sent. Keep the durable event pending. Check()
+            // classifies a persistent schema error on the next worker probe.
+            if(ready!=Outcome::Applied)return{ready==Outcome::Invalid?Outcome::Unavailable:ready};
+        }
         const std::array values{request.ledger.Text(),request.event.Text(),std::to_string(request.account),
             std::to_string(unsigned(request.operation)),request.asset,std::to_string(request.amount),request.reference.Text()};
         std::array<const char*,7> parameters{};for(std::size_t i=0;i<values.size();++i)parameters[i]=values[i].c_str();
@@ -41,6 +45,13 @@ public:
         return QueryStore(options_.localPort.empty()?Query:CoinQuery,7,parameters.data(),false,stop);
     }
 private:
+    Outcome PrepareFields(std::stop_token stop){
+        const auto id=options_.ledger.Text();
+        const char* values[]{id.c_str(),ScenarioFields,"true"};
+        const auto result=QueryStore(VerifyFields,3,values,true,stop).outcome;
+        prepared_=result==Outcome::Applied;
+        return result;
+    }
     Reply QueryStore(const char* sql,int count,const char* const* parameters,bool check,std::stop_token stop) {
         if(!PQsendQueryParams(connection_,sql,count,nullptr,parameters,nullptr,nullptr,0)){Disconnect();return{Outcome::Unavailable,0,0,0,false,true};}
         const auto deadline=Clock::now()+options_.queryTimeout;Reply response{Outcome::Unavailable};
@@ -69,7 +80,8 @@ private:
                 // credentials. Neither logs nor replies expose those strings.
                 const char* state=PQresultErrorField(result,PG_DIAG_SQLSTATE);
                 error=true;
-                if(state&&(std::string_view(state)=="42883"||std::string_view(state)=="42501"))response.outcome=Outcome::Invalid;
+                if(state&&(std::string_view(state)=="42883"||std::string_view(state)=="42501"||
+                    (check&&std::string_view(state)=="GC001")))response.outcome=Outcome::Invalid;
             }
             PQclear(result);
         }
@@ -77,7 +89,7 @@ private:
     }
     static void Pause(){std::this_thread::sleep_for(std::chrono::milliseconds(10));}
     static void IgnoreNotice(void*,const char*){}
-    void Disconnect(){if(connection_)PQfinish(connection_);connection_=nullptr;}
+    void Disconnect(){if(connection_)PQfinish(connection_);connection_=nullptr;prepared_=false;}
     bool Connect(std::stop_token stop){
         if(connection_&&PQstatus(connection_)==CONNECTION_OK)return true;Disconnect();
         IN6_ADDR address{};
@@ -131,7 +143,7 @@ private:
         return Number(result,1,reply.coins)&&Number(result,2,reply.itemCount)&&Number(result,3,reply.revision)&&
             reply.coins<=MaximumBalance&&reply.itemCount<=MaximumBalance;
     }
-    PgOptions options_;PGconn* connection_{};
+    PgOptions options_;PGconn* connection_{};bool prepared_{};
 };
 }
 std::unique_ptr<Store> MakePostgresStore(PgOptions options){return std::make_unique<Postgres>(std::move(options));}

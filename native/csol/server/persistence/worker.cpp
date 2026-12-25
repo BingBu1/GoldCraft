@@ -117,7 +117,7 @@ void Worker::Run(std::stop_token stop){
                     }
                     if(work.reply.outcome==Outcome::Unavailable){
                         if(!work.failedNotice){Publish({work.request,work.reply,NoticeKind::Finished,work.recovered,false},stop);work.failedNotice=true;}
-                        outage=true;break;
+                        retryCheck=true;outage=true;break;
                     }
                     work.finished=true;
                     // A replay in the same worker can resolve a lost DB ACK.

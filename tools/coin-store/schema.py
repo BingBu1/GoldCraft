@@ -8,10 +8,14 @@ ROOT = Path(__file__).resolve().parents[2]
 SQL = ROOT / 'native/csol/server/persistence/sql'
 
 
-def generate():
+BASE = ('001_inventory.sql', '002_scenario_consumables.sql',
+        '003_loot_coins.sql', '004_scenario_store.sql')
+FIELDS = '005_scenario_fields.sql'
+
+
+def embedded(symbol, scripts):
     bodies = []
-    for name in ('001_inventory.sql', '002_scenario_consumables.sql',
-                 '003_loot_coins.sql', '004_scenario_store.sql'):
+    for name in scripts:
         raw = (SQL / name).read_text(encoding='utf-8-sig')
         if raw.count('\nBEGIN;\n') != 1 or raw.count('\nCOMMIT;\n') != 1:
             raise ValueError(f'Unexpected transaction boundary in {name}')
@@ -19,7 +23,11 @@ def generate():
     sql = '\n'.join(bodies)
     if ')GC_MIGRATION"' in sql or 'CREATE ROLE' in sql or 'CREATE DATABASE' in sql:
         raise ValueError('Unexpected migration content')
-    return ('static constexpr char CoinSchema[] = R"GC_MIGRATION(\n' + sql + '\n)GC_MIGRATION";\n').encode()
+    return ('static constexpr char ' + symbol + '[] = R"GC_MIGRATION(\n' + sql + '\n)GC_MIGRATION";\n').encode()
+
+
+def generate():
+    return embedded('CoinSchema', BASE) + embedded('CoinFields', (FIELDS,))
 
 
 if __name__ == '__main__':

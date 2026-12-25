@@ -30,7 +30,7 @@ PREFLIGHT = r"""    $coinSetup=Under $package 'CoinSetup.exe'
             Write-Host "将连接本机 PostgreSQL 端口 $CoinPort，管理员 $CoinAdmin。请使用平时开服的 Windows 账号。"
             if(!$CoinAdminPassfile){Write-Host '如需密码，请在接下来的提示中输入数据库管理员密码。输入时屏幕不显示字符。'}
         }
-        if($coinInstalled){Write-Host '检测到旧版时将原库升级，沿用原账户和金币。此时才需要在隐藏提示中输入本机数据库管理员密码。'}
+        if($coinInstalled){Write-Host '旧库首次启用自动补字段时需本机管理员授权，保留原账本和道具。以后普通新增字段由 mp.dll 开服时处理。'}
         $coinArgs=@('--init',$target,[string]$CoinPort,$CoinAdmin)
         if($CoinAdminPassfile){$coinArgs+='--admin-passfile'}
         & $coinSetup @coinArgs
@@ -39,7 +39,7 @@ PREFLIGHT = r"""    $coinSetup=Under $package 'CoinSetup.exe'
         Write-Host '永久金币和四种道具库已核验。开服后请在服务端控制台输入 csol_coin_status 查看连接状态。'
     }elseif($coinInstalled){
         & $coinSetup --check $target
-        if($LASTEXITCODE -ne 0){throw 'Use Install-Coins.cmd to upgrade or verify the original R13d ledger before updating the game.'}
+        if($LASTEXITCODE -ne 0){throw 'Use Install-Coins.cmd once to enable automatic field updates on the original ledger. Keep your existing database and private folder.'}
         Write-Host 'Existing coin and item configuration verified.'
     }elseif($env:GOLDCRAFT_CSO_PERSISTENCE_ROOT){
         Write-Host 'Existing external database configuration retained. No new database created.'

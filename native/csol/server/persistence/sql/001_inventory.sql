@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Run explicitly as the database owner in the intended database. No game
--- process runs migrations, creates users, or alters pg_hba.conf/listeners.
+-- Run explicitly as the database owner in the intended database. The game
+-- can request only the additive fields permitted by 005_scenario_fields.sql.
 BEGIN;
 CREATE SCHEMA IF NOT EXISTS goldcraft_inventory;
 REVOKE ALL ON SCHEMA goldcraft_inventory FROM PUBLIC;

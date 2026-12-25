@@ -117,13 +117,17 @@ struct ProbedStore final : Store {
     std::atomic<bool> entered{}, holding{true};
     std::atomic<Outcome> ledger{Outcome::WrongLedger};
     std::atomic<unsigned> calls{};
+    bool failConnection{};
     std::optional<Outcome> Check(std::stop_token stop) override {
         entered=true;
         while(holding && !stop.stop_requested())std::this_thread::sleep_for(std::chrono::milliseconds(1));
         return ledger.load();
     }
     Reply Execute(const Request&,std::stop_token) override {
-        if(++calls==1){ledger=Outcome::WrongLedger;return {Outcome::WrongLedger};}
+        if(++calls==1){
+            if(failConnection){ledger=Outcome::Invalid;return {Outcome::Unavailable};}
+            ledger=Outcome::WrongLedger;return {Outcome::WrongLedger};
+        }
         return {Outcome::Applied};
     }
 };
@@ -150,6 +154,27 @@ void LedgerCases(const std::filesystem::path& root){
     Until([&]{return !worker.Pending();},"reconciled ledger is drained");
     Check(db->calls==2 && reply.request.SameMutation(request) && !std::filesystem::exists(pending),
         "recheck reconciles the original event exactly once");
+}
+void ReconnectCases(const std::filesystem::path& root){
+    auto store=std::make_unique<ProbedStore>();
+    auto* db=store.get();
+    db->holding=false;db->ledger=Outcome::Applied;db->failConnection=true;
+    auto request=Mutation(19,Operation::CreditCoins);request.asset.clear();
+    Worker worker(root/"reconnect",request.ledger,std::move(store));
+    Until([&]{return worker.Submit(request)==Submission::Queued;},"credit before disconnect");
+    Receive(worker,NoticeKind::Durable,Outcome::Applied);
+    Receive(worker,NoticeKind::Finished,Outcome::Unavailable);
+    // No CheckNow: the retry itself must probe the replacement database first.
+    Until([&]{return worker.LastOutcome()==Outcome::Invalid;},"schema check before automatic replay");
+    const auto pending=root/"reconnect"/(request.event.Text()+".pending");
+    Check(worker.Pending()==1 && db->calls==1 && std::filesystem::exists(pending),
+        "incompatible replacement keeps the original credit pending");
+    Check(worker.Submit(Mutation(20))==Submission::NotReady,"no new work on incompatible schema");
+    db->ledger=Outcome::Applied;worker.CheckNow();
+    auto reply=Receive(worker,NoticeKind::Finished,Outcome::Applied);
+    Until([&]{return !worker.Pending();},"recovered ledger is drained");
+    Check(db->calls==2 && reply.request.SameMutation(request) && !std::filesystem::exists(pending),
+        "restored schema drains one original event");
 }
 void WorkerCases(const std::filesystem::path& root){
     const auto memory=std::make_shared<Memory>();memory->online=false;const auto request=Mutation(5);
@@ -233,7 +258,8 @@ void WorkerCases(const std::filesystem::path& root){
 int wmain(int argc,wchar_t** argv){
     try{if(argc!=2)throw std::runtime_error("Provide a NEW workspace test-output directory");
         const auto root=std::filesystem::absolute(argv[1]);if(std::filesystem::exists(root))throw std::runtime_error("Refuse existing output");
-        std::filesystem::create_directories(root);IdentitiesAndClaims();JournalCases(root);LedgerCases(root);WorkerCases(root);
+        std::filesystem::create_directories(root);IdentitiesAndClaims();JournalCases(root);LedgerCases(root);
+        ReconnectCases(root);WorkerCases(root);
         std::cout<<"persistence controlled-boundary tests: "<<checks<<" passed\n";return 0;
     }catch(const std::exception& error){std::cerr<<"FAIL "<<checks<<": "<<error.what()<<'\n';return 1;}
 }

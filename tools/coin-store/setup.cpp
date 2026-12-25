@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Only this operator tool can create a local PostgreSQL ledger. The game
-// process never requests a superuser password or performs a migration.
+// process can request bounded, additive field updates after this bootstrap.
 #include "files.hpp"
 #include "../../native/csol/server/persistence/runtime_config.hpp"
+#include "../../native/csol/server/persistence/scenario_fields.hpp"
 #include <libpq-fe.h>
 #include <cstdio>
 #include <memory>
@@ -51,6 +52,18 @@ std::string Scalar(PGconn* db, const char* sql)
     return PQgetvalue(r.get(), 0, 0);
 }
 
+constexpr char MissingFields[] =
+    "SELECT to_regprocedure('goldcraft_inventory.scenario_fields(uuid,text[],boolean)') IS NULL";
+
+void PreviewFields(PGconn* db, const std::string& ledger)
+{
+    const char* args[]{ledger.c_str(), ScenarioFields, "false"};
+    Result result(PQexecParams(db, VerifyFields, 3, nullptr, args, nullptr, nullptr, 0), PQclear);
+    Require(result && PQresultStatus(result.get()) == PGRES_TUPLES_OK && PQntuples(result.get()) == 1 &&
+        PQnfields(result.get()) == 1 && !PQgetisnull(result.get(), 0, 0) &&
+        std::string_view(PQgetvalue(result.get(), 0, 0)) == "t", VerifyError);
+}
+
 bool Check(const fs::path& root, const fs::path& dir, bool detectLegacy = false)
 {
     const std::array resources{root / L"cs/cstrike", root / L"cs/cstrike_downloads", root / L"cs/launcher-public"};
@@ -58,12 +71,14 @@ bool Check(const fs::path& root, const fs::path& dir, bool detectLegacy = false)
     std::string reason;
     Require(LoadLocalCoins(dir, resources, cfg, reason), VerifyError);
     auto login = Connect(CoinDatabase, CoinUser, cfg.database.localPort, nullptr, cfg.database.localPassfile.c_str());
+    Run(login.get(), "BEGIN READ ONLY");
     Require(Scalar(login.get(), R"SQL(
         SELECT current_user='bingsang_coins_game'
         AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
         AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
         AND NOT has_database_privilege(current_database(),'CREATE,TEMP')
         AND NOT has_schema_privilege('goldcraft_inventory','CREATE')
+        AND NOT has_table_privilege('goldcraft_inventory.schema_version','INSERT,UPDATE,DELETE,TRUNCATE,SELECT')
         AND NOT has_table_privilege('goldcraft_inventory.account','INSERT,UPDATE,DELETE,TRUNCATE,SELECT')
         AND NOT has_table_privilege('goldcraft_inventory.item','INSERT,UPDATE,DELETE,TRUNCATE,SELECT')
         AND NOT has_table_privilege('goldcraft_inventory.event','INSERT,UPDATE,DELETE,TRUNCATE,SELECT')
@@ -76,7 +91,17 @@ bool Check(const fs::path& root, const fs::path& dir, bool detectLegacy = false)
         return false;
     Require(Scalar(login.get(), "SELECT has_function_privilege("
         "'goldcraft_inventory.scenario_apply(uuid,uuid,bigint,smallint,text,bigint,uuid)','EXECUTE')") == "t", VerifyError);
-    Require(MakePostgresStore(cfg.database)->Check({}) == Outcome::Applied, VerifyError);
+    Require(Scalar(login.get(), "SELECT goldcraft_inventory.scenario_ledger()") == cfg.database.ledger.Text(), VerifyError);
+    if (detectLegacy && Scalar(login.get(), MissingFields) == "t") return false;
+    Require(Scalar(login.get(), R"SQL(
+        SELECT p.proowner='bingsang_coins_owner'::regrole AND p.prosecdef
+           AND has_function_privilege(current_user,p.oid,'EXECUTE')
+           AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+               WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+        FROM pg_proc p WHERE p.oid=to_regprocedure('goldcraft_inventory.scenario_fields(uuid,text[],boolean)')
+    )SQL") == "t", VerifyError);
+    PreviewFields(login.get(), cfg.database.ledger.Text());
+    Run(login.get(), "COMMIT");
     std::puts("PostgreSQL ledger verified. Restricted coin and scenario item access.");
     return true;
 }
@@ -95,7 +120,7 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
             std::puts("Already configured. No changes.");
             return;
         }
-        std::puts("Existing R13d ledger detected. Upgrading in place with the local PostgreSQL administrator.");
+        std::puts("Existing ledger detected. Enabling automatic field updates with the local PostgreSQL administrator.");
     }
     Require(fs::path((stage / L"pgpass.conf").string()) == stage / L"pgpass.conf",
         "The server path is not representable for libpq on this system.");
@@ -191,12 +216,13 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
             "GRANT CONNECT ON DATABASE bingsang_coins TO bingsang_coins_game;"
             "REVOKE CREATE ON SCHEMA public FROM PUBLIC;");
         Run(ledger, CoinSchema);
+        Run(ledger, CoinFields);
+        PreviewFields(ledger, Scalar(ledger, "SELECT goldcraft_inventory.scenario_ledger()"));
         Run(ledger, "COMMIT");
     }
-    else if (Scalar(ledger, "SELECT to_regprocedure('goldcraft_inventory.scenario_ledger()') IS NULL") == "t")
+    else if (Scalar(ledger, MissingFields) == "t")
     {
-        // R13d migration. Check the original cluster, roles, login and ledger
-        // before changing the schema. One transaction, no new runtime secrets.
+        // Only R13d needs a catalog upgrade. R13e/f keep all existing functions.
         Require(Scalar(ledger, "SELECT pg_get_userbyid(nspowner) FROM pg_namespace"
             " WHERE nspname='goldcraft_inventory'") == "bingsang_coins_owner", RoleConflict);
         const auto idBefore = Scalar(ledger, "SELECT goldcraft_inventory.coin_ledger()");
@@ -210,8 +236,11 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
                 old.database.localPort == port, VerifyError);
         }
         Run(ledger, "BEGIN; SET LOCAL ROLE bingsang_coins_owner;");
-        Run(ledger, CoinSchema);
+        if (Scalar(ledger, "SELECT to_regprocedure('goldcraft_inventory.scenario_ledger()') IS NULL") == "t")
+            Run(ledger, CoinSchema);
+        Run(ledger, CoinFields);
         Require(Scalar(ledger, "SELECT goldcraft_inventory.scenario_ledger()") == idBefore, VerifyError);
+        PreviewFields(ledger, idBefore);
         Run(ledger, "COMMIT");
         std::puts("Upgraded ledger. Existing balances and private files retained.");
     }

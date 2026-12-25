@@ -1,10 +1,12 @@
 # 大灾变金币与四种永久道具
 
-[R13f 累计更新](../../../../docs/release-20261224-r13f.md) 使用同一 PostgreSQL 账本保存已认证 Steam 账号的拾箱金币和道具。M 首页显示已入账余额。局内购买现金独立计算。未配置持久化的服沿用当图金币，先前换图时已经丢失的余额无法追溯恢复。
+同一个 PostgreSQL 账本保存已认证 Steam 账号的拾箱金币和四种道具。M 首页显示已入账余额。局内购买现金独立计算。未配置持久化的服沿用当图金币，先前换图时已经丢失的余额无法追溯恢复。
 
 ## 同机 PostgreSQL 18
 
-将完整 ZIP 解压至服根以外，使用开服账号运行 `CS-R13f/Install-Coins.cmd` 并选择包含 `Start.cmd` 的服根。默认使用回环端口 5432。按提示在本机隐藏输入管理员密码，避免写入聊天、命令行或游戏配置。工具建立专用数据库、无登录权的所有者和受限游戏账号。已有本工具创建的 R13d 账本会先核验集群、角色、账本标识及登录，再在一个事务里升级。已有未知同名库或角色时中止。
+将新版完整 ZIP 解压至服根以外，使用开服账号运行 `Install-Coins.cmd` 并选择包含 `Start.cmd` 的服根。默认使用回环端口 5432。初次建库或首次接入自动补字段时，按提示在本机隐藏输入管理员密码。以后普通补列随服务端更新，使用 `Update-Server.cmd` 即可。游戏进程始终只用受限账号。
+
+新库由工具建立专用数据库、无登录权的所有者和受限游戏账号。R13d 旧币库先核验集群、角色、账本标识及登录，再在一个事务中补齐道具和字段接口。R13e 和 [R13f](../../../../docs/release-20261224-r13f.md) 保留已安装的记账函数，只添加字段接口。已有来源不明的同名库或角色时中止。
 
 [生成器](../../../../tools/coin-store/schema.py) 按以下顺序组合迁移，由[安装器](../../../../tools/coin-store/setup.cpp) 在专用所有者身份下一次执行。
 
@@ -12,17 +14,30 @@
 2. [002_scenario_consumables.sql](sql/002_scenario_consumables.sql) 登记道具 258、259、260、300，若原映射冲突则中止。
 3. [003_loot_coins.sql](sql/003_loot_coins.sql) 保留旧金币接口，兼容回滚。
 4. [004_scenario_store.sql](sql/004_scenario_store.sql) 增加 `scenario_ledger` 与 `scenario_apply`，限定金币、四种道具、单次扣减与关联退款。
+5. [005_scenario_fields.sql](sql/005_scenario_fields.sql) 安装受限的 `scenario_fields` 函数，撤销公共执行权限。安装器仅预览字段清单，服务端首次连接时才登记版本。
 
-本机游戏账号 `bingsang_coins_game` 可连接目标库、使用专用 schema、执行上述受限接口。它不能直接读写账户、库存、事件表，不能执行通用 `apply`。游戏进程不负责创建角色、执行迁移或修改监听、认证和防火墙。
+本机游戏账号 `bingsang_coins_game` 可连接目标库、使用专用 schema、执行上述受限接口。它不能直接读写账户、库存、事件和版本表，不能直接改表或执行通用 `apply`。游戏进程不创建角色，不修改监听、认证和防火墙。
 
 开服后运行 `csol_coin_status`，正常空闲时包含 `last=verified pending=0 engine=present`。命令报告最近一次结果并触发下一次异步检查。若账本标识不符，保留原配置和待办，核实原库。备份数据库、角色及服根的 `.bingsang-coins`，只允许服务账号和运维访问。中断时保留 `.bingsang-coins.installing`。不要把这些目录放到下载站、玩家端或源码仓库。
+
+## 新增普通字段
+
+开发时在 [scenario_fields.hpp](scenario_fields.hpp) 的 `ScenarioFields` 数组末尾追加一条 `表名.字段名.类型`，随新版 `mp.dll` 和安装器一起构建。清单由二进制提供，服主无需维护 SQL。表名限 `account`、`item`、`event`。新列以 `mp_` 开头，后接一个小写字母和至多 43 个小写字母、数字或下划线。支持 `int4`、`int8`、`bool`、`text`、`uuid`、`timestamptz`。新增列允许空值且无默认表达式，读取方须兼容旧行的空值。首项固定为原有的 `account.scenario_started.bool`，含首项共最多 64 项。
+
+[后台连接](postgres.cpp) 在启动和断线重连时先验证本机账本 UUID 和四种道具映射，之后才允许[工作线程](worker.cpp)回放待办。数据库用事务级锁串行处理多个服的连接，按顺序核对 `schema_version.mp_fields` 中的已登记前缀和实际列类型。首次创建这项登记并核对旧发放标志。新字段与登记在同一事务中提交。再次开服只核对，正常交易复用已通过检查的连接。
+
+同名冲突、清单删除或重排、已登记字段丢失、旧发放标志异常都拒绝整批更新。发生错误时保留待办及原账本。排查 `last=rejected` 时先核对包和账本版本、只读检查及权限。锁超时或临时断线由后台重试。恢复正确库及权限后可用 `csol_coin_status` 触发立即复查。回退游戏文件不删除数据库字段，优先恢复与库中清单兼容的服务端。删列、改类型、非空约束、数据回填和接口改动需单独评审迁移。
+
+[字段回归脚本](../../../../tests/csol-persistence/scenario_fields.sql) 仅用于已安装上述五个脚本的隔离初始库。它在事务内切换到游戏角色，覆盖六种类型、只读探测、重名、错误账本、降级、权限及失败回滚。执行结束回滚测试数据。
+
+[同步启动测试](../../../../tests/csol-persistence/field_concurrency.py) 要求单独的 `goldcraft_persistence_test` 测试库，已安装 001 至 005 且从未开服。指定工作区 `--psql`、回环测试端口 `--port` 和 `--confirm-isolated-test-database`，测试连接使用私有 passfile。它把四条游戏角色连接同时挡在事务锁之前，检查此时没有连接持有版本表读锁，再验证首次登记、追加两列、重复启动无写入。测试会在隔离库留下字段。
 
 ## 已配置的外部服务
 
 安装包保留显式服务配置。已有外部账本由维护者单独迁移。外部路径和同机工具的授权范围有差异，见 [postgres.cpp](postgres.cpp) 与 [runtime_config.cpp](runtime_config.cpp)。
 
 1. 由迁移身份备份并确认目标库。按上面四个脚本的顺序核对表、道具映射、接口及授权。003 和 004 的授权语句引用本机运行角色，外部库须先适配现有角色。用迁移身份比较 `goldcraft_inventory.scenario_ledger()` 与原账本 UUID。四个映射不全时检查将失败。
-2. 显式服务模式通过 `scenario_ledger()` 检查账本，执行操作时仍调用通用 `goldcraft_inventory.apply`。运行角色需要目标库 CONNECT、专用 schema USAGE 和上述两个函数的 EXECUTE。应单独限制和审查该角色，避免授予基础表访问权、对象所有权或超级权限。不要向本机安装器创建的角色补授通用接口。
+2. 显式服务模式保持原有权限契约，不调用同机自动补列接口。它通过通用 `goldcraft_inventory.apply` 在事务内核对账本并执行操作。运行角色需要目标库 CONNECT、专用 schema USAGE 和通用函数的 EXECUTE。应单独限制和审查该角色，避免授予基础表访问权、对象所有权或超级权限。不要向本机安装器创建的角色补授通用接口。
 3. 在游戏及下载目录之外建立私有目录。按[配置样例](config.example.json) 设置 `enabled`、数字 `hostAddress`、账本标识、libpq 服务名和相对 outbox 路径。四种道具使用固定资产名，`itemBindings` 保持空数组。按[服务样例](pg_service.example.conf) 配置服务，远程连接启用证书校验，凭据保存在私有文件。
 4. 在开服环境中设置绝对路径 `GOLDCRAFT_CSO_PERSISTENCE_ROOT`、`PGSERVICEFILE`、`PGPASSFILE`。显式设置优先于同机自动发现。确认引擎认证接口、数据库状态、真实拾箱与道具消耗，并在重连、换图和重启后复核同一账号。
 

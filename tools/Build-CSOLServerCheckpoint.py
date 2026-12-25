@@ -116,7 +116,7 @@ def main():
     runtime = artifact.read_bytes() if linked and artifact.is_file() else b''
     postgres = all(token in runtime for token in (
         b'goldcraft_inventory.scenario_apply', b'goldcraft_inventory.scenario_ledger',
-        b'GoldCraft.SteamApproval001', b'csol_coin_status'))
+        b'goldcraft_inventory.scenario_fields', b'GoldCraft.SteamApproval001', b'csol_coin_status'))
     if not args.postgres_root:
         print('Map-only coin build. Do not distribute it for permanent accounts.')
     elif not postgres:

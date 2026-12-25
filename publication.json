@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "native/csol/server/persistence/sql/005_scenario_fields.sql",
+    "tests/csol-persistence/scenario_fields.sql",
     "docs/release-20261224-r13f.md",
     "native/csol/server/persistence/sql/002_scenario_consumables.sql",
     "native/csol/server/persistence/sql/004_scenario_store.sql",
