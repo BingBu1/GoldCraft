@@ -15,6 +15,7 @@ bool lanternOwned{};
 cl_entity_t localPlayer{}, viewModel{};
 pfnUserMsgHook nightMessage{};
 unsigned nativeImpulses{}, kickCommands{};
+int timerLeft{-1};
 struct Surface final:fixture::Surface
 {
     unsigned fills{},texts{};std::array<int,4> key{};
@@ -34,6 +35,10 @@ bool CharacterMenuVisible(){return false;}
 bool ScenarioMapVoteVisible(){return false;}
 bool OwnsLantern() { return test_hint::lanternOwned; }
 float HudStyleScale(){return 1;}
+int human_kick_detail::NativeTimerLeft(int top,int bottom) noexcept
+{
+    return bottom>top ? test_hint::timerLeft : -1;
+}
 void InitializeHumanKickAnimation(){}
 void ResetHumanKickAnimation(){}
 void HumanKickAnimationSnapshot(const scenario::human_kick::Snapshot&,const scenario::human_kick::Snapshot&){}
@@ -116,6 +121,20 @@ int main(int argc,char** argv)
         Check(fake.key[0]==(w-26-10-hintWidth)/2&&fake.key[1]==h-layout.padding-26,"actual F hint follows bottom-center arrow");
         Check(fake.key[0]+26+10+hintWidth<=w-layout.padding&&fake.key[3]<=h-layout.padding,"complete key/text stay inside viewport");
     }
+    fake.width=1920;fake.height=1080;
+    const auto before=fake.fills;
+    test_hint::timerLeft=900;
+    DrawHumanKick(0,0);Paint();
+    const auto offset=custom::StaminaLayout(fake.width,fake.height);
+    Check(fake.fills==before+1 && fake.key[0]+26+10+hintWidth==900-offset.padding &&
+        fake.key[1]==offset.kickY,"real clock moves F to its left on the same bottom edge");
+    test_hint::timerLeft=300;
+    DrawHumanKick(0,0);Paint();
+    Check(fake.fills==before+1 && state.Ready(),"no room beside the clock leaves kick input ready");
+    test_hint::timerLeft=-1;
+    DrawHumanKick(0,0);Paint();
+    Check(fake.fills==before+2 && fake.key[0]==(1920-26-10-hintWidth)/2,
+        "the next frame without the clock restores the exact bottom center");
     allocation_probe::calls=0;allocation_probe::active=true;
     for(int i=0;i<100;++i){HumanKickFrame();DrawHumanKick(0,0);Paint();}
     allocation_probe::active=false;Check(!allocation_probe::calls&&test_hint::reads==1,"warm hint100 frames allocate/read nothing");

@@ -234,6 +234,16 @@ int wmain(int argc,wchar_t**argv)
             "original multiplier and decimal digit atlas placement");
         view.health=100;view.spectator=0;
         Check(ScenarioItemHudActive(),"only a living player with a visible consumable owns the buy-zone anchor");
+        draw.clear();
+        textMenu=true;
+        DrawScenarioRespawnUi(now,0);
+        Check(draw.empty() && ScenarioItemHudActive() && state.Mask()==1 && state.Items()[0].count==11 &&
+            state.Items()[0].cooldownEnd==160,"native menu owns the rows without moving the cart or resetting items");
+        textMenu=false;
+        DrawScenarioRespawnUi(now+10,0);
+        Check(draw.size()==5 && draw[0].x==10 && draw[0].y==273 &&
+            draw[1].y==273+state.CooldownRows(0,now+10) && draw[1].y<286,
+            "first frame after voting resumes native placement with the elapsed cooldown");
         Send("HudIcon",Bytes({0,0}));
         Check(!ScenarioItemHudActive(),"zero visibility mask releases the anchor");
         Send("HudIcon",Bytes({1,0}));

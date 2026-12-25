@@ -124,6 +124,8 @@ struct NativeAmmoIcon { int x{}, y{}; bool enabled{}; };
 std::array<NativeAmmoRun,3> nativeAmmoRuns{};
 std::array<NativeAmmoIcon,2> nativeAmmoIcons{};
 struct { int x{}, y{}, width{}, height{}; bool enabled{}; } nativeAmmoDivider;
+Sprite nativeStopwatch;
+struct { int left{}, top{}, bottom{}; } nativeTimer;
 int nativeAmmoWeapon{};
 bool nativeHudLoaded{}, adjustMoney{}, moneyAnchor{};
 int moneyX{}, moneyY{}, moneyHeight{}, shiftedMoneySprites{};
@@ -297,6 +299,12 @@ void PrepareStyledNativeAmmo(bool hasClip,bool hasPrimary,bool hasSecondary)
 bool HideStyledSprite(int x,int y,const wrect_t* rect)
 {
     if(!drawingNative)return false;
+    // Observe the stock clock without changing its position or drawing it twice.
+    if(Matches(nativeStopwatch,rect))
+    {
+        nativeTimer={x,y,y+rect->bottom-rect->top};
+        return false;
+    }
     const int width=nativeDigits[0].rect.right-nativeDigits[0].rect.left;
     const int height=nativeDigits[0].rect.bottom-nativeDigits[0].rect.top;
     if(width<=0 || height<=0)return false;
@@ -488,10 +496,12 @@ void LoadNativeHudSprites()
             nativeDigitSprites[digit]=engine.pfnSPR_Load(path);
             nativeDigits[digit]={nativeDigitSprites[digit],list[i].rc};
         }
-        if(!std::strcmp(list[i].szName,"buyzone"))
+        const bool buyZone=!std::strcmp(list[i].szName,"buyzone");
+        if(buyZone || !std::strcmp(list[i].szName,"stopwatch"))
         {
             char path[160];std::snprintf(path,sizeof(path),"sprites/%s.spr",list[i].szSprite);
-            nativeBuyZone={engine.pfnSPR_Load(path),list[i].rc};
+            auto& icon=buyZone?nativeBuyZone:nativeStopwatch;
+            icon={engine.pfnSPR_Load(path),list[i].rc};
         }
         constexpr const char* names[]{"dollar","minus","plus"};
         for(int c=0;c<3;++c)if(!std::strcmp(list[i].szName,names[c]))
@@ -710,10 +720,15 @@ void WeaponVideoInit()
     std::fill(std::begin(nativeDigitSprites),std::end(nativeDigitSprites),0);
     for(auto& sprite:nativeDigits)sprite={};
     for(auto& sprite:currency)sprite={};
-    nativeBuyZone={};nativeVitals={};nativeAmmo={};nativeAmmoWeapon=0;
+    nativeBuyZone={};nativeStopwatch={};nativeTimer={};
+    nativeVitals={};nativeAmmo={};nativeAmmoWeapon=0;
     nativeHudLoaded=adjustMoney=moneyAnchor=false;moneyHeight=0;
     ammoIcon={};loadedAmmoId=0;screen={};hudLayout={};
     wideAmmo={};wideAmmoWeapon=wideAmmoIconWidth=0;
+}
+int human_kick_detail::NativeTimerLeft(int top,int bottom) noexcept
+{
+    return nativeTimer.bottom>top && nativeTimer.top<bottom ? nativeTimer.left : -1;
 }
 int WeaponFieldOfView() { return fieldOfView; }
 bool ShouldHideWeaponViewmodel(const cl_entity_t* entity)
@@ -766,6 +781,7 @@ int WeaponRedraw(float time,int intermission)
     if(adjustMoney && !nativeHudLoaded)LoadNativeHudSprites();
     PrepareWideAmmo(intermission);
     moneyAnchor=false;
+    nativeTimer={};
     drawingNative=true;
     const int result=downstream.HUD_Redraw(time,intermission);
     drawingNative=false;

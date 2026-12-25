@@ -290,7 +290,10 @@ void Sprite(wrect_t rectangle, int x, int y, double tint)
 }
 void DrawItems(double now)
 {
-    if (!itemSprite || !engine.pfnSPR_Set || !engine.pfnSPR_DrawAdditive || !HudVisible()) return;
+    // The native text menu owns the same number keys and draws over these rows.
+    // Preserve the server mask, buy-zone anchor and absolute cooldown times.
+    if (!itemSprite || !engine.pfnSPR_Set || !engine.pfnSPR_DrawAdditive || !HudVisible() ||
+        WeaponTextMenuVisible()) return;
     for (unsigned i = 0; i < state.Items().size(); ++i)
     {
         if (!(state.Mask() & (1u << i))) continue;

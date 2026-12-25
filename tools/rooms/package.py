@@ -180,11 +180,12 @@ def notes(original, version):
 3. 新建本机金币库，或旧账本还没有用 R13g 成功升级过，使用平时开服的 Windows 账号双击 Install-Coins.cmd。这一步会连同游戏更新一起完成。选择有 Start.cmd、cs 和 server-settings.json 的原服根。需要时在隐藏提示内输入原 PostgreSQL 管理密码一次。不删除原库或私有目录。默认同机 PostgreSQL 18，端口 5432，管理员 postgres。可用 -CoinPort 和 -CoinAdmin 指定其他端口或管理员名。
 4. 已升级账本的服主双击 Update-Server.cmd 即可。以后 mp.dll 连接时自动补充已登记的普通字段。外部数据库沿用原配置，由维护者核对权限。如果暂不使用持久化，普通更新时跳过建库，临时资产换图会清空。
 5. 升级成功后在服根双击 Check-Rooms.cmd 检查程序、签名和端口。确认原单服已正常退出，再双击 Start-Rooms.cmd。等到 Lobby ready. 再让玩家登录。房间模式使用 Stop-Rooms.cmd 正常关闭。原 Start.cmd 保留给单服，两个入口不能同时占用相同端口。
-6. 延用原有 UDP 游戏穿透和 TCP 更新下载穿透。保持 server-settings.json 中 csPort、httpPort、bindAddress 及玩家能访问的 httpPublicUrl。下载地址须以 /goldcraft/ 结尾。原签名中的游戏入口和启动器中的更新入口未修改。无需为每间房另开穿透。仅转发原两个入口，数据库、内网房间端口、配置和备份保持私有。
+6. 沿用原有 UDP 游戏穿透和 TCP 更新下载穿透。保持 server-settings.json 中 csPort、httpPort、bindAddress 及玩家能访问的 httpPublicUrl。下载地址须以 /goldcraft/ 结尾。原签名中的游戏入口和启动器中的更新入口未修改。无需为每间房另开穿透。仅转发原两个入口，数据库、内网房间端口、配置和备份保持私有。
 7. 默认两间并发房，每间最多 32 人。首次启动会在服根 .bingsang-rooms 中建立独立游戏目录，请预留约两份 cs 游戏文件的可用空间。后续复用并检查变化。开局后运行独立专服，最后一名玩家离开后自动回收。账号的金币和四种永久道具共用同一数据库，房间各有自己的运行状态和待办队列。
 8. 如需改并发房数，停服后在服根创建 UTF-8 文件 rooms.json。例如 {{"rooms":3}}。可设 1 至 12 间。每间从 gameBase 默认 28100 和 steamBase 默认沿用 steamPort 起各需一个本机 UDP 端口，从 httpBase 默认 28200 起需一个本机 TCP 端口。端口冲突时修改 rooms.json 并重跑 Check-Rooms.cmd。请按可用内存、磁盘和 CPU 选择间数。不要删除或转移房间身份文件。
 9. 将新版冰桑启动器.exe 发给所有玩家，客户端签名版 {version}。大厅可创建或加入房间、选图、调节难度与人数、设置房间密码、准备、转让房主、移出成员。房主等队友准备后开始。断开返回大厅，点返回主菜单可回原菜单，点房间大厅可再进入。原版客户端安装目录和键位保留。
-10. 已有 R13g 的服根更新 8 个文件，无新增独立 FastDL 资源。R12 直升的独立下载站按 FastDL-R12-to-R14.csv 同步 253 个游戏资源，保留路径和大小写。R12-to-R14.csv 用于逐项核对。下面保留此前的累计功能说明。
+10. 原生数字菜单展开时让道具栏暂时让位，关掉菜单后按当前冷却和数量恢复。底部 F 提示在有倒计时时避让，普通对局保持底部居中。
+11. 已有 R13g 的服根更新 8 个文件，无新增独立 FastDL 资源。R12 直升的独立下载站按 FastDL-R12-to-R14.csv 同步 253 个游戏资源，保留路径和大小写。R12-to-R14.csv 用于逐项核对。下面保留此前的累计功能说明。
 
 """ + history.rstrip() + """
 

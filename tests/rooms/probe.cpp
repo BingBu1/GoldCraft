@@ -122,13 +122,31 @@ int wmain(int argc,wchar_t** argv) try {
             s.view.current.phase==Phase::Playing;},"UI play",150000);
         return 0;
     }
-    if (mode==L"classic") {
+    if (mode==L"classic" || mode==L"paired") {
         q.map=13;q.grade=4;
         leader.Action(q);
         leader.Action(Op::Start);
         leader.Play();
         Check(leader.state.view.current.map==13 && leader.state.view.current.grade==4,"ticket normalization");
         leader.Query("zs_trap");
+        if (mode==L"paired") {
+            // Keep a real first worker while the graphical client opens a
+            // second room. A bounded, test-only barrier releases the slot.
+            Check(!fs::exists(dir/"release"),"stale paired fixture");
+            auto id=leader.state.view.current.id;
+            auto end=Now()+240000;
+            std::puts("PAIRED_READY");
+            do {
+                leader.api.snapshot(leader.handle,&leader.state);
+                const auto& current=leader.state.view.current;
+                Check(leader.state.link==Link::Online && current.id==id &&
+                    current.phase==Phase::Playing && current.map==13 && current.grade==4,
+                    "first worker changed with second room");
+                if (fs::exists(dir/"release")) break;
+                Sleep(125);
+            } while (Now()<end);
+            Check(fs::exists(dir/"release"),"paired fixture timed out");
+        }
         leader.Action(Op::Leave);
         return 0;
     }

@@ -104,10 +104,19 @@ void Paint()
     if (!root || width <= 0 || height <= 0) return;
     // User-authorized F hint, not an invented original CSO HUD layout.
     constexpr int keySize = 26, gap = 10;
-    const auto layout=scenario::custom::StaminaLayout(width,height,HudStyleScale());
-    if(!layout.width||keySize+gap+hintWidth>width-2*layout.padding)return;
-    const int x = (width-keySize-gap-hintWidth)/2;
+    const float scale = HudStyleScale();
+    const auto layout = scenario::custom::StaminaLayout(width, height, scale);
+    const int span = keySize + gap + hintWidth;
+    if (!layout.width || span > width - 2 * layout.padding) return;
+    int x = (width - span) / 2;
     const int y = layout.kickY;
+    const int timer = human_kick_detail::NativeTimerLeft(y, y + keySize);
+    if (timer >= 0 && timer < x + span)
+    {
+        // Keep the bottom edge. On narrow screens the clock and health take priority.
+        x = timer - layout.padding - span;
+        if (x < 288 * (scale > 0 ? scale : 1) + layout.padding) return;
+    }
     surface->PushMakeCurrent(root, false);
     surface->DrawSetColor(12, 16, 20, 196);
     surface->DrawFilledRect(x, y, x + keySize, y + keySize);

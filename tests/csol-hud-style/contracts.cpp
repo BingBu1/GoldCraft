@@ -62,6 +62,19 @@ void Run()
     for(int i=0;i<5;++i)nativeVitals[i]={2,{i*16,i*16+16,0,16}};
     nativeAmmo={Sprite{3,{0,24,0,24}},Sprite{3,{24,48,0,24}}};
     currency[0]={1,{200,220,0,22}};currency[1]={1,{220,240,0,22}};currency[2]={1,{240,260,0,22}};
+    nativeStopwatch={1,{144,168,72,96}};
+    currentSprite=1;
+    auto otherClock=nativeStopwatch.rect;
+    ++otherClock.left;
+    Check(!HideStyledSprite(580,683,&otherClock) && !nativeTimer.bottom,"an adjacent atlas cell claims no timer row");
+    drawingNative=false;
+    Check(!HideStyledSprite(580,683,&nativeStopwatch.rect) && !nativeTimer.bottom,"custom draws cannot acquire the clock");
+    drawingNative=true;currentSprite=2;
+    Check(!HideStyledSprite(580,683,&nativeStopwatch.rect) && !nativeTimer.bottom,"timer requires its own sprite handle");
+    currentSprite=1;
+    Check(!HideStyledSprite(580,683,&nativeStopwatch.rect) && nativeTimer.left==580 &&
+        nativeTimer.top==683 && nativeTimer.bottom==707,"preserve the native draw and its timer bounds");
+    nativeTimer={};
     const int base=687; // 720 - 22 - floor(22/2), fixed B PE evidence.
     nativeVitalRuns={};PrepareStyledNativeAmmo(true,true,true);currentSprite=1;
     Check(!HideStyledSprite(26,base,&nativeDigits[1].rect),"unanchored shared health digit is not hidden");

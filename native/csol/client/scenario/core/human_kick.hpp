@@ -17,6 +17,8 @@ void HumanKickPredictionFinished(int weapon, int viewmodel, bool presented);
 void ReconcileWeaponAnimation(int weapon, int viewmodel, int sequence, int body, bool newAction = false);
 namespace human_kick_detail
 {
+// Current native HUD pass only. A negative result means the row is free.
+int NativeTimerLeft(int top, int bottom) noexcept;
 // Host snapshots own availability. The native engine routes chat text before
 // dispatching commands; this gate does not bind or synthesize an F key.
 class InputState
