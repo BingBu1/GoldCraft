@@ -1,6 +1,11 @@
 {
   "format": 1,
   "files": [
+    "docs/rooms-oneclick.md",
+    "tools/coin-store/local_admin.hpp",
+    "tools/rooms/OneClick.cs",
+    "tools/rooms/OpenLobby.ps1",
+    "tools/rooms/oneclick.py",
     "docs/release-20261225-r14.md",
     "docs/rooms.md",
     "tools/rooms/deliver.py",

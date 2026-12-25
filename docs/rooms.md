@@ -23,6 +23,8 @@
 
 ## 开服前
 
+可直接使用 [一键更新开服](rooms-oneclick.md)。同一个服主程序就能更新、接手旧单服、在后台开大厅和检查玩家更新。以下为原 ZIP 的手动入口。
+
 从 [R14 累计包](release-20261225-r14.md) 更新原有冰桑服。运行平台为 Windows。保持原 HTTP 更新入口和游戏 UDP 入口，保持原 Windows 服务账号。首次启动按并发房间数准备独立游戏目录，先确认有足够可用空间。开局时才启动对应的 ReHLDS 进程。
 
 1. 备份服根、数据库和角色，包括 `.bingsang-coins`、`.bingsang-current-update` 与已有的 `.bingsang-rooms`。等当前对局结束，用原入口正常停止单服。

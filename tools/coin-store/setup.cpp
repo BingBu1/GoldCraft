@@ -2,6 +2,7 @@
 // Only this operator tool can create a local PostgreSQL ledger. The game
 // process can request bounded, additive field updates after this bootstrap.
 #include "files.hpp"
+#include "local_admin.hpp"
 #include "../../native/csol/server/persistence/runtime_config.hpp"
 #include "../../native/csol/server/persistence/scenario_fields.hpp"
 #include <libpq-fe.h>
@@ -17,6 +18,8 @@ using Connection = std::unique_ptr<PGconn, decltype(&PQfinish)>;
 constexpr char RoleConflict[] = "Existing database or role is not owned by this installation. Nothing was reset.";
 constexpr char VerifyError[] = "Coin ledger verification failed. Check the private folder, PostgreSQL port, SCRAM and permissions.";
 
+struct LoginError : std::runtime_error { using std::runtime_error::runtime_error; };
+
 Connection Connect(const char* db, const char* user, const std::string& port, const char* password, const char* passfile)
 {
     const char* keys[]{"hostaddr", "host", "port", "dbname", "user", "password", "passfile",
@@ -25,8 +28,8 @@ Connection Connect(const char* db, const char* user, const std::string& port, co
         "scram-sha-256", "disable", "disable", "5", "BingSangCoinSetup",
         "-c search_path=pg_catalog -c statement_timeout=30000 -c lock_timeout=5000", nullptr};
     Connection c(PQconnectdbParams(keys, values, 0), PQfinish);
-    Require(c && PQstatus(c.get()) == CONNECTION_OK && PQconnectionUsedPassword(c.get()),
-        "Cannot log in to local PostgreSQL. Check the service, port, login and SCRAM-SHA-256 authentication.");
+    if (!c || PQstatus(c.get()) != CONNECTION_OK || !PQconnectionUsedPassword(c.get()))
+        throw LoginError("Cannot log in to local PostgreSQL. Check the service, port, login and SCRAM-SHA-256 authentication.");
     PQsetNoticeProcessor(c.get(), [](void*, const char*) {}, nullptr);
     Require(PQserverVersion(c.get()) >= 180000, "PostgreSQL 18 or later required.");
     return c;
@@ -64,13 +67,14 @@ void PreviewFields(PGconn* db, const std::string& ledger)
         std::string_view(PQgetvalue(result.get(), 0, 0)) == "t", VerifyError);
 }
 
-bool Check(const fs::path& root, const fs::path& dir, bool detectLegacy = false)
+bool Check(const fs::path& root, const fs::path& dir, bool detectLegacy = false, std::string* existingPort = nullptr)
 {
     const std::array resources{root / L"cs/cstrike", root / L"cs/cstrike_downloads", root / L"cs/launcher-public"};
     Configuration cfg;
     std::string reason;
     Require(LoadLocalCoins(dir, resources, cfg, reason), VerifyError);
     auto login = Connect(CoinDatabase, CoinUser, cfg.database.localPort, nullptr, cfg.database.localPassfile.c_str());
+    if (existingPort) *existingPort = cfg.database.localPort;
     Run(login.get(), "BEGIN READ ONLY");
     Require(Scalar(login.get(), R"SQL(
         SELECT current_user='bingsang_coins_game'
@@ -106,7 +110,7 @@ bool Check(const fs::path& root, const fs::path& dir, bool detectLegacy = false)
     return true;
 }
 
-void Setup(const fs::path& root, const std::string& port, const std::string& user, bool fileLogin)
+void Setup(const fs::path& root, std::string port, const std::string& user, bool fileLogin, bool remember)
 {
     const auto dest = root / CoinDirectory;
     const bool upgrading = Exists(dest);
@@ -115,25 +119,42 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
     if (upgrading)
     {
         Require(!Exists(staging), "Conflicting setup folders. Preserve both and inspect before continuing.");
-        if (Check(root, dest, true))
+        std::string existingPort;
+        if (Check(root, dest, true, &existingPort))
         {
             std::puts("Already configured. No changes.");
             return;
         }
+        if (remember) port = existingPort;
+        Require(port == existingPort, "Existing ledger uses a different port. No changes made.");
         std::puts("Existing ledger detected. Enabling automatic field updates with the local PostgreSQL administrator.");
     }
     Require(fs::path((stage / L"pgpass.conf").string()) == stage / L"pgpass.conf",
         "The server path is not representable for libpq on this system.");
     Secret admin;
+    LocalAdmin local(port, user);
+    bool cached = remember && local.Read(admin);
     if (fileLogin)
         Require(std::getenv("PGPASSFILE") && *std::getenv("PGPASSFILE"), "A private administrator passfile is required.");
-    else
+    else if (!cached)
         ReadPassword(admin);
     auto connect = [&](const char* db) {
         return Connect(db, user.c_str(), port, fileLogin ? nullptr : admin.text.c_str(),
             fileLogin ? std::getenv("PGPASSFILE") : nullptr);
     };
-    auto management = connect("postgres");
+    Connection management(nullptr, PQfinish);
+    try { management = connect("postgres"); }
+    catch (const LoginError&)
+    {
+        DWORD mode{};
+        if (!cached || !GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode)) throw;
+        std::puts("Saved login unavailable. Enter the current administrator password to continue.");
+        SecureZeroMemory(admin.text.data(), admin.text.size());
+        admin.text.clear();
+        ReadPassword(admin);
+        cached = false;
+        management = connect("postgres");
+    }
     auto* db = management.get();
     Require(Scalar(db, "SELECT rolsuper FROM pg_roles WHERE rolname=current_user") == "t",
         "Installation and upgrade require the local PostgreSQL administrator.");
@@ -246,7 +267,12 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
     }
     const auto ledgerId = Scalar(ledger, "SELECT ledger FROM goldcraft_inventory.schema_version WHERE singleton AND version=1");
     Require(EventId::Parse(ledgerId).has_value(), "The database has no valid ledger identity.");
-    if (upgrading) { Check(root, dest); return; }
+    if (upgrading)
+    {
+        Check(root, dest);
+        if (remember && !cached) local.Remember(admin);
+        return;
+    }
     const auto config = "{\"enabled\":true,\"service\":\"bingsang_coins\",\"hostAddress\":\"127.0.0.1\","
         "\"ledger\":\"" + ledgerId + "\",\"outboxDirectory\":\"outbox\",\"itemBindings\":[]}\n";
     if (!Exists(cfg)) SaveNew(cfg, config);
@@ -255,6 +281,7 @@ void Setup(const fs::path& root, const std::string& port, const std::string& use
     Require(MoveFileExW(stage.c_str(), dest.c_str(), MOVEFILE_WRITE_THROUGH) != 0,
         "Setup validated but private folder activation failed. Retain it and rerun the installer.");
     Check(root, dest);
+    if (remember && !cached) local.Remember(admin);
     std::puts("Permanent coins and all four scenario items enabled for authenticated Steam accounts on next server start.");
 }
 }
@@ -290,8 +317,11 @@ int wmain(int argc, wchar_t** argv)
                 std::stoi(port) <= 65535, "Invalid local port.");
             Require(!user.empty() && user.size() <= 63 && user.find_first_not_of(
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == user.npos, "Invalid administrator name.");
-            Require(argc == 5 || std::wstring_view(argv[5]) == L"--admin-passfile", "Invalid setup option.");
-            Setup(root, port, user, argc == 6);
+            const std::wstring_view option = argc == 6 ? argv[5] : L"";
+            const bool passfile = option == L"--admin-passfile";
+            const bool remember = option == L"--remember-admin";
+            Require(argc == 5 || passfile || remember, "Invalid setup option.");
+            Setup(root, port, user, passfile, remember);
         }
         return 0;
     }

@@ -36,7 +36,7 @@ def main():
     rapid = ROOT / 'external/MetaHookSv-20261007/MetaHook/thirdparty/rapidjson/include'
     sources = [HERE / 'setup.cpp'] + [STORE / (n + '.cpp') for n in ('types', 'config', 'runtime_config', 'postgres')]
     libraries = [prefix / 'lib' / (n + '.lib') for n in ('libpq', 'pgcommon', 'pgport', 'libssl', 'libcrypto')]
-    inputs = [cc, ld, HERE / 'files.hpp', HERE / 'schema.py', Path(__file__), *sources, *libraries,
+    inputs = [cc, ld, HERE / 'files.hpp', HERE / 'local_admin.hpp', HERE / 'schema.py', Path(__file__), *sources, *libraries,
               *sorted(STORE.glob('*.hpp')), *(STORE / 'sql' / name for name in (*BASE, FIELDS)),
               prefix / 'include/libpq-fe.h', prefix / 'include/postgres_ext.h', rapid / 'rapidjson/document.h']
     identities = {str(p): digest(p) for p in inputs}

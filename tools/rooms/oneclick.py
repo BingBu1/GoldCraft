@@ -1,0 +1,139 @@
+"""Create a one-file operator tool without replacing the issued server ZIP.
+
+Preserve the payload, release ID, signed game files and rollback transaction.
+Only the operator entry and its local bootstrap helper change.
+"""
+from pathlib import Path
+import argparse
+import json
+import os
+import re
+import runpy
+import subprocess
+import zipfile
+
+from package import DIRECTORY, ROOT, digest, folder, once, put, utf
+
+HERE = Path(__file__).resolve().parent
+SERVER = '793dfd687057f2fec37089614129a652b7efb0690a6dc1d09b91390197f98edf'
+OLD_SETUP = 'ed94db942a9fd5f5e2b892f1d84d229c30a8ae2314205cbd4ff4ae9783228ffa'
+APP = '冰桑一键更新开服.exe'
+
+
+def integrate(src, setup):
+    src = once(src, OLD_SETUP, setup)
+    src = once(src, '[switch]$CoinAdminPassfile)', '[switch]$CoinAdminPassfile,[switch]$OpenRooms)')
+    src = once(src, "$lifecycle=$null;$safeToStart=$false", """$lifecycle=$null;$safeToStart=$false;$roomInstalled=$false
+. (Join-Path $PSScriptRoot 'OpenLobby.ps1')
+if($OpenRooms -and ($NoRestart -or $Restore -or $Plan)){throw 'Invalid automatic start options.'}""")
+    src = once(src, "if($CoinAdminPassfile){$coinArgs+='--admin-passfile'}",
+               "if($CoinAdminPassfile){$coinArgs+='--admin-passfile'}else{$coinArgs+='--remember-admin'}")
+    src = once(src, "if($coinInstalled){Write-Host '旧库首次启用自动补字段时需本机管理员授权，保留原账本和道具。以后普通新增字段由 mp.dll 开服时处理。'}",
+               "if($coinInstalled){Write-Host '正在核对原账本。已开通的账本不会请求管理员密码。'}")
+    src = once(src, '永久金币和四种道具库已核验。开服后请在服务端控制台输入 csol_coin_status 查看连接状态。',
+               '永久金币和四种道具库已核验。')
+    src = once(src, '如需密码，请在接下来的提示中输入数据库管理员密码。输入时屏幕不显示字符。',
+               '如果是首次建库，请使用本机 PostgreSQL 管理员。')
+    src = once(src, '        & $coinSetup @coinArgs', """        if(!$CoinAdminPassfile){Write-Host '首次授权使用当前 Windows 用户的本机凭据。仅缺少或已失效时隐藏输入，核验成功后由 Windows 保管。'}
+        & $coinSetup @coinArgs""")
+    src = once(src, "    if(!$coinNew -and !$rows.Count -and (!$journal -or $journal.status -ne 'prepared')){Write-Host 'Already current. No files copied.';exit 0}",
+               """    if(!$rows.Count -and (!$journal -or $journal.status -ne 'prepared')){
+        if($OpenRooms){
+            if(Test-ExistingLobby $target){
+                Write-Host '房间大厅已经运行，保留当前服务和对局。'
+                exit 0
+            }
+        }elseif(!$coinNew){Write-Host 'Already current. No files copied.';exit 0}
+    }""")
+    src = once(src, "    if(!$rows.Count){Write-Host 'Already current. No files copied.';exit 0}",
+               "    if(!$rows.Count){$roomInstalled=$true;Write-Host 'Already current. No files copied.';exit 0}")
+    src = once(src, "    Write-Host '首次切换到房间模式时，先正常关闭原单服，再运行服根的 Start-Rooms.cmd。玩家请使用新版冰桑启动器。'",
+               "    $roomInstalled=$true")
+    src = once(src, "    try{End-ServerUpdate $lifecycle $safeToStart}", """    try{
+        if($OpenRooms -and $roomInstalled -and $safeToStart){Complete-RoomSwitch $lifecycle}
+        else{End-ServerUpdate $lifecycle $safeToStart}
+    }""")
+    return src
+
+
+def create(server, setup, output):
+    server, setup = server.absolute(), setup.absolute()
+    if server.resolve() != server or digest(server) != SERVER:
+        raise ValueError('Expected the original verified R14 server ZIP')
+    if setup.resolve() != setup or not setup.is_relative_to(ROOT/'build'):
+        raise ValueError('Use the workspace coin setup build')
+    receipt = json.loads((setup.parent/'receipt.json').read_bytes())
+    if (not receipt['success'] or receipt['sha256'] != digest(setup) or
+            str(ROOT/'tools/coin-store/local_admin.hpp') not in receipt['inputs'] or
+            any(digest(Path(path)) != sha for path, sha in receipt['inputs'].items())):
+        raise ValueError('Build the verified Windows Credential Manager integration first')
+    build = folder(output)
+    work = folder(build/DIRECTORY)
+    with zipfile.ZipFile(server) as archive:
+        files = {entry.split('/')[1]: archive.read(entry) for entry in archive.namelist()
+                 if entry.startswith(DIRECTORY+'/') and entry.count('/') == 1}
+        if len(files) != len(archive.infolist()) or len(files) != 20:
+            raise ValueError('Unexpected package layout')
+    src = files['Update-Server.ps1'].decode('utf-8-sig').replace('\r\n', '\n')
+    default, = re.findall(r"\$TargetDirectory='([^']+)'", src)
+    manifest = json.loads(files['update-manifest.json'].decode('utf-8-sig'))
+    pins = {x['path']: x['sha256'] for x in manifest['files']}
+    if manifest['release'] != '20261225-R14' or len(pins) != 604:
+        raise ValueError('Unexpected game release')
+    rows = [p for p in pins if p.endswith('/RoomLink.dll')]
+    link, = rows
+    if link != 'cs/launcher-public/blobs/'+pins[link]+'/RoomLink.dll':
+        raise ValueError('Missing room library')
+    files['CoinSetup.exe'] = setup.read_bytes()
+    files['Update-Server.ps1'] = utf(integrate(src, receipt['sha256']))
+    files['OpenLobby.ps1'] = utf((HERE/'OpenLobby.ps1').read_text('utf-8-sig'))
+    # Only the updater, its required files and license texts travel in the EXE.
+    for name, data in files.items():
+        if name.endswith(('.ps1', '.exe', '.cab', '.xml', '.json')) or name.startswith('LICENSE-'):
+            put(work/name, data)
+    runpy.run_path(str(ROOT/'tools/server-update-lifecycle/package.py'))['enable'](work, refresh_sums=True)
+    for name in ['update-manifest.json', 'data.cab', 'release-public-key.xml']:
+        if (work/name).read_bytes() != files[name]:
+            raise ValueError('A game payload changed')
+    package = build/'installer.zip'
+    with zipfile.ZipFile(package, 'x', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for path in sorted(work.iterdir()):
+            z.write(path, path.name, compress_type=zipfile.ZIP_STORED if path.suffix == '.cab' else zipfile.ZIP_DEFLATED)
+    with zipfile.ZipFile(package) as z:
+        if z.testzip() or any(z.read(p.name) != p.read_bytes() for p in work.iterdir()):
+            raise ValueError('Embedded payload changed')
+    metadata = dict(package=digest(package), default=default, manifest=pins['cs/launcher-public/manifest.json'],
+                    link=pins[link], room=pins['RoomHost.exe'])
+    meta = put(build/'release.json', json.dumps(metadata, sort_keys=True).encode('utf-8'))
+    source = HERE/'OneClick.cs'
+    compiler = Path(os.environ['SystemRoot'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    exe = build/APP
+    inputs = {str(p.relative_to(ROOT)): digest(p) for p in [source, Path(__file__), HERE/'OpenLobby.ps1',
+              HERE/'package.py', ROOT/'tools/server-update-lifecycle/package.py',
+              ROOT/'tools/server-update-lifecycle/Lifecycle.ps1', ROOT/'tools/coin-store/local_admin.hpp',
+              ROOT/'tools/coin-store/setup.cpp', ROOT/'tools/coin-store/build.py']}
+    env = dict(os.environ, TEMP=str(build), TMP=str(build))
+    with (build/'compile.log').open('xb') as log:
+        subprocess.run([compiler, '/nologo', '/codepage:65001', '/target:exe', '/platform:x64', '/optimize+',
+                        '/checked+', '/warnaserror+', '/reference:System.IO.Compression.dll',
+                        '/reference:System.Web.Extensions.dll', '/resource:'+str(package)+',installer',
+                        '/resource:'+str(meta)+',release', '/out:'+str(exe), source], cwd=build,
+                       env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
+                       check=True, timeout=120)
+    if (any(digest(ROOT/key) != sha for key, sha in inputs.items()) or digest(server) != SERVER or
+            digest(setup) != receipt['sha256'] or digest(package) != metadata['package'] or
+            exe.stat().st_size < package.stat().st_size):
+        raise ValueError('Input drift')
+    info = dict(verified=True, release=manifest['release'], sourceServer=SERVER, sha256=digest(exe),
+                bytes=exe.stat().st_size, package=digest(package), setup=receipt['sha256'], inputs=inputs,
+                manifest=digest(work/'update-manifest.json'), payload=digest(work/'data.cab'))
+    put(build/'verified.json', json.dumps(info, indent=2).encode('utf8'))
+    print('Built', APP, info['bytes'], info['sha256'])
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ['server', 'setup', 'output']:
+        parser.add_argument('--'+key, type=Path, required=True)
+    a = parser.parse_args()
+    create(a.server, a.setup, a.output)
