@@ -38,10 +38,52 @@ def compare_art(root,frame,cycle):
     return errors
 
 
+def inspect_cels(root, poses):
+    """Reject opaque paper cutouts, lost toe shapes and skipped head exposures."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/client-launcher/cinematic'))
+    from kitten import Kitten, turn_index, ink
+    # A dark stray pixel in a panel corner must not turn the whole page
+    # opaque. Interior eye highlights remain inside the outline.
+    panel = np.full((32, 32, 3), 216, np.uint8)
+    panel[0, 0] = panel[7:25, 7:25] = 48
+    panel[10:15, 10:16] = 224
+    alpha = ink(panel)
+    assert alpha[2, 2] == 0 and alpha[12, 12] == 1
+
+    kitten = Kitten(root.parent / 'art')
+    count = len(kitten.turn)
+    order = [turn_index(p['look']) for p in poses]
+    assert count >= 38 and set(order) == set(range(count))
+    assert sum(abs(b-a) for a,b in zip(order, order[1:])) == 2*(count-1)
+    assert max(abs(b-a) for a,b in zip(order, order[1:])) == 1
+    areas = []
+    centers = []
+    for pic, left, top in kitten.turn:
+        im = np.asarray(pic)
+        yy,xx = np.indices(im.shape[:2])
+        dark = (im[:,:,1] + .74*(255-im[:,:,3]) < 96)
+        inside = dark & (left+xx > 850) & (left+xx < 1120) & (top+yy < 220)
+        areas.append(int(inside.sum()))
+        assert 23000 <= areas[-1] <= 32000
+        centers.append((float(xx[inside].mean()+left), float(yy[inside].mean()+top)))
+    step = float(np.max(np.linalg.norm(np.diff(centers, axis=0), axis=1)))
+    assert step < 7, step
+    hind, fore = kitten.feet.cels
+    for seq, minimum in [(hind, 18), (fore, 12)]:
+        assert len(seq) >= minimum and seq[0][0] == 0
+        assert all(q < r < 1 for (q,_),(r,_) in zip(seq,seq[1:]))
+        indices = {max(i for i,(q,_) in enumerate(seq) if q <= p['legs'][j][4])
+                   for p in poses for j in ((0,1) if seq is hind else (2,3))}
+        assert len(indices) == len(seq)
+    return dict(headAngles=count, rearLegDrawings=len(hind), foreLegDrawings=len(fore),
+                maximumHeadStep=round(step,3), headInkRange=[min(areas), max(areas)])
+
+
 def verify(root):
     art = root / 'artwork'
     cues = json.loads((root / 'cues.json').read_bytes())
     poses = json.loads((root / 'poses.json').read_bytes())
+    cels = inspect_cels(root, poses)
     expected = []
     support = []
     for n, pose in enumerate(poses):
@@ -90,7 +132,7 @@ def verify(root):
         assert not f.read()
     delta=np.array([cv.absdiff(frames[i-1],im).mean() for i,im in enumerate(frames)])
     assert delta.min()>0 and delta[0]<np.percentile(delta,99)*1.5
-    print(json.dumps(dict(frames=count, meanInkError=errors, supports=min(support), contactEvents=len(cues),
+    print(json.dumps(dict(frames=count, paintedCels=cels, meanInkError=errors, supports=min(support), contactEvents=len(cues),
           maxPlantedDriftPixels=max(residual), maxAudioPeak=int(abs(s).max()),
           seamDifference=float(delta[0]), medianDifference=float(np.median(delta)),
           peakDifference=float(delta.max())),indent=2))

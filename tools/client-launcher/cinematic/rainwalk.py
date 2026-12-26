@@ -94,6 +94,8 @@ class Rainwalk:
             waves=smooth(2.5*(1-((x-u)/rx)**2-((y-v)/ry)**2))
             mirror=smooth((y-v)/12)*smooth((77-abs(x-u))/46)
             a=np.maximum(a,np.maximum(waves,mirror))
+        # Keep the moving feet out of the reflection plate.
+        a*=1-self.kitten.area
         return surface(rgba(im[585:,459:1111],a[585:,459:1111]))
     def street(self,c,n,k,t):
         blit(c,self.base,0,0)

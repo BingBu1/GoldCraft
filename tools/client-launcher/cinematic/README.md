@@ -5,8 +5,9 @@
 ## 原画和动画
 
 - `stage.py` 在 Blender 中记录 480 帧的正交机位、四肢、肩、髋、尾和头部朝向。它导出动作参考和时间表。最终画面由二维绘制器生成。
-- `kitten.py` 使用同一场景的背影和回眸原画。停步回望时整只猫沿用原画，眨眼只改变眼睑覆盖的局部。转头选取 20 个中间角度，两端加上背影和回望共 22 个角度。行走时按步态表计算脚爪位置和关节弯曲，沿原画的腿部轮廓取色。每个画面单独合成，部分角度会保持多帧。
-- `rainwalk.py` 合成跟拍、脚下倒影、前后雨丝、湿毛与行尸靴子。原画放在输出目录同级的 `art`，需要 `alley.png`、`alleyrear.png`、`alleycross.png`、`cleanstreet.png`、`alleyplate.png`、`head01.png`、`head12.png`、`head23.png` 和 `head34.png`。最后四张按 4 列 2 行切格。
+- `kitten.py` 选取 36 张转头补绘，连同原画的两个端点共 38 个头部角度。用耳尖、下颌和面颊的实际位置对位。停步时使用完整回望原画，眨眼局部替换七档眼睑。前腿用 12 张画稿，后腿用 18 张。每张腿稿以实际趾尖和肢体轴为锚点，沿动作表逐帧摆放。部分画稿会连续使用几帧，躯干和尾巴保留原画图层。480 帧均为独立合成的画面。
+- `rainwalk.py` 合成跟拍、水面倒影、远近雨丝、落水和行尸的脚步。原画放在输出目录同级的 `art`，需要 `alley.png`、`alleyrear.png`、`eyelid.png`、`cleanstreet.png` 和 `alleyplate.png`。`eyelid.png` 按四列两行切格。
+- 新补绘在同级 `art9` 目录。三列两行的转头稿文件名为 `turn01`、`turn23`、`turn34`、`bridge01`、`bridgenape`、`bridge12`、`bridgeprofile`、`bridge23`、`bridge34`。单行六张的腿稿为 `front9`、`reach9`、`hind9`、`roll9`、`swing9`、`extend9`。全部使用 PNG。各格的确切选取顺序和对位在 `TURN`、`FORE` 和 `HIND` 中。
 - `foley.py` 按同一动作表剪辑实录。猫爪用湿地触水拟音，靴底叠加涉水与踩石声。动态首页默认开启环境音，右侧扬声器按钮和设置页可保存静音选择。播放器在恢复播放时按当前时间点旋转立体声采样。
 - `pack.py` 生成 `scene.frames` 和 `poster.jpg`。WPF 在后台用 WIC 解码并提交冻结的图像。游戏初检锁与播放独立。
 
