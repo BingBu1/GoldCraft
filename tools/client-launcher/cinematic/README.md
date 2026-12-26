@@ -11,6 +11,17 @@
 - `foley.py` 按同一动作表剪辑实录。猫爪用湿地触水拟音，靴底叠加涉水与踩石声。动态首页默认开启环境音，右侧扬声器按钮和设置页可保存静音选择。播放器在恢复播放时按当前时间点旋转立体声采样。
 - `pack.py` 生成 `scene.frames` 和 `poster.jpg`。WPF 在后台用 WIC 解码并提交冻结的图像。游戏初检锁与播放独立。
 
+## 按成片配音
+
+整镜头动画用剪辑确定的落脚表。逐帧查看足掌触及水面的时刻，记录在按播放顺序排列的 JSON 数组中。每行依次为从 0 开始的画格序号、脚名、画面中的 x 和 y 像素坐标、音量倍率。坐标原点在 1440×810 画面的左上角，左右按观察者所见标记。前爪用 `front-L`、`front-R`，后爪用 `hind-L`、`hind-R`，靴子用 `boot-L`、`boot-R`。范围为 0 至 479 帧，增益大于 0 且不超过 2。
+
+```bash
+python tools/client-launcher/cinematic/foley.py "$stage" "$ART_ROOT/field" --contacts "$stage/contacts.json"
+python tests/client-launcher-ui/verify_rain.py --foley-only
+```
+
+新版只剪取实际涉水的靴声，用较轻的湿砾石声表现猫爪，左右声像跟随接触点。雨声在片尾以等功率交叉淡化接回开头。跨过接缝的脚步保留完整声尾。剪辑结果写入 `artwork/rain.wav`，`cues.json` 另记各次剪辑在实录中的起始标记。未指定 `--contacts` 时仍按旧动作表还原原有版本。
+
 ## 录音来源
 
 以下 Freesound 录音页面均标为 CC0。制作时使用公开的高质量 MP3 试听文件，先转为 44100 Hz、双声道、16 位小端 PCM WAV，以录音编号命名。录音和生成物不随源码分发。

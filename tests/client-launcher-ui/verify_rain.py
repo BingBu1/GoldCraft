@@ -10,6 +10,39 @@ import cv2 as cv
 import numpy as np
 
 
+def inspect_foley():
+    """Check the editor's cue interpretation and circular placement without field assets."""
+    import tempfile
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/client-launcher/cinematic'))
+    from foley import FPS, LENGTH, RATE, place, read_contacts
+
+    with tempfile.TemporaryDirectory() as folder:
+        sheet = Path(folder) / 'events.json'
+        valid = [[0, 'hind-L', 632, 706, .88], [479, 'boot-R', 1310, 505, 1.15]]
+        sheet.write_text(json.dumps(valid))
+        assert read_contacts(sheet) == valid
+        for bad in ([], valid[::-1], valid[:1] * 2, [[480, 'boot-L', 50, 600, .90]],
+                    [[-1, 'boot-L', 70, 600, .90]], [[31, 'front-R', 1440, 600, 1]],
+                    [[50, 'unknown', 900, 700, 1]], [[1, 'hind-R', 672, 620, 0]]):
+            sheet.write_text(json.dumps(bad))
+            try:
+                read_contacts(sheet)
+            except ValueError:
+                continue
+            raise AssertionError(f"Accepted invalid contact {bad!r}")
+
+    for pan in (-.7, .7):
+        center = np.zeros((LENGTH, 2))
+        loop = np.zeros_like(center)
+        sample = np.linspace(-.3, .5, 4700)
+        place(center, sample, 119, .030, pan)
+        place(loop, sample, 479, .030, pan)
+        assert np.array_equal(loop, np.roll(center, -120 * RATE // FPS, axis=0))
+        assert np.count_nonzero(loop[:500]) and np.count_nonzero(loop[-500:])
+        energy = (loop * loop).sum(axis=0)
+        assert energy[int(pan > 0)] > 4 * energy[int(pan < 0)]
+
+
 def compare_art(root,frame,cycle):
     """Compare the shipped glance to the registered ink, including the paws."""
     path = root.parent / 'art' / 'alley.png'
@@ -139,4 +172,6 @@ def verify(root):
 
 
 if __name__=='__main__':
-    verify(Path(sys.argv[1]))
+    inspect_foley()
+    if sys.argv[1:] != ['--foley-only']:
+        verify(Path(sys.argv[1]))
