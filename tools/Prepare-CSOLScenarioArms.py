@@ -23,7 +23,7 @@ SPAWN_SOUND = "sound/zombi/zombi_box.wav"
 SPAWN_DIGEST = "e01460d170d78590dc072898210aec98c0db718240b98be8b78adfaede0bf906"
 EVENTS = ("ak47l", "mp7a1d_left", "mp7a1d_right", "svdex", "svdex2")
 SOUNDS = ("ak_long-1", "Dmp7-1", "svdex-1", "svdex-launcher", "svdex_Exp", "debris1", "debris2", "debris3")
-SPRITES = ("smoke", "fexplo", "eexplo", "zbt_supplybox", "scope_vip_grenade")
+SPRITES = ("smoke", "muzzleflash12", "fexplo", "eexplo", "zbt_supplybox", "scope_vip_grenade")
 HUD = {
     "ak47l": (("weapon", "640hud32", 0, 0, 170, 45), ("weapon_s", "640hud32", 0, 45, 170, 45),
               ("ammo", "640hud7", 72, 72, 24, 24)),

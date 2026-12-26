@@ -71,8 +71,15 @@ void Balance(Fixture& f, CBasePlayer* player, std::int64_t expected)
 void Pick(Engine& e, Fixture& f, edict_t* box)
 {
     const int money = f.player->m_iAccount;
+    // Touch just after the normal expiration tick, the worst case for
+    // accidentally polling the receipt on the one-second expiration clock.
+    e.api.pfnThink(box);
+    Require(box->v.nextthink > e.globals.time, "ordinary expiry check is not a per-frame poll");
+    const auto start = std::chrono::steady_clock::now();
     e.api.pfnTouch(box, f.player->edict());
     e.api.pfnTouch(box, f.player->edict());
+    Check((box->v.effects & EF_NODRAW) && box->v.nextthink > 0 && box->v.nextthink <= e.globals.time,
+          "accepted touch immediately hides the box and schedules the next physics pass");
     Check(!(box->v.flags & FL_KILLME), "a merely queued pickup is not consumed");
     auto retry = std::chrono::steady_clock::now() + std::chrono::milliseconds(550);
     Until([&] {
@@ -84,10 +91,14 @@ void Pick(Engine& e, Fixture& f, edict_t* box)
             retry += std::chrono::milliseconds(550);
             e.api.pfnTouch(box, f.player->edict());
         }
-        e.api.pfnThink(box);
+        e.globals.time += .01f;
+        if (box->v.nextthink > 0 && box->v.nextthink <= e.globals.time)
+            e.api.pfnThink(box);
         return (box->v.flags & FL_KILLME) != 0;
     }, "durable outbox receipt retires the actual pickup");
     e.api.pfnTouch(box, f.player->edict());
+    std::cout << "touchToRemovalMs=" <<
+        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - start).count() << '\n';
     Check(f.drops->Rewards().empty() && f.drops->PendingRewardCount() == 2, "one reward despite repeated Touch");
     Check(f.player->m_iAccount == money, "CS money untouched");
 }
@@ -121,6 +132,7 @@ void Scenario(Engine& e, std::string_view mode, std::int64_t expected)
         e.api.pfnTouch(boxes[0], f.player->edict());
         e.api.pfnThink(boxes[0]);
         Check(!(boxes[0]->v.flags & FL_KILLME) && f.drops->PendingRewardCount() == 3, "pending identity cannot collect");
+        Check(!(boxes[0]->v.effects & EF_NODRAW), "an unaccepted submission stays visible");
         approved = true;
         e.globals.time += 1.0f;
         e.api.pfnTouch(boxes[0], other->edict());
@@ -133,7 +145,8 @@ void Scenario(Engine& e, std::string_view mode, std::int64_t expected)
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             loot::Poll();
             e.api.pfnThink(boxes[0]);
-            Check(!f.drops->CoinBalance(*f.player) && !(boxes[0]->v.flags & FL_KILLME), "broken configuration preserves the box");
+            Check(!f.drops->CoinBalance(*f.player) && !(boxes[0]->v.flags & FL_KILLME) &&
+                !(boxes[0]->v.effects & EF_NODRAW), "broken configuration preserves a visible box");
             return;
         }
         if (mode == "offline" || mode == "resume")

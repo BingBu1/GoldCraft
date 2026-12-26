@@ -616,7 +616,7 @@ index 70cdd7d..4ad0af7 100644
  	float SetBoneController(int iController, float flValue = 0.0f);
  	void InitBoneControllers();
 diff --git a/regamedll/dlls/client.cpp b/regamedll/dlls/client.cpp
-index daee11d..2d7cc56 100644
+index daee11d..2f6898b 100644
 --- a/regamedll/dlls/client.cpp
 +++ b/regamedll/dlls/client.cpp
 @@ -1,4 +1,47 @@
@@ -1684,13 +1684,13 @@ index daee11d..2d7cc56 100644
  				}
  				else
  				{
-+					// Keep the native ammo array index safe. Our predictor also
-+					// consumes reserve for extended types such as 46mm.
++					// Keep extended indices out of the stock array. Only a matched,
++					// registered extension may advertise its reserve to the predictor.
  					cd->vuser4.x = -1.0;
 -					cd->vuser4.y = 0;
 +					const int ammo = weapon->m_iPrimaryAmmoType;
 +					cd->vuser4.y = cd->m_iId == II.iId && ammo >= MAX_AMMO_SLOTS &&
-+						ammo < CSOL_AmmoSlotCount() && CSOL_ScenarioArm(*weapon)
++						ammo < CSOL_AmmoSlotCount() && weapon->m_iId == II.iId && CSOL_WeaponSlot(II.iId)
 +						? CSOL_AmmoCount(*pPlayer, ammo) : 0;
  				}
  			}

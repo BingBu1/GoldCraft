@@ -17,6 +17,7 @@
 #include "wpn_balrog3.h"
 #include "wpn_balrog5.h"
 #include "wpn_balrog7.h"
+#include "../../weapons/balrog1_state.hpp"
 #include "../../weapons/balrog5_state.hpp"
 #include "../../weapons/balrog7_state.hpp"
 #include "../../weapons/balrog_guns.hpp"
@@ -307,6 +308,7 @@ bool CSOL_AmmoPurchase(int id,int& price,int& count)
     if (id == csol::skull1::Id || id == csol::skull2::Id) { price=csol::skull1::AmmoCost;count=csol::skull1::AmmoBuyAmount;return true; }
     if (csol::skull3::IsWeapon(id)) { price=csol::skull3::AmmoCost;count=csol::skull3::AmmoBuyAmount;return true; }
     if (id == csol::skull5::Id) { price=csol::skull5::AmmoCost;count=csol::skull5::AmmoBuyAmount;return true; }
+    if (csol::balrog::gun1::Find(id)) { price=csol::balrog::gun1::AmmoCost;count=csol::balrog::gun1::AmmoBuyAmount;return true; }
     if (id == csol::balrog11::Id) { price=csol::balrog11::AmmoCost;count=csol::balrog11::AmmoBuyAmount;return true; }
     if (id == csol::balrog::gun3::Id || id == csol::balrog::gun3::BId) { price=20;count=30;return true; }
     if (csol::balrog::gun5::Find(id)) { price=csol::balrog::gun5::AmmoCost;count=csol::balrog::gun5::AmmoBuyAmount;return true; }

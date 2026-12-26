@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../weapons/weapon_hud_paths.hpp"
 #include "../../weapons/skull3.hpp"
+#include "../../weapons/scenario_arms.hpp"
+#include "../../scenario/core/human_kick.hpp"
 #include "../runtime.hpp"
 #include "weapon_inventory.hpp"
+#include "weapon_switch.hpp"
 #include "../../../guest/cof/light_equipment.hpp"
 #include "../command_chain.hpp"
 #include "../user_message_chain.hpp"
@@ -270,6 +273,7 @@ int Current(const char*,int size,void* data)
     if(!available || !DecodeWeaponCurrent(Bytes(size,data),value) || (value.id && !definitions[value.id].id))return 1;
     if(!currentReceived || current.id!=value.id || current.state!=value.state)
     {
+        weaponSwitch.Select(current, value);
         ++animationSyncGeneration;
         if(!animationSyncGeneration)++animationSyncGeneration;
         animationSyncWeapon=currentReceived && ExtendedWeaponId(current.id) && value.state &&
@@ -343,6 +347,7 @@ void ResetWeaponInventory(bool forgetDefinitions)
     confirmation={};
     selectionHudVisible=selectionHudAvailable=false;extendedOwnershipDirty=true;extendedOwned=false;++selectionRevision;
     inventory.Reset();slotHeads={};slotHeadsDirty=true;current={};currentReceived=false;selected=0;textMenu=false;menuSlots=0;
+    weaponSwitch = {};
     animationSyncWeapon=0;++animationSyncGeneration;
     if(!animationSyncGeneration)++animationSyncGeneration;
     guardUntil=0;
@@ -520,6 +525,86 @@ bool WeaponHasAmmo(int id)
         (def->ammo1>=0 && ammo[def->ammo1]>0) || (def->ammo2>=0 && ammo[def->ammo2]>0) || (def->flags&1));
 }
 const WeaponCurrent& CurrentExtendedWeapon(){return current;}
+void ObserveWeaponSwitch(const clientdata_t& source, int owner)
+{
+    const int id = source.m_iId;
+    auto& pending = weaponSwitch;
+    using ServerPose = WeaponSwitch::ServerPose;
+    // Resuming local prediction can be the first live command of a module.
+    // Only acknowledge the exact pose already playing for this same owner.
+    if (id && pending.serverPose == ServerPose::Playing)
+    {
+        const auto* vm = engine.GetViewModel ? engine.GetViewModel() : nullptr;
+        if (id == pending.weapon && owner == pending.player && source.health > 0 && !source.deadflag &&
+            !source.iuser1 && source.viewmodel == pending.model && source.weaponanim == pending.sequence &&
+            vm && vm->model && vm->curstate.modelindex == pending.model && vm->curstate.sequence == pending.sequence &&
+            vm->curstate.animtime == pending.playingSince && engine.pfnGetCvarFloat && engine.pfnGetCvarFloat("cl_lw") != 0)
+        {
+            pending.serverPose = ServerPose::None;
+            return;
+        }
+        pending = {};
+    }
+    // Non-predicting clients still receive the authoritative view and
+    // sequence. A new model may need a preview. An unchanged model can
+    // only remember a pose that the renderer has actually displayed.
+    if (!id && currentReceived && current.state && ExtendedWeaponId(current.id) && owner > 0 &&
+        source.viewmodel > 0 && source.weaponanim >= 0 && source.weaponanim <= 255 && engine.GetViewModel)
+    {
+        const auto* vm = engine.GetViewModel();
+        if (vm && vm->model && vm->curstate.modelindex > 0 && vm->curstate.animtime > 0.f &&
+            std::strcmp(vm->model->name, scenario::human_kick::FootModel) &&
+            engine.pfnGetCvarFloat && engine.pfnGetCvarFloat("cl_lw") == 0)
+        {
+            const bool same = vm->curstate.modelindex == source.viewmodel;
+            if (!same || ((pending.serverPose == ServerPose::None || pending.serverPose == ServerPose::Playing) &&
+                vm->curstate.sequence == source.weaponanim))
+            {
+                pending = {};
+                pending.serverPose = same ? ServerPose::Playing : ServerPose::Preview;
+                pending.weapon = current.id;
+                pending.player = owner;
+                pending.model = source.viewmodel;
+                pending.sequence = source.weaponanim;
+                pending.playingSince = vm->curstate.animtime;
+                pending.shown = same;
+            }
+        }
+    }
+    if (!pending.weapon)
+    {
+        // A datagram may precede the reliable Current. Never infer ownership
+        // or alter ammo, selection, or the prediction gate from this pose.
+        if (!currentReceived || current.id == id || !ExtendedWeaponId(id) || !definitions[id].id) return;
+        if (current.state)
+        {
+            if (!inventory.Owned()[id]) return;
+            pending.awaitingFrom = current.id;
+        }
+        else
+        {
+            // The first loadout can arrive before even the inventory list.
+            const auto* arm = scenario_arms::Find(id);
+            if (!arm || arm->classname != definitions[id].name || source.weaponanim != arm->drawAnim ||
+                !engine.GetViewModel) return;
+            const auto* vm = engine.GetViewModel();
+            if (!vm || vm->model) return;
+            pending.openingView = arm->viewModel;
+        }
+        pending.weapon = id;
+    }
+    pending.Observe(source, owner);
+    if (pending.serverPose != WeaponSwitch::ServerPose::None || !pending.model || pending.shown || !engine.GetViewModel) return;
+    // A single reliable batch can include a transient melee selection before
+    // confirming the opening gun. Remember only a pose already on that model.
+    const auto* arm = scenario_arms::Find(id);
+    if (!arm || source.weaponanim != arm->drawAnim) return;
+    const auto* vm = engine.GetViewModel();
+    if (vm && vm->model && vm->curstate.modelindex == pending.model &&
+        vm->curstate.sequence == pending.sequence && vm->curstate.animtime > 0.f &&
+        !std::strncmp(vm->model->name, arm->viewModel, sizeof(vm->model->name)))
+        pending.playingSince = vm->curstate.animtime;
+}
 bool WeaponPresentationAllowed(int weaponId)
 {
     if(!currentReceived)return true;

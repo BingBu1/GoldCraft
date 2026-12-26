@@ -1122,7 +1122,7 @@ void StudioEvent(const mstudioevent_t* event,const cl_entity_t* entity)
     if(CofLightEquipmentEvent(event,entity))return;
     if(GuestCofMuzzleStudioEvent(event,entity))return;
     if(GuestCofStudioEvent(event,entity))return;
-    if(CannonStudioEvent(event,entity))return;
+    if(NumericMuzzleStudioEvent(event,entity))return;
     if(MachinegunStudioEvent(event,entity))return;
     if(EmotionVoiceStudioEvent(event,entity))return;
     const auto soundDiagnostic=ObserveStudioSound(event,entity);

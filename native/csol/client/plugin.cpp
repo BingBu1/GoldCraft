@@ -29,6 +29,7 @@
 #include "weapons/guest_cof_light_equipment.hpp"
 #include "scenario/core/death_notices.hpp"
 #include "weapons/weapon_inventory.hpp"
+#include "weapons/weapon_switch.hpp"
 #include "characters.hpp"
 #include "player_animation.hpp"
 #include "sequence_guard.hpp"
@@ -591,6 +592,7 @@ static void TxferLocalOverrides(entity_state_s* state, const clientdata_s* data)
 {
     ReadLocalCofLightEquipment(data);
     ReadLocalBodyStain(state, data);
+    if (state && data) ObserveWeaponSwitch(*data, state->number);
     if (downstream.HUD_TxferLocalOverrides) downstream.HUD_TxferLocalOverrides(state, data);
 }
 
@@ -619,6 +621,7 @@ static void CalcRefdef(ref_params_t* params)
     ChallengeEnvironmentView(params->waterlevel, params->movevars);
     NightPlayerLightsView(*params);
     CofLightEquipmentView(*params);
+    PresentWeaponSwitch(*params);
     view=*params;
 }
 static int AddEntity(int type,cl_entity_t* entity,const char* name)

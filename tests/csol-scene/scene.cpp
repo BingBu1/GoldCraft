@@ -74,7 +74,8 @@ MeleeHandScope::MeleeHandScope(cl_entity_t*,int){}
 MeleeHandScope::~MeleeHandScope(){}
 void SirenWaveDiagnostics(std::ostream&){}
 void BuyMenuDiagnostics(std::ostream&){}
-bool CannonStudioEvent(const mstudioevent_t*,const cl_entity_t*){++fixture::cannonEventCalls;return fixture::cannonEventHandled;}
+bool MachinegunStudioEvent(const mstudioevent_t*,const cl_entity_t*){return false;}
+bool NumericMuzzleStudioEvent(const mstudioevent_t*,const cl_entity_t*){++fixture::cannonEventCalls;return fixture::cannonEventHandled;}
 void WeaponDiagnostics(std::ostream&){}void CameraDiagnostics(std::ostream&){}void ProjectileDiagnostics(std::ostream&){}
 void CharacterDiagnostics(std::ostream&){}void PlayerAnimationDiagnostics(std::ostream&){}
 const Character* ViewCharacter(){return nullptr;}
@@ -113,9 +114,10 @@ int main(int argc,char** argv)
     mstudioevent_t numeric{};numeric.event=5001;std::strcpy(numeric.options,"103112");
     if(!opaqueGamma && !worldTint){
     cannonEventHandled=true;StudioEvent(&numeric,&viewmodel);check(cannonEventCalls==1&&nativeEventCalls==0);
-    cannonEventHandled=false;StudioEvent(&numeric,&viewmodel);check(cannonEventCalls==2&&nativeEventCalls==1);
-    numeric.event=5004;std::strcpy(numeric.options,"weapons/cannon_draw.wav");StudioEvent(&numeric,&viewmodel);check(cannonEventCalls==3&&nativeEventCalls==2);
-    StudioEvent(nullptr,&viewmodel);check(cannonEventCalls==4&&nativeEventCalls==3);
+    numeric.event=5021;StudioEvent(&numeric,&viewmodel);check(cannonEventCalls==2&&nativeEventCalls==0);
+    cannonEventHandled=false;StudioEvent(&numeric,&viewmodel);check(cannonEventCalls==3&&nativeEventCalls==1);
+    numeric.event=5004;std::strcpy(numeric.options,"weapons/cannon_draw.wav");StudioEvent(&numeric,&viewmodel);check(cannonEventCalls==4&&nativeEventCalls==2);
+    StudioEvent(nullptr,&viewmodel);check(cannonEventCalls==5&&nativeEventCalls==3);
     }
     engine.pfnGetCvarPointer=[](const char*)->cvar_t*{return nullptr;};
     engine.Con_Printf=console;

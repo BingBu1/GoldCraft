@@ -97,7 +97,7 @@ bool ResourcesPresent()
     for (const auto& row : arm::Cards)
         for (const auto* path : {row.normal, row.selected, row.primary, row.secondary})
             if (*path && !File(path)) return false;
-    for (auto* path : {arm::SvdSmokeSprite, "sprites/fexplo.spr", "sprites/eexplo.spr"})
+    for (auto* path : {arm::SvdSmokeSprite, arm::SvdMuzzleSprite, "sprites/fexplo.spr", "sprites/eexplo.spr"})
         if (!File(path)) return false;
     for (auto* name : arm::FireSounds) if (!File((std::string("sound/") + name).c_str())) return false;
     for (auto* name : Debris) if (!File((std::string("sound/") + name).c_str())) return false;
@@ -190,6 +190,7 @@ void CSOL_PrecacheScenarioArms()
     for (auto* sound : Debris) PRECACHE_SOUND(const_cast<char*>(sound));
     PRECACHE_GENERIC("models/p_svdex.json");
     PRECACHE_GENERIC("models/texture/#256257svdex_p.bmp");
+    if (!PRECACHE_MODEL(const_cast<char*>(arm::SvdMuzzleSprite))) return;
     trail = PRECACHE_MODEL(const_cast<char*>(arm::SvdSmokeSprite));
     blast = PRECACHE_MODEL("sprites/fexplo.spr");
     secondBlast = PRECACHE_MODEL("sprites/eexplo.spr");

@@ -8,7 +8,7 @@ def extract(scene):
     signature = 'void StudioEvent(const mstudioevent_t* event,const cl_entity_t* entity)\n{\n'
     assert text.count(signature) == 1, 'StudioEvent entry is missing or ambiguous'
     start = text.index(signature) + len(signature)
-    end = text.index('    if(CannonStudioEvent(event,entity))return;', start)
+    end = text.index('    if(NumericMuzzleStudioEvent(event,entity))return;', start)
     entry = text[start:end]
     assert entry.count('SkipStudioSound(') == 1, 'Sound-filter entry changed'
     assert entry.count('strnlen(') == 2, 'Expected bounded SDK string access'

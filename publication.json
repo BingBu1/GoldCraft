@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/scenario-feedback-20261226.md",
     "tools/client-launcher/server/Install.cs",
     "tools/client-launcher/server/Update-Server.ps1",
     "tools/client-launcher/server/build.py",

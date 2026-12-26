@@ -19,10 +19,10 @@ struct Player
 struct Host : Context
 {
     std::array<Player, 33> players;
-    float now{100}, freezeStart{100};
-    bool started{true}, freeze{true}, hook{}, task{};
-    int freezeSeconds{20}, disabled{}, restores{};
-    std::string command, choose, opening, tick, notice, cooldown;
+    float now{100};
+    bool task{}, hook{};
+    int restores{};
+    std::string command, choose, tick, notice, cooldown;
 };
 Host* host;
 cell Bits(float value) { return std::bit_cast<cell>(value); }
@@ -41,34 +41,19 @@ cell AMX_NATIVE_CALL Round(AMX*, cell* p)
     if (p[2] != 2) throw std::runtime_error("expected floatround_ceil");
     return static_cast<cell>(std::ceil(Number(p[1])));
 }
-cell AMX_NATIVE_CALL Rules(AMX*, cell* p)
-{
-    // ReAPI 5.29 gamerules member IDs from reapi_gamedll_const.inc.
-    switch (p[1])
-    {
-    case 0: return host->freeze;
-    case 9: return Bits(host->freezeStart);
-    case 11: return host->freezeSeconds;
-    case 74: return host->started;
-    default: throw std::runtime_error("unexpected rules member");
-    }
-}
 cell AMX_NATIVE_CALL ArraySet(AMX* amx, cell* p)
 {
     std::fill_n(Addr(amx, p[1]), p[3], p[2]);
     return 1;
 }
-cell AMX_NATIVE_CALL Hook(AMX* amx, cell* p)
+cell AMX_NATIVE_CALL Hook(AMX*, cell*)
 {
-    Check(p[3] == 1, "opening uses the post-restart hook");
-    host->opening = Read(amx, p[2]); host->hook = true;
+    host->hook = true;
     return 17;
 }
-cell AMX_NATIVE_CALL Disable(AMX*, cell* p)
+cell AMX_NATIVE_CALL UnexpectedOpening(AMX*, cell*)
 {
-    Check(host->hook && p[1] == 17, "disable the opening hook once");
-    host->hook = false; ++host->disabled;
-    return 1;
+    throw std::runtime_error("unexpected access to the round opening hook");
 }
 cell AMX_NATIVE_CALL RegisterCommand(AMX* amx, cell* p)
 {
@@ -131,8 +116,9 @@ struct Ballot
         const AMX_NATIVE_INFO edges[]{
             {"get_gametime",Clock},{"get_systime",WallTime},{"get_localinfo",LoadCooldown},{"set_localinfo",SaveCooldown},
             {"clamp",Clamp},{"float",ToFloat},{"floatadd",Plus},{"floatsub",Minus},{"floatcmp",Compare},
-            {"floatround",Round},{"get_member_game",Rules},{"arrayset",ArraySet},{"RegisterHookChain",Hook},
-            {"DisableHookChain",Disable},{"register_clcmd",RegisterCommand},{"register_menuid",RegisterId},
+            {"floatround",Round},{"arrayset",ArraySet},{"RegisterHookChain",Hook},
+            {"DisableHookChain",UnexpectedOpening},{"get_member_game",UnexpectedOpening},
+            {"register_clcmd",RegisterCommand},{"register_menuid",RegisterId},
             {"register_menucmd",RegisterKeys},{"set_task",Task},{"remove_task",StopTask},{"is_user_connected",Online},
             {"is_user_bot",Bot},{"is_user_hltv",Proxy},{"get_member_s",Joining},{"get_member",Joining},
             {"get_user_userid",Userid},{"get_user_menu",CurrentMenu},{"show_menu",Show},{"get_cvar_pointer",CvarPointer},
@@ -175,18 +161,23 @@ void Exercise()
     {
         Ballot v(2, "100130"); v.h.players[1].userid = 1; v.Start();
         Check(!v.h.task, "a prior map's cooldown applies to manual requests");
-        v.Call(v.h.opening); Check(v.h.task, "new map still sends its automatic opening ballot");
-        v.Tick(120); Check(v.h.cooldown == "100180", "updated deadline is retained across actual BSP changes");
+        v.Tick(120);
+        Check(!v.h.hook && !v.h.task && !v.h.players[1].deliveries && *v.published == 0 &&
+            v.h.cooldown == "100130", "a new map never prompts or changes the previous cooldown");
+        v.h.now = 130; v.Start();
+        Check(v.h.task, "the first manual vote is allowed when the inherited cooldown expires");
+        v.Tick(150); Check(v.h.cooldown == "100210", "only a manual result renews the cooldown");
     }
     {
         Ballot v; auto& players = v.h.players;
         players[1].userid = 10; players[2].userid = 11; players[2].joined = false;
         players[3].userid = 12; players[3].bot = true; players[4].userid = 13; players[4].hltv = true;
-        v.h.started = false; v.Call(v.h.opening);
-        Check(!v.h.task && v.h.hook, "pregame callback cannot consume opening");
-        v.h.started = true; v.Call(v.h.opening);
-        Check(*v.published == v.h.map && !v.h.hook && players[1].keys == 63 &&
-            players[1].text.find("20 秒") != std::string::npos, "first wave automatically displays all allowed ranks");
+        Check(!v.h.hook && !v.h.task && !players[1].deliveries && *v.published == 0,
+            "no automatic opening hook, task, or menu competes with the room grade");
+        v.Start(2); Check(!v.h.task, "players still selecting a character cannot start a ballot");
+        v.Start();
+        Check(*v.published == v.h.map && players[1].keys == 63 &&
+            players[1].text.find("20 秒") != std::string::npos, "manual ballot displays all allowed ranks");
         Check(!players[2].keys && !players[3].keys && !players[4].keys, "selection, bots and HLTV are skipped");
         v.Choose(1,3); players[2].joined = true; players[32].userid = 31; v.Tick(106.5f);
         Check(players[2].keys == 63 && players[32].text.find("14 秒") != std::string::npos &&
@@ -204,7 +195,7 @@ void Exercise()
             "deadline closes the ballot for both the late keypress and visible menus");
         Check(v.h.replays == 1 && v.h.submissions == std::vector<std::pair<int,int>>{{v.h.map,4}},
             "deadline rejects the late vote and queues the winning map and rank once");
-        v.Call(v.h.opening); Check(!v.h.task, "same-map replay does not start a chain of opening ballots");
+        Check(!v.h.hook && !v.h.task, "same-map replay has no automatic opening ballot");
         v.h.now = 179.9f; v.Start(2); Check(!v.h.task && v.h.notice.find("再次发起") != std::string::npos, "global cooldown applies to another player");
         v.h.now = 180; v.Start(2); Check(v.h.task && players[1].text.find("20 秒") != std::string::npos, "cooldown expires exactly sixty seconds after the result");
         v.Tick(200); Check(v.h.requests == 1 && v.h.replayRequests == 1 && v.h.notice.find("无人投票") != std::string::npos,
@@ -212,7 +203,7 @@ void Exercise()
     }
     {
         Ballot v; auto& players = v.h.players;
-        v.h.cvars[1] = "04"; players[1].userid = 11; v.Call(v.h.opening);
+        v.h.cvars[1] = "04"; players[1].userid = 11; v.Start();
         Check(players[1].text.find("2. \\w维持当前难度（普通）    \\y0 票") != std::string::npos &&
             players[1].text.find("普通    ") == std::string::npos, "the active rank has one explicitly labeled keep choice");
         v.Choose(1, 3); v.Tick(101); v.Choose(1, 2);
@@ -223,7 +214,7 @@ void Exercise()
         v.Choose(2, 2); v.Tick(120);
         Check(!v.h.requests && !v.h.replayRequests && !v.h.restores && v.h.pending == 4 &&
             v.h.cvars[1] == "04" && !players[1].menu && !players[2].menu &&
-            v.h.notice.find("继续当前对局") != std::string::npos, "keep closes the opening ballot and preserves the pending difficulty");
+            v.h.notice.find("继续当前对局") != std::string::npos, "keep closes the manual ballot and preserves the pending difficulty");
         v.h.now = 179; v.Start(); Check(!v.h.task, "a keep result starts the usual cooldown");
         v.h.now = 180; v.Start(); Check(v.h.task, "a manual vote can start exactly one minute after keep");
         v.Choose(1, 4); v.Tick(200);
@@ -250,9 +241,10 @@ void Exercise()
     {
         Ballot v; v.h.active = 1; v.h.players[1].userid = 1; v.h.players[2].userid = 2;
         v.Start(); v.Choose(1,4); v.Choose(2,3);
-        v.h.now = v.h.freezeStart = 103; v.Call(v.h.opening);
-        v.Tick(120); Check(v.h.task && v.h.players[1].text.find("3 秒") != std::string::npos, "pre-freeze manual ballot shares opening deadline and votes");
-        v.Tick(123); Check(v.h.replays == 1 && v.h.pending == 3, "tie excluding active uses lowest tied rank");
+        v.Tick(103); v.Start(2);
+        v.Tick(119); Check(v.h.task && v.h.players[1].text.find("1 秒") != std::string::npos,
+            "a second request during preparation does not extend the manual deadline");
+        v.Tick(120); Check(!v.h.task && v.h.replays == 1 && v.h.pending == 3, "tie excluding active uses lowest tied rank");
     }
     {
         Ballot v; v.h.cvars[1] = "04"; v.h.replayPending = true; v.h.players[1].userid = 1;

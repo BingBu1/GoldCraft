@@ -44,6 +44,7 @@ inline constexpr Weapon Weapons[]{
 };
 
 inline constexpr const char* SvdGrenadeModel = "models/shell_svdex.mdl";
+inline constexpr const char* SvdMuzzleSprite = "sprites/muzzleflash12.spr";
 inline constexpr const char* SvdSmokeSprite = "sprites/smoke.spr";
 inline constexpr const char* SvdGrenadeClassname = "svd_rocket";
 inline constexpr int SvdGrenadeCapacity = 60;

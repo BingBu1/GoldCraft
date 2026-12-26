@@ -12,7 +12,6 @@ const TaskBallot = 4102;
 
 // Read by the player's M menu. -1 unavailable, 0 ready, positive = map being voted on.
 public csol_difficulty_ballot_map = -1;
-new HookChain:g_OpeningHook;
 new g_MenuId, g_DifficultyCvar, g_Maximum, g_KeepRank, g_Keys;
 new Float:g_Deadline, Float:g_NextVote;
 new bool:g_Dirty;
@@ -21,7 +20,7 @@ new g_ShownSecond, g_Text[512];
 
 public plugin_init()
 {
-    register_plugin(DIFFICULTY_BALLOT_PLUGIN, "1.1.0", "GoldCraft contributors");
+    register_plugin(DIFFICULTY_BALLOT_PLUGIN, "1.2.0", "GoldCraft contributors");
     if (csol_game_mode_current() != _:CSOL_MODE_SCENARIO) return;
     g_DifficultyCvar = get_cvar_pointer("csol_scenario_difficulty");
     if (!g_DifficultyCvar || csol_scenario_admin_api_version() != 1 ||
@@ -33,12 +32,6 @@ public plugin_init()
     g_MenuId = register_menuid(DIFFICULTY_BALLOT_MENU, 1);
     register_menucmd(g_MenuId, (1 << (sizeof g_DifficultyNames - 1)) - 1, "CastVote");
     register_clcmd(DIFFICULTY_BALLOT_COMMAND, "RequestVote");
-    g_OpeningHook = RegisterHookChain(RG_CSGameRules_RestartRound, "AfterRoundStart", true);
-    if (!g_OpeningHook)
-    {
-        set_fail_state("无法接入大灾变开局准备期");
-        return;
-    }
     // Localinfo survives a BSP load. The active game clock handles the exact
     // deadline within this map, including an in-place replay.
     new saved[16];
@@ -52,21 +45,6 @@ bool:Eligible(id)
 {
     return id >= 1 && id <= MaxClients && is_user_connected(id) && !is_user_bot(id) &&
         !is_user_hltv(id) && get_member(id, m_iJoiningState) == JOINED;
-}
-
-// ScenarioRestartRound installs the freeze deadline before the ReAPI post hook.
-// Disable this once per BSP, including for the in-place replay after the result.
-public AfterRoundStart()
-{
-    if (!g_OpeningHook || !get_member_game(m_bGameStarted) || !get_member_game(m_bFreezePeriod))
-        return HC_CONTINUE;
-    new Float:deadline = Float:get_member_game(m_fRoundStartTime) + float(get_member_game(m_iRoundTimeSecs));
-    if (deadline <= get_gametime()) return HC_CONTINUE;
-    if (csol_difficulty_ballot_map > 0) g_Deadline = deadline;
-    else if (!BeginVote(deadline)) return HC_CONTINUE;
-    DisableHookChain(g_OpeningHook);
-    g_OpeningHook = INVALID_HOOKCHAIN;
-    return HC_CONTINUE;
 }
 
 public RequestVote(id)

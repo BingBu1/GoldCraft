@@ -29,6 +29,13 @@ constexpr const char* BoxModel = "models/dropitem.mdl";
 constexpr const char* EffectModel = "models/ef_special_box01.mdl";
 constexpr const char* PickupSound = "zombi/Get_Box.wav";
 
+// SV_RunThink clears nextthink before dispatch. Only a pending receipt
+// needs another pass at the next physics update. Zero disables thinking.
+float PickupThinkTime()
+{
+    return std::max(gpGlobals->time, std::numeric_limits<float>::min());
+}
+
 std::int16_t SignedShort(int value)
 {
     return std::bit_cast<std::int16_t>(static_cast<std::uint16_t>(value));
@@ -350,7 +357,7 @@ void CCSOLScenarioDrops::PublishSupplies()
     for (const auto& handle : m_supplies)
     {
         const auto* box = dynamic_cast<CCSOLRoadSupply*>(handle.Get<CBaseEntity>());
-        if (!box || box->m_claimed || box->m_owner.get() != this || box->pev->flags & FL_KILLME) continue;
+        if (!box || box->m_claimed || box->m_receipt || box->m_owner.get() != this || box->pev->flags & FL_KILLME) continue;
         const auto& pos = box->pev->origin;
         snapshot.boxes[snapshot.count++] = {pos.x, pos.y, pos.z};
     }
@@ -539,7 +546,7 @@ void CCSOLRoadSupply::CheckCredit()
     if (!owner || !scope.Current() || !owner->SupplyCurrent(m_round) || !m_receipt || m_claimed) return;
     if (m_receipt->state == loot::PickupState::Saving)
     {
-        pev->nextthink = gpGlobals->time + .1f;
+        pev->nextthink = PickupThinkTime();
         return;
     }
     const bool saved = m_receipt->state == loot::PickupState::Saved;
@@ -556,6 +563,8 @@ void CCSOLRoadSupply::CheckCredit()
             EMIT_SOUND_DYN(player->edict(), CHAN_ITEM, PickupSound, 1.0f, 0.8f, 0, 100);
         return;
     }
+    pev->effects &= ~EF_NODRAW;
+    owner->m_markersDirty = true;
     SetThink(nullptr);
     SetTouch(&CCSOLRoadSupply::Pickup);
 }
@@ -653,9 +662,11 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
             m_creditRecipient = user;
             m_creditGeneration = generation;
             m_creditLife = life;
+            pev->effects |= EF_NODRAW;
+            owner->m_markersDirty = true;
             SetTouch(nullptr);
             SetThink(&CCSOLRoadSupply::CheckCredit);
-            pev->nextthink = gpGlobals->time + .1f;
+            pev->nextthink = PickupThinkTime();
             return;
         }
         credited = owner->CreditLocal(*player, amount).value_or(0);
@@ -705,6 +716,7 @@ private:
     EHANDLE m_player;
     std::uint64_t m_generation{}, m_ticket{};
     std::shared_ptr<const loot::PickupReceipt> m_coinReceipt;
+    int m_creditLife{};
     float m_deadline{}, m_nextCoinAttempt{};
     bool m_claimed{}, m_removing{}, m_destroying{};
 };
@@ -929,10 +941,17 @@ void CCSOLScenarioDropItem::ItemTouch(CBaseEntity* other)
         const int amount = m_boxCoins;
         if (loot::Persistent())
         {
+            const int life = recipient->m_iNumSpawns;
             auto receipt = loot::Credit(*recipient, owner->m_session->Map().EntityAccess(), amount,
                 loot::PickupSource::Personal, m_boxBonus);
-            if (owner->Active() && self.Get<CBaseEntity>() == this && !m_removing)
-                m_coinReceipt = std::move(receipt);
+            if (!receipt || !owner->Active() || self.Get<CBaseEntity>() != this || m_removing) return;
+            // Reserve this box immediately, but retain its ticket until the
+            // journal confirms the credit. A failed write reopens this box.
+            m_coinReceipt = std::move(receipt);
+            m_creditLife = life;
+            pev->effects |= EF_NODRAW;
+            SetTouch(nullptr);
+            pev->nextthink = PickupThinkTime();
             return;
         }
         const auto credited = owner->CreditLocal(*recipient, amount);
@@ -967,20 +986,28 @@ void CCSOLScenarioDropItem::ItemThink()
     if (!m_owner || m_claimed || m_removing || m_destroying) return;
     auto owner = m_owner;
     if (!owner->Active()) return;
-    pev->nextthink = gpGlobals->time + 1.0f;
-    auto* recipient = owner->Recipient(m_player, m_generation);
     if (m_coinReceipt)
     {
-        if (m_coinReceipt->state == loot::PickupState::Saving) return;
+        if (m_coinReceipt->state == loot::PickupState::Saving)
+        {
+            pev->nextthink = PickupThinkTime();
+            return;
+        }
         const bool saved = m_coinReceipt->state == loot::PickupState::Saved;
         m_coinReceipt.reset();
         if (saved)
         {
-            CompletePickup(HumanSurvivor(recipient) && recipient->IsAlive() ? recipient : nullptr, true);
+            auto* player = owner->Recipient(m_player, m_generation);
+            const bool notify = HumanSurvivor(player) && player->IsAlive() && player->m_iNumSpawns == m_creditLife;
+            CompletePickup(notify ? player : nullptr, true);
             return;
         }
+        pev->effects &= ~EF_NODRAW;
+        SetTouch(&CCSOLScenarioDropItem::ItemTouch);
     }
+    pev->nextthink = gpGlobals->time + 1.0f;
     if (m_deadline > gpGlobals->time) return;
+    auto* recipient = owner->Recipient(m_player, m_generation);
     if (!m_coinsOnly && !CoinDropsEnabled() && CanReceive(recipient) && !(recipient->pev->flags & FL_DORMANT))
         CompletePickup(recipient);
     else

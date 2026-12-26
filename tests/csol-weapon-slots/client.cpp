@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../native/csol/client/weapons/weapons.hpp"
 #include "../../native/csol/client/weapons/weapon_inventory.hpp"
+#include "../../native/csol/client/weapons/weapon_switch.hpp"
 #include "client/pickup_history.hpp"
 #include "client/hud_style.hpp"
 #include "client/shared_random.hpp"
@@ -342,6 +343,7 @@ void CannonChecks()
     ResetWeapons(true);Check(CannonPredictedAmmo()==-1);
 }
 efx_api_t cannonFlashFx{};
+event_api_t flashEvents{};
 model_t cannonFlashModel{},cannonViewModel{};
 int cannonFlashRandomCalls{},cannonFlashRandomFrame{};
 void ConfigureCannonFlash()
@@ -350,7 +352,11 @@ void ConfigureCannonFlash()
     cannonFlashModel={};cannonFlashModel.type=mod_sprite;cannonFlashModel.numframes=5;
     cannonViewModel={};std::strcpy(cannonViewModel.name,"models/v_cannon.mdl");weaponView={};weaponView.model=&cannonViewModel;
     weaponView.attachment[0][0]=10;weaponView.attachment[0][1]=20;weaponView.attachment[0][2]=30;
-    engine.CL_LoadModel=[](const char* path,int* index)->model_t*{Check(!std::strcmp(path,"sprites/muzzleflash12.spr"));*index=11;return &cannonFlashModel;};
+    std::strcpy(cannonFlashModel.name,"sprites/muzzleflash12.spr");
+    engine.CL_LoadModel=nullptr;
+    engine.pEventAPI=&flashEvents;
+    flashEvents.EV_FindModelIndex=[](const char* path){Check(!std::strcmp(path,"sprites/muzzleflash12.spr"));return 11;};
+    studio.GetModelByIndex=[](int index)->model_t*{Check(index==11);return &cannonFlashModel;};
     engine.pfnRandomLong=[](int minimum,int maximum)->int{Check(minimum==0&&maximum==4);++cannonFlashRandomCalls;return cannonFlashRandomFrame;};
     cannonFlashFx.CL_TempEntAlloc=[](float* origin,model_t* model)->TEMPENTITY*{
         Check(model==&cannonFlashModel);temps.emplace_back();auto& temp=temps.back();std::copy_n(origin,3,temp.entity.origin);temp.entity.model=model;
@@ -360,7 +366,7 @@ void ConfigureCannonFlash()
 void CannonFlashChecks()
 {
     ConfigureCannonFlash();now=10;mstudioevent_t event{};event.event=5001;std::strcpy(event.options,"103112");
-    Check(CannonStudioEvent(&event,&weaponView));Check(temps.size()==1&&cannonFlashRandomCalls==0);
+    Check(NumericMuzzleStudioEvent(&event,&weaponView));Check(temps.size()==1&&cannonFlashRandomCalls==0);
     auto temp=temps.back();Check(temp.flags==0x12180&&temp.die==10.5f&&temp.frameMax==5&&temp.fadeSpeed==.5f&&temp.bounceFactor==1);
     Check(!temp.callback&&!temp.hitcallback&&temp.entity.curstate.frame==0&&temp.entity.curstate.framerate==20);
     Check(temp.entity.curstate.rendermode==kRenderTransAdd&&temp.entity.curstate.renderamt==255&&temp.entity.baseline.renderamt==0);
@@ -368,30 +374,58 @@ void CannonFlashChecks()
     Check(temp.entity.origin[0]==10&&temp.entity.origin[1]==20&&temp.entity.origin[2]==30);
     weaponView.attachment[0][0]=200;Check(temp.entity.origin[0]==10); // A flash snapshots the attachment; no owner-follow callback.
     for(int axis=0;axis<3;++axis)Check(temp.entity.angles[axis]==0&&temp.entity.curstate.angles[axis]==0&&temp.entity.baseline.origin[axis]==0);
-    cl_entity_t remote=weaponView;cannonFlashRandomFrame=4;Check(CannonStudioEvent(&event,&remote));Check(temps.size()==2&&cannonFlashRandomCalls==1);
+    cl_entity_t remote=weaponView;cannonFlashRandomFrame=4;Check(NumericMuzzleStudioEvent(&event,&remote));Check(temps.size()==2&&cannonFlashRandomCalls==1);
     const auto& other=temps.back();Check(other.flags==0&&other.die==float(10.01)&&other.entity.curstate.frame==4&&other.entity.curstate.framerate==0);
     Check(other.entity.baseline.renderamt==0&&other.entity.curstate.renderamt==255&&other.entity.origin[0]==200);
-    Check(!CannonStudioEvent(nullptr,&weaponView)&&!CannonStudioEvent(&event,nullptr));
-    event.event=5002;Check(!CannonStudioEvent(&event,&weaponView));event.event=5001;
-    std::strcpy(event.options,"103113");Check(!CannonStudioEvent(&event,&weaponView));std::memset(event.options,'1',sizeof(event.options));
-    Check(!CannonStudioEvent(&event,&weaponView));std::strcpy(event.options,"103112");std::strcpy(cannonViewModel.name,"models/v_ak47.mdl");
-    Check(!CannonStudioEvent(&event,&weaponView));std::strcpy(cannonViewModel.name,"models/v_cannon.mdl");
-    weaponView.model=nullptr;Check(!CannonStudioEvent(&event,&weaponView));weaponView.model=&cannonViewModel;
-    const auto size=temps.size();engine.pEfxAPI=nullptr;Check(CannonStudioEvent(&event,&weaponView));engine.pEfxAPI=&cannonFlashFx;
-    auto allocate=cannonFlashFx.CL_TempEntAlloc;cannonFlashFx.CL_TempEntAlloc=nullptr;Check(CannonStudioEvent(&event,&weaponView));cannonFlashFx.CL_TempEntAlloc=allocate;
-    auto loader=engine.CL_LoadModel;engine.CL_LoadModel=nullptr;Check(CannonStudioEvent(&event,&weaponView));engine.CL_LoadModel=loader;
-    auto clock=engine.GetClientTime;engine.GetClientTime=nullptr;Check(CannonStudioEvent(&event,&weaponView));engine.GetClientTime=clock;
-    auto random=engine.pfnRandomLong;engine.pfnRandomLong=nullptr;Check(CannonStudioEvent(&event,&remote));engine.pfnRandomLong=random;
-    cannonFlashModel.type=mod_studio;Check(CannonStudioEvent(&event,&weaponView));cannonFlashModel.type=mod_sprite;
-    cannonFlashModel.numframes=0;Check(CannonStudioEvent(&event,&weaponView));cannonFlashModel.numframes=5;
-    cannonFlashFx.CL_TempEntAlloc=[](float*,model_t*)->TEMPENTITY*{return nullptr;};Check(CannonStudioEvent(&event,&weaponView));
-    Check(temps.size()==size);engine.pEfxAPI=nullptr;engine.GetViewModel=nullptr;engine.CL_LoadModel=nullptr;weaponView.model=nullptr;
+    Check(!NumericMuzzleStudioEvent(nullptr,&weaponView)&&!NumericMuzzleStudioEvent(&event,nullptr));
+    event.event=5002;Check(!NumericMuzzleStudioEvent(&event,&weaponView));event.event=5001;
+    std::strcpy(event.options,"103113");Check(!NumericMuzzleStudioEvent(&event,&weaponView));std::memset(event.options,'1',sizeof(event.options));
+    Check(!NumericMuzzleStudioEvent(&event,&weaponView));std::strcpy(event.options,"103112");std::strcpy(cannonViewModel.name,"models/v_ak47.mdl");
+    Check(!NumericMuzzleStudioEvent(&event,&weaponView));std::strcpy(cannonViewModel.name,"models/v_cannon.mdl");
+    weaponView.model=nullptr;Check(!NumericMuzzleStudioEvent(&event,&weaponView));weaponView.model=&cannonViewModel;
+    const auto size=temps.size();engine.pEfxAPI=nullptr;Check(NumericMuzzleStudioEvent(&event,&weaponView));engine.pEfxAPI=&cannonFlashFx;
+    auto allocate=cannonFlashFx.CL_TempEntAlloc;cannonFlashFx.CL_TempEntAlloc=nullptr;Check(NumericMuzzleStudioEvent(&event,&weaponView));cannonFlashFx.CL_TempEntAlloc=allocate;
+    auto lookup=studio.GetModelByIndex;studio.GetModelByIndex=nullptr;Check(NumericMuzzleStudioEvent(&event,&weaponView));studio.GetModelByIndex=lookup;
+    auto clock=engine.GetClientTime;engine.GetClientTime=nullptr;Check(NumericMuzzleStudioEvent(&event,&weaponView));engine.GetClientTime=clock;
+    auto random=engine.pfnRandomLong;engine.pfnRandomLong=nullptr;Check(NumericMuzzleStudioEvent(&event,&remote));engine.pfnRandomLong=random;
+    cannonFlashModel.type=mod_studio;Check(NumericMuzzleStudioEvent(&event,&weaponView));cannonFlashModel.type=mod_sprite;
+    cannonFlashModel.numframes=0;Check(NumericMuzzleStudioEvent(&event,&weaponView));cannonFlashModel.numframes=5;
+    Check(temps.size()==size);
+    event.event=5021;
+    Check(!NumericMuzzleStudioEvent(&event,&weaponView));
+    std::strcpy(cannonViewModel.name,"models/v_svdex.mdl");
+    weaponView.attachment[2][0]=40;weaponView.attachment[2][1]=50;weaponView.attachment[2][2]=60;
+    Check(NumericMuzzleStudioEvent(&event,&weaponView)&&temps.size()==size+1);
+    const auto& flash=temps.back();
+    Check(flash.entity.origin[0]==40&&flash.entity.origin[1]==50&&flash.entity.origin[2]==60);
+    Check(flash.flags==0x12180&&flash.entity.curstate.scale==.1f&&flash.entity.curstate.framerate==20&&flash.die==10.5f);
+    weaponView.curstate.sequence=6;weaponView.curstate.animtime=10.f;
+    Check(NumericMuzzleStudioEvent(&event,&weaponView)&&temps.size()==size+2);
+    Check(NumericMuzzleStudioEvent(&event,&weaponView)&&temps.size()==size+2);
+    weaponView.curstate.animtime=10.3f;
+    Check(NumericMuzzleStudioEvent(&event,&weaponView)&&temps.size()==size+3);
+    weaponView.curstate.sequence=5;
+    Check(NumericMuzzleStudioEvent(&event,&weaponView)&&temps.size()==size+4);
+    ResetCannonEffects();
+    Check(NumericMuzzleStudioEvent(&event,&weaponView)&&temps.size()==size+5);
+    weaponView.curstate.animtime=11.f;
+    event.event=5001;Check(!NumericMuzzleStudioEvent(&event,&weaponView));
+    std::strcpy(event.options,"31");Check(!NumericMuzzleStudioEvent(&event,&weaponView));
+    event.event=5021;Check(!NumericMuzzleStudioEvent(&event,&weaponView));
+    std::strcpy(event.options,"103112");
+    cannonFlashModel.numframes=4;Check(NumericMuzzleStudioEvent(&event,&weaponView));cannonFlashModel.numframes=5;
+    cannonFlashModel.name[0]=0;Check(NumericMuzzleStudioEvent(&event,&weaponView));std::strcpy(cannonFlashModel.name,"sprites/muzzleflash12.spr");
+    auto find=flashEvents.EV_FindModelIndex;flashEvents.EV_FindModelIndex=[](const char*){return 0;};
+    Check(NumericMuzzleStudioEvent(&event,&weaponView));flashEvents.EV_FindModelIndex=find;
+    cannonFlashFx.CL_TempEntAlloc=[](float*,model_t*)->TEMPENTITY*{return nullptr;};Check(NumericMuzzleStudioEvent(&event,&weaponView));
+    event.event=5001;std::strcpy(cannonViewModel.name,"models/v_cannon.mdl");Check(NumericMuzzleStudioEvent(&event,&weaponView));
+    Check(temps.size()==size+5);engine.pEfxAPI=nullptr;engine.GetViewModel=nullptr;engine.pEventAPI=nullptr;studio.GetModelByIndex=nullptr;weaponView.model=nullptr;
 }
 void CannonFlashOracle()
 {
     ConfigureCannonFlash();mstudioevent_t event{};event.event=5001;std::strcpy(event.options,"103112");cl_entity_t remote=weaponView;
     int local;std::cout<<std::setprecision(9);
-    while(std::cin>>local>>now>>cannonFlashRandomFrame){temps.clear();cannonFlashRandomCalls=0;Check(CannonStudioEvent(&event,local?&weaponView:&remote));Check(temps.size()==1);
+    while(std::cin>>local>>now>>cannonFlashRandomFrame){temps.clear();cannonFlashRandomCalls=0;Check(NumericMuzzleStudioEvent(&event,local?&weaponView:&remote));Check(temps.size()==1);
         const auto& t=temps.back();std::cout<<"{\"flags\":"<<t.flags<<",\"die\":"<<t.die<<",\"frameMax\":"<<t.frameMax<<",\"fadeSpeed\":"<<t.fadeSpeed
         <<",\"callback\":"<<(t.callback?1:0)<<",\"hitcallback\":"<<(t.hitcallback?1:0)<<",\"velocity\":["<<t.entity.baseline.origin[0]<<','<<t.entity.baseline.origin[1]<<','<<t.entity.baseline.origin[2]
         <<"],\"baselineRenderAmt\":"<<t.entity.baseline.renderamt<<",\"frame\":"<<t.entity.curstate.frame<<",\"scale\":["<<t.entity.curstate.scale<<','<<t.entity.curstate.scale<<','<<t.entity.curstate.scale
@@ -774,6 +808,142 @@ void BeamHudChecks()
 }
 #include "wide_ammo.hpp"
 #include "../csol-soulreaperex/client.hpp"
+void SwitchPacketChecks(const WeaponDefinition& original, const WeaponDefinition& target)
+{
+    ResetWeapons(true);
+    clientdata_t packet{};
+    packet.health = 100;
+    packet.viewmodel = 427;
+    packet.m_iId = target.id;
+    packet.weaponanim = 3;
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.weapon);
+    Send(WeaponDefinitionMessage,EncodeWeaponDefinition(original));
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({original.id,1,1,29,0}));
+    weaponSwitch = {}; // first weapon has finished deploying
+    WeaponOwnership ids{};
+    ids[original.id] = ids[target.id] = true;
+    Owned(ids);
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.weapon); // unknown
+    Send(WeaponDefinitionMessage,EncodeWeaponDefinition(target));
+    ids[target.id] = false;
+    Owned(ids);
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.weapon); // defined but not owned
+    ids[target.id] = true;
+    Owned(ids);
+    const auto current = CurrentExtendedWeapon();
+    for (int invalid : {-1,0,28,31,99,WeaponIdLimit})
+    {
+        packet.m_iId = invalid;
+        ObserveWeaponSwitch(packet,1);
+        Check(!weaponSwitch.weapon);
+    }
+    packet.m_iId = target.id;
+    ObserveWeaponSwitch(packet,1);
+    Check(weaponSwitch.weapon == target.id && weaponSwitch.awaitingFrom == original.id &&
+          weaponSwitch.player == 1 && weaponSwitch.model == 427 && weaponSwitch.sequence == 3);
+    Check(CurrentExtendedWeapon() == current && !WeaponPresentationAllowed(target.id));
+    weaponSwitch.shown = true;
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({original.id,1,1,28,0}));
+    Check(weaponSwitch.shown && weaponSwitch.awaitingFrom == original.id);
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({target.id,1,80,200,0}));
+    Check(weaponSwitch.shown && !weaponSwitch.awaitingFrom && WeaponPresentationAllowed(target.id));
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({original.id,1,1,28,0}));
+    Check(!weaponSwitch.shown && weaponSwitch.weapon == original.id);
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.model && weaponSwitch.weapon == original.id); // older datagram
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({0,0,-1,0,0}));
+    auto get = engine.GetViewModel;
+    engine.GetViewModel = []{return &weaponView;};
+    model_t opening{};
+    weaponView.model = nullptr;
+    Send(WeaponDefinitionMessage,EncodeWeaponDefinition({72,0,12,2,-1,90,-1,45,0,"weapon_svdex"}));
+    packet.m_iId = 72;
+    packet.weaponanim = 1;
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.weapon);
+    packet.weaponanim = 3;
+    weaponView.model = &opening;
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.weapon);
+    weaponView.model = nullptr;
+    ObserveWeaponSwitch(packet,1);
+    Check(weaponSwitch.openingView && !std::strcmp(weaponSwitch.openingView,"models/v_svdex.mdl"));
+    Check(!CurrentExtendedWeapon().state && !WeaponPresentationAllowed(72));
+    weaponSwitch.shown = true;
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({original.id,1,1,29,0}));
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({72,1,45,90,60}));
+    weaponView.model = &opening;
+    std::strcpy(opening.name,"models/v_svdex.mdl");
+    weaponView.curstate.modelindex = 427;
+    weaponView.curstate.sequence = 3;
+    weaponView.curstate.animtime = 12;
+    ObserveWeaponSwitch(packet,1);
+    Check(weaponSwitch.playingSince == 12);
+    packet.weaponanim = 0;
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.playingSince);
+    weaponSwitch = {};
+    const auto cvar = engine.pfnGetCvarFloat;
+    engine.pfnGetCvarFloat = [](const char*) { return 0.f; };
+    packet.m_iId = 0;
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.weapon); // same model but the animation is different
+    packet.weaponanim = 3;
+    for (int edge = 0; edge < 9; ++edge)
+    {
+        weaponSwitch = {};
+        engine.pfnGetCvarFloat = [](const char*) { return 0.f; };
+        ObserveWeaponSwitch(packet,1);
+        Check(weaponSwitch.serverPose == WeaponSwitch::ServerPose::Playing && weaponSwitch.shown &&
+              weaponSwitch.playingSince == 12);
+        auto resume = packet;
+        resume.m_iId = 72;
+        if (edge != 1) engine.pfnGetCvarFloat = [](const char*) { return 1.f; };
+        if (edge == 2) resume.viewmodel = 514;
+        if (edge == 3) resume.weaponanim = 1;
+        if (edge == 4) resume.health = 0;
+        if (edge == 5) resume.iuser1 = 1;
+        if (edge == 6) weaponView.curstate.animtime = 13;
+        if (edge == 7) weaponView.curstate.sequence = 1;
+        ObserveWeaponSwitch(resume,edge == 8 ? 2 : 1);
+        Check(weaponSwitch.shown == (edge == 0));
+        Check(weaponSwitch.serverPose == WeaponSwitch::ServerPose::None);
+        weaponView.curstate.animtime = 12;
+        weaponView.curstate.sequence = 3;
+    }
+    engine.pfnGetCvarFloat = [](const char*) { return 0.f; };
+    ObserveWeaponSwitch(packet,1);
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({original.id,1,1,29,0}));
+    Check(!weaponSwitch.shown && weaponSwitch.weapon == original.id);
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({72,1,45,90,60}));
+    packet.viewmodel = 514;
+    packet.weaponanim = 5;
+    ObserveWeaponSwitch(packet,1);
+    Check(weaponSwitch.serverPose == WeaponSwitch::ServerPose::Preview && weaponSwitch.player == 1 &&
+        weaponSwitch.model == 514 && weaponSwitch.sequence == 5 && weaponSwitch.playingSince == 12);
+    Check(CurrentExtendedWeapon().id == 72 && CurrentExtendedWeapon().reserve == 90);
+    weaponSwitch = {};
+    engine.pfnGetCvarFloat = [](const char*) { return 1.f; };
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.weapon); // a missing ID is not a prediction source
+    engine.pfnGetCvarFloat = [](const char*) { return 0.f; };
+    packet.deadflag = 1;
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.weapon);
+    packet.deadflag = 0;
+    std::strcpy(opening.name,"models/v_foot.mdl");
+    ObserveWeaponSwitch(packet,1);
+    Check(!weaponSwitch.weapon);
+    weaponView.curstate = {};
+    engine.pfnGetCvarFloat = cvar;
+    weaponView.model = nullptr;
+    engine.GetViewModel = get;
+    ResetWeaponInventory(true);
+    Check(!weaponSwitch.weapon);
+}
 #include "session_clock.hpp"
 #include "../csol-scenario-supply/client.hpp"
 }
@@ -1002,5 +1172,6 @@ int main(int argc,char** argv)
     guard[1]=guard[2]=0;messages["CSOGuard"]("CSOGuard",3,guard);DrawWeaponGuard(0,0);Check(spriteDraws.empty());
     guard[1]=0xe8;guard[2]=3;messages["CSOGuard"]("CSOGuard",3,guard);ResetWeapons(false);
     DrawWeaponGuard(0,0);Check(spriteDraws.empty());
+    SwitchPacketChecks(knife,beam);
     std::cout<<"PASS client "<<checks<<" checks\n";
 }

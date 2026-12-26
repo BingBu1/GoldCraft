@@ -5,6 +5,7 @@
 #include "weapon_inventory.hpp"
 #include "../scenario/core/human_kick.hpp"
 #include "../../weapons/cannon.hpp"
+#include "../../weapons/scenario_arms.hpp"
 #include <r_efx.h>
 #include <event_api.h>
 #include <triangleapi.h>
@@ -34,7 +35,8 @@ struct Smoke
 std::array<Smoke,64> smoke;
 int smokes{}, droppedSmoke{};
 struct MuzzleDrift { float x{}, y{}; int directionX{1}, directionY{1}; } muzzleDrift;
-int muzzleSmokes{}, muzzleFlashes{};
+int muzzleSmokes{}, muzzleFlashes{}, svdFlashes{};
+struct LauncherFlash { int sequence{}; float start{}; } lastLauncherFlash;
 
 void UpdateMuzzleSmoke(TEMPENTITY* temp, float, float)
 {
@@ -221,22 +223,37 @@ int ReceiveEffect(const char*,int size,void* data)
 }
 
 void InitializeCannon(){engine.pfnHookUserMsg(cannon::EffectMessage,ReceiveEffect);}
-bool CannonStudioEvent(const mstudioevent_t* event,const cl_entity_t* entity)
+bool NumericMuzzleStudioEvent(const mstudioevent_t* event,const cl_entity_t* entity)
 {
-    if(!event || !entity || !entity->model || event->event!=5001 ||
-        std::strcmp(entity->model->name,"models/v_cannon.mdl") ||
-        std::string_view(event->options,strnlen(event->options,64))!="103112")return false;
-    // Original HUD_StudioEvent adds 10000 for the viewmodel. HW decodes
-    // 103112/113112 as muzzleflash12, scale .1, fixed roll, local mode 3.
-    // This numeric event is separate from the predicted flame-cloud event.
-    auto* fx=engine.pEfxAPI;
-    if(!fx || !fx->CL_TempEntAlloc || !engine.CL_LoadModel || !engine.GetClientTime)return true;
-    const bool local=engine.GetViewModel && entity==engine.GetViewModel();
-    if(!local && !engine.pfnRandomLong)return true;
-    int index{};
-    auto* model=engine.CL_LoadModel("sprites/muzzleflash12.spr",&index);
-    if(!model || model->type!=mod_sprite || model->numframes<=0)return true;
-    float origin[3];std::copy_n(entity->attachment[0],3,origin);
+    if (!event || !entity || !entity->model) return false;
+    const bool svd = event->event == 5021;
+    if (!svd && event->event != 5001) return false;
+    const char* viewName = svd ? scenario_arms::Find(scenario_arms::Svd)->viewModel : "models/v_cannon.mdl";
+    if (std::strncmp(entity->model->name, viewName, sizeof(entity->model->name)) ||
+        std::string_view(event->options, strnlen(event->options, sizeof(event->options))) != "103112") return false;
+
+    // CSOL HUD_StudioEvent selects attachment (event - 5000) / 10. The
+    // local +10000 variant of 103112 keeps sprite 12 and scale .1, mode 3.
+    // Never pass this code to stock CS, even if the temp pool is exhausted.
+    auto* fx = engine.pEfxAPI;
+    auto* events = engine.pEventAPI;
+    if (!fx || !fx->CL_TempEntAlloc || !events || !events->EV_FindModelIndex ||
+        !studio.GetModelByIndex || !engine.GetClientTime) return true;
+    const bool local = engine.GetViewModel && entity == engine.GetViewModel();
+    if (!local && !engine.pfnRandomLong) return true;
+    // The host can include frame zero in two adjacent event windows. Both
+    // non-looping launcher sequences have exactly one 5021 record.
+    const auto& pose = entity->curstate;
+    const bool launcher = svd && local && event->frame == 0 &&
+        (pose.sequence == 5 || pose.sequence == 6) && pose.animtime > 0.f;
+    if (launcher && lastLauncherFlash.sequence == pose.sequence && lastLauncherFlash.start == pose.animtime)
+        return true;
+    const int index = events->EV_FindModelIndex(scenario_arms::SvdMuzzleSprite);
+    auto* model = index > 0 ? studio.GetModelByIndex(index) : nullptr;
+    if (!model || model->type != mod_sprite || model->numframes != 5 ||
+        std::strncmp(model->name, scenario_arms::SvdMuzzleSprite, sizeof(model->name))) return true;
+    float origin[3];
+    std::copy_n(entity->attachment[svd ? 2 : 0], 3, origin);
     auto* temp=fx->CL_TempEntAlloc(origin,model);
     if(!temp)return true;
     temp->flags=local?(FTENT_FADEOUT|FTENT_SPRANIMATE|FTENT_PERSIST|FTENT_SPRANIMATELOOP):0;
@@ -257,10 +274,12 @@ bool CannonStudioEvent(const mstudioevent_t* event,const cl_entity_t* entity)
     std::fill_n(temp->entity.baseline.origin,3,0.f);
     std::fill_n(temp->entity.angles,3,0.f);
     std::fill_n(temp->entity.curstate.angles,3,0.f);
-    ++muzzleFlashes;return true;
+    if (launcher) lastLauncherFlash = {pose.sequence, pose.animtime};
+    if (svd) ++svdFlashes; else ++muzzleFlashes;
+    return true;
 }
 void ResetCannon(){predictedClip=-1;presented=false;presentedModel=0;shot=false;}
-void ResetCannonEffects(){smoke={};muzzleDrift={};predictedEffects={};nextPredictedEffect=0;}
+void ResetCannonEffects(){lastLauncherFlash={};smoke={};muzzleDrift={};predictedEffects={};nextPredictedEffect=0;}
 void DrawCannonSmoke()
 {
     auto* tri=engine.pTriAPI;
@@ -382,7 +401,7 @@ void CannonDiagnostics(std::ostream& out)
 {
     out<<",\"cannon\":{\"predictedClip\":"<<predictedClip<<",\"predictionCalls\":"<<predictionCalls
         <<",\"effects\":"<<effects<<",\"flames\":"<<flames<<",\"smokes\":"<<smokes
-        <<",\"muzzleSmokes\":"<<muzzleSmokes<<",\"muzzleFlashes\":"<<muzzleFlashes
+        <<",\"muzzleSmokes\":"<<muzzleSmokes<<",\"muzzleFlashes\":"<<muzzleFlashes<<",\"svdFlashes\":"<<svdFlashes
         <<",\"predictedFires\":"<<predictedFires<<",\"suppressedFires\":"<<suppressedFires
         <<",\"droppedSmoke\":"<<droppedSmoke<<",\"rejected\":"<<rejected<<'}';
 }

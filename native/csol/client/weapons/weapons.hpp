@@ -10,6 +10,7 @@ void InitializeWeapons();
 void ShutdownWeapons();
 void ResetWeapons(bool forgetRegistration);
 void WeaponVideoInit();
+void PresentWeaponSwitch(const ref_params_t& params);
 void PrepareScenarioHudSprites();
 int AtAttackKnifeHudId();
 int AtAttackFuel();

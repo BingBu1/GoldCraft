@@ -258,6 +258,11 @@ void Load(Fixture& f,const fs::path& root)
     CSOL_PrecacheScenarioArms();
     Check(!CSOL_ScenarioArmsReady() && eventNames.empty(),"incomplete material group fails before registration");
     f.engine.files.emplace(texture,missing.mapped());
+    const auto flash = f.engine.files.extract(arm::SvdMuzzleSprite);
+    Require(!flash.empty(),"real SVD EX muzzle sprite");
+    CSOL_PrecacheScenarioArms();
+    Check(!CSOL_ScenarioArmsReady() && eventNames.empty(),"missing launcher muzzle fails before registration");
+    f.engine.files.emplace(arm::SvdMuzzleSprite,flash.mapped());
     auto& model = f.engine.files.at(arm::Find(arm::Svd)->viewModel);
     model.back() ^= 1;
     CSOL_PrecacheScenarioArms();
@@ -348,6 +353,95 @@ void VerifyPacket(Fixture& f,CBasePlayerWeapon& w,int secondary)
     Require(f.engine.api.pfnGetWeaponData(p.edict(),data.data()) == 1,"server prediction snapshot");
     Check(data[0].m_iId == w.m_iId && data[0].m_iClip == w.m_iClip && data[0].iuser1 == secondary,
           "real active weapon snapshot retains launch rounds");
+}
+
+// The reliable inventory and the active prediction snapshot must agree even
+// when the real ammo name was registered beyond the stock player array.
+void BalrogAmmo(Fixture& f)
+{
+    struct Spec { const char* name; int id, price, rounds, reserve; };
+    constexpr Spec guns[]{
+        {"weapon_balrog1",191,90,10,50}, {"weapon_balrog1b",244,90,10,50},
+        {"weapon_balrog3",195,20,30,120}, {"weapon_balrog3b",245,20,30,120},
+        {"weapon_balrog5",177,200,30,240}, {"weapon_balrog5b",243,200,30,240},
+        {"weapon_balrog7",172,200,30,240}, {"weapon_balrog7b",242,200,30,240},
+        {"weapon_balrog11",203,130,8,32}
+    };
+    auto& p = *f.player;
+    g_engfuncs.pfnGetPhysicsInfoString = [](const edict_t*) { return ""; };
+    const auto infoKey = g_engfuncs.pfnInfoKeyValue;
+    const auto packet = [&] {
+        clientdata_t cd{};
+        f.engine.api.pfnUpdateClientData(p.edict(),1,&cd);
+        return cd;
+    };
+    for (const auto& spec : guns)
+    {
+        auto* ed = Engine::Create(Engine::String(spec.name));
+        auto* w = dynamic_cast<CBasePlayerWeapon*>(CBaseEntity::Instance(ed));
+        Require(w != nullptr, "actual Balrog factory");
+        w->CBasePlayerWeapon::Spawn();
+        ItemInfo info{};
+        Require(w->CSPlayerItem()->GetItemInfo(&info) && info.iId == spec.id && info.pszAmmo1 &&
+                info.iMaxAmmo1 == spec.reserve && CSOL_RegisterItemInfo(info), "registered Balrog identity and ammo");
+        AddAmmoNameToAmmoRegistry(info.pszAmmo1);
+        const int index = CBasePlayer::GetAmmoIndex(info.pszAmmo1);
+        Require(index > 0 && index < CSOL_AmmoSlotCount(), "registered ammo slot");
+        w->m_iPrimaryAmmoType = index;
+        w->m_pPlayer = &p;
+        w->pev->owner = p.edict();
+        w->m_iClip = info.iMaxClip;
+        const int slot = w->iItemSlot();
+        auto* previous = p.m_rgpPlayerItems[slot];
+        auto* active = p.m_pActiveItem;
+        p.m_rgpPlayerItems[slot] = p.m_pActiveItem = w;
+        int price{}, count{};
+        Check(CSOL_AmmoPurchase(spec.id,price,count) && price == spec.price && count == spec.rounds,
+              "base and blue editions use the original ammo purchase record");
+        CSOL_SetAmmoCount(p,index,0);
+        const int before = p.m_iAccount;
+        Check(BuyGunAmmo(&p,w,false) && CSOL_AmmoCount(p,index) == spec.rounds &&
+              p.m_iAccount == before-spec.price, "real buy grants one pack and charges exactly once");
+        for (int amount : {0,1,spec.rounds,spec.reserve,317})
+        {
+            CSOL_SetAmmoCount(p,index,amount);
+            p.m_fWeapon = FALSE;
+            CSOL_UpdateWeaponInventory(&p);
+            csol::WeaponCurrent reliable;
+            Require(!gunPackets.empty() && csol::DecodeWeaponCurrent(std::as_bytes(std::span(gunPackets.back())),reliable),
+                    "decoded inventory reserve");
+            const auto cd = packet();
+            Check(reliable.id == spec.id && reliable.reserve == amount && cd.m_iId == spec.id &&
+                  cd.vuser4.y == amount && cd.vuser4.x == (index < MAX_AMMO_SLOTS ? index : -1),
+                  "wire reserve including upgraded values agrees with prediction, native array remains bounded");
+        }
+        // Some map load orders register the real ammo name before the
+        // stock array fills. Also exercise the same active weapon with
+        // a late-registered slot without corrupting the live name table.
+        const auto late = Engine::String(("late_ammo_" + std::to_string(spec.id)).c_str());
+        const int extra = AddAmmoNameToAmmoRegistry(STRING(late));
+        Require(extra >= MAX_AMMO_SLOTS && extra < CSOL_AmmoSlotCount(), "late ammo is extended");
+        w->m_iPrimaryAmmoType = extra;
+        for (int amount : {0,1,spec.rounds,spec.reserve,317})
+        {
+            CSOL_SetAmmoCount(p,extra,amount);
+            const auto cd = packet();
+            Check(cd.m_iId == spec.id && cd.vuser4.x == -1 && cd.vuser4.y == amount,
+                  "extended reserve works for each active Balrog, independent of precache order");
+        }
+        {
+            g_engfuncs.pfnInfoKeyValue = [](char*,const char*) -> char* { return const_cast<char*>(""); };
+            const auto blocked = packet();
+            Check(!blocked.m_iId && blocked.vuser4.x == -1 && !blocked.vuser4.y, "stock recipient receives no extension");
+            g_engfuncs.pfnInfoKeyValue = infoKey;
+            w->m_iPrimaryAmmoType = CSOL_AmmoSlotCount();
+            Check(!packet().vuser4.y, "past-the-end ammo index has no reserve");
+            w->m_iPrimaryAmmoType = -1;
+            Check(!packet().vuser4.y, "negative ammo index has no reserve");
+        }
+        p.m_rgpPlayerItems[slot] = previous;
+        p.m_pActiveItem = active;
+    }
 }
 
 void AmmoAndSwitch(Fixture& f,int id)
@@ -820,6 +914,7 @@ void Hero(Fixture& f)
           "carried hero is removed from the pool");
 }
 }
+#ifndef GOLDCRAFT_SUPPLY_FIXTURE_ONLY
 int main(int argc,char** argv)
 {
     using namespace supply_test;
@@ -834,6 +929,7 @@ int main(int argc,char** argv)
         const int id = (group == "ak" || group == "hero") ? arm::AK : group == "mp7" ? arm::DualMP7 : arm::Svd;
         Open(f,id);
         if (group == "ak" || group == "mp7" || group == "svd") AmmoAndSwitch(f,id);
+        else if (group == "balrog") BalrogAmmo(f);
         else if (group == "launcher") Launcher(f);
         else if (group == "carry") Carry(f);
         else if (group == "clock") Clock(f);
@@ -851,3 +947,4 @@ int main(int argc,char** argv)
               << " failures=" << sdk_test::failures << '\n';
     return sdk_test::failures ? 1 : 0;
 }
+#endif
