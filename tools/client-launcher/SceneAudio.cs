@@ -13,6 +13,7 @@ internal sealed class SceneAudio
     private static readonly Lazy<byte[]> Original = new(Read);
     private byte[]? rotated;
     private GCHandle playback;
+    internal bool Playing => playback.IsAllocated;
 
     [DllImport("winmm.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -26,6 +27,7 @@ internal sealed class SceneAudio
         var bytes = new byte[Header + length];
         source.ReadExactly(bytes);
         if (!bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) ||
+            BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)) != bytes.Length - 8 ||
             !bytes.AsSpan(8, 8).SequenceEqual("WAVEfmt "u8) ||
             BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(16)) != 16 ||
             BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(20)) != 0x20001 ||

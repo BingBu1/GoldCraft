@@ -168,9 +168,9 @@
             </Grid>
 
             <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed" Margin="0,44,0,0" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                <StackPanel Margin="48,10,48,12" MaxWidth="1230">
+                <StackPanel Margin="48,5,48,8" MaxWidth="1230">
                     <TextBlock Text="设置" Style="{StaticResource PageTitle}"/>
-                    <Border Background="{StaticResource Line}" Height="1" Margin="0,14,0,0"/>
+                    <Border Background="{StaticResource Line}" Height="1" Margin="0,4,0,0"/>
                     <Border Style="{StaticResource SettingsRow}">
                         <DockPanel>
                             <Button x:Name="BrowseButton" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="更换目录" MinWidth="136"
@@ -204,6 +204,16 @@
                     </Border>
                     <Border Style="{StaticResource SettingsRow}">
                         <DockPanel>
+                            <CheckBox x:Name="AmbienceToggle" DockPanel.Dock="Right" Style="{StaticResource Toggle}" Click="SoundToggle_Click"
+                                      AutomationProperties.Name="播放环境音" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="环境音" Style="{StaticResource RowTitle}"/>
+                                <TextBlock Text="在动态首页播放雨声和脚步声，随动画暂停。" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <Border Style="{StaticResource SettingsRow}">
+                        <DockPanel>
                             <Button x:Name="CheckAppButton" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="检查更新" MinWidth="136"
                                     Click="CheckApp_Click" Margin="14,0,0,0" VerticalAlignment="Center"/>
                             <StackPanel VerticalAlignment="Center">
@@ -212,7 +222,7 @@
                             </StackPanel>
                         </DockPanel>
                     </Border>
-                    <WrapPanel Margin="0,16,0,0">
+                    <WrapPanel Margin="0,12,0,0">
                         <Image x:Name="TitleIcon" Width="18" Height="18" Margin="0,0,8,0"/>
                         <TextBlock Text="冰桑启动器" Style="{StaticResource MutedText}" VerticalAlignment="Center"/>
                         <TextBlock x:Name="LauncherBuild" FontFamily="{StaticResource Mono}" Margin="10,1,30,0" VerticalAlignment="Center"/>
@@ -256,6 +266,10 @@
                 </Grid>
             </Border>
 
+            <Border x:Name="SoundWarning" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Margin="0,54,62,0" Padding="12,7" Background="#E017151F" CornerRadius="4" IsHitTestVisible="False">
+                <TextBlock Text="环境音播放失败，请检查输出设备后重新开启。" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+            </Border>
             <StackPanel x:Name="FilmControls" Orientation="Horizontal" HorizontalAlignment="Right"
                         VerticalAlignment="Top" Margin="0,9,127,0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button x:Name="SoundToggle" Style="{StaticResource Chrome}" Click="SoundToggle_Click"

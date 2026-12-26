@@ -32,7 +32,7 @@ public partial class LauncherWindow : Window
     private bool checkingApp, skipAutomatic;
     private readonly BitmapSource filmTitle, printTitle;
     private bool? motionPreference;
-    private bool sceneExpanded, preferPrint, contentReady;
+    private bool sceneExpanded, preferPrint, contentReady, soundPreferenceSet;
 
     public LauncherWindow(Bundle bundle, string data, string? initialGame)
         : this(bundle, data, initialGame, SteamRunning, GameLaunch.Start) { }
@@ -74,7 +74,10 @@ public partial class LauncherWindow : Window
         LauncherBuild.Text = version?.ToString(4) ?? "冰桑启动器";
         ClientVersion.Text = UserMessages.Clean(bundle.Config.Version, updateBase);
         motionPreference = preferences.AnimateBackground;
-        Scene.SoundEnabled = preferences.BackgroundSound;
+        // Builds through .7 saved false even on an unattended first scan.
+        // Only an explicit choice made in the new UI overrides the audible default.
+        soundPreferenceSet = preferences.SoundPreferenceSet;
+        Scene.SoundEnabled = !soundPreferenceSet || preferences.BackgroundSound;
         official = new ServerRow(null, Brush("Muted"));
         servers.Add(official);
         foreach (var entry in ServerBookmarks.FromPreferences(preferences.Servers))
@@ -294,11 +297,6 @@ public partial class LauncherWindow : Window
     {
         bool animate = AllowsMotion;
         MotionToggle.IsChecked = animate;
-        SoundToggle.IsEnabled = animate;
-        SoundGlyph.Text = Scene.SoundEnabled && animate ? "\uE767" : "\uE74F";
-        string audio = !animate ? "播放动态背景后可开启环境音" : Scene.SoundEnabled ? "静音" : "开启环境音";
-        SoundToggle.ToolTip = audio;
-        AutomationProperties.SetName(SoundToggle, audio);
         SceneToggleGlyph.Text = animate ? "\uE769" : "\uE768";
         string label = animate ? "暂停动态背景" : "播放动态背景";
         AutomationProperties.SetName(SceneToggle, label);
@@ -308,6 +306,17 @@ public partial class LauncherWindow : Window
         else
             Scene.Playing = contentReady && page == "play" && IsActive && WindowState != WindowState.Minimized
                 && gate.Phase is LauncherPhase.Checking or LauncherPhase.Idle;
+
+        bool failed = Scene.IsAnimating && Scene.SoundEnabled && !Scene.SoundPlaying;
+        AmbienceToggle.IsChecked = Scene.SoundEnabled;
+        AmbienceToggle.IsEnabled = SceneAudio.Available;
+        SoundToggle.IsEnabled = animate && SceneAudio.Available;
+        SoundWarning.Visibility = Visible(failed);
+        SoundGlyph.Text = failed ? "\uE7BA" : Scene.SoundEnabled && animate ? "\uE767" : "\uE74F";
+        string audio = failed ? "环境音播放失败，点击静音后可重新开启" : !animate ? "播放动态背景后可开启环境音"
+            : Scene.SoundEnabled ? "静音" : "开启环境音";
+        SoundToggle.ToolTip = audio;
+        AutomationProperties.SetName(SoundToggle, audio);
     }
 
     private void AnimationPreferenceChanged(object? sender, PropertyChangedEventArgs args)
@@ -322,8 +331,9 @@ public partial class LauncherWindow : Window
 
     private void SoundToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (!AllowsMotion || !SceneAudio.Available) return;
-        Scene.SoundEnabled = !Scene.SoundEnabled;
+        if (!SceneAudio.Available || (sender == SoundToggle && !AllowsMotion)) return;
+        soundPreferenceSet = true;
+        Scene.SoundEnabled = sender == AmbienceToggle ? AmbienceToggle.IsChecked == true : !Scene.SoundEnabled;
         UpdateMotion();
         SavePreferences();
     }
@@ -388,8 +398,9 @@ public partial class LauncherWindow : Window
         try
         {
             var app = await Task.Run(() => update.Check(operation.Token), operation.Token);
-            if (app == null) AppStatus.Text = "服务器尚未发布启动器版本。";
-            else if (new Version(app.Version) <= AppUpdate.Current) AppStatus.Text = "当前已是最新版本。";
+            if (app == null) AppStatus.Text = "服务器尚未发布启动器版本。游戏组件会单独检查。";
+            else if (new Version(app.Version) == AppUpdate.Current) AppStatus.Text = $"当前已是最新版本 {app.Version}。";
+            else if (new Version(app.Version) < AppUpdate.Current) AppStatus.Text = $"服务器版本 {app.Version} 较早，保留当前版本。";
             else
             {
                 operation.Token.ThrowIfCancellationRequested();
@@ -709,7 +720,7 @@ public partial class LauncherWindow : Window
         {
             SafeFiles.WriteAtomic(SafeFiles.Under(data, "preferences.json"), JsonData.Write(new Preferences(gameDirectory,
                 servers.Where(row => row.Bookmark != null).Select(row => row.Bookmark!).ToArray(),
-                Selection.Bookmark?.Address, motionPreference, preferPrint, Scene.SoundEnabled)));
+                Selection.Bookmark?.Address, motionPreference, preferPrint, Scene.SoundEnabled, soundPreferenceSet)));
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

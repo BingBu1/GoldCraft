@@ -22,6 +22,8 @@ public sealed class OutbreakScene : FrameworkElement
     private bool playing, subscribed, failed, soundEnabled;
     private readonly SceneAudio sound = new();
 
+    internal bool SoundPlaying => sound.Playing;
+
     internal bool SoundEnabled
     {
         get => soundEnabled;

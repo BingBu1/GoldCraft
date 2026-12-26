@@ -149,6 +149,12 @@ internal static class Program
             endpoint.App = [];
             Check(await updater.Check(CancellationToken.None) == null, "previous server without app endpoint");
         }
+        Check(!await window.CheckAppAsync() && !Enabled() && Find<TextBlock>("AppStatus").Text.Contains("尚未发布"),
+            "a missing application channel is distinct from a current launcher and cannot open the gate");
+        endpoint.App = ManifestFor(key, app with { Version = "1.0.0.0" });
+        Check(!await window.CheckAppAsync() && !Enabled() && Find<TextBlock>("AppStatus").Text.Contains("较早"),
+            "an older signed announcement cannot downgrade the launcher or mark the gate ready");
+        endpoint.App = [];
         var probe = window.CheckComponentsAsync();
         await window.LaunchSelectedAsync();
         Check(!Enabled() && launchArgs.Count == 0 && endpoint.ManifestRequests == 0,
@@ -455,12 +461,41 @@ internal static class Program
         Check(original.AsSpan(44 + cut).SequenceEqual(resumed.AsSpan(44, resumed.Length - cut - 44)) &&
               original.AsSpan(44, cut).SequenceEqual(resumed.AsSpan(resumed.Length - cut)),
             "stereo samples rotate at the correct resume instant and preserve the loop tail");
-        Check(SceneAudio.Available && !playbackScene.SoundEnabled, "ambience is embedded and opt-in");
+        Check(SceneAudio.Available && playbackScene.SoundEnabled && !playbackScene.SoundPlaying,
+            "ambience is enabled by default but an offscreen preview stays silent");
         if (SystemParameters.ClientAreaAnimation) Click("SceneToggle");
+        Check(Find<CheckBox>("AmbienceToggle").IsChecked == true && !JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)).SoundPreferenceSet,
+            "saving other settings never records an explicit sound choice");
         Click("SoundToggle");
-        Check(playbackScene.SoundEnabled && JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)).BackgroundSound,
-            "ambience preference round trips separately from motion");
-        Click("SoundToggle");
+        Check(!playbackScene.SoundEnabled && Find<CheckBox>("AmbienceToggle").IsChecked == false &&
+              JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)) is { BackgroundSound: false, SoundPreferenceSet: true },
+            "home mute is explicit and reflected in settings");
+        LauncherWindow Reopen(string path) => new(bundle, path, game, () => true, (_, _) => throw new Exception("Unexpected launch."));
+        var muted = Reopen(profile);
+        await muted.CheckComponentsAsync();
+        Check(!((OutbreakScene)muted.FindName("Scene")).SoundEnabled &&
+              JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)) is { BackgroundSound: false, SoundPreferenceSet: true },
+            "a deliberate mute survives restart and automatic component verification");
+        muted.Close();
+        var legacyProfile = Path.Combine(root, "legacy-profile");
+        Directory.CreateDirectory(legacyProfile);
+        string legacyFile = SafeFiles.Under(legacyProfile, "preferences.json");
+        File.WriteAllText(legacyFile, """{"animateBackground":true,"showStreetPoster":false,"backgroundSound":false,"servers":[{"name":"旧收藏","address":"localhost:27035"}],"selectedServer":"localhost:27035"}""");
+        var migrated = Reopen(legacyProfile);
+        await migrated.CheckComponentsAsync();
+        Check(((OutbreakScene)migrated.FindName("Scene")).SoundEnabled &&
+              JsonData.Read<Preferences>(File.ReadAllBytes(legacyFile)) is { BackgroundSound: true, AnimateBackground: true,
+                ShowStreetPoster: false, SelectedServer: "localhost:27035", Servers: [{ Name: "旧收藏" }] },
+            "an old implicit false migrates to audible without resetting server bookmarks or the chosen page");
+        migrated.Close();
+        Visit("SettingsNav");
+        var ambience = Find<CheckBox>("AmbienceToggle");
+        ambience.IsChecked = true;
+        ambience.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+        Check(playbackScene.SoundEnabled && !playbackScene.SoundPlaying &&
+              JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)) is { BackgroundSound: true, SoundPreferenceSet: true },
+            "settings unmute restores the next home playback without starting audio in settings");
+        Visit("PlayNav");
         if (SystemParameters.ClientAreaAnimation) Click("SceneToggle");
         var newPrefs = JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath));
         Check(newPrefs.AnimateBackground == !SystemParameters.ClientAreaAnimation,
@@ -508,6 +543,8 @@ internal static class Program
             Click("CancelServerButton");
             Find<RadioButton>("SettingsNav").RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
             WritePicture(window, Path.Combine(pictures, "settings-compact.png"), 956, 634);
+            Check(Find<ScrollViewer>("SettingsPage").ScrollableHeight < 1,
+                "compact settings show the audio choice, update status and versions together");
         }
         if (mode == "--raw-preview") RenderFrames(window);
         if (mode == "--real-time") await RealTime(root, profile, game, bundle, Check);
@@ -615,6 +652,13 @@ internal static class Program
                 "the real WPF scene passes the glance and loops back through frame zero");
             check(maximumGapSeconds < .4, "the isolated WPF playback did not stall for 400 milliseconds");
             check(!button.IsEnabled, "the real game button stays disabled while the film plays during MetaHook verification");
+            var soundButton = (Button)window.FindName("SoundToggle");
+            check(scene.SoundPlaying && ((Border)window.FindName("SoundWarning")).Visibility == Visibility.Collapsed,
+                "Windows accepts playback through a complete movie loop");
+            soundButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            check(!scene.SoundPlaying && scene.IsAnimating && !button.IsEnabled, "muting live audio keeps animation and the initial launch lock");
+            soundButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            check(scene.SoundPlaying && scene.IsAnimating && !button.IsEnabled, "live unmute resumes the film sound while checking");
             byte[] activeBefore = WindowPixels(window, 1248, 720);
             await Task.Delay(240);
             byte[] activeAfter = WindowPixels(window, 1248, 720);
@@ -626,12 +670,12 @@ internal static class Program
             await window.LaunchSelectedAsync();
             byte[] still = WindowPixels(window, 1248, 720);
             await Task.Delay(210);
-            check(scene.ShowPrint && !button.IsEnabled && !scene.IsAnimating && scene.PresentedFrame == -1 &&
+            check(scene.ShowPrint && !button.IsEnabled && !scene.IsAnimating && !scene.SoundPlaying && scene.PresentedFrame == -1 &&
                 still.SequenceEqual(WindowPixels(window, 1248, 720)),
                 "switching to the independent static print stops the decoder without admitting launch");
             ((RadioButton)window.FindName("PlayNav")).RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
             await WaitFor(() => scene.PresentedFrame >= 0);
-            check(!scene.ShowPrint && scene.IsAnimating && !button.IsEnabled,
+            check(!scene.ShowPrint && scene.IsAnimating && scene.SoundPlaying && !button.IsEnabled,
                 "resuming the tracking shot during verification still blocks launch");
             for (int cycle = 0; cycle < 8; cycle++)
             {
@@ -639,7 +683,7 @@ internal static class Program
                 ((RadioButton)window.FindName("PlayNav")).RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
             }
             await WaitFor(() => scene.PresentedFrame >= 0);
-            check(scene.IsAnimating && !scene.ShowPrint && !button.IsEnabled,
+            check(scene.IsAnimating && scene.SoundPlaying && !scene.ShowPrint && !button.IsEnabled,
                 "rapid switching resumes one decoder, still blocked by component inspection");
             var expansion = (Button)window.FindName("SceneExpandButton");
             var title = (StackPanel)window.FindName("HeroCopy");
@@ -659,7 +703,7 @@ internal static class Program
                 "Escape restores the overview while the initial verification still blocks starting");
             var motion = (Button)window.FindName("SceneToggle");
             motion.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            check(!scene.IsAnimating && scene.PresentedFrame == -1 && !button.IsEnabled,
+            check(!scene.IsAnimating && !scene.SoundPlaying && scene.PresentedFrame == -1 && !button.IsEnabled,
                 "the overlay control pauses to the poster without changing launch permission");
             motion.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitFor(() => scene.PresentedFrame >= 0);
@@ -668,7 +712,7 @@ internal static class Program
             await WaitFor(() => button.IsEnabled);
             var servers = (RadioButton)window.FindName("ServersNav");
             servers.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-            check(!scene.IsAnimating && scene.PresentedFrame == -1, "navigating away pauses the actual background");
+            check(!scene.IsAnimating && !scene.SoundPlaying && scene.PresentedFrame == -1, "navigating away pauses the actual background and audio");
             var home = (RadioButton)window.FindName("PlayNav");
             home.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
             await WaitFor(() => scene.PresentedFrame >= 0);
@@ -676,14 +720,14 @@ internal static class Program
             cover.Show();
             _ = SetActiveWindow(new WindowInteropHelper(cover).Handle);
             await WaitFor(() => !window.IsActive);
-            check(!scene.IsAnimating && scene.PresentedFrame == -1, "losing focus stops composited playback");
+            check(!scene.IsAnimating && !scene.SoundPlaying && scene.PresentedFrame == -1, "losing focus stops composited playback and audio");
             cover.Close();
             cover = null;
             _ = SetActiveWindow(hwnd);
             await WaitFor(() => scene.PresentedFrame >= 0);
             window.WindowState = WindowState.Minimized;
             await WaitFor(() => scene.PresentedFrame < 0);
-            check(!scene.IsAnimating, "minimizing stops composited playback");
+            check(!scene.IsAnimating && !scene.SoundPlaying, "minimizing stops composited playback and audio");
             var observed = timestamps.Select(row => new { frame = row.frame, time = row.seconds }).ToArray();
             File.WriteAllBytes(Path.Combine(root, "real-time-receipt.json"), JsonData.Write(new
             {

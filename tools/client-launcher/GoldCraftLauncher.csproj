@@ -27,7 +27,7 @@
     <EmbeddedResource Include="$(LauncherAssets)/bundle.json" LogicalName="bundle.json" />
     <EmbeddedResource Include="$(LauncherAssets)/payload.zip" LogicalName="payload.zip" />
     <EmbeddedResource Include="$(LauncherIcon)" LogicalName="launcher.ico" />
-    <EmbeddedResource Include="$(LauncherArtwork)/rain.wav" LogicalName="outbreak/rain.wav" Condition="Exists('$(LauncherArtwork)/rain.wav')" />
+    <EmbeddedResource Include="$(LauncherArtwork)/rain.wav" LogicalName="outbreak/rain.wav" />
     <EmbeddedResource Include="$(LauncherArtwork)/scene.frames;$(LauncherArtwork)/poster.jpg;$(LauncherArtwork)/street.jpg;$(LauncherArtwork)/masthead.png;$(LauncherArtwork)/night.png;$(LauncherArtwork)/section.jpg">
       <LogicalName>outbreak/%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
@@ -36,6 +36,7 @@
     <Error Condition="!Exists('$(LauncherAssets)/bundle.json')" Text="Run package.py and supply LauncherAssets." />
     <Error Condition="'$(LauncherArtwork)' == '' Or !Exists('$(LauncherArtwork)/scene.frames') Or !Exists('$(LauncherArtwork)/poster.jpg')" Text="Pack the film with cinematic/pack.py and supply LauncherArtwork." />
     <Error Condition="!Exists('$(LauncherArtwork)/masthead.png') Or !Exists('$(LauncherArtwork)/night.png') Or !Exists('$(LauncherArtwork)/section.jpg') Or !Exists('$(LauncherArtwork)/street.jpg')" Text="Prepare masthead.png, night.png, street.jpg and section.jpg before building." />
+    <Error Condition="!Exists('$(LauncherArtwork)/rain.wav')" Text="Prepare the matching stereo rain.wav before building the launcher." />
     <Error Condition="!Exists('$(LauncherIcon)')" Text="Provide the prepared multi-size launcher.ico." />
   </Target>
 </Project>
