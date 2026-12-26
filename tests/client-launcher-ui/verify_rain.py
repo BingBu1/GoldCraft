@@ -1,5 +1,6 @@
 """Offline checks for the eight-second film, support contacts and PCM loop."""
 import json
+from math import cos, sin, tau
 from pathlib import Path
 import struct
 import sys
@@ -7,6 +8,34 @@ import wave
 
 import cv2 as cv
 import numpy as np
+
+
+def compare_art(root,frame,cycle):
+    """Compare the shipped glance to the registered ink, including the paws."""
+    path = root.parent / 'art' / 'alley.png'
+    source = cv.imdecode(np.fromfile(path, np.uint8), cv.IMREAD_COLOR)
+    master = cv.resize(source, (1440, 810), interpolation=cv.INTER_AREA)
+    t = 190*tau/480
+    zoom = 1.031-.005*cos(t)
+    dx,dy = 11*sin(t)+2*sin(tau*cycle),3*sin(2*tau*cycle)
+    # Register the approved composition in frame 190. The wide shot
+    # includes the camera move and a 0.4% inset around the kitten.
+    m = zoom*.996
+    transform = np.float32([[m,0,720*(1-zoom)+dx+zoom*829*.004],
+                            [0,m,405*(1-zoom)+dy+zoom*437*.004]])
+    original = cv.warpAffine(master, transform, (1440,810), flags=cv.INTER_CUBIC)
+    errors = {}
+    for part,x,y,r,b in [('face',865,40,1112,279), ('back',692,240,906,444),
+                         ('pads',640,570,730,750), ('hock',757,535,825,685),
+                         ('tail',368,585,585,725)]:
+        a,other = original[y:b,x:r],frame[y:b,x:r]
+        dark = a[:,:,1]<92
+        assert dark.sum()>3500
+        delta = cv.absdiff(a,other)[dark]
+        # Foreground rain and JPEG chroma subsampling affect a small area.
+        errors[part] = round(float(delta.mean()),3)
+        assert errors[part]<5 and np.mean(delta>32)<.01, (part,errors)
+    return errors
 
 
 def verify(root):
@@ -51,14 +80,17 @@ def verify(root):
         lengths=struct.unpack('<480i', f.read(4*count))
         assert 0 < min(lengths) and max(lengths) <= 512*1024 and sum(lengths)<=64*1024*1024
         frames = []
-        for size in lengths:
-            im=cv.imdecode(np.frombuffer(f.read(size),np.uint8), cv.IMREAD_REDUCED_GRAYSCALE_4)
+        for n,size in enumerate(lengths):
+            jpeg=np.frombuffer(f.read(size),np.uint8)
+            if n == 190:
+                errors=compare_art(root,cv.imdecode(jpeg,cv.IMREAD_COLOR),poses[n]['cycle'])
+            im=cv.imdecode(jpeg, cv.IMREAD_REDUCED_GRAYSCALE_4)
             assert im.shape==((h+3)//4,w//4)
             frames.append(im)
         assert not f.read()
     delta=np.array([cv.absdiff(frames[i-1],im).mean() for i,im in enumerate(frames)])
     assert delta.min()>0 and delta[0]<np.percentile(delta,99)*1.5
-    print(json.dumps(dict(frames=count, supports=min(support), contactEvents=len(cues),
+    print(json.dumps(dict(frames=count, meanInkError=errors, supports=min(support), contactEvents=len(cues),
           maxPlantedDriftPixels=max(residual), maxAudioPeak=int(abs(s).max()),
           seamDifference=float(delta[0]), medianDifference=float(np.median(delta)),
           peakDifference=float(delta.max())),indent=2))

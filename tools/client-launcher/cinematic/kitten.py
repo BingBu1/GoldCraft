@@ -21,11 +21,6 @@ def surface(img):
 def alpha(value):return sk.Paint(Alphaf=float(clip(value)),AntiAlias=True)
 def blit(c,im,x,y,a=1):
     c.drawImage(im,x,y,sample,alpha(a))
-def catmask(im):
-    # Retain ink fringes, whiskers, and red beads. Close small holes in irises.
-    g=im[:,:,1].astype(np.float32)
-    m=clip((166-g)/66)
-    return np.maximum(m,cv.morphologyEx(m,cv.MORPH_CLOSE,np.ones((11,11),np.uint8)))
 def curve(t,keys):
     """Cubic interpolation along the continuous joint chain."""
     s=np.array(keys,np.float32)
@@ -37,58 +32,6 @@ def curve(t,keys):
     n=s[a+1]
     r=s[np.minimum(a+2,len(s)-1)]
     return m+.5*q*(n-l+q*(2*l-5*m+4*n-r+q*(3*(m-n)+r-l)))
-def ribbon(c,texture,points,widths):
-    # Tessellate the inking strip in its local tangent frame. Preserve arc
-    # length as the articulated tail turns past the hock.
-    t=np.linspace(0,len(points)-1,64,dtype=np.float32)
-    x=curve(t,[p[0] for p in points])
-    y=curve(t,[p[1] for p in points])
-    nx,ny=np.gradient(y),-np.gradient(x)
-    a=curve(t,widths)/np.hypot(nx,ny)
-    left=np.column_stack((x-nx*a,y-ny*a))
-    right=np.column_stack((x+nx*a,y+ny*a))
-    vertices=np.stack((left,right),axis=1).reshape(-1,2).tolist()
-    uv=[(x,float(y)) for y in np.linspace(0,texture.height()-1,len(t)) for x in (0,texture.width()-1)]
-    mesh=sk.Vertices.MakeCopy(sk.Vertices.kTriangleStrip_VertexMode,[sk.Point(*p) for p in vertices],[sk.Point(*p) for p in uv])
-    c.drawVertices(mesh,sk.Paint(Shader=texture.makeShader(sk.TileMode.kClamp,sk.TileMode.kClamp,sample)))
-
-def tail_strip(im):
-    # Sample the painted highlights and tapered silhouette in arc coordinates.
-    points=[(747,315),(716,397),(677,485),(623,547),(561,582),(498,594),(449,608),(411,638),(400,677),(399,712)]
-    t=np.linspace(0,9,500,dtype=np.float32)
-    x=curve(t,[p[0] for p in points])
-    y=curve(t,[p[1] for p in points])
-    dx,dy=np.gradient(x),np.gradient(y)
-    u=np.linspace(-1.18,1.18,112,dtype=np.float32)[None,:]
-    w=curve(t,[45,38,38,35,32,30,30,30,28,26])
-    p=u*(w/np.hypot(dx,dy))[:,None]
-    art=cv.remap(im,x[:,None]+dy[:,None]*p,y[:,None]-dx[:,None]*p,cv.INTER_LINEAR)
-    a=smooth((1.075-np.abs(u))*19)*catmask(art)
-    a*=smooth(t[:,None]*1.26)*smooth((128-art[:,:,1].astype(np.float32))/43)
-    a*=smooth((.92-u*u)*17)
-    a*=smooth((.63+smooth((t[:,None]-3.4)/1.2)*.4-u*u)*14)
-    a*=smooth((1.02-u*u-np.maximum(0,(t[:,None]-8.18)/.86)**2)*10)
-    return surface(rgba(art,a))
-
-
-# Independent head drawings, from the nape to the far eye. Register the
-# skull at the ear roots, not at the tip of the rotating ear or the muzzle.
-# Each entry is (sheet, panel, skull x, eye line, scale) in 256-unit boxes.
-TURN = [
-    ('01',0,135,129,1.10), ('01',1,134,129,1.10),
-    ('01',2,130,129,1.10), ('01',3,129,129,1.10),
-    ('01',4,127,129,1.10), ('01',5,125,129,1.10),
-    ('12',3,120,123,1.09), ('12',4,120,123,1.09),
-    ('12',5,120,123,1.09), ('12',6,120,123,1.09),
-    ('12',7,120,123,1.09), ('23',0,123,118,1.10),
-    ('23',2,123,118,1.10), ('23',3,124,118,1.10),
-    ('23',4,124,118,1.10), ('23',5,124,118,1.10),
-    ('34',0,125,117,1.10), ('34',1,125,117,1.10),
-    ('34',2,126,117,1.10), ('34',3,127,117,1.10),
-    ('blink',0,128,116,1.10),
-]
-
-
 def cut_sheet(art, sheet):
     name = 'eyelid' if sheet == 'blink' else 'head' + sheet
     image = cv.imdecode(np.fromfile(art / (name + '.png'), np.uint8), 1)
@@ -98,242 +41,340 @@ def cut_sheet(art, sheet):
             for y in range(2) for x in range(4)]
 
 
-def register(cell, cx, cy, size):
-    # Recover antialiased hair and whiskers from the pink paper. Flood the
-    # connected paper only, leaving the light eyes and wet highlights intact.
-    g = cell[:, :, 1].astype(np.float32)
-    ink = np.uint8(g < 145)
-    cv.floodFill(ink, None, (0, 0), 2)
-    a = np.where(ink == 2, clip((196-g)/135), 1.).astype(np.float32)
-    a[:3] = a[-3:] = a[:, :3] = a[:, -3:] = 0
-    a *= smooth((np.minimum(np.arange(320), np.arange(319,-1,-1)) - 2) / 12)
-    rgb = cell.astype(np.float32)
-    # Normalize differences between the four painted sheets, with no mixing
-    # between exposures. Preserve the different hues of the two irises.
-    base = np.median(rgb[118:196, 111:164], axis=(0, 1))
-    rgb += (np.float32([57, 41, 48])-base) * smooth((108-g)/43)[:, :, None]
-    rgb = rgb - (1-a[:, :, None]) * [137, 161, 200]
-    image = surface(rgba(np.uint8(np.clip(rgb, 0, 255)), a))
-    return image, cx*1.25, cy*1.25, size*.8
+
+# X,Y are the top-left corners of registered 320 unit head boards.
+# Only intermediate angles use separate cels. Both end poses and their
+# shoulder silhouettes come from the full-size scene masters.
+TURN = [
+    ('01',1,843,19,.922),('01',2,843,19,.922),('01',3,843,19,.922),
+    ('01',4,841,18,.931),('01',5,840,17,.94),('01',6,840,17,.94),
+    ('12',3,845,18,.95),('12',4,846,18,.95),('12',5,845,18,.95),
+    ('12',6,844,18,.95),('23',0,839,17,.961),('23',1,839,17,.966),
+    ('23',2,839,17,.97),('23',3,838,19,.98),('23',4,838,19,.98),
+    ('23',5,836,19,.99),('34',1,828,18,1.),('34',2,825,18,1.01),
+    ('34',3,825,17,1.014),('34',4,824,16,1.02),
+]
 
 
-def ink(color, width=0):
-    brush = sk.Paint(AntiAlias=True, Color=color)
-    if width:
-        brush.setStyle(sk.Paint.kStroke_Style)
-        brush.setStrokeWidth(width)
-        brush.setStrokeCap(sk.Paint.kRound_Cap)
-    return brush
+def paper(im):
+    # Flood from outside. Pale iris/pupil glints are inside the ink contour.
+    g=im[:,:,1].astype(np.float32)
+    outside=np.uint8(g >= 127)
+    cv.floodFill(outside,None,(0,0),2)
+    a=np.where(outside==2,clip((197-g)/130),1.).astype(np.float32)
+    a[:3]=a[-3:]=a[:,:3]=a[:,-3:]=0
+    a*=smooth((np.minimum(np.arange(320),np.arange(319,-1,-1))-2)/12)
+    rgb=(im.astype(np.float32)-(1-a[:,:,None])*[135,161,192])
+    return np.uint8(np.clip(rgb,0,255)),a
 
 
-def wash(a, b, colors, stops=None):
-    return sk.Paint(AntiAlias=True, Shader=sk.GradientShader.MakeLinear(
-        [sk.Point(*a), sk.Point(*b)], colors, stops))
+def face_drawing(cell,left,top,size,neck):
+    # Register a whole drawing to the nape. The base of the neck extends
+    # behind the chin and is hidden by the ink at the top of the shoulder.
+    rgb,a=paper(cell)
+    transform=np.float32([[size,0,left-804],[0,size,top]])
+    drawing=cv.warpAffine(rgba(rgb,a),transform,(390,366))
+    y,x=np.indices(drawing.shape[:2],np.float32)
+    nape=smooth((y-228)/26)*smooth((360-y)/43)
+    nape*=smooth((x-89)/32)*smooth((252-x)/31)
+    nape*=smooth((150-neck[:,:,1].astype(np.float32))/60)
+    a=drawing[:,:,3].astype(np.float32)/255
+    a*=smooth((294-y+.28*(x-140))/46)
+    color=neck.astype(np.float32).copy()
+    weight=clip(a/(a+nape*(1-a)+1.e-6))
+    color+=(drawing[:,:,:3]-color)*weight[:,:,None]
+    return rgba(np.uint8(clip(color/255)*255),a+nape*(1-a))
 
 
-def stroke(c, path, color, width):
-    c.drawPath(path, ink(color, width))
+def blink(im,q):
+    # Occlude only the exposed eye with the adjoining painted fur. Keep
+    # the original irises, highlights, cheek, whiskers and skull untouched.
+    out=im.copy()
+    for cx,cy,rx,ry,angle in [(988,164,26,20,.19),(1073,156,14,19,.29)]:
+        top=cy-ry-3
+        left=cx-rx-4
+        patch=out[top:cy+ry+4,left:cx+rx+5]
+        y,x=np.indices(patch.shape[:2],np.float32)
+        v=(x+left-cx)/rx
+        h=np.sqrt(clip(1-v*v))
+        upper=cy-top+v*angle*rx-(ry+1)*h
+        lower=cy-top+v*angle*rx+(ry+1)*h
+        closed=cy-top+v*angle*rx+5*h
+        lid=upper+q*(closed-upper)
+        line=lower+q*(closed-lower)
+        shade=smooth(1.2*np.minimum(y-upper+2,lower-y+2))*smooth(9*(1.09-abs(v)))
+        matte=shade*clip(np.maximum(lid-y+1,y-line+1))*min(1,4*q)
+        fur=im[122:122+len(patch),917:917+patch.shape[1]].astype(np.float32)
+        fur=np.minimum(fur,[71.,51.,58.])
+        ink=clip(2.3-abs(y-lid))*min(1,q*5)
+        fur+=(np.float32([35,19,25])-fur)*ink[:,:,None]
+        patch[:]=np.uint8(patch+(fur-patch)*matte[:,:,None])
+    return out
 
 
-def oval(c, x, y, w, h, color):
-    c.drawOval(sk.Rect.MakeXYWH(x-w, y-h, 2*w, 2*h), ink(color))
+def mask(image):
+    # This board has pink paper and water. Keep hair, blood and the
+    # full range of colours enclosed by the eye outlines.
+    g=image[:,:,1].astype(np.float32)
+    m=clip((180-g)/100)
+    m=cv.morphologyEx(m,cv.MORPH_CLOSE,np.ones((3,3),np.uint8))
+    for x,y in ((988,164),(1073,156)):
+        if g[y,x]<170:
+            m[y-14:y+15,x-12:x+12]=1
+    return m
 
 
-class Heads:
-    def __init__(self, art):
-        sheets = {k: cut_sheet(art, k) for k in ('01', '12', '23', '34', 'blink')}
-        self.cels = [register(sheets[k][i], x, y, z) for k, i, x, y, z in TURN]
-        self.blink = [register(cell, 128, 116, 1.10) for cell in sheets['blink']]
-
-    def paint(self, c, pose, t):
-        a = pose['look']
-        index = round(a*(len(TURN)-1))
-        cel = self.cels[index]
-        if index == len(TURN)-1:
-            cel = self.blink[round(7*pose['blink'])]
-        img, x, y, size = cel
-        hx, hy = pose['head']
-        hx += 9*a
-        hy -= 18*a + 7
-        sx, sy = pose['shoulder']
-        # The neck extends before the chin lifts. Its outline is re-inked
-        # into the shoulder at the current pose, behind the moving jaw.
-        neck = sk.Path().moveTo(sx-86, sy-28)
-        neck.cubicTo(sx-34, sy-111, hx-85, hy+76, hx-70, hy-8)
-        neck.lineTo(hx+66, hy+16)
-        neck.cubicTo(hx+52, hy+77, sx+103, sy-121, sx+74, sy+16)
-        neck.close()
-        c.drawPath(neck, wash((sx-35,sy-50),(sx+111,sy-20),
-                              [0xff312636,0xff292435,0xff36293c]))
-        stroke(c,neck,0x46211a2c,1.5)
-        c.save()
-        c.translate(hx, hy)
-        c.rotate(1.4*sin(t*3) + 6.2*sin(pi*a) - 5.8*a*sin(4*t+1))
-        c.scale(size*1.055,size*1.055)
-        blit(c,img,-x,-y)
-        c.restore()
+def crop(img,alpha,x,y,r,b):
+    return surface(rgba(img[y:b,x:r],alpha[y:b,x:r])),x,y
 
 
-def toe_pads(c, x, y, roll, front):
-    # The palm pivots beneath the hock, visible only after the paw peels
-    # off the floor. Shorten its projected height as it faces the ground.
-    if roll < .12 or front:
-        return
-    c.save()
-    c.translate(x, y-3)
-    s = .78 if front else 1
-    c.scale(s*(.85+.15*roll), s*roll)
-    for u,v,w,h in [(0,-51,15,12),(-11,-55,8,8),(11,-55,8,8),
-                    (-21,-29,7,10),(-7,-17,7,10),(8,-17,7,10),(21,-29,7,10)]:
-        oval(c,u,v,w+1.4,h+1.6,0xff1c1524)
-        oval(c,u,v,w,h,0xff74364b)
-        oval(c,u-1.5,v-2,w*.73,h*.67,0xff823e52)
-        oval(c,u-3,v-4,1.4,1.6,0xffac5d68)
-    c.restore()
+def head(im,a):
+    y,x=np.indices(a.shape,np.float32)
+    alpha=a*smooth((x-870)/35)*smooth((362-y+.3*(x-975))/45)
+    # Hold the spiky whisker lines against their original pink field.
+    alpha=np.maximum(alpha,smooth((x-1077)/20)*smooth((1170-x)/38)*
+                     smooth((y-130)/33)*smooth((269-y)/40))
+    return crop(im,alpha,804,0,1194,366)
 
-def leg_cel(c, leg, front, far):
-    """Ink the outline in a single pen path from upper limb to toes and back."""
-    (x,y),(kx,ky),(ax,ay),(px,py),q,pad,lift = leg
-    # Track a rolling hock, the wrist folds in the opposite direction.
-    # During swing displace the wrist before the toes, then uncurl at contact.
-    r = 29 if front else 35
-    r -= (2 if far else 0) + 3*lift
-    ax = .62*ax + .38*px + (13 if front else -7)*lift
-    ay = min(py-55, ay - (8 if front else 14))
-    kx = kx*.50 + x*.50
-    ky = min(max(ky,y+55),ay-42)
-    if front:
-        # Leave room for the slanted forearm between elbow and wrist.
-        # The wrist never kinks inwards beneath the weight-bearing leg.
-        ky = min(ky, ay-83)
-        kx = .56*kx + .44*(x*.45 + px*.55) + .14*(px-x)
-        ax = .76*px + .24*kx - 9 + 6*lift
-    else:
-        ky = min(ky, ay-91)
-        ax = .49*ax + .35*px + .16*kx - 7*lift
-    side = 1 if front else -1
-    w = 23 if front else 29
-    thick = 46 if front else 61
-    knee = 37 if front else 51
-    # Toe splay during weight acceptance and the distinctive sickle of
-    # the long rear heel have different arcs even when the foot is planted.
-    r += 2*max(0, 1-q*8)
-    tip = px + (10 if front else 7)*(1-pad)
-    height = 23 + 12*pad + 3*lift
-    p = sk.Path().moveTo(x-thick*.52, y-24)
-    p.cubicTo(x-thick-1,y+33,kx-knee,ky-46,kx-knee,ky)
-    p.cubicTo(kx-knee,ky+30,ax-w+side*2,ay-32,ax-w,ay)
-    p.cubicTo(ax-w-1,ay+17,px-r+1,py-height-12,px-r,py-height)
-    p.cubicTo(px-r,py-7,tip-r*.75,py,tip-10,py)
-    p.quadTo(tip,py+1,tip+11,py)
-    p.cubicTo(tip+r*.94,py,tip+r+3,py-11,tip+r,py-height)
-    p.cubicTo(tip+r-4,py-height-13,ax+w,ay+15,ax+w,ay)
-    p.cubicTo(ax+w,ay-31,kx+knee,ky+27,kx+knee,ky)
-    p.cubicTo(kx+knee+4,ky-39,x+thick+9,y+36,x+thick*.44,y-26)
-    p.close()
-    # Rim light follows the outside of the joint, independent of fur colour.
-    c.drawPath(p,wash((x,y-5),(px,py),[0xff2d2538,0xff382c3e,0xff433343,0xff392b39]))
-    c.save()
-    c.clipPath(p, True)
-    rim=sk.Path().moveTo(x+thick-3,y-19)
-    rim.cubicTo(x+thick, y+28, kx+knee-6,ky-39,kx+knee-5,ky)
-    rim.cubicTo(kx+knee-5,ky+25,ax+w-5,ay-25,ax+w-5,ay)
-    rim.quadTo(ax+w-3,ay+22,tip+r-4,py-16)
-    stroke(c,rim,0x2963495f,29)
-    stroke(c,rim,0x29836484,10)
-    stroke(c,rim,0x33543554,3)
-    shade=sk.Path().moveTo(x-thick*.55,y)
-    shade.cubicTo(kx-knee*.7,ky+20,ax-w*.82,ay-31,px-r*.53,py)
-    stroke(c,shade,0x2620152e,29)
-    stroke(c,shade,0x17201a2c,18)
-    for i in range(8):
-        u = (i*17 % 23) - 10
-        fur = sk.Path().moveTo(kx+u,ky-6+i*3)
-        fur.quadTo(kx+u+13,ky-15, kx+u+25,ky-26+i*2)
-        stroke(c,fur,0x196e516b,.85)
-    for u in (-10,8):
-        crease=sk.Path().moveTo(tip+u,py)
-        crease.quadTo(tip+u-3,py-8,tip+u-1,py-14)
-        stroke(c,crease,0x9a1d1826,1.2)
-    if pad > .1 and not front:
-        oval(c,px,py-46*pad,r-1,45*pad,(round(130*pad)<<24)|0x211628)
-    toe_pads(c,px,py,pad,front)
-    if far:
-        c.drawPaint(ink(0x62160e1a))
-    # Fine static ink grain in the local coordinate frame of each paw.
-    for i in range(36):
-        offset = (i*23 % 47) - 21
-        u = ((i*31)%37)/37
-        v = u*u*(3-2*u)
-        fx = ax*(1-v)+px*v+offset
-        fy = ay*(1-u)+(py-height)*u
-        c.drawLine(fx,fy,fx+1+(px-ax)*.05,fy+3+i%7,ink(0x146e536a,.8))
-    c.restore()
-    stroke(c,p,0xbb201728,1.55)
-    # A few broken wet contour lines, curved in the direction of the fur.
-    for u in (0,1,2):
-        strand=sk.Path().moveTo(ax+w-2,ay-12+u*9)
-        strand.quadTo(ax+w+1,ay+1+u*9,ax+w+2+u*1.7,ay+9+u*10)
-        stroke(c,strand,0x9d362331,1.)
-    if not far:
-        oval(c,kx+knee-14,ky-32,2.3,5.6,0xff9b223e)
-        oval(c,kx+knee-14.4,ky-34,1.1,1.8,0xfff2a1aa)
+# Ink landmarks on the original leg drawings. Each horizontal section is
+# (height, left contour, right contour). Upper ends continue under the coat.
+HAUNCH = [(340,747,888),(390,760,900),(427,771,897),(462,778,887),
+           (488,780,880),(510,768,869),(533,754,854),(550,752,836),
+           (578,755,820),(606,756,814),(632,755,813),(644,755,821),
+           (657,756,823),(673,759,820),(681,765,814),(684,775,804)]
+WRIST = [(365,907,1002),(403,918,1003),(437,932,998),(455,933,996),
+         (483,941,995),(514,953,996),(538,959,1000),(552,962,1005),
+         (562,963,1010),(570,967,1022),(579,971,1025),(585,977,1021),
+         (588,982,1013)]
+SOLE = [(567,672,711),(586,660,724),(610,655,725),(645,648,716),
+        (675,640,711),(690,636,711),(705,635,710),(720,639,705),
+        (735,646,699),(742,655,689)]
 
+
+class Drawing:
+    """Ink a projected chain from measured cross-sections of the painted limb."""
+    def __init__(self,im,edge,blend=0):
+        row=np.arange(edge[0][0],edge[-1][0]+1,2,dtype=np.float32)
+        y,l,r=np.array(edge,np.float32).T
+        left=np.interp(row,y,l).astype(np.float32)
+        right=np.interp(row,y,r).astype(np.float32)
+        center=(left+right)*.5
+        radius=(right-left)*.5
+        # Extract the actual ink line, with subpixel coverage on both sides.
+        u=np.linspace(-1,1,112,dtype=np.float32)[None,:]
+        art=cv.remap(im,center[:,None]+radius[:,None]*u,
+                     np.broadcast_to(row[:,None],(len(row),112)),cv.INTER_LINEAR)
+        edge_weight=smooth((abs(u)-.82)*7)
+        a=1-edge_weight*smooth((art[:,:,1].astype(np.float32)-76)/58)
+        art=np.minimum(art, np.uint8(255-135*edge_weight[:,:,None]))
+        art=np.uint8(art*(1-.22*smooth((abs(u)-.92)*13)[:,:,None]))
+        if blend:
+            a*=smooth((row[:,None]-row[0])/blend)
+        # Far limbs are in the reflected shadow of the torso.
+        self.textures=[surface(rgba(np.uint8(art*light),a)) for light in (1,.875)]
+        self.row=row
+        self.radius=radius
+        self.center=center
+        self.uv=[sk.Point(x,y) for y in range(len(row)) for x in (0,111)]
+
+    def project(self,c,x,y,r,far,opacity=1):
+        pos=np.empty((len(x)*2,2),np.float32)
+        pos[::2,0]=x-r
+        pos[1::2,0]=x+r
+        pos[::2,1]=pos[1::2,1]=y
+        mesh=sk.Vertices.MakeCopy(sk.Vertices.kTriangleStrip_VertexMode,
+            [sk.Point(*p) for p in pos.tolist()],self.uv)
+        tex=self.textures[far]
+        c.drawVertices(mesh,sk.Paint(Shader=tex.makeShader(
+            sk.TileMode.kClamp,sk.TileMode.kClamp,sample),Alphaf=float(opacity)))
+
+
+class Feet:
+    def __init__(self,master,cross):
+        self.hind=Drawing(master,HAUNCH)
+        self.front=Drawing(cross,WRIST)
+        self.sole=Drawing(master,SOLE,58)
+
+    def paint(self,c,i,leg,dx,dy,align):
+        (hip,_),(knee,ky),(ankle,ay),(px,py),phase,pad,lift=leg
+        front=i>=2
+        far=i%2==0
+        # Three ordered depth planes: femur, hock, metatarsals. Compute
+        # the projected centre and radius of each section in joint space.
+        # Keep toes in world space throughout the support interval.
+        if front:
+            art=self.front
+            root=(900 if far else 955)+dx
+            pivot=365+dy
+            bend=hip*.25+knee*.19+root*.34+px*.22
+            joint=px-13+lift*17
+            hinge=py-77+lift*6
+            target=px-6
+            extent=588
+            radius=.995+.075*lift
+            fold=smooth((phase-.646)/.096)*smooth((.998-phase)/.132)
+        else:
+            art=self.hind
+            root=(713 if far else 828)+dx
+            pivot=340+dy
+            bend=.46*root+.26*knee+.28*px+8
+            joint=.50*ankle+.40*px+.10*bend-9*lift+6*pad
+            hinge=py-141-22*pad+16*lift
+            target=px-4
+            extent=684
+            radius=1.025+.036*cos(phase*tau)
+            fold=0
+        hinge=max(hinge,pivot+115)
+        knee_y=pivot+(hinge-pivot)*(.50 if front else .58)
+        knee_y+=min(10,max(-10,(ky-knee_y)*.22))
+        mid=444 if front else 463
+        low=514 if front else 543
+        end=552 if front else 636
+        h=np.interp(art.row,[art.row[0],mid,low,end,extent],[0,1,2,3,4]).astype(np.float32)
+        x=curve(h,[root,bend,joint,target-5,target+4])
+        y=curve(h,[pivot,knee_y,hinge,py-(36 if front else 48),py])
+        x+=smooth((art.row-end)/(extent-end))*(art.center-art.center[-1])
+        r=art.radius*radius*(.95 if far else 1.)
+        # Pivot the paw about the toes. The pad painting replaces the
+        # planted silhouette as the sole starts to face the camera.
+        if front:
+            # Flex the wrist inward without overlaying a second paw.
+            u=smooth((h-1.55)/2.22)
+            x+=fold*(13*np.sin(u*pi)-4*u)
+            r*=1-.18*fold*u
+            goal=917 if far else 937
+            x+=(np.interp(y,[365,435,490,551,590,618],
+                [932,924,912,914,goal-3,goal])-x)*align
+        else:
+            x-=pad*smooth((h-2)*.5)*4
+            r*=1-.17*pad*smooth((h-2)*.5)
+            if far:
+                shaped=np.interp(y,[340,452,522,556,591,668,743],
+                    [709,718,713,701,692,680,673])
+            else:
+                shaped=art.center
+                y+=(art.row-y)*align
+            x+=(shaped-x)*align
+        art.project(c,x,y,r,far)
+        if pad>.025 and not front:
+            sole=self.sole
+            h=(sole.row-567)/175
+            s=.31+.69*pad
+            x=px+(sole.center-673)*s+(joint-px-18*s)*(1-h)
+            y=py-(743-sole.row)*s
+            sole.project(c,x,y,sole.radius*(.84+.17*pad),far,smooth(pad*2.25))
+
+
+def painted_tail(master):
+    # Trace along the irregular edges, keeping the bead on the outer edge.
+    p=[(732,286),(703,321),(683,375),(678,382),(673,401),(650,453),
+       (633,473),(621,497),(588,526),(555,543),(501,557),(457,564),
+       (418,581),(394,603),(375,640),(370,682),(383,707),(398,715),
+       (412,711),(429,688),(447,649),(476,632),(511,624),(543,622),
+       (575,610),(603,595),(637,572),(655,551),(675,528),(698,490),
+       (722,449),(742,405),(759,359),(778,312),(781,282)]
+    a=outline(master.shape,p).astype(np.float32)/255
+    y,x=np.indices(a.shape,np.float32)
+    g=master[:,:,1].astype(np.float32)
+    a*=smooth((147-g)/67)*smooth((y-285)/85)
+    a=np.maximum(a,outline(a.shape,[(538,611),(550,610),(546,653),
+                  (549,677),(541,683),(540,655)])/255*smooth((166-g)/69))
+    return crop(master,a,354,278,788,724)
 
 class Kitten:
     def __init__(self,art):
-        im=read(art,'alley')
-        self.head=Heads(art)
-        self.tail=tail_strip(im)
-        # Preserve the approved painting on the back. Redraw the moving
-        # limbs below it instead of stretching a strip of photographed leg.
-        y,x=np.indices(im.shape[:2],np.float32)
-        a=catmask(im)*smooth((165-im[:,:,1].astype(np.float32))/52)
-        a*=outline(a.shape,[(607,226),(793,187),(853,196),(894,221),
-            (966,260),(1016,298),(1022,380),(999,439),(951,471),
-            (886,485),(824,483),(726,489),(660,450),(620,394)])/255
-        a*=smooth((492-y-.0021*(x-816)**2)/47)
-        a*=smooth((x-640)/38 + (400-y)/58)
-        erase = smooth((x-643)/37)*smooth((777-x)/42)*smooth((y-293)/76)*smooth((468-y)/26)
-        im=np.uint8(im*(1-erase[:,:,None])+np.roll(im,-89,axis=1)*erase[:,:,None])
-        a*=smooth((x-619)/22)*smooth((y-189)/17)
-        a*=1-smooth((x-922)/44)
-        a*=1-smooth((x-853)/49)*smooth((321-y)/73)
-        self.body=surface(rgba(im[178:510,609:1040],a[178:510,609:1040]))
+        self.master=im=read(art,'alley')
+        rear=read(art,'alleyrear')
+        cross=read(art,'alleycross')
+        self.feet=Feet(im,cross)
+        self.tail=painted_tail(im)
+        self.mask=a=mask(im)
+        y,x=np.indices(a.shape,np.float32)
+        torso=outline(a.shape,[(608,180),(821,178),(865,212),(897,220),
+            (940,251),(991,288),(1034,320),(1027,401),(985,456),
+            (951,469),(897,486),(884,483),(871,507),(843,544),
+            (765,536),(776,487),(763,482),(729,530),(674,531),
+            (660,457),(629,406)])/255
+        torso*=smooth((541-y)/80)
+        torso*=smooth((494-y)/30)+smooth((890-x)/20)*smooth((y-464)/30)
+        torso*=smooth((x-652+(414-y)*.41)/17)
+        self.torso=crop(im,a*torso,596,169,1040,546)
+        self.rear=head(rear,mask(rear))
+        collar=smooth((x-881)/38)*smooth((1061-x)/28)*smooth((y-224)/29)
+        collar*=smooth((395-y)/39)
+        self.neck=crop(im,a*collar,857,208,1069,398)
+        boards={k:cut_sheet(art,k) for k in ('01','12','23','34')}
+        self.turn=[self.rear]
+        for k,i,left,top,scale in TURN:
+            pixels=face_drawing(boards[k][i],left,top,scale,im[:366,804:1194])
+            self.turn.append((surface(pixels),804,0))
+        self.turn.append(head(im,a))
+        # A registered full-body exposure, including the space between toes.
+        # Lower boundary excludes the reflected limbs below the waterline.
+        self.area=outline(a.shape,[(320,740),(337,588),(530,514),
+            (590,443),(594,245),(736,178),(821,179),(835,10),(1154,3),
+            (1200,311),(1063,373),(993,610),(947,614),(903,619),
+            (874,609),(839,633),(826,681),(784,686),(758,682),
+            (731,632),(716,692),(706,731),(687,744),(647,743),
+            (626,716),(555,686),(462,697),(413,729)])/255
+        self.area*=smooth((144-im[:,:,1].astype(np.float32))/47)
+        self.area[:320]=a[:320]*outline(a.shape,[(599,322),(629,168),
+            (823,166),(831,1),(1180,1),(1180,322)])[:320]/255
+        self.area[145:183,967:1007]=1
+        self.area[143:171,1065:1081]=1
+        self.area[160:258,1070:1175]=np.maximum(self.area[160:258,1070:1175],
+            smooth((x[160:258,1070:1175]-1070)/27)*smooth((1174-x[160:258,1070:1175])/46)*
+            smooth((y[160:258,1070:1175]-160)/24)*smooth((257-y[160:258,1070:1175])/40))
+        self.locked=crop(im,self.area,317,0,1203,750)
 
     def paint(self,pose,t):
+        look=pose['look']
+        k=pose['cycle']
+        phi=tau*k
+        # Ease onto the original drawing only at the calibrated footprint.
+        # Release before the checked hind leg breaks contact.
+        align=smooth((look-.65)/.31)*smooth(1-abs(k-2.724)/.20)
+        settle=round(look*(len(self.turn)-1))==len(self.turn)-1
+        action=1-align
         surf=sk.Surface(1440,810)
         c=surf.getCanvas()
         c.clear(0)
-        feet=pose['legs']
-        bx,by=pose['back']
-        sx,sy=pose['shoulder']
-        self.head.paint(c,pose,t)
-        # Underpainting follows both scapula and pelvis through the
-        # change of perspective. Keep the shoulder opaque behind the fur.
-        flank=sk.Path().moveTo(bx-81,by-66)
-        flank.cubicTo(bx+13,by-199,sx-47,sy-101,sx+28,sy-98)
-        flank.cubicTo(sx+103,sy-42,sx+61,sy+47,sx+28,sy+91)
-        flank.quadTo(sx-36,sy+175,bx-43,by+79)
-        flank.close()
-        c.drawPath(flank,wash((sx-69,sy-117),(sx+59,sy+122),
-                              [0xff35283b,0xff302539,0xff362b3a]))
-        stroke(c,flank,0x3c291e30,1.35)
-        shoulder = sk.Path().moveTo(sx-60, sy-49)
-        shoulder.cubicTo(sx-27, sy-70, sx+28, sy-100, sx+57, sy-78)
-        shoulder.cubicTo(sx+92, sy-55, sx+86, sy+52, sx+30, sy+94)
-        shoulder.lineTo(sx-44,sy+97)
-        shoulder.close()
-        c.drawPath(shoulder,wash((sx+9,sy),(sx+89,sy),
-                                  [0xff302738,0xff392a3d,0xff533747]))
-        stroke(c,shoulder,0x41201427,1.4)
-        for i in (2,3,0,1):
-            leg_cel(c,feet[i],i>=2,i%2==0)
-        c.save()
-        c.translate(bx,by)
-        c.rotate((sy-335-by+364)*.125)
-        c.scale(1+(sx-905-bx+762)*.002,1)
-        blit(c,self.body,609-762,178-364)
-        c.restore()
-        ribbon(c,self.tail,pose['tail'],[49,42,40,38,35,34,33,31,29,28])
+        if not settle:
+            dx=(pose['back'][0]-762)*.56*action
+            dy=(pose['back'][1]-371)*.61*action
+            shift=(pose['shoulder'][0]-899)*.30*action
+            breathe=(pose['shoulder'][1]-327)*.4*action
+            for i in (2,3,0,1):
+                self.feet.paint(c,i,pose['legs'][i],shift if i>=2 else dx,
+                                breathe if i>=2 else dy,align)
+            img,x,y=self.neck
+            blit(c,img,x+shift,y+breathe)
+            img,x,y=self.turn[round(look*(len(self.turn)-1))]
+            # The muzzle leads the shoulder. Keep the neck anchored while
+            # the ear arcs over it. Use real drawings at every angle.
+            c.save()
+            c.translate(948+shift,268+breathe)
+            c.rotate(action*(2.3*sin(t*3)+2.9*sin(pi*look)))
+            c.translate(-948,-268)
+            blit(c,img,x+action*5*sin(phi-1),y+action*(pose['head'][1]-171)*.48)
+            c.restore()
+            img,x,y=self.torso
+            c.save()
+            c.translate(760+dx,353+dy)
+            c.rotate((breathe-dy)*.20)
+            c.scale(1+(shift-dx)*.0035,1)
+            blit(c,img,x-760,y-353)
+            c.restore()
+            img,x,y=self.tail
+            c.save()
+            c.translate(747+dx,315+dy)
+            px,py=pose['tail'][-1]
+            c.rotate((400-px+712-py)*.072)
+            blit(c,img,x-747,y-315)
+            c.restore()
+        else:
+            img,x,y=self.locked
+            if pose['blink']>.002:
+                img,x,y=crop(blink(self.master,pose['blink']),self.area,317,0,1203,750)
+            blit(c,img,x,y)
         return surf.makeImageSnapshot()

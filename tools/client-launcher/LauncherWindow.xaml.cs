@@ -208,6 +208,12 @@ public partial class LauncherWindow : Window
         bool print = Scene.ShowPrint;
         Rect scene = print ? OutbreakScene.GetPrintBounds(area) : OutbreakScene.GetFilmBounds(area, 1440, 810);
         double unit = scene.Width / (print ? 1536 : 1440);
+        // In the smallest windows the ear reaches under the pause glyph.
+        // Put the playback buttons in the clear lane beside the face.
+        bool narrow = !print && width - (scene.Left + 1100 * unit) < 275;
+        FilmControls.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+        FilmControls.Margin = narrow ? new Thickness(0, 54, 10, 0) : new Thickness(0, 9, 127, 0);
+        FilmDivider.Visibility = Visible(!narrow);
         double left = width * (print ? .055 : .046);
         double limit = scene.Left + (print ? 943 : 544) * unit - left;
         double maxWidth = Math.Min(width * (print ? .405 : .302), height * .675);

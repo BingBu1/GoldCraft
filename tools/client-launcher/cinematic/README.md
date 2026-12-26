@@ -5,8 +5,8 @@
 ## 原画和动画
 
 - `stage.py` 在 Blender 中记录 480 帧的正交机位、四肢、肩、髋、尾和头部朝向。它导出动作参考和时间表。最终画面由二维绘制器生成。
-- `kitten.py` 逐帧以曲线勾勒四肢，按各脚支撑、离地和着地阶段画掌垫与明暗。背部和尾巴保留原画纹理。头部在四组原画中选格，按耳根与眼线对齐，转角序列共 21 格，其中末格也用于 8 格眨眼序列。帧数包含重复曝光的头部画稿。
-- `rainwalk.py` 合成跟拍、脚下倒影、前后雨丝、湿毛与行尸靴子。原画放在输出目录同级的 `art`，需要 `alley.png`、`cleanstreet.png`、`alleyplate.png`、`head01.png`、`head12.png`、`head23.png`、`head34.png` 和 `eyelid.png`。最后五张按 4 列 2 行切格。
+- `kitten.py` 使用同一场景的背影和回眸原画。停步回望时整只猫沿用原画，眨眼只改变眼睑覆盖的局部。转头选取 20 个中间角度，两端加上背影和回望共 22 个角度。行走时按步态表计算脚爪位置和关节弯曲，沿原画的腿部轮廓取色。每个画面单独合成，部分角度会保持多帧。
+- `rainwalk.py` 合成跟拍、脚下倒影、前后雨丝、湿毛与行尸靴子。原画放在输出目录同级的 `art`，需要 `alley.png`、`alleyrear.png`、`alleycross.png`、`cleanstreet.png`、`alleyplate.png`、`head01.png`、`head12.png`、`head23.png` 和 `head34.png`。最后四张按 4 列 2 行切格。
 - `foley.py` 按同一动作表剪辑实录。猫爪用湿地触水拟音，靴底叠加涉水与踩石声。环境音默认关闭。播放器在恢复播放时按当前时间点旋转立体声采样。
 - `pack.py` 生成 `scene.frames` 和 `poster.jpg`。WPF 在后台用 WIC 解码并提交冻结的图像。游戏初检锁与播放独立。
 
@@ -32,7 +32,7 @@ stage="$ART_ROOT/take"
 python "$renderer/rainwalk.py" "$stage"
 python "$renderer/foley.py" "$stage" "$ART_ROOT/field"
 python "$renderer/pack.py" --frames "$stage/exposures" --output "$stage/artwork" \
-  --icon "$LAUNCHER_ICON" --fps 60 --quality 78 --poster-frame 190
+  --icon "$LAUNCHER_ICON" --fps 60 --quality 77 --poster-frame 190
 python tests/client-launcher-ui/verify_rain.py "$stage"
 ```
 

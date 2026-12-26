@@ -70,6 +70,7 @@ class Rainwalk:
                 if n>=0:self.contacts[n,limb]=age/FPS
         art=root.parent/'art'
         self.kitten=Kitten(art)
+        self.paint_water=self.water(art)
         self.road=read(art,'cleanstreet')
         self.base=surface(cv.cvtColor(self.road,cv.COLOR_BGR2BGRA))
         plate=read(art,'alleyplate')
@@ -83,6 +84,17 @@ class Rainwalk:
         rng=random.Random(681)
         self.rain=[(rng.randrange(W+128),rng.random(),rng.randrange(10,26),rng.uniform(13,86),rng.random()) for _ in range(540)]
         self.pools=[(rng.randrange(W),rng.randint(353,821),rng.random(),rng.randint(6,14),rng.uniform(.5,1.4)) for _ in range(110)]
+    def water(self,art):
+        # At the pause preserve the painted reflections and the narrow red
+        # ripples immediately around the pads. Feather into the moving lane.
+        im=read(art,'alley')
+        y,x=np.indices(im.shape[:2],np.float32)
+        a=np.zeros_like(x)
+        for u,v,rx,ry in [(673,743,184,31),(789,684,125,21),(930,618,162,24)]:
+            waves=smooth(2.5*(1-((x-u)/rx)**2-((y-v)/ry)**2))
+            mirror=smooth((y-v)/12)*smooth((77-abs(x-u))/46)
+            a=np.maximum(a,np.maximum(waves,mirror))
+        return surface(rgba(im[585:,459:1111],a[585:,459:1111]))
     def street(self,c,n,k,t):
         blit(c,self.base,0,0)
         # Distant crowd drifts more slowly than near boots.
@@ -116,7 +128,7 @@ class Rainwalk:
         ground=height+86*p
         x=cx+direction*(136*p-20*lift)
         y=ground-(81 if side else 103)*lift
-        scale=1.09+p*.32
+        scale=1.042+p*.27
         def draw():
             c.save()
             c.translate(x,y)
@@ -127,7 +139,7 @@ class Rainwalk:
         c.save()
         c.translate(0,ground*2-10)
         c.scale(1,-1)
-        c.saveLayerAlpha(None,112)
+        c.saveLayerAlpha(None,137)
         draw()
         c.restore()
         c.restore()
@@ -142,7 +154,7 @@ class Rainwalk:
             py=phase*1000-99
             px=x-66-38*phase+4*sin(n*tau/N)
             bold=weight>.92
-            pen=tint(0xa80c22 if weight>.48 else 0xffdbd9,(49+weight*76 if not bold else 97))
+            pen=tint(0xa80c22 if weight>.48 else 0xffdbd9,(49+weight*55 if not bold else 81))
             pen.setStrokeWidth(1.6 if bold else .85)
             c.drawLine(px,py,px+length*.039,py-length,pen)
             if bold:
@@ -150,6 +162,9 @@ class Rainwalk:
     def drops(self,c,pose,n):
         x,y=pose['back']
         hx,hy=pose['head']
+        hx+=23*pose['look']
+        x+=(762-x)*pose['look']
+        y+=(364-y)*pose['look']
         for j,(u,v) in enumerate([(773,214),(819,213),(863,225),(730,230),(674,285),(875,242),(797,213),(921,251)]):
             q=(n*(6+j%4)/N+j*.417)%1
             u+=x-762
@@ -177,18 +192,18 @@ class Rainwalk:
         c=surf.getCanvas()
         c.clear(0xff271920)
         dx,dy=11*sin(t)+2*sin(tau*k),3*sin(tau*k*2)
-        zoom=1.033+.029*pose['look']-.011*cos(t)
+        zoom=1.024+.007*pose['look']-.005*cos(t)
         self.street(c,n,k,t)
         self.weather(c,n,False)
         for side in range(2):self.walker(c,n,side)
         c.save()
         c.translate(829,437)
-        c.scale(.924,.924)
+        c.scale(.996,.996)
         c.translate(-829,-437)
         cat=self.kitten.paint(pose,t)
         for j,leg in enumerate(pose['legs']):
             (x,y),q,pad,lift=leg[3:]
-            floor=y+lift*(63 if j<2 else 44)
+            floor=y+lift*(59 if j<2 else 43)
             # Mirror the foot about the water plane, leaving an air gap
             # when it rises. Distort with horizontal capillary waves.
             c.save()
@@ -208,6 +223,9 @@ class Rainwalk:
                 ripple(c,x,floor,35+q*158,(1-q/.69)*.89)
                 ripple(c,x,floor,28+q*101,(1-q/.69)*.69)
             c.drawOval(sk.Rect.MakeXYWH(x-39,floor-4,78,10),tint(0x3a0e25,91*(1-lift)**5))
+        rest=smooth((pose['look']-.78)/.19)*smooth(1-abs(k-2.724)/.04)
+        if rest>0:
+            blit(c,self.paint_water,459,585,rest)
         blit(c,cat,0,0)
         for j,leg in enumerate(pose['legs']):
             (x,y),q,pad,lift=leg[3:]
@@ -225,7 +243,7 @@ class Rainwalk:
         c.resetMatrix()
         image=np.array(surf.makeImageSnapshot())
         affine=np.float32([[zoom,0,720*(1-zoom)+dx],[0,zoom,405*(1-zoom)+dy]])
-        return cv.cvtColor(cv.warpAffine(image,affine,(W,H)),cv.COLOR_BGRA2BGR)
+        return cv.cvtColor(cv.warpAffine(image,affine,(W,H),flags=cv.INTER_CUBIC),cv.COLOR_BGRA2BGR)
     def save(self,n):
         path=self.root/'exposures'/('frame-%04d.png'%n)
         cv.imencode('.png',self.frame(n),[cv.IMWRITE_PNG_COMPRESSION,1])[1].tofile(path)

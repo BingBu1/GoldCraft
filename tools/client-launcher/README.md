@@ -4,7 +4,7 @@ Windows 10/11 x64 启动器。WPF 界面、背景短片、MetaHook 安装资源�
 
 2026.11.08.2 起支持长期更新协议：同一个启动器自动获取核心 DLL、配套符号目录和 shader，以及新增插件的加载顺序。35 项协议/最终 EXE/旧记录迁移检查、15 项 WinPS 安装器、9 项发布预检及52项原回归通过；正式服入服仍单独验收。原游戏资产由服务器既有 FastDL 提供，Minecraft 整合包独立管理。
 
-2026.12.26.5 的动态首页以异色瞳黑猫为主角。8 秒循环，1440×810，每秒 60 帧。右上角「开启环境音」播放湿地脚步和夜雨，默认静音，偏好跟随本机记录。左侧「特感海报」保留静态插画。两页共用右下角的服务器选择和启动按钮。右上角可隐藏标题，按 Esc 恢复。
+2026.12.26.7 的动态首页以异色瞳黑猫为主角。停步回头时保留整只猫的原画，眼睑、血雨和水面单独合成。8 秒循环，1440×810，每秒 60 帧。超宽窗口在标题侧延展雨巷，保留原画全高。右侧「开启环境音」播放湿地脚步和夜雨，默认静音，偏好跟随本机记录。左侧「特感海报」保留静态插画。两页共用右下角的服务器选择和启动按钮。右侧可隐藏标题，按 Esc 恢复。
 
 首次打开遵循 Windows 动画偏好。关闭系统动画时可在动态首页点播放，或在设置中打开「首页动画」。失焦、最小化、切页、安装或准备启动时暂停画面和环境音。
 
@@ -124,7 +124,7 @@ bash tools/client-launcher/Build.sh \
   --bundle build/client-launcher-next/assets \
   --artwork build/client-launcher-next/artwork \
   --intermediate build/client-launcher-next/compile \
-  --output build/client-launcher-next/publish --version 2026.12.26.5
+  --output build/client-launcher-next/publish --version 2026.12.26.7
 ```
 
 交付目录只放 `冰桑启动器.exe`。渲染帧、程序及组件构建输入、完整发布记录均保留在内部工作区。

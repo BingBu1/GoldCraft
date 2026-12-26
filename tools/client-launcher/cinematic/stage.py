@@ -1,7 +1,7 @@
 """Bake a Blender blocking scene and a screen-space exposure sheet for the cel compositor."""
 import json
 import sys
-from math import pi, sin, cos, tau, hypot, sqrt
+from math import floor, pi, sin, cos, tau, hypot, sqrt
 from pathlib import Path
 
 import bpy
@@ -22,7 +22,7 @@ camera.ortho_scale=14.4
 view=bpy.data.objects.new('Tracking camera',camera)
 scene.collection.objects.link(view)
 scene.camera=view
-direction=Vector((-.452,.892,-.317)).normalized()
+direction=Vector((-.411,.912,-.397)).normalized()
 view.rotation_euler=direction.to_track_quat('-Z','Y').to_euler()
 basis=view.rotation_euler.to_matrix().transposed()
 view.location=basis.transposed() @ Vector((-.42,3.00,21))
@@ -82,10 +82,34 @@ def limb(k,side,front,n):
     u=max(0,(q-stance)/(1-stance))
     lift=sin(pi*u)**1.48*(1+.22*cos(pi*u))
     pad=smooth(u/.21)*(1-smooth((u-.31)/.41))
-    y=267 if front else 0
-    x=side*(46 if front else 56)
-    stride=267/.788
-    paw=(side*(67+6*lift),y+stride*(.31-q+smooth(u)),(44 if front else 63)*lift)
+    # Calibrate the four support tracks on the painted perspective. The
+    # penultimate forestep checks short to let the other paw tuck alongside.
+    # Change footprint only while airborne. Stance velocity stays identical.
+    index = (2 if front else 0) + int(side>0)
+    stride=283
+    y=226 if front else 0
+    x=side*(38 if front else 49)
+    step=floor(k-(.212 if front else 0)-(.5 if side>0 else 0))
+    def target(j):
+        if j%6==2:
+            return [(673,743,.724),(789,683,.224),(917,618,.512),(940,611,.012)][index]
+        return [(712,706,.31),(782,716,.31),(878,616,.31),(951,629,.31)][index]
+    along=basis @ Vector((0,stride,0))
+    def contact(j):
+        u,v,r=target(j)
+        # Solve the intersection of the sight line with the water plane.
+        px=u-762+along.x*r
+        py=705-v+along.y*r
+        a=basis.transposed() @ Vector((px,py,0))
+        z=basis.transposed() @ Vector((0,0,1))
+        return a-z*(a.z/z.z)
+    paw=contact(step).lerp(contact(step+1),smooth(u))
+    paw.y+=stride*(-q+smooth(u))
+    paw.x+=side*8*lift
+    paw.z=(46 if front else 64)*lift
+    # At the long pause the rear toes still touch water but the heel is up.
+    if hold:
+        pad=max(pad,smooth((q-.535)/.181)*(1-smooth((u-.31)/.41)))
     roll=sin(tau*(q-.095))
     root=(x+16*sin(tau*k)+14*yaw(n)*front,y+29*roll,(300 if front else 357)+5*sin(2*tau*(q-.12))+13*roll)
     ankle=(paw[0],paw[1]+(-19+60*pad if front else -53+96*pad),paw[2]+(63 if front else 117)+13*pad-17*lift)
@@ -105,10 +129,16 @@ def bake(dest):
         feet=[limb(k,side,front,n) for front in (False,True) for side in (-1,1)]
         tail=[]
         # Successive tail joints follow the hips with a phase lag and damping.
-        p=Vector((17*sin(phi+.55),-55,418+6*sin(2*phi-1.4)))
+        # Tail trajectory in the camera basis. The dimensional chain keeps
+        # the artist's low hook at rest. Angle waves travel from base to tip.
+        rest=[(747,315),(715,397),(674,485),(624,544),(559,581),
+              (498,592),(450,607),(412,636),(401,674),(400,712)]
+        p=basis.transposed() @ Vector((-15,390,60))
         tail.append(pin('Tail.00',p,n))
-        for i,(dx,dy) in enumerate([(-22,74),(-37,82),(-51,54),(-64,41),(-76,17),(-62,12),(-43,24),(-19,49),(-2,36)]):
-            angle=.235*sin(2*t-.36*i)+.095*sin(phi-.52*i)+.12*cos(t-.55*i)+.13+.24*yaw(n)*sin(i*.42-.2)
+        for i,((x,y),(xx,yy)) in enumerate(zip(rest,rest[1:])):
+            dx,dy=xx-x,yy-y
+            angle=.12*sin(2*t-.36*i)+.082*sin(phi-.46*i)+.054*cos(t-.51*i)
+            angle*=1-smooth((a-.29)/.70)
             sx=dx*cos(angle)-dy*sin(angle)
             sy=dy*cos(angle)+dx*sin(angle)
             p+=basis.transposed() @ Vector((sx,-sy,18))

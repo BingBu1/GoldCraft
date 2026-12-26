@@ -89,16 +89,48 @@ public sealed class OutbreakScene : FrameworkElement
             return;
         }
         var picture = source ?? poster;
-        context.DrawImage(picture, GetFilmBounds(RenderSize, picture.PixelWidth, picture.PixelHeight));
+        var bounds = GetFilmBounds(RenderSize, picture.PixelWidth, picture.PixelHeight);
+        if (bounds.Left > 0)
+        {
+            // Extend only the alley behind the title. Draw from the same
+            // frozen frame so rain runs continuously across the wide layout.
+            context.DrawImage(picture, GetBackdropBounds(bounds));
+            context.DrawRectangle(ShadeLeft, null, new Rect(0, 0, bounds.Left + 1, RenderSize.Height));
+        }
+        context.DrawImage(picture, bounds);
+        if (bounds.Left > 0)
+            context.DrawRectangle(ShadeRight, null, new Rect(bounds.Left, 0,
+                Math.Min(bounds.Width * .24, bounds.Left * 2), RenderSize.Height));
+    }
+
+    private static LinearGradientBrush MakeShade(byte start, byte end)
+    {
+        var shade = new LinearGradientBrush(Color.FromArgb(start, 37, 26, 42),
+                                             Color.FromArgb(end, 37, 26, 42), 0);
+        shade.Freeze();
+        return shade;
+    }
+
+    private static readonly Brush ShadeLeft = MakeShade(124, 255);
+    private static readonly Brush ShadeRight = MakeShade(255, 0);
+
+    internal static Rect GetBackdropBounds(Rect film)
+    {
+        // Magnify the distant silhouettes on the left side of the lane.
+        // Keep the cat outside this strip, even on a 32:9 monitor.
+        double scale = Math.Max(film.Width * 1.6, film.Left / .38);
+        double height = film.Height * scale / film.Width;
+        return new Rect(film.Left - scale * .38, film.Y - (height - film.Height) * .28,
+                        scale, height);
     }
 
     internal static Rect GetFilmBounds(Size viewport, double sourceWidth, double sourceHeight)
     {
-        // Keep the cat's ears and eyes clear of the header on ultra-wide displays.
-        double scale = Math.Max(viewport.Width / sourceWidth, viewport.Height / sourceHeight);
-        double width = sourceWidth * scale, height = sourceHeight * scale;
-        double top = Math.Max((viewport.Height - height) * .4, -height * .072);
-        return new Rect((viewport.Width - width) * .58, top, width, height);
+        // The painted ear and rear toes are only 14 and 40 pixels from
+        // the edges. Fit the height and extend the title side on wide panes.
+        double width = viewport.Height * sourceWidth / sourceHeight;
+        double spare = viewport.Width - width;
+        return new Rect(spare > 0 ? spare : spare * .58, 0, width, viewport.Height);
     }
 
     internal static Rect GetPrintBounds(Size viewport)

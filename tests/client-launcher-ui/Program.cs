@@ -305,16 +305,19 @@ internal static class Program
             Point Stage(double x, double y) =>
                 new(picture.Left + filmArea.X + filmArea.Width * x / 1440,
                     picture.Top + filmArea.Y + filmArea.Height * y / 810);
+            var coverage = filmArea;
+            if (filmArea.Left > 0)
+                coverage.Union(OutbreakScene.GetBackdropBounds(filmArea));
             Check(picture == home && picture.Left == 76 && picture.Right == w &&
                   picture.Top == 0 && picture.Bottom == h &&
                   filmArea.Top <= .05 && filmArea.Bottom >= picture.Height - .05 &&
-                  filmArea.Left <= .05 && filmArea.Right >= picture.Width - .05,
+                  coverage.Left <= .05 && filmArea.Right >= picture.Width - .05,
                 $"{w}x{h}: the scene covers the right pane from the rail to all three outer edges");
             Check(picture.Contains(mainTitle) && mainTitle.Width >= 263 &&
                   mainTitle.Right < Stage(621, 0).X && mainTitle.Bottom < Stage(0, 336).Y,
                 $"{w}x{h}: the wordmark stays on the empty sky, separate from the cat");
             foreach (var (actor, x, y) in new[] {
-                    ("amber eye", 1070, 192), ("blue eye", 994, 198), ("ear", 904, 111),
+                    ("amber eye", 1089, 156), ("blue eye", 1003, 161), ("ear tip", 1064, 14), ("rear toe", 674, 756),
                     ("walker", 328, 445) })
             {
                 var face = Stage(x, y);
@@ -389,8 +392,8 @@ internal static class Program
         // Measure the glance, body contour and two independent lanes of walkers.
         foreach (var (actor, x, y, width, height, poseA, poseB) in new[]
         {
-            ("blue iris", 976, 151, 46, 34, 110, 186),
-            ("amber iris", 1063, 159, 29, 29, 110, 186),
+            ("blue iris", 980, 143, 46, 34, 110, 186),
+            ("amber iris", 1074, 139, 29, 29, 110, 186),
             ("hind paw", 656, 551, 180, 176, 0, 22),
             // Mid-swing vs. the first contact frame on each side.
             ("left boot", 0, 430, 249, 249, 106, 141),
@@ -417,7 +420,7 @@ internal static class Program
         {
             film.Decode(frame, pixels);
             int hits = 0;
-            for (int y = 148; y < 193; ++y)
+            for (int y = 134; y < 179; ++y)
                 for (int x = left; x < left + 55; ++x)
                 {
                     int i = y * film.Stride + x * 4;
@@ -427,9 +430,12 @@ internal static class Program
                 }
             return hits;
         }
-        Check(IrisArea(186, 970, false) > 300 && IrisArea(186, 1047, true) > 115 &&
-              IrisArea(110, 970, false) < 30 && IrisArea(110, 1047, true) < 30,
+        Check(IrisArea(186, 970, false) > 300 && IrisArea(186, 1061, true) > 115 &&
+              IrisArea(110, 970, false) < 30 && IrisArea(110, 1061, true) < 30,
             "blue and amber irises are visible together only after turning");
+        Check(IrisArea(222, 970, false) < 30 && IrisArea(222, 1061, true) < 30 &&
+              IrisArea(234, 970, false) > 300 && IrisArea(234, 1061, true) > 115,
+            "the blink occludes both irises and restores both original colors");
         Find<RadioButton>("PlayNav").RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         var playbackScene = Find<OutbreakScene>("Scene");
         playbackScene.SetPreviewTime(14.0/film.Fps);
