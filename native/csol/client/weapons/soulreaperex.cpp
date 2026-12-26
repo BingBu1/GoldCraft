@@ -29,7 +29,7 @@ struct Viewer
     WeaponCurrent current{};
     s::State predicted;
     bool valid{}, striking{};
-    int model{}, jade{};
+    int model{}, jade{}, presentedSequence{-1};
     float orb{-1}, avoid{-1}, loop{-1};
 } local;
 struct Stats
@@ -405,10 +405,15 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* cmd, int run, do
         return true;
     }
     const int sequence = out.weaponanim;
-    if (sequence >= s::Idle && sequence <= s::ChangeCA && (animation >= 0 || local.model != src.viewmodel))
+    // A freeze can end before the first live command. That shot is already
+    // in the snapshot, with both timers running and no local action to play.
+    // Compare with what we submitted, not the studio entity (committed later).
+    if (sequence >= s::Idle && sequence <= s::ChangeCA &&
+        (animation >= 0 || local.model != src.viewmodel || local.presentedSequence != sequence))
     {
         auto* vm = engine.GetViewModel ? engine.GetViewModel() : nullptr;
         ReconcileWeaponAnimation(s::Id, src.viewmodel, sequence, vm ? vm->curstate.body : 0, animation >= 0);
+        local.presentedSequence = sequence;
     }
     local.valid = true;
     local.model = src.viewmodel;
@@ -450,6 +455,7 @@ void Diagnostics(std::ostream& out)
         << ",\"messages\":" << stats.received << ",\"rejected\":" << stats.rejected
         << ",\"hud\":" << stats.draws << ",\"casts\":" << stats.casts
         << ",\"orbs\":" << stats.launches << ",\"guards\":" << stats.counters
+        << ",\"presented\":" << (local.model ? local.presentedSequence : -1)
         << ",\"segments\":" << stats.segments << '}';
 }
 constexpr int Ids[]{s::Id};
@@ -477,6 +483,12 @@ void SoulFrame()
 int SoulViewSkin(const cl_entity_t* entity)
 {
     if (!entity || !entity->model || !Selected() || _stricmp(entity->model->name, s::View)) return -1;
-    return Predicted() ? local.predicted.Skin() : local.striking ? 1 : local.current.secondary >= s::Threshold ? 2 : 0;
+    // The C skin binds its transparent attachment only on sequences 5..8.
+    // Keep stone and skin together with the actual studio action even when
+    // prediction, reliable events and drawing straddle different frames.
+    const int sequence = entity->curstate.sequence;
+    if (sequence >= s::ThrowC && sequence <= s::ReloadC) return 1;
+    const int energy = Predicted() ? local.predicted.energy : local.current.secondary;
+    return sequence >= s::Idle && sequence <= s::ChangeCA && energy >= s::Threshold ? 2 : 0;
 }
 }

@@ -196,6 +196,76 @@ int SoulPredictionChecks()
         step(1);
         Check(SoulViewSkin(&weaponView)==-1 && weaponAnimations.size()==animations);
     }
+    // The freeze can end on the server before the local command gains
+    // permission. In that case ShootC first appears in the snapshot.
+    {
+        Send(WeaponCurrentMessage, EncodeWeaponCurrent({s::Id,1,80,200,52}));
+        local_state_t state{};
+        state.client.m_iId = state.weapondata[0].m_iId = s::Id;
+        state.client.health = 100;
+        state.client.viewmodel = 42;
+        state.client.weaponanim = s::Draw;
+        state.client.iuser3 = 3;
+        s::State value;
+        value.energy = 52;
+        s::Write(value,state.weapondata[0]);
+        usercmd_t cmd{};
+        cmd.msec = 5;
+        cmd.buttons = IN_ATTACK | IN_ATTACK2;
+        const auto step=[&](int run = 1)
+        {
+            auto next = state;
+            WeaponPostRunCmd(&state,&next,&cmd,run,10,17);
+            if (run) state = next;
+        };
+        weaponAnimations.clear();
+        step();
+        Check(weaponAnimations.size()==1 && weaponAnimations.back()[0]==s::Draw);
+        Check(SoulViewSkin(&weaponView)==2);
+        Check(value.Input(true,true,false).action==s::Action::Start);
+        s::Write(value,state.weapondata[0]);
+        state.client.weaponanim = s::ShootC;
+        state.client.iuser3 = 1;
+        Send(WeaponCurrentMessage, EncodeWeaponCurrent({s::Id,1,80,200,32}));
+        step(0);
+        Check(weaponAnimations.size()==1);
+        step();
+        Check(weaponAnimations.size()==2 && weaponAnimations.back()[0]==s::ShootC);
+        // Material selection must follow the committed studio sequence
+        // even if a previous draw or a later energy update is visible.
+        for (int sequence=s::Idle; sequence<=s::ChangeCA; ++sequence)
+        {
+            weaponView.curstate.sequence=sequence;
+            const bool modeC=sequence>=s::ThrowC && sequence<=s::ReloadC;
+            Check(SoulViewSkin(&weaponView)==(modeC?1:2));
+            step();
+            Check(weaponAnimations.size()==2);
+        }
+        weaponView.curstate.sequence = s::ShootC;
+        // Holding left must restart a real second shot with the same id.
+        state.weapondata[0].m_flNextPrimaryAttack = 0;
+        step();
+        Check(weaponAnimations.size()==3 && weaponAnimations.back()[0]==s::ShootC);
+        step();
+        Check(weaponAnimations.size()==3);
+        cmd.buttons = 0;
+        state.client.weaponanim = s::ChangeCA;
+        value.striking = false;
+        value.energy = 0;
+        s::Write(value,state.weapondata[0]);
+        step(0);
+        Check(weaponAnimations.size()==3);
+        step();
+        Check(weaponAnimations.size()==4 && weaponAnimations.back()[0]==s::ChangeCA);
+        for (int sequence=s::Idle; sequence<=s::ChangeCA; ++sequence)
+        {
+            weaponView.curstate.sequence=sequence;
+            const bool modeC=sequence>=s::ThrowC && sequence<=s::ReloadC;
+            Check(SoulViewSkin(&weaponView)==(modeC?1:0));
+        }
+        step();
+        Check(weaponAnimations.size()==4 && state.weapondata[0].m_iClip==80);
+    }
     Send(WeaponCurrentMessage,EncodeWeaponCurrent({s::Id,1,79,200,31}));
     std::array<unsigned char,s::EventBytes> packet{1,static_cast<unsigned char>(s::Event::Draw),9};
     Check(messages.at(s::Message)(s::Message,16,packet.data())==1);
