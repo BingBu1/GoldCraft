@@ -33,20 +33,37 @@ def main():
     rejects('missing compiled JSON', lambda: pair.verify_pair(args.server,args.client,{n:p for n,p in files.items() if n!=name}), 'absent')
     image = next(n for n in files if n.startswith('gfx/'))
     rejects('missing referenced image', lambda: pair.verify_pair(args.server,args.client,{n:p for n,p in files.items() if n!=image}), 'Missing required')
-    # A current client contains all three families. The server keeps a
-    # single stock fallback; older clients can have a complete older set.
-    legacy, previous, current = [
-        tuple(f"models/csol/buymenu_v{i}.json" for i in range(n, n+3)) for n in (16, 19, 22)]
-    contracts = (current, previous, legacy)
+    # A current client contains complete historical families. The server
+    # may keep only a base fallback, with no equipment or arsenal variant.
+    legacy, previous, r13, r14, current = [
+        tuple(f"models/csol/buymenu_v{i}.json" for i in range(n, n+3)) for n in (16, 19, 22, 25, 28)]
+    contracts = (current, r14, r13, previous, legacy)
+    assert pair.MENU_FAMILIES == contracts
     def resolve(*paths):
         return pair.negotiated_menus(set(paths), contracts)
-    assert resolve(*current, *previous, *legacy) == resolve(*current, legacy[0]) == current
+    assert resolve(*current, *r14, *r13, *previous, *legacy) == resolve(*current, legacy[0]) == current
+    assert resolve(*r14, *r13, *previous, *legacy) == r14
+    assert resolve(*current, r14[1]) == ()
+    assert resolve(*r13, *previous) == r13
     assert resolve(*previous, *legacy) == previous
     assert resolve(*current[:2], *legacy) == current[:2]
     assert resolve(current[0], current[2], *legacy) == ()
     assert resolve(*current, previous[2]) == ()
-    assert resolve(*current, 'models/csol/buymenu_v25.json') == ()
+    assert resolve(*current, 'models/csol/buymenu_v31.json') == ()
     checks.append('newest complete family; reject gaps and unknown revisions')
+    for table in receipt['menus']:
+        if table not in current:
+            continue
+        for section in ('images', 'items'):
+            document = json.loads(files[table].read_bytes())
+            rows = document['images'] if section == 'images' else document['weaponInfo']['items']
+            card, = [row for row in rows if row['id'] == 692]
+            rows.remove(card)
+            for fault in ('missing', 'duplicate'):
+                if fault == 'duplicate':
+                    rows.extend((card, card))
+                rejects(f'{fault} {table} {section} row for 692', lambda: pair.menu_resources(
+                    table, json.dumps(document).encode('utf8')), 'equipment card')
     if len(receipt['menus']) >= 2:
         base = {n: files[n] for n in pair.menu_resources(name, files[name].read_bytes())}
         assert pair.verify_pair(args.server, args.client, base)['menus'] == [name]

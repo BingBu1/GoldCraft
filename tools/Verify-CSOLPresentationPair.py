@@ -22,7 +22,9 @@ def menu_contracts(header: str) -> tuple[tuple[str, ...], ...]:
         r'^\s*inline\s+constexpr\s+char\s+(\w*PresentationResource)\[\]\s*=\s*"(models/csol/buymenu_v[0-9]+[.]json)";',
         header, re.MULTILINE))
     families = []
-    for prefix in ("", "R13", "Previous", "Legacy"):
+    releases = sorted({int(m[1]) for key in declarations
+                       if (m := re.match(r"R([0-9]+)", key))}, reverse=True)
+    for prefix in ("", *(f"R{n}" for n in releases), "Previous", "Legacy"):
         keys = [prefix + kind + "PresentationResource" for kind in ("", "Equipment", "Arsenal")]
         if prefix and not any(key in declarations for key in keys):
             continue
@@ -89,11 +91,17 @@ def menu_resources(name: str, data: bytes) -> list[str]:
     value = json.loads(data.decode("utf-8-sig"))
     if not isinstance(value, dict) or value.get("version") not in (3, 4):
         raise ValueError("Unsupported buy-menu presentation schema")
-    if name in EQUIPMENT_MENUS or name in ARSENAL_MENUS:
+    # The R14a family first requires the Soul Reaper EX card in every
+    # catalogue, including the base menu. Older clients do not contain it.
+    required = (692,) if name in MENU_FAMILIES[0] else ()
+    if name in EQUIPMENT_MENUS:
+        required += (976, 977)
+    elif name in ARSENAL_MENUS:
+        required += (976, 977, *range(906, 913))
+    if required:
         # CSOL_PrecacheBuyMenu requires both the list image and the detail
         # card for each offered item, even when every referenced file exists.
         details = value.get("weaponInfo")
-        required = (976, 977) if name in EQUIPMENT_MENUS else (976, 977, *range(906, 913))
         for rows in (value.get("images"), details.get("items") if isinstance(details, dict) else None):
             ids = [row.get("id") for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
             for item_id in required:
