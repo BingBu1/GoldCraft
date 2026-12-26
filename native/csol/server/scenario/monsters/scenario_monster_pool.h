@@ -8,6 +8,7 @@
 #include "scenario_monster_animation.h"
 #include "scenario_monster_gait.h"
 #include "scenario_monster_speed.h"
+#include "../../../weapons/soulreaperex.hpp"
 #include "../../../scenario/monsters/monster_types.hpp"
 #include "../../../scenario/monsters/champion_budget.hpp"
 #include "../../../scenario/monsters/wave_capacity.hpp"
@@ -42,6 +43,8 @@ public:
 // documented spawn stages reset them; these are not AI-context timers.
 struct CSOLMonsterHostState
 {
+    csol::soul::Control soulControl;
+    std::uint32_t soulContributors{};
     float frozenRemaining{};
     float moveAfter{};
     // User-authorized kick stagger. A reused slot must not inherit this lease.

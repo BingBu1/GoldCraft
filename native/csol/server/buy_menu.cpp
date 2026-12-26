@@ -19,6 +19,7 @@
 #include "../scenario/custom/challenge_cycle.hpp"
 #include "../weapons/melee_identity.hpp"
 #include "../weapons/skull3.hpp"
+#include "../weapons/soulreaperex.hpp"
 #include "../buy_menu.hpp"
 #include "../../guest/cof/catalog.hpp"
 #include <algorithm>
@@ -606,6 +607,8 @@ bool CSOL_PrecacheBuyMenu()
         if(!file)return false;
         try{
             const auto menu=ParsePresentation({reinterpret_cast<const char*>(file),std::size_t(length)});
+            if (!menu.images.contains(csol::soul::Id) || !menu.weaponInfo.items.contains(csol::soul::Id))
+                throw std::runtime_error("missing soulreaperex weapon card");
             if(withEquipment){
                 for(const auto& item:{guest::cof::light::Lantern,guest::cof::light::Flare})
                     if(!menu.images.contains(item.id)||!menu.weaponInfo.items.contains(item.id))

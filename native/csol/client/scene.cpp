@@ -8,6 +8,7 @@
 #include "stock_hands.hpp"
 #include "weapons/weapons.hpp"
 #include "weapons/beamgun.hpp"
+#include "weapons/soulreaperex.hpp"
 #include "weapons/cannon.hpp"
 #include "weapons/guest_cof_effects.hpp"
 #include "weapons/guest_cof_light_equipment.hpp"
@@ -1071,6 +1072,12 @@ bool DrawModel(cl_entity_t* ent,int flags,int (*original)(int))
     const auto skin=ent->curstate.skin;const auto body=ent->curstate.body;
     struct RestorePresentation{cl_entity_t* ent;short skin;int body;~RestorePresentation(){ent->curstate.skin=skin;ent->curstate.body=body;}} restore{ent,skin,body};
     if(viewState){ent->curstate.skin=viewState->Skin;ent->curstate.body=viewState->Body;}
+    if (const int soulSkin = SoulViewSkin(ent); soulSkin >= 0 && soulSkin < asset->Header().numskinfamilies)
+    {
+        const auto* character = ViewCharacter();
+        ent->curstate.skin = short(soulSkin);
+        ent->curstate.body = ((!character || character->male) ? 2 : 0) + int(soulSkin == 1);
+    }
     const int beamSkin=BeamgunViewSkin(ent);
     if(beamSkin>=0 && beamSkin<asset->Header().numskinfamilies)ent->curstate.skin=short(beamSkin);
     stockHands.PrepareCustomRender(flags);

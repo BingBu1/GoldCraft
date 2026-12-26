@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "wpn_soulreaperex.h"
 #include "weapon_call_guard.h"
 #include "wpn_skull3.h"
 #include "wpn_machineguns.h"
@@ -55,6 +56,7 @@ bool CSOLWeaponCall::Current(bool requireActive) const
 CBasePlayerWeapon* CSOL_Skull3CallWeapon(CBasePlayerItem* item)
 {
     auto* weapon = dynamic_cast<CBasePlayerWeapon*>(item);
+    if (weapon && weapon->m_iId == csol::soul::Id) return CSOL_IsSoul(*weapon) ? weapon : nullptr;
     return weapon && (CSOL_ScenarioArm(*weapon) || CSOL_MachinegunIdentity(*weapon) || CSOL_IsJanus1(*weapon) || CSOL_IsSfsniper(*weapon) || CSOL_IsChainsaw(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsBalrog3(*weapon) ||
         CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) || CSOL_IsBalrog9(*weapon) || CSOL_IsBalrog1(*weapon)) ? weapon : nullptr;
 }

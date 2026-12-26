@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "wpn_soulreaperex.h"
 #include "ammo_registry.h"
 #include "weapon_damage_mode.h"
 #include "weapons.h"
@@ -486,6 +487,7 @@ void CSOL_PrecacheBeamWeapons()
 }
 void CSOL_PackBeamWeapon(CBasePlayerWeapon* weapon, weapon_data_t* data)
 {
+    if (weapon && data && weapon->m_iId == csol::soul::Id) return CSOL_PackSoul(*weapon, *data);
     if (CSOL_IsWeapon(weapon) && csol::BeamWeaponId(weapon->m_iId)) static_cast<CBeamGun*>(weapon)->Pack(data);
 }
 void CSOL_AdvanceBeamWeapon(CBasePlayerWeapon* weapon, float seconds)
@@ -496,6 +498,7 @@ void CSOL_RemoveBeamWeapon(CBasePlayerItem* item)
 {
     if (!item || !item->IsWeapon()) return;
     auto* weapon = static_cast<CBasePlayerWeapon*>(item);
+    if (weapon->m_iId == csol::soul::Id) return CSOL_ResetSoul(*weapon, true);
     if (CSOL_IsWeapon(weapon) && csol::BeamWeaponId(weapon->m_iId)) static_cast<CBeamGun*>(weapon)->Removed();
 }
 
@@ -518,7 +521,8 @@ void CSOL_ResetBeamGuard(CBasePlayer* player)
         for (auto* item = player->m_rgpPlayerItems[slot]; item; item = item->m_pNext)
             if (item->IsWeapon()) {
                 auto* weapon = static_cast<CBasePlayerWeapon*>(item);
-                if (CSOL_IsWeapon(weapon) && csol::BeamWeaponId(weapon->m_iId))
+                if (weapon->m_iId == csol::soul::Id) CSOL_ResetSoul(*weapon);
+                else if (CSOL_IsWeapon(weapon) && csol::BeamWeaponId(weapon->m_iId))
                     static_cast<CBeamGun*>(weapon)->ResetGuard();
             }
 }

@@ -51,6 +51,7 @@ GLuint UploadImage(const Image&){std::abort();}
 void InitializeHands(){}void UpdateHands(){}
 void ApplyHand(const Material&,GLuint&,float&,float&,float*){std::abort();}
 model_t* LoadEngineModel(const char*){return nullptr;}
+int SoulViewSkin(const cl_entity_t*){return -1;}
 int BeamgunViewSkin(const cl_entity_t*){return -1;}
 unsigned BeamEffectIdentity(const cl_entity_t* entity){return entity==&fixture::entity?fixture::identity:0;}
 void PruneBeamEffects(){}void DrawBeamgunTracers(){}void DrawCannonSmoke(){}

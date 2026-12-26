@@ -137,7 +137,7 @@ struct Fixture {
  explicit Fixture(const std::filesystem::path& root, bool prepareGuest = false, bool nightShop = false,
   int appliedDifficulty = 1, bool machineguns = false, bool legendary = false,
   const std::string& navigation = {}, const std::string& progression = {},
-  Vector playerStart = Vector(0,0,0))
+  Vector playerStart = Vector(0,0,0), bool withSoul = false)
   : guestPurchase(prepareGuest) {
   Require(!active,"one actual rebuy SDK fixture per process");active=this;
   engine.files=oberon_chain::BaseResources();
@@ -229,6 +229,13 @@ struct Fixture {
    for (const auto& entry : std::filesystem::recursive_directory_iterator(fallback))
     if (entry.is_regular_file()) engine.files[entry.path().lexically_relative(fallback).generic_string()] = Read(entry.path());
   };
+  if (withSoul)
+  {
+   loadMedia("GOLDCRAFT_TEST_SOUL_LIST",root / "soul");
+   engine.files["resource/ZBSVER2/ZBS_class.cso"]=difficulty_test::Encrypt(
+    "id,hp,damage,speed,armor,ammo,order\r\n0,20,20,20,20,20,hdsam\r\n");
+   engine.files["resource/item.csv"] += "9506,soulreaperex,soulreaperex,Equipment,6,692\r\n";
+  }
   if (machineguns)
   {
    const auto* path = std::getenv("GOLDCRAFT_TEST_MACHINEGUN_ROOT");

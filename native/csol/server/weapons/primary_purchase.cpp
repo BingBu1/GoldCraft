@@ -475,7 +475,11 @@ bool CSOL_DeliverScenarioStockGun(CBasePlayer& player, int weaponId)
             return weapon.m_iId == id && expected && expected->entityName && FClassnameIs(weapon.pev, expected->entityName);
         },
         [](const CBasePlayerWeapon& weapon, int) noexcept {
-            return weapon.m_pPlayer && !FStringNull(weapon.m_pPlayer->pev->viewmodel);
+            // SwitchWeapon sets the active item before Deploy. A rejected
+            // DefaultDeploy can leave the previous viewmodel on the player.
+            // Only a successful deployment initializes this fresh gun's model.
+            return weapon.m_pPlayer && !FStringNull(weapon.model_name) &&
+                !FStringNull(weapon.m_pPlayer->pev->viewmodel);
         }
     };
     return DeliverGun(player, weaponId, &adapter);

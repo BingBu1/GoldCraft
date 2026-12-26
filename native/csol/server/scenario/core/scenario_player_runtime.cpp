@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../weapons/wpn_soulreaperex.h"
 #include "../../weapons/wpn_machineguns.h"
 #include "../../weapons/wpn_scenario_arms.h"
 #include "../../weapons/ammo_registry.h"
@@ -3398,6 +3399,7 @@ bool CCSOLScenarioPlayerRuntime::NotifyMonsterKill(CSOLMonsterDeathCall& call,
             !notifyWeapon(weapon, false)) return false;
         if (!current()) return false;
     }
+    if (csol::soul::OnKill) csol::soul::OnKill(*player, *call.Current(), source);
     CSOLScenarioKillPosition position;
     position.origin = {player->pev->origin.x, player->pev->origin.y, player->pev->origin.z};
     const bool isPlayer = player->IsPlayer() != FALSE;

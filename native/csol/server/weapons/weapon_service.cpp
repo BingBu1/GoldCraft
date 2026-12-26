@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "wpn_soulreaperex.h"
 #include "ammo_registry.h"
 #include "weapons.h"
 #include "wpn_chainsaw.h"
@@ -103,6 +104,7 @@ const char* WeaponName(int id)
     case WEAPON_KNIFE: return "weapon_knife";
     case CSOL_WEAPON_TKNIFEEX2: return "weapon_tknifeex2";
     case CSOL_WEAPON_BEAMGUN: return "weapon_beamgun";
+    case csol::soul::Id: return csol::soul::Classname;
     case CSOL_WEAPON_BEAMGUNLE: return "weapon_beamgunle";
     case CSOL_WEAPON_CANNON: return "weapon_cannon";
     case CSOL_WEAPON_K3: return "weapon_k3";
@@ -461,6 +463,7 @@ public:
             (weapon != csol::skull5::Id || CSOL_Skull5Ready()) &&
             (weapon != csol::chainsaw::Id || CSOL_ChainsawReady()) &&
             (weapon != csol::sfsniper::Id || CSOL_SfsniperReady()) &&
+            (weapon != csol::soul::Id || (scenario && CSOL_SoulReady())) &&
             (weapon != csol::janus1::Id || CSOL_Janus1Ready()) &&
             (weapon != csol::balrog11::Id || CSOL_Balrog11Ready()) &&
             ((weapon != csol::balrog::gun3::Id && weapon != csol::balrog::gun3::BId) || CSOL_Balrog3Ready()) &&
@@ -486,6 +489,7 @@ public:
         if(csol::machineguns::Find(weapon))return CSOL_DeliverMachinegun(*player,weapon);
         if(weapon==csol::chainsaw::Id)return CSOL_DeliverChainsaw(*player);
         if(weapon==csol::sfsniper::Id)return CSOL_DeliverSfsniper(*player);
+        if (weapon == csol::soul::Id) return CSOL_DeliverSoul(*player);
         if(weapon==csol::janus1::Id)return CSOL_DeliverJanus1(*player);
         if(weapon==csol::balrog::gun3::Id || weapon==csol::balrog::gun3::BId ||
             csol::balrog::gun5::Find(weapon) || csol::balrog::gun7::Find(weapon))

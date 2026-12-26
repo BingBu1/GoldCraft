@@ -91,6 +91,7 @@ constexpr Item items[]{
     {janus1::Id,janus1::Category,"janus1","星爆 JANUS-1","janus1",janus1::BasePrice,WeaponSlot::ByCategory,WeaponSource::Csol,2,3},
     {chainsaw::Id,chainsaw::Category,"chainsaw","生命收割者","chainsaw",chainsaw::BasePrice,WeaponSlot::ByCategory,WeaponSource::Csol,1,5},
     {144,8,"cannon","黑龙炮","cannon",4100,WeaponSlot::ByCategory,WeaponSource::Csol,4,5},
+    {692,8,"soulreaperex","碧蓝圣龙","soulreaperex",6100,WeaponSlot::ByCategory,WeaponSource::Csol,6,6},
     {725,8,"beamgun","赤血龙骧","beamgun",6100,WeaponSlot::ByCategory,WeaponSource::Csol,6,6},
     {726,8,"beamgunle","御天绝影","beamgunle",6100,WeaponSlot::ByCategory,WeaponSource::Csol,6,6},
     {guest::cof::light::Lantern.id,8,"cof_lantern",guest::cof::light::Lantern.title,"cof_lantern",guest::cof::light::Lantern.price,WeaponSlot::ByCategory,WeaponSource::Cof},

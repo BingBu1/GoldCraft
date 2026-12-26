@@ -18,6 +18,7 @@
 #include "command_chain.hpp"
 #include "hd_spray.hpp"
 #include "weapons/weapons.hpp"
+#include "weapons/soulreaperex.hpp"
 #include "weapons/sniper_scope_host.hpp"
 #include "weapons/melee.hpp"
 #include "shared_random.hpp"
@@ -554,6 +555,7 @@ static void Frame(double time)
     BuyMenuFrame();
     ScenarioMapVoteFrame();
     HudStyleFrame();
+    SoulFrame();
     GuestCofAdmissionFrame();
 }
 static void CreateMove(float frame, usercmd_t* cmd, int active)

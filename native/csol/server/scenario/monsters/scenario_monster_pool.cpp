@@ -870,6 +870,8 @@ CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterTyp
     ++m_category[priority];
     if (previousType) *previousType = monster->m_type;
     monster->m_type = &type;
+    monster->m_host.soulControl.Clear(monster->pev->gravity);
+    monster->m_host.soulContributors = 0;
     monster->m_host.cofMelee = {};
     monster->m_typeId = type.id;
     monster->m_spawnPoint = point;
@@ -899,6 +901,7 @@ bool CCSOLMonsterPool::BeginDeath(CCSOLScenarioMonster& monster, float freeAt,
     monster.pev->takedamage = DAMAGE_NO;
     monster.pev->deadflag = DEAD_DEAD;
     monster.pev->solid = SOLID_NOT;
+    monster.m_host.soulControl.Clear(monster.pev->gravity);
     monster.m_host.cofMelee = {};
     monster.SetThink(&CCSOLScenarioMonster::FreeThink);
     monster.pev->nextthink = freeAt;

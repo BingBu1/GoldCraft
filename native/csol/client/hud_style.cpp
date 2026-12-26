@@ -11,6 +11,8 @@
 #include "scenario/core/scenario_upgrades.hpp"
 #include "../image_codec.hpp"
 #include "../weapons/scenario_arms_hud.hpp"
+#include "../weapons/soulreaperex.hpp"
+#include "../weapons/soulreaperex_resources.hpp"
 #include <VGUI/ISurface.h>
 #include <VGUI/IScheme.h>
 #include <IVGUI2Extension.h>
@@ -213,6 +215,8 @@ void Prepare()
         for (const auto& row : scenario_arms::Cards)
             candidate.weapons.try_emplace(scenario_arms::Find(row.id)->classname,
                 hud::WeaponArt{row.title,row.normal,row.primary,row.secondary,row.selected,true,{}});
+        candidate.weapons.try_emplace(soul::Classname,
+            hud::WeaponArt{"碧蓝圣龙",soul::Card,soul::Ammo,soul::Energy,soul::Selected,true,{}});
         catalog=std::move(candidate); loaded=true;
     }
     catch (const std::exception& error)
@@ -633,7 +637,7 @@ void Paint()
             Sprite(ammoImage,screenWidth-(8+ammoImage.width)*s,screenHeight-41*s,ammoImage.width*s,ammoImage.height*s);
             surface->DrawSetColor(255,255,255,255);
         }
-        if (secondaryImage.id && (weapon.secondary>0 || (weapon.id==scenario_arms::Svd && weapon.secondary==0)))
+        if (secondaryImage.id && (weapon.secondary>0 || ((weapon.id==scenario_arms::Svd || weapon.id==soul::Id) && weapon.secondary==0)))
         {
             if (weapon.secondary==255) infinity(screenWidth-(206+36)*s,y,true);
             else Number(weapon.secondary,screenWidth-208*s,y,true,true);

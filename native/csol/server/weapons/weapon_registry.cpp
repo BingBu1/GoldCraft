@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "wpn_soulreaperex.h"
 #include "ammo_registry.h"
 #include "weapon_slots.h"
 #include "weapon_slot_position.h"
@@ -137,6 +138,7 @@ void CSOL_RememberWeaponSlotPosition(CBasePlayerItem& item)
             {csol::balrog::gun3::Id, csol::balrog::gun3::Classname},
             {csol::balrog::gun3::BId, csol::balrog::gun3::BClassname},
             // HW 37A4F2D0 -> 37A90D70 -> MP item slot/position getters.
+            {csol::soul::Id, csol::soul::Classname},
             {csol::BeamgunId, "weapon_beamgun"}, {csol::BeamgunLEId, "weapon_beamgunle"}
         };
         for (const auto& entry : primary)

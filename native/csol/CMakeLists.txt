@@ -36,7 +36,8 @@ add_library(CSOLSupport SHARED client/plugin.cpp client/resources.cpp client/seq
     client/scenario/core/siren_wave.cpp client/scenario/core/siren_shock.cpp
     client/scenario/core/status_icons.cpp client/scenario/core/status_icons_gl.cpp client/scenario/core/wall_status.cpp client/overlay_layers.cpp client/crash_recorder.cpp
     client/scenario/core/damage_numbers.cpp client/scenario/core/damage_styles.cpp client/scenario/core/damage_display.cpp client/scenario/core/damage_options.cpp
-    client/weapons/weapon_inventory.cpp client/session.cpp client/scenario/core/loot_marker.cpp client/crosshair.cpp client/pickup_history.cpp client/weapons/beamgun.cpp client/weapons/beamgun_scope.cpp weapons/beamgun_state.cpp weapons/weapon_slots.cpp
+    client/weapons/weapon_inventory.cpp client/session.cpp client/scenario/core/loot_marker.cpp client/crosshair.cpp client/pickup_history.cpp client/weapons/beamgun.cpp client/weapons/beamgun_scope.cpp
+    client/weapons/soulreaperex.cpp client/weapons/soulreaperex_hud.cpp weapons/beamgun_state.cpp weapons/weapon_slots.cpp
     model_codec.cpp sprite_codec.cpp model_json.cpp image_codec.cpp events.cpp dependencies.cpp model_source.cpp sequences.cpp texture_model.cpp
     "${SDK}/HLSDK/common/interface.cpp")
 target_compile_features(CSOLSupport PRIVATE cxx_std_20)
@@ -259,7 +260,7 @@ if(CSOL_BUILD_SCENE_TESTS)
 endif()
 if(CSOL_BUILD_WEAPON_SLOT_TESTS)
     add_executable(csol_weapon_client_tests ../../tests/csol-weapon-slots/client.cpp
-        client/weapons/weapons.cpp client/weapons/weapon_module.cpp client/shared_random.cpp client/weapons/gun_smoke.cpp client/weapons/weapon_inventory.cpp client/session.cpp client/scenario/core/loot_marker.cpp client/crosshair.cpp client/pickup_history.cpp client/weapons/beamgun.cpp client/weapons/cannon.cpp client/weapons/k3.cpp client/weapons/scenario_arms.cpp client/weapons/melee.cpp client/weapons/m249ex.cpp client/weapons/machineguns.cpp client/weapons/skull1.cpp client/weapons/skull2.cpp client/weapons/skull3.cpp client/weapons/balrog1.cpp client/weapons/balrog1_attachment.cpp client/weapons/balrog3.cpp client/weapons/chainsaw.cpp client/weapons/sfsniper.cpp client/weapons/sfsniper_scope.cpp client/weapons/janus1.cpp client/weapons/balrog5.cpp client/weapons/balrog7.cpp client/weapons/balrog9.cpp client/weapons/skull5.cpp client/weapons/sniper_scope.cpp client/weapons/balrog11.cpp weapons/melee_attacks.cpp weapons/beamgun_state.cpp weapons/weapon_slots.cpp ../../tests/csol-weapon-slots/session_edges.cpp)
+        client/weapons/weapons.cpp client/weapons/weapon_module.cpp client/shared_random.cpp client/weapons/gun_smoke.cpp client/weapons/weapon_inventory.cpp client/session.cpp client/scenario/core/loot_marker.cpp client/crosshair.cpp client/pickup_history.cpp client/weapons/beamgun.cpp client/weapons/soulreaperex.cpp client/weapons/cannon.cpp client/weapons/k3.cpp client/weapons/scenario_arms.cpp client/weapons/melee.cpp client/weapons/m249ex.cpp client/weapons/machineguns.cpp client/weapons/skull1.cpp client/weapons/skull2.cpp client/weapons/skull3.cpp client/weapons/balrog1.cpp client/weapons/balrog1_attachment.cpp client/weapons/balrog3.cpp client/weapons/chainsaw.cpp client/weapons/sfsniper.cpp client/weapons/sfsniper_scope.cpp client/weapons/janus1.cpp client/weapons/balrog5.cpp client/weapons/balrog7.cpp client/weapons/balrog9.cpp client/weapons/skull5.cpp client/weapons/sniper_scope.cpp client/weapons/balrog11.cpp weapons/melee_attacks.cpp weapons/beamgun_state.cpp weapons/weapon_slots.cpp ../../tests/csol-weapon-slots/session_edges.cpp)
     target_sources(csol_weapon_client_tests PRIVATE ../../tests/csol-weapon-slots/classic_edges.cpp
         image_codec.cpp "${METAHOOK_ROOT}/thirdparty/glew_fork/src/glew.c")
     target_link_libraries(csol_weapon_client_tests PRIVATE opengl32 gdi32 windowscodecs ole32)
@@ -277,6 +278,11 @@ if(CSOL_BUILD_WEAPON_SLOT_TESTS)
     target_compile_options(csol_cannon_effects_probe PRIVATE /utf-8 /W3)
     enable_testing()
     add_test(NAME csol_weapon_client COMMAND csol_weapon_client_tests)
+    add_test(NAME csol_soul_client COMMAND csol_weapon_client_tests --soul)
+    add_executable(csol_soul_tests ../../tests/csol-soulreaperex/main.cpp)
+    target_compile_features(csol_soul_tests PRIVATE cxx_std_20)
+    target_compile_options(csol_soul_tests PRIVATE /utf-8 /W3 /UNDEBUG)
+    add_test(NAME csol_soul COMMAND csol_soul_tests)
     add_test(NAME csol_scenario_supply_client COMMAND csol_weapon_client_tests --scenario-supply)
     add_executable(csol_scenario_supply_tests ../../tests/csol-scenario-supply/main.cpp)
     target_compile_features(csol_scenario_supply_tests PRIVATE cxx_std_20)

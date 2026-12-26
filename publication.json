@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "docs/soulreaperex.md",
+    "tools/Prepare-CSOLSoulReaperEX.py",
     "docs/room-lobby.md",
     "tools/rooms/lobby_artwork.py",
     "tools/rooms/prepare_lobby.py",

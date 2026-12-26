@@ -6,6 +6,7 @@
 #include "camera.hpp"
 #include "weapons/weapon_inventory.hpp"
 #include "../character_skill_protocol.hpp"
+#include "../weapons/soulreaperex.hpp"
 #include <r_efx.h>
 #include <event_api.h>
 #include <pm_defs.h>
@@ -269,13 +270,15 @@ bool CharacterSkillInfiniteAmmoFor(int weaponId)
     const auto* local = engine.GetLocalPlayer ? engine.GetLocalPlayer() : nullptr;
     const auto* definition = FindWeaponDefinition(weaponId);
     const auto& current = CurrentExtendedWeapon();
-    return local && view.health > 0 && !view.spectator && CharacterSkillInfiniteAmmo(local->index) &&
+    return local && view.health > 0 && !view.spectator &&
+        (weaponId == soul::Id || CharacterSkillInfiniteAmmo(local->index)) &&
         current.state && current.id == weaponId && definition && definition->ammo1 >= 0 &&
         (definition->slot == 0 || definition->slot == 1);
 }
 void CharacterSkillEffectsFrame()
 {
-    if (!infiniteSprite && std::any_of(infiniteAmmo.begin(),infiniteAmmo.end(),[](bool value){return value;}))
+    if (!infiniteSprite && (FindWeaponDefinition(soul::Id) ||
+        std::any_of(infiniteAmmo.begin(),infiniteAmmo.end(),[](bool value){return value;})))
         infiniteSprite = engine.pfnSPR_Load("sprites/csol/640hud12.spr");
 }
 void CharacterSkillEffectsVideoInit() { infiniteSprite = 0; }

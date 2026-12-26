@@ -126,6 +126,8 @@ CSOLMonsterMotionResult CSOL_CommitMonsterMotion(CSOLMonsterSpawnCall& call,
     motion.velocity = planar;
     moveFlags = 0;
     effects.recovery = recovery;
+    auto& control = monster->HostState().soulControl;
+    if (control.Active()) control.Move(now, adjusted.x, adjusted.y, monster->pev->gravity);
     monster->pev->velocity = adjusted;
     return Result::Applied;
 }

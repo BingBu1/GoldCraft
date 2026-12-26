@@ -5,12 +5,15 @@
 #include "balrog_hud_resources.hpp"
 #include "machineguns.hpp"
 #include "scenario_arms.hpp"
+#include "soulreaperex.hpp"
+#include "soulreaperex_resources.hpp"
 
 namespace csol {
 // GoldSrc keeps previously downloaded files. Revision the list as well as
 // its atlas so an existing client cannot retain the old ammo sprite path.
 inline std::string WeaponHudList(std::string_view classname)
 {
+    if (classname == soul::Classname) return soul::List;
     if (const auto* card = BalrogHudForWeapon(classname)) return card->list;
     for (const auto& gun : scenario_arms::Weapons)
         if (classname == gun.classname) return gun.hud;

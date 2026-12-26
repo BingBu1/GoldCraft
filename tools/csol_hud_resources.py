@@ -164,6 +164,28 @@ def verify(directory, source=ROOT):
     if arms:
         images.update(arm_images)
         paths = sorted(set(paths) | arm_images.keys() | arm_lists | arm_sprites)
+    # A shared atlas alone is common to other releases. A dedicated model,
+    # card, list, gauge or animation opts the whole group into validation.
+    soul_images = {"resource/csol/hud/soul1/" + name + ".tga": size for name, size in
+                   (("weapon", (170, 45)), ("weapon_s", (170, 45)), ("ammo", (24, 24)), ("ammo2", (24, 24)))}
+    for i in range(4):
+        soul_images["sprites/soulreaperex_gauge_" + (f"{i:02}" if i else "bg") + ".tga"] = (36, 4) if i else (124, 8)
+    soul_pages = {f"sprites/csol/soul_{name}_v1.spr": frames for name, frames in
+                  (("bmode", 15), ("avoid_a", 12), ("avoid_b", 12), ("loop", 20))}
+    soul_list = "sprites/csol/weapon_soulreaperex_v1.txt"
+    soul_sheets = {"sprites/csol/640hud260.spr", "sprites/csol/640hud224.spr"}
+    soul_markers = {soul_list, "models/v_soulreaperex.mdl"} | soul_images.keys() | soul_pages.keys()
+    soul = False
+    for marker in sorted(soul_markers):
+        try:
+            file_info(marker)
+        except FileNotFoundError:
+            continue
+        soul = True
+        break
+    if soul:
+        images.update(soul_images)
+        paths = sorted(set(paths) | soul_markers | soul_sheets)
     config = directory / 'addons/goldcraft/config/gameplay.json'
     if config.is_file():
         config, _ = file_info('addons/goldcraft/config/gameplay.json')
@@ -193,12 +215,37 @@ def verify(directory, source=ROOT):
                 header = stream.read(18)
             if len(header) != 18 or struct.unpack_from('<HH', header, 12) != images[name]:
                 invalid.append(name)
-            elif name in arm_images:
+            elif name in arm_images or name in soul_images:
                 width, height = images[name]
                 if (header[:3] != bytes((0, 0, 2)) or header[16] != 32 or
                         info.st_size < 18 + width * height * 4):
                     malformed.append(name)
-        elif arms and name in arm_sprites:
+        elif soul and name in soul_pages:
+            count = soul_pages[name]
+            stride = 128 + 1024 * 768
+            if info.st_size != 40 + count * stride:
+                malformed.append(name)
+                continue
+            with path.open('rb') as stream:
+                if struct.unpack('<4sI12xIII', stream.read(32)) != (b'IDSP', 3, 1024, 768, count):
+                    malformed.append(name)
+                    continue
+                for index in range(count):
+                    stream.seek(40 + stride * index)
+                    header = stream.read(128)
+                    if (header[:8] != b'DDS |\x00\x00\x00' or header[84:88] != b'DXT5'
+                            or struct.unpack_from('<II', header, 12) != (768, 1024)
+                            or struct.unpack_from('<I', header, 28)[0] > 1):
+                        malformed.append(name)
+                        break
+        elif soul and name == soul_list:
+            expected = [b'5', b'weapon 640 csol/640hud260 0 90 170 45',
+                        b'weapon_s 640 csol/640hud260 0 135 170 45',
+                        b'ammo 640 csol/640hud260 1 231 24 24', b'ammo2 640 csol/640hud224 49 231 24 24',
+                        b'kill 640 csol/640hud260 172 16 48 16']
+            if info.st_size > 1024 or path.read_bytes().splitlines() != expected:
+                malformed.append(name)
+        elif (arms and name in arm_sprites) or (soul and name in soul_sheets):
             with path.open('rb') as stream:
                 header = stream.read(32)
             if (len(header) != 32 or struct.unpack('<4sI12xIII', header) != (b'IDSP', 2, 256, 256, 1)
@@ -206,7 +253,7 @@ def verify(directory, source=ROOT):
                 malformed.append(name)
     result = dict(success=not missing and not invalid and not malformed, root=str(directory), catalog=constants['CatalogPath'],
                   catalogSha256=hashlib.sha256(data).hexdigest(), resources=len(paths), missing=missing, invalidDimensions=invalid,
-                  scenarioArms=arms, invalidFormat=malformed,
+                  scenarioArms=arms, soulReaperEX=soul, invalidFormat=malformed,
                   boundary='Server download closure and fixed image dimensions; client VFS mounting/rendering require live verification')
     return result
 

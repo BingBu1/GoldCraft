@@ -47,6 +47,7 @@
 #include "../../weapons/wpn_cannon.h"
 #include "../../weapons/guest_cof_host.hpp"
 #include "../../weapons/wpn_scenario_arms.h"
+#include "../../weapons/wpn_soulreaperex.h"
 #include "../../weapons/wpn_k3.h"
 #include "../../weapons/wpn_melee.h"
 #include "../../weapons/melee_purchase.h"
@@ -3659,6 +3660,13 @@ bool CSOL_ScenarioPlayerPostThink(CBasePlayer& player)
         error.message = "scenario player recovery update threw";
     }
     if (!call.Current() || !scope.Current()) return false;
+    // Projectile hits may remove weapons or end a round. Invoke them only
+    // after the host has finished walking its linked inventory for this tick.
+    if (updated && csol::soul::OnPostThink)
+    {
+        csol::soul::OnPostThink(player, gpGlobals->frametime, runtime->session->Map().RoundGeneration());
+        if (!call.Current() || !scope.Current()) return false;
+    }
     if (!updated)
     {
         if (error.message.empty()) error.message = "scenario player recovery update failed";

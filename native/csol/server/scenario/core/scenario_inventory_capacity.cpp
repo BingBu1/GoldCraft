@@ -29,6 +29,7 @@ int CSOL_PlayerAmmoCapacity(CBasePlayer* player, const char* ammo, int nativeCap
     // cannon charges are held entirely in the clip. They retain those adapters.
     // CS grenade inventory uses separate one/two-item limits, not firearm reserve.
     if (!Q_strcmp(ammo, "TKnife") || !Q_strcmp(ammo, "cannon") ||
+        !Q_strcmp(ammo, "soulreaperex") || !Q_strcmp(ammo, "soulreaperex_c") ||
         !Q_strcmp(ammo, "beamgun_c") || !Q_strcmp(ammo, "beamgunle_c") ||
         !Q_stricmp(ammo, "HEGrenade") || !Q_stricmp(ammo, "Flashbang") ||
         !Q_stricmp(ammo, "SmokeGrenade") || !Q_stricmp(ammo, "C4")) return nativeCapacity;

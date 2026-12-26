@@ -108,6 +108,7 @@ int predictedClip=-1, predictedTotal=-1;
 int hudDraws{}, predictionCalls{}, postRunCalls{}, sourceWeaponId{};
 SCREENINFO screen{};
 struct Sprite { int handle{}; wrect_t rect{}; } digits[10], ammoIcon;
+int soulEnergyIcon{};
 int nativeDigitSprites[10]{};
 Sprite nativeDigits[10], currency[3]; // dollar, minus, plus from the active hud.txt resolution
 Sprite nativeBuyZone;
@@ -551,6 +552,7 @@ void LoadSprites()
         ammoIcon={std::strcmp(module->ammoSprite,"sprites/csol/640hud7_v2.spr")==0?atlas:
             engine.pfnSPR_Load(module->ammoSprite),module->ammoRect};
     else ammoIcon={engine.pfnSPR_Load("sprites/csol/640hud12.spr"),{49,73,231,255}};
+    if(active==soul::Id && !soulEnergyIcon) soulEnergyIcon=engine.pfnSPR_Load(soul::AmmoAtlas);
     loadedAmmoId=active;
 }
 void DrawMagazineAmmo(int intermission)
@@ -592,10 +594,11 @@ void DrawMagazineAmmo(int intermission)
         originalDraw(current.ammoFrame>=0?current.ammoFrame:0,
             reserveX+reserveSpan,y-(ammoIcon.rect.bottom-ammoIcon.rect.top)/8,&ammoIcon.rect);
     }
-    if(active==scenario_arms::Svd && scenario_arms::ValidGrenades(current.secondary))
+    const bool energy = active==soul::Id && soulEnergyIcon && current.secondary>=0;
+    if(energy || (active==scenario_arms::Svd && scenario_arms::ValidGrenades(current.secondary)))
     {
-        // ammo2 shares the main atlas. Keep zero visible after the last launch.
-        constexpr wrect_t grenadeIcon{192,216,124,148};
+        const auto icon = energy ? soulEnergyIcon : ammoIcon.handle;
+        const wrect_t grenadeIcon = energy ? wrect_t{49,73,231,255} : wrect_t{192,216,124,148};
         const int iconX=screen.iWidth-width-(grenadeIcon.right-grenadeIcon.left);
         const int row=y-height-height/4;
         int value=current.secondary,x=iconX;
@@ -606,7 +609,7 @@ void DrawMagazineAmmo(int intermission)
             originalDraw(0,x-=width,row,&sprite.rect);
             value/=10;
         } while(value);
-        originalSet(ammoIcon.handle,114,197,255);
+        originalSet(icon,114,197,255);
         originalDraw(0,iconX,row-(grenadeIcon.bottom-grenadeIcon.top)/8,&grenadeIcon);
     }
     ++hudDraws;
@@ -723,7 +726,7 @@ void WeaponVideoInit()
     nativeBuyZone={};nativeStopwatch={};nativeTimer={};
     nativeVitals={};nativeAmmo={};nativeAmmoWeapon=0;
     nativeHudLoaded=adjustMoney=moneyAnchor=false;moneyHeight=0;
-    ammoIcon={};loadedAmmoId=0;screen={};hudLayout={};
+    ammoIcon={};soulEnergyIcon=0;loadedAmmoId=0;screen={};hudLayout={};
     wideAmmo={};wideAmmoWeapon=wideAmmoIconWidth=0;
 }
 int human_kick_detail::NativeTimerLeft(int top,int bottom) noexcept

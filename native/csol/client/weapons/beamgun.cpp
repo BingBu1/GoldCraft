@@ -47,7 +47,9 @@ struct ChargedBeam
 {
     model_t* sprite{};
     BeamPoint start{},end{};
-    float birth{},die{},width{},frequency{};
+    float birth{},die{},width{},brightness{};
+    int fps{};
+    float frequency{};
     double lastFrame{-1};
 };
 std::array<ChargedBeam,64> chargedBeams;
@@ -88,6 +90,19 @@ void UpdateEffect(TEMPENTITY* entity, float dt, float now)
     }
     entity->die=now;entity->flags|=FTENT_NOMODEL;
 }
+void RegisterEffect(TEMPENTITY* entity, bool follow)
+{
+    entity->flags |= FTENT_CLIENTCUSTOM;
+    entity->callback = UpdateEffect;
+    const double now=entity->entity.curstate.animtime;
+    for(auto& effect:ownedEffects)if(effect.temp==entity || !Owns(effect,now))
+    {if(effect.temp)ForgetSceneEntity(&effect.temp->entity);effect={};}
+    auto slot=std::find_if(ownedEffects.begin(),ownedEffects.end(),[](const OwnedEffect& e){return !e.temp;});
+    if(slot==ownedEffects.end()){entity->die=float(now);entity->flags|=FTENT_NOMODEL;return;}
+    ownedGeneration=ownedGeneration==INT_MAX?1:ownedGeneration+1;
+    entity->entity.curstate.iuser2=ownedGeneration;
+    *slot={entity,entity->entity.model,ownedGeneration,entity->entity.curstate.animtime,follow};
+}
 int ModelIndex(const char* name)
 {
     int index = 0;
@@ -109,15 +124,7 @@ void EffectModel(const BeamEffect& effect, const char* suffix, float life, bool 
     entity->entity.curstate.scale = scale;
     entity->entity.curstate.animtime = engine.GetClientTime();
     entity->entity.curstate.rendermode = kRenderTransTexture;
-    entity->callback = UpdateEffect;
-    const double now=engine.GetClientTime();
-    for(auto& effect:ownedEffects)if(effect.temp==entity || !Owns(effect,now))
-    {if(effect.temp)ForgetSceneEntity(&effect.temp->entity);effect={};}
-    auto slot=std::find_if(ownedEffects.begin(),ownedEffects.end(),[](const OwnedEffect& e){return !e.temp;});
-    if(slot==ownedEffects.end()){entity->die=float(now);entity->flags|=FTENT_NOMODEL;return;}
-    ownedGeneration=ownedGeneration==INT_MAX?1:ownedGeneration+1;
-    entity->entity.curstate.iuser2=ownedGeneration;
-    *slot={entity,entity->entity.model,ownedGeneration,entity->entity.curstate.animtime,follow};
+    RegisterEffect(entity,follow);
     if (follow)
     {
         entity->clientIndex = effect.owner;
@@ -153,11 +160,7 @@ void Beam(const BeamEffect& effect, const std::array<float, 3>& start, const std
         engine.GetViewModel() : engine.GetEntityByIndex(effect.owner);
     if(entity && entity->model && std::any_of(std::begin(entity->attachment[0]),std::end(entity->attachment[0]),[](float v){return v!=0;}))
         std::copy_n(entity->attachment[0],3,a.begin());
-    const double now=engine.GetClientTime();
-    auto slot=std::find_if(chargedBeams.begin(),chargedBeams.end(),[&](const ChargedBeam& beam){
-        return !beam.sprite || now<beam.birth || now>=beam.die;
-    });
-    if(slot!=chargedBeams.end())*slot={sprite,a,b,float(now),float(now+life),width};
+    QueueWeaponBeam(sprite,a,b,width,life,20,40);
 }
 void Sound(const BeamEffect& effect, const char* name, const std::array<float,3>& point, int channel=0, int flags=0, bool randomPitch=false)
 {
@@ -273,6 +276,21 @@ void Number(int value, int x, int y, bool blue = false)
 }
 }
 
+void RegisterWeaponEffect(tempent_s* entity)
+{
+    RegisterEffect(entity,false);
+}
+void QueueWeaponBeam(model_t* sprite, const std::array<float,3>& start,
+    const std::array<float,3>& end, float width, float life, float brightness, int fps)
+{
+    if(!sprite || sprite->type!=mod_sprite || sprite->numframes<1 || !engine.GetClientTime)return;
+    const double now=engine.GetClientTime();
+    auto slot=std::find_if(chargedBeams.begin(),chargedBeams.end(),[&](const ChargedBeam& beam){
+        return !beam.sprite || now<beam.birth || now>=beam.die;
+    });
+    if(slot!=chargedBeams.end())*slot={sprite,start,end,float(now),float(now+life),width,brightness,fps};
+}
+
 void InitializeBeamgun() { engine.pfnHookUserMsg(BeamEffectMessage, ReceiveEffect); }
 void ResetBeamgun() { ForgetEffects();current = {}; predicted = {}; predictedReserve = 0; havePrediction = false; jumping = {}; presentedWeapon = presentedModel = 0; tracerSide = {}; tracers = {}; chargedBeams = {}; }
 void BeamgunVideoInit() { ForgetEffects();ResetBeamScope(); for (auto& digit : digits) digit = {}; ammo = energy = {}; screen = {}; jumping = {}; tracers = {}; tracerSide = {}; chargedBeams = {}; }
@@ -334,14 +352,14 @@ void DrawBeamgunTracers()
             if(beam.lastFrame!=now){beam.frequency+=std::max(0.f,view.frametime);beam.lastFrame=now;}
             const float duration=float(double(beam.die)-now+beam.frequency);
             const float fade=duration>0 ? 1.f-beam.frequency/duration : 0.f;
-            // Original 0x200 starts the 40 FPS animation at creation time.
-            const int frame=int((now-double(beam.birth))*40)%beam.sprite->numframes;
+            // Original 0x200 measures each animation from its own creation time.
+            const int frame=int((now-double(beam.birth))*beam.fps)%beam.sprite->numframes;
             if(!api->SpriteTexture(beam.sprite,frame))continue;
             api->RenderMode(kRenderTransAdd);api->CullFace(TRI_NONE);api->Begin(TRI_QUADS);
             EmitBeamStrip(beam.start,beam.end,beam.width,right,up,project,[&](const BeamVertex& vertex){
                 // CSO's fixed-function GL clamps primary color before texture
                 // modulation; the host's shader-based TriAPI keeps HDR floats.
-                api->Color4f(1,1,1,std::clamp(20*fade*vertex.shade,0.f,1.f));
+                api->Color4f(1,1,1,std::clamp(beam.brightness*fade*vertex.shade,0.f,1.f));
                 api->TexCoord2f(vertex.u,vertex.v);
                 api->Vertex3f(vertex.position[0],vertex.position[1],vertex.position[2]);
             });

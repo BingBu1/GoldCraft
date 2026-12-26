@@ -94,6 +94,13 @@ Vector CSOL_Fire556AZ(CBasePlayer& player, const Vector& initialSource, const Ve
 }
 
 // MP1141E873: the 762NatoBox bullet has its own material penetration case.
+// MP 1141E7FC, bullet 0x80, case 1141E873. No spread or 556AZ continuation.
+void CSOL_FireSoulBullet(CBasePlayer& player, const Vector& source, const Vector& forward, int damage)
+{
+    FirePenetratingBullet(player, source, forward, 0.f, 8192.f, 3, damage, .97f,
+        player.random_seed, 35, 4000.f, false);
+}
+
 Vector CSOL_FireBullet25(CBasePlayer& player, const Vector& source, const Vector& forward,
     float spread, int damage, float rangeModifier, unsigned seed)
 {

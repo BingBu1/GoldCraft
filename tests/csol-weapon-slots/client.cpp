@@ -5,6 +5,9 @@
 #include "client/hud_style.hpp"
 #include "client/shared_random.hpp"
 #include "../../native/csol/client/weapons/beamgun.hpp"
+#include "client/weapons/soulreaperex.hpp"
+#include "weapons/soulreaperex.hpp"
+#include "weapons/soulreaperex_resources.hpp"
 #include "../../native/csol/client/weapons/cannon.hpp"
 #include "../../native/csol/weapons/cannon.hpp"
 #include <event_api.h>
@@ -40,6 +43,9 @@ void ResetStatusIcons(){}
 int testThirdPerson{};
 int CameraIsThirdPerson(){return testThirdPerson;}
 void ResetProjectiles(){}
+void ReleaseSoulHud(){}
+void PrepareSoulHud(std::span<model_t* const>){}
+void DrawSoulHud(const SoulHud&,int,int){}
 void ResetBeamScope(){}
 void DrawBeamScope(int,int,int,float){}
 hook_t* Hook(void* address,void* replacement,void** original)
@@ -767,6 +773,7 @@ void BeamHudChecks()
     view.health=100;view.spectator=0;hud=1;ResetWeapons(false);downstream.HUD_Redraw=native;
 }
 #include "wide_ammo.hpp"
+#include "../csol-soulreaperex/client.hpp"
 #include "session_clock.hpp"
 #include "../csol-scenario-supply/client.hpp"
 }
@@ -835,6 +842,7 @@ int main(int argc,char** argv)
     const bool supply = argc == 2 && !std::strcmp(argv[1],"--scenario-supply");
     if(supply)supply_client::Setup();
     view.health=100;InitializeWeapons();InitializeWeaponInventory();Check(protocol.value==1);
+    if(argc==2 && !std::strcmp(argv[1],"--soul"))return SoulPredictionChecks();
     if(supply)InitializeRoadSupplyMarkers();
     if(argc==3 && !std::strcmp(argv[1],"--wide-ammo")){WideAmmoChecks(argv[2]);return 0;}
     SynchronizeFrameSession();

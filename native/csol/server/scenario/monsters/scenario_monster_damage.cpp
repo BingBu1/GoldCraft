@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../weapons/wpn_soulreaperex.h"
 #include "../../weapons/wpn_scenario_arms.h"
 #include "../../weapons/wpn_chainsaw.h"
 #include "../../weapons/wpn_sfsniper.h"
@@ -162,6 +163,7 @@ bool ApplyOrdinaryKnockback(CSOLMonsterDamageCall& call, const EHANDLE& attribut
     case WEAPON_G3SG1: case WEAPON_FLASHBANG: case WEAPON_DEAGLE:
     case WEAPON_SG552: case WEAPON_AK47: case WEAPON_KNIFE: case WEAPON_P90:
     case CSOL_WEAPON_TKNIFEEX2: case CSOL_WEAPON_BEAMGUN: case CSOL_WEAPON_BEAMGUNLE:
+    case csol::soul::Id: // MP 118F8360, v22C = 105FFBE0.
     case CSOL_WEAPON_K3: // MP CK3 v22C -> 105FFBE0, xor al,al; ret.
         return true;
     case CSOL_WEAPON_CANNON: break;
@@ -649,6 +651,8 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         if (!std::isfinite(health)) return fail("ordinary health subtraction overflowed");
         monster->pev->health = health;
         CSOL_CommitMonsterActionHealth(call);
+        if (csol::soul::OnHit && call.damage > 0 && !independentAction && call.Player())
+            csol::soul::OnHit(*call.Player(), *monster, call.Inflictor());
         // Both verified v160 entries are empty. Rules v1DC and the statistics run
         // before deciding whether to dispatch a death or play a flinch.
         if (!step(services->AfterHealthDamage(call, stageError), "mode15 post-damage rules failed")) return FALSE;

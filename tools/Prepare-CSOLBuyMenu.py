@@ -87,10 +87,10 @@ def main():
             raise ValueError(f'Unexpected original price text {token}: {localized_price}, expected {expected_text}')
         if localized_price!=price:
             price_text_differences.append(dict(weapon=name,token=token,localizedPrice=localized_price,runtimePrice=price))
-    for ident in (29,45,59,76,77,96,112,130,142,144,172,177,181,191,193,195,197,203,220,228,242,243,244,245,312,725,726,1020,1021,1022,1023):
+    for ident in (29,45,59,76,77,96,112,130,142,144,172,177,181,191,193,195,197,203,220,228,242,243,244,245,312,692,725,726,1020,1021,1022,1023):
         if not any(image['id']==ident for image in images):
             raise ValueError(f'Missing original purchase image for weapon {ident}')
-    for n in ['beamgun','beamgunle']:assert json.loads(read('weapons/weapon_'+n+'.json'))['price']==6100
+    for n in ['soulreaperex','beamgun','beamgunle']:assert json.loads(read('weapons/weapon_'+n+'.json'))['price']==6100
     # Current original Item.csv identities are explicit: InGameID alone is not unique.
     # Cannon's other same-resource row is an excluded enhancement variant.
     item_data=read('resource/item.csv')
@@ -146,6 +146,7 @@ def main():
         228: (598, "janus1", 228, 1),
         193: (518, "chainsaw", 193, 6),
         144: (428, "cannon", 144, 6),
+        692: (9506, "soulreaperex", 692, 6),
         725: (9637, "beamgun", 725, 6),
         726: (9638, "beamgunle", 726, 6),
         1001: (27, "Kevlar", 2000, 6),
@@ -175,7 +176,7 @@ def main():
     max_clip.update({191:10, 244:10, 195:30, 245:30, 177:40, 243:40,
                      172:120, 242:120, 181:20, 228:5, 193:200,
                      45:200, 59:200, 76:200, 77:200})
-    for ident,name in [(725,'beamgun'),(726,'beamgunle')]:
+    for ident,name in [(692,'soulreaperex'),(725,'beamgun'),(726,'beamgunle')]:
         weapon=json.loads(read('weapons/weapon_'+name+'.json'))
         if (weapon['ingameID'],weapon['maxClip'],weapon['slot'])!=(ident,80,1) or 'WPN_EQUIPMENT' not in weapon['properties']:
             raise ValueError(f'Unexpected original weapon provider record {name}')

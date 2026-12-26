@@ -13,12 +13,15 @@ inline constexpr char Message[]="CSOBuy";
 inline constexpr std::size_t MessageBytes=16;
 // GoldSrc retains downloads by path. Change this resource revision when the
 // generated layout or required catalogue images change; the JSON schema is separate.
-inline constexpr char PresentationResource[]="models/csol/buymenu_v25.json";
-inline constexpr std::uint16_t PresentationRevision=25;
-inline constexpr char EquipmentPresentationResource[]="models/csol/buymenu_v26.json";
-inline constexpr std::uint16_t EquipmentPresentationRevision=26;
-inline constexpr char ArsenalPresentationResource[]="models/csol/buymenu_v27.json";
-inline constexpr std::uint16_t ArsenalPresentationRevision=27;
+inline constexpr char R14PresentationResource[]="models/csol/buymenu_v25.json";
+inline constexpr char R14EquipmentPresentationResource[]="models/csol/buymenu_v26.json";
+inline constexpr char R14ArsenalPresentationResource[]="models/csol/buymenu_v27.json";
+inline constexpr char PresentationResource[]="models/csol/buymenu_v28.json";
+inline constexpr std::uint16_t PresentationRevision=28;
+inline constexpr char EquipmentPresentationResource[]="models/csol/buymenu_v29.json";
+inline constexpr std::uint16_t EquipmentPresentationRevision=29;
+inline constexpr char ArsenalPresentationResource[]="models/csol/buymenu_v30.json";
+inline constexpr std::uint16_t ArsenalPresentationRevision=30;
 inline constexpr char R13PresentationResource[]="models/csol/buymenu_v22.json";
 inline constexpr char R13EquipmentPresentationResource[]="models/csol/buymenu_v23.json";
 inline constexpr char R13ArsenalPresentationResource[]="models/csol/buymenu_v24.json";

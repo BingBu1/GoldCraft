@@ -207,7 +207,7 @@ def shop_resources(resources, groups, track, environment):
         return
     menu = resources / 'menu.json'
     if not menu.exists():
-        menu = resources / 'models/csol/buymenu_v25.json'
+        menu = resources / 'models/csol/buymenu_v28.json'
         if not menu.exists():
             menu = resources / menu.name
     record(menu)
@@ -342,8 +342,11 @@ def run(args):
         compile_job += [str(fixture)]
         remove = ('/out:', '/pdb:', '/implib:', '/def:', '/ltcgout:', '/manifest', '/natvis:', '/subsystem:', '/threads:', '/opt:lldltojobs=', '/lldltocache:')
         link_job = [x for x in current['linkCommand'] if x.lower() != '/dll' and not x.lower().startswith(remove)]
+        jobs_limit = getattr(args, 'link_jobs', 1)
+        if jobs_limit not in (1, 2, 3):
+            raise ValueError('Use one to three SDK link workers')
         link_job += ['/SUBSYSTEM:CONSOLE', '/OUT:' + str(out / 'rebuy.exe'), '/PDB:' + str(out / 'rebuy.pdb'),
-                     '/threads:1', '/opt:lldltojobs=1', '/verbose', str(out / 'fixture.obj')]
+                     f'/threads:{jobs_limit}', f'/opt:lldltojobs={jobs_limit}', '/verbose', str(out / 'fixture.obj')]
         jobs = [('compile', compile_job), ('link', link_job)] + [(g, [str(out / 'rebuy.exe'), g, str(resources)]) for g in groups]
         for name, command in jobs:
             save(); started = time.monotonic()
@@ -412,6 +415,7 @@ def main():
     parser.add_argument('--resources', type=Path)
     parser.add_argument('--adapter-dir', type=Path)
     parser.add_argument('--groups', default='')
+    parser.add_argument('--link-jobs', type=int, choices=(1, 2, 3), default=1)
     args = parser.parse_args()
     if not args.seal_only and (args.output is None or args.resources is None or not args.groups):
         parser.error('execution needs --output, --resources and --groups')

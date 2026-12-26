@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "wpn_soulreaperex.h"
+#include "../../weapons/soulreaperex_resources.hpp"
 #include "ammo_registry.h"
 #include "../custom/body_stains.h"
 #include "guest_cof_host.hpp"
@@ -668,6 +670,7 @@ bool CSOL_IsWeapon(const CBasePlayerWeapon* weapon)
 {
     if (!weapon) return false;
     if (CSOL_CofArsenalWorldModel(weapon) || CSOL_LightEquipmentWorldModel(weapon) || CSOL_IsGuestCof(*weapon)) return true;
+    if (weapon->m_iId == csol::soul::Id) return CSOL_IsSoul(*weapon);
     if (CSOL_IsJanus1(*weapon) || CSOL_IsSfsniper(*weapon) || CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog9(*weapon) || CSOL_IsChainsaw(*weapon)) return true;
     const char* name = STRING(weapon->pev->classname);
     return (weapon->m_iId == CSOL_WEAPON_TKNIFEEX2 && !Q_strcmp(name, "weapon_tknifeex2")) ||
@@ -694,6 +697,7 @@ const char* CSOL_WorldModel(const CBasePlayerItem* item)
     if (item) if (const char* model = CSOL_GuestCofWorldModel(*item)) return model;
     if (const auto* weapon = dynamic_cast<const CBasePlayerWeapon*>(item)) {
         if (CSOL_IsChainsaw(*weapon)) return csol::chainsaw::WorldModel;
+        if (weapon->m_iId == csol::soul::Id && CSOL_IsSoul(*weapon)) return csol::soul::World;
         if (CSOL_IsJanus1(*weapon)) return csol::janus1::WorldModel;
         if (CSOL_IsSfsniper(*weapon)) return csol::sfsniper::WorldModel;
         if (CSOL_IsBalrog9(*weapon)) return csol::balrog::knife9::WorldModel.data();
@@ -760,6 +764,7 @@ void CSOL_PrecacheWeapons()
         CSOL_PrecacheChainsaw();
         CSOL_PrecacheSfsniper();
         CSOL_PrecacheJanus1();
+        CSOL_PrecacheSoul();
         CSOL_PrecacheBalrog5();
         CSOL_PrecacheBalrog7();
         for (const auto& card : csol::BalrogHudCards)

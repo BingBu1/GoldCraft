@@ -27,6 +27,7 @@ hud_style::Vitals HudStyleVitalsState() { return {}; }
 bool HudProportionalValue(int, int&) { return false; }
 bool CharacterSkillInfiniteAmmoFor(int) { return false; }
 bool DrawCharacterSkillInfiniteAmmo(int,int,int,int,int,int) { return false; }
+bool ScenarioItemHudActive() { return false; } // No consumable HUD in this isolated classic fixture.
 bool TryScenarioHealingSlot(int) { return false; }
 bool TryActivateScenarioAbility() { return false; }
 bool HumanKickActive() noexcept { return false; }
