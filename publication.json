@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261226-r14a.md",
+    "tools/rooms/soul_update.py",
     "docs/soulreaperex.md",
     "tools/Prepare-CSOLSoulReaperEX.py",
     "docs/room-lobby.md",

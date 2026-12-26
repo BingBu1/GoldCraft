@@ -145,6 +145,11 @@ namespace BingSang
                 Check(Hash(data) == release["manifest"], "本机在线更新清单与本次签名版本不一致。");
             using (var data = new MemoryStream(Get(endpoint, "blobs/" + release["link"] + "/RoomLink.dll", 16777216)))
                 Check(Hash(data) == release["link"], "房间组件下载校验失败。");
+            if (release.ContainsKey("ui"))
+            {
+                using (var data = new MemoryStream(Get(endpoint, "blobs/" + release["ui"] + "/CSOLSupport.dll", 16777216)))
+                    Check(Hash(data) == release["ui"], "武器和界面组件下载校验失败。");
+            }
         }
 
         sealed class Package : IDisposable
@@ -228,7 +233,7 @@ namespace BingSang
                 release = Json.Deserialize<Dictionary<string, string>>(reader.ReadToEnd());
             root = ChooseRoot(root);
             bool start = !plan && !restore && !only && !leaveStopped;
-            Console.WriteLine("冰桑大灾变    R14    " + (plan ? "仅检查" : restore ? "还原游戏文件" : start ? "更新并开启房间" : "更新服务端"));
+            Console.WriteLine("冰桑大灾变    " + release["version"] + "    " + (plan ? "仅检查" : restore ? "还原游戏文件" : start ? "更新并开启房间" : "更新服务端"));
             Console.WriteLine("服务器    " + root);
             Uri endpoint = start ? LocalEndpoint(root) : null;
             string flags = "";

@@ -5,6 +5,7 @@ Only the operator entry and its local bootstrap helper change.
 """
 from pathlib import Path
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -56,7 +57,7 @@ if($OpenRooms -and ($NoRestart -or $Restore -or $Plan)){throw 'Invalid automatic
     return src
 
 
-def create(server, setup, output):
+def create(server, setup, output, *, upgrade=None):
     server, setup = server.absolute(), setup.absolute()
     if server.resolve() != server or digest(server) != SERVER:
         raise ValueError('Expected the original verified R14 server ZIP')
@@ -74,15 +75,31 @@ def create(server, setup, output):
                  if entry.startswith(DIRECTORY+'/') and entry.count('/') == 1}
         if len(files) != len(archive.infolist()) or len(files) != 20:
             raise ValueError('Unexpected package layout')
+    # A cumulative release can replace the sealed payload and the two
+    # installer pins. All other inputs come from the immutable R14 ZIP.
+    extra = upgrade(files, build) if upgrade else None
     src = files['Update-Server.ps1'].decode('utf-8-sig').replace('\r\n', '\n')
     default, = re.findall(r"\$TargetDirectory='([^']+)'", src)
     manifest = json.loads(files['update-manifest.json'].decode('utf-8-sig'))
     pins = {x['path']: x['sha256'] for x in manifest['files']}
-    if manifest['release'] != '20261225-R14' or len(pins) != 604:
-        raise ValueError('Unexpected game release')
-    rows = [p for p in pins if p.endswith('/RoomLink.dll')]
-    link, = rows
-    if link != 'cs/launcher-public/blobs/'+pins[link]+'/RoomLink.dll':
+    if extra is None:
+        if manifest['release'] != '20261225-R14' or len(pins) != 604:
+            raise ValueError('Unexpected game release')
+        link, = [p for p in pins if p.endswith('/RoomLink.dll')]
+    else:
+        if (not extra['verified'] or extra['previous'] != SERVER or extra['release'] != manifest['release']
+                or len(pins) != extra['files'] or manifest['managedSequence'] != extra['sequence']
+                or manifest['sourceRevision'] != extra['source']):
+            raise ValueError('Unexpected cumulative release')
+        for name, sha in extra['sealed'].items():
+            if hashlib.sha256(files[name]).hexdigest() != sha:
+                raise ValueError('Seal mismatch')
+        # Old content-addressed libraries remain installed for rollback.
+        link = 'cs/launcher-public/blobs/'+extra['link']+'/RoomLink.dll'
+        ui = 'cs/launcher-public/blobs/'+extra['ui']+'/CSOLSupport.dll'
+        if pins.get(ui) != extra['ui']:
+            raise ValueError('Missing weapon library')
+    if link not in pins or link != 'cs/launcher-public/blobs/'+pins[link]+'/RoomLink.dll':
         raise ValueError('Missing room library')
     files['CoinSetup.exe'] = setup.read_bytes()
     files['Update-Server.ps1'] = utf(integrate(src, receipt['sha256']))
@@ -103,7 +120,9 @@ def create(server, setup, output):
         if z.testzip() or any(z.read(p.name) != p.read_bytes() for p in work.iterdir()):
             raise ValueError('Embedded payload changed')
     metadata = dict(package=digest(package), default=default, manifest=pins['cs/launcher-public/manifest.json'],
-                    link=pins[link], room=pins['RoomHost.exe'])
+                    link=pins[link], room=pins['RoomHost.exe'], version=manifest['release'].split('-', 1)[1])
+    if extra is not None:
+        metadata['ui'] = extra['ui']
     meta = put(build/'release.json', json.dumps(metadata, sort_keys=True).encode('utf-8'))
     source = HERE/'OneClick.cs'
     compiler = Path(os.environ['SystemRoot'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
@@ -112,6 +131,8 @@ def create(server, setup, output):
               HERE/'package.py', ROOT/'tools/server-update-lifecycle/package.py',
               ROOT/'tools/server-update-lifecycle/Lifecycle.ps1', ROOT/'tools/coin-store/local_admin.hpp',
               ROOT/'tools/coin-store/setup.cpp', ROOT/'tools/coin-store/build.py']}
+    if extra is not None:
+        inputs.update(extra['tools'])
     env = dict(os.environ, TEMP=str(build), TMP=str(build))
     with (build/'compile.log').open('xb') as log:
         subprocess.run([compiler, '/nologo', '/codepage:65001', '/target:exe', '/platform:x64', '/optimize+',
