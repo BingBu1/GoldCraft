@@ -1,6 +1,9 @@
 {
   "format": 1,
   "files": [
+    "tools/client-launcher/cinematic/downpour.py",
+    "tools/client-launcher/cinematic/shot_timing.py",
+    "tests/client-launcher-ui/verify_exe_icon.py",
     "docs/release-20261226-r14b.md",
     "tools/rooms/LauncherChannel.ps1",
     "tools/rooms/feedback_update.py",

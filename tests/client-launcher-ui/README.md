@@ -15,9 +15,18 @@ dotnet "$ui" "$out/layout" --design-screens
 
 ## 雨巷离线回归
 
-运行 `python tests/client-launcher-ui/verify_rain.py "$stage"`，检查全部 480 帧、四足落地顺序、停步、支撑期间相对滑移、声道方向和循环接缝。对照同级目录下的 `art/alley.png`，检查打包后第 190 帧的脸、背、掌垫、后腿和尾尖。该检查只覆盖指定区域的暗色笔触，动作自然度需要观看成片。
+使用启用断言的 Python 3.11+，安装 NumPy、Pillow 和 OpenCV。离线验收需要保留内部画稿，详见[短片制作说明](../../tools/client-launcher/cinematic/README.md)。
 
-画稿检查还会从制作目录读取 `art9`，验证转头顺序、面颊对位、前后肢画稿覆盖和底色遮罩。对位数值只用于筛查异常，不能替代动作观感验收。
+```bash
+python tests/client-launcher-ui/verify_rain.py "$stage"
+python tests/client-launcher-ui/verify_rain.py --icon "$stage/artwork/launcher.ico"
+python tests/client-launcher-ui/verify_exe_icon.py "$RELEASE_EXE" "$stage/artwork/launcher.ico"
+```
+
+- 有 `contacts.json` 时按 2026.12.26.10 整镜头验收。解码实际打包的 480 帧，查重并检测接缝。连续三帧双向跟踪运动特征，检查中间一帧的位置能否反映画面原有速度。在回眸、闭眼和回正阶段检查蓝金虹膜。第 202 帧对照同级目录下的 `art/alley.png`，核对脸、背、掌垫、后腿及尾部暗色笔触，并核对静态封面。
+- 从 `field` 下的原始录音按 62 个标记重新混音，逐字节比对 PCM。13 个时间相对独立的靴声另验左右声道。其余四步前后相隔不足 100 毫秒，按叠加后的完整混音验证。单独运行 `--foley-only` 可在没有录音时验证标记格式、声像和跨环排布。
+- 旧版用 `poses.json` 与 `art9` 检查头部转角、腿稿覆盖、足部支撑、相对滑移、旧音轨及第 190 帧对位。这些检查针对旧版图层动画。新旧两版都需另看片判断步态和运动自然度。
+- `--icon` 检查九档透明底、蓝眼、金眼与血雨珠。`verify_exe_icon.py` 仅在 Windows 上运行，按数据资源读取实际发行 EXE，逐尺寸比对其图像字节与系统提取的透明度和不透明像素。WPF 测试另核对标题图标、侧栏和窗口使用的尺寸。
 
 ## 真实大厅下载
 

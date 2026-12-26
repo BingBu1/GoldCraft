@@ -12,7 +12,39 @@ python tests/client-launcher-ui/verify_rain.py --icon "$stage/icon/launcher.ico"
 LAUNCHER_ICON="$stage/icon/launcher.ico"
 ```
 
-## 原画和动画
+## 2026.12.26.10 连续跟拍
+
+本片使用绘制的起止原画和三个生成的连续动作片段。剪辑时去掉片段交界处重复的端点，共保留 232 张源画格。调整转头时近眼的颜色，补绘闭合眼睑，再按实际运动重新安排中间帧并修整线稿。画格从 0 起算。第 202 帧对齐回眸原画，237 至 242 帧闭眼。左侧靴子在第 338 帧踏水，猫向右避开，尾巴扬起。完整片长 8 秒，输出 480 帧，含生成和插值画面。
+
+### 还原剪辑时序
+
+`shot_timing.py` 接收制作目录内的剪辑单。每段在 `range` 中写第一张与最后一张源画格编号，`duration` 为分配的播放帧数，`keys` 是该段的相对播放帧和相对源图编号。两列都要递增。计时表将下一段首张作为插值终点，避免接点重复停顿。定稿三段各自占 178、167 和 135 帧，偏移量为 −24，原画时间固定为 24、202、369。
+
+使用 NumPy 和 SciPy 执行以下命令，输出文件应为新路径。源画格按四位数 PNG 命名。`spacing.json` 的 `grid` 按画格顺序记录每张的相对时刻并附结束时刻。若剪辑单设有 `observed`，该文件为上一次制作测出的 480 行数据，依次为中间帧的行程比例、可靠点数、四分位距和中位位移。校时器保留指定原画，按跟踪可信度修正其余时间。
+
+```bash
+renderer=tools/client-launcher/cinematic
+python "$renderer/shot_timing.py" "$stage/cutD.json" "$stage/rebuilt-timing.json"
+```
+
+结果中的 `src` 和 `next` 指定两张源画格，`t` 为它们之间的时间比例。该工具只生成时序表。源素材、生成与补帧模型和修线画稿保留在内部工作区。制作完成的画面可直接从下面的定稿步骤开始。
+
+### 完成画面与打包
+
+使用 Python 3.11+，安装 Pillow、NumPy、OpenCV 和 skia-python。准备 `$stage/cutD/clean/0000.png` 至 `0479.png` 的 1440×810 完整连续画面，在 `$stage/artwork` 准备静态页、字标和配图 `street.jpg`、`masthead.png`、`night.png`、`section.jpg`。按下文准备 `contacts.json` 和录音。上文的图标产物作为 `LAUNCHER_ICON`。使用一个新的 `exposures` 目录。
+
+```bash
+renderer=tools/client-launcher/cinematic
+python "$renderer/downpour.py" "$stage/cutD/clean" "$stage/contacts.json" "$stage/exposures"
+python "$renderer/foley.py" "$stage" "$ART_ROOT/field" --contacts "$stage/contacts.json"
+python "$renderer/pack.py" --frames "$stage/exposures" --output "$stage/artwork" \
+  --icon "$LAUNCHER_ICON" --fps 60 --quality 78 --poster-frame 202
+python tests/client-launcher-ui/verify_rain.py "$stage"
+```
+
+`downpour.py` 随猫背移动取样轮廓，避开翘起的尾巴，添加 48 组落在毛发上并顺势滑落的血雨。足边水花与音轨共用 45 次猫爪及 17 次靴子的接触点。所有计算均在打包前进行。运行时 WPF 只需在后台解码成片并同步播放环境音。启动器初检和启动锁独立于短片。
+
+## 旧版 2026.12.26.9 的分层画稿
 
 - `stage.py` 在 Blender 中记录 480 帧的正交机位、四肢、肩、髋、尾和头部朝向。它导出动作参考和时间表。最终画面由二维绘制器生成。
 - `kitten.py` 选取 36 张转头补绘，连同原画的两个端点共 38 个头部角度。用耳尖、下颌和面颊的实际位置对位。停步时使用完整回望原画，眨眼局部替换七档眼睑。前腿用 12 张画稿，后腿用 18 张。每张腿稿以实际趾尖和肢体轴为锚点，沿动作表逐帧摆放。部分画稿会连续使用几帧，躯干和尾巴保留原画图层。480 帧均为独立合成的画面。
@@ -30,7 +62,7 @@ python tools/client-launcher/cinematic/foley.py "$stage" "$ART_ROOT/field" --con
 python tests/client-launcher-ui/verify_rain.py --foley-only
 ```
 
-新版只剪取实际涉水的靴声，用较轻的湿砾石声表现猫爪，左右声像跟随接触点。雨声在片尾以等功率交叉淡化接回开头。跨过接缝的脚步保留完整声尾。剪辑结果写入 `artwork/rain.wav`，`cues.json` 另记各次剪辑在实录中的起始标记。未指定 `--contacts` 时仍按旧动作表还原原有版本。
+连续跟拍版只剪取实际涉水的靴声，用较轻的湿砾石声表现猫爪，左右声像跟随接触点。雨声在片尾以等功率交叉淡化接回开头。跨过接缝的脚步保留完整声尾。剪辑结果写入 `artwork/rain.wav`，`cues.json` 另记各次剪辑在实录中的起始标记。未指定 `--contacts` 时仍按旧动作表还原原有版本。
 
 ## 录音来源
 
@@ -43,7 +75,7 @@ python tests/client-launcher-ui/verify_rain.py --foley-only
 | 816017 | [qubodup](https://freesound.org/people/qubodup/sounds/816017/) 剪辑自 [Fission9](https://freesound.org/people/Fission9/sounds/521590/) | 登山靴踩石板 |
 | 149245 | [conleec](https://freesound.org/people/conleec/sounds/149245/) | 湿砾石表面的轻触声 |
 
-## 从内部制作材料构建
+## 重建旧版分层动画
 
 需要 Blender Python 模块、Pillow、NumPy、OpenCV、skia-python 和准备好的画稿。先将对应的 `street.jpg`、`masthead.png`、`night.png`、`section.jpg` 放入新建的 `$stage/artwork`。以下命令在 Git Bash 中执行。
 

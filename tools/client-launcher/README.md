@@ -4,7 +4,9 @@ Windows 10/11 x64 启动器。WPF 界面、背景短片、MetaHook 安装资源�
 
 2026.11.08.2 起支持长期更新协议：同一个启动器自动获取核心 DLL、配套符号目录和 shader，以及新增插件的加载顺序。35 项协议/最终 EXE/旧记录迁移检查、15 项 WinPS 安装器、9 项发布预检及52项原回归通过；正式服入服仍单独验收。原游戏资产由服务器既有 FastDL 提供，Minecraft 整合包独立管理。
 
-2026.12.26.9 的动态首页以异色瞳黑猫为主角。停步回头时保留整只猫的原画，眼睑、血雨和水面单独合成。8 秒循环，1440×810，每秒 60 帧。超宽窗口在标题侧延展雨巷，保留原画全高。动态首页默认播放湿地脚步和夜雨。右侧扬声器按钮和设置页的「环境音」开关同步。左侧「特感海报」保留静态插画。两页共用右下角的服务器选择和启动按钮。右侧可隐藏标题，按 Esc 恢复。
+2026.12.26.10 使用血雨中的异色瞳黑猫图标。窗口、侧栏、设置页与 EXE 共用九种尺寸的图稿。动态首页近距离跟拍穿过尸群的黑猫。它边走边回眸，眨眼后避开一只踏进水坑的靴子。8 秒循环，1440×810，每秒 60 帧。超宽窗口在标题侧延展雨巷，保留原画全高。
+
+动态首页默认播放录制的脚步与夜雨。右侧扬声器按钮和设置页的「环境音」开关同步。左侧「特感海报」保留静态插画。两页共用右下角的服务器选择和启动按钮。右侧可隐藏标题，按 Esc 恢复。
 
 旧版会在初检后保存默认静音值，无法区分用户选择。首次迁移旧记录时开启一次声音，此后主动静音会一直保留。播放失败时首页会提示检查输出设备。
 
@@ -26,6 +28,8 @@ python tools/client-launcher/publish_app.py --exe "$RELEASE_EXE" --bundle "$BASE
 将输出的 `parts` 合入服务端的 `cs/launcher-public/parts`，确认所有块可读后再原子替换 `app.json`。保留游戏组件清单、旧块和其他发布文件。仅服务端需要这两项更新数据。密钥文件始终留在签名机。旧入口失效时，先通过可达渠道交付一次新版。
 
 ### 在已有房间服启用更新
+
+[R14b 累计包](../../docs/release-20261226-r14b.md) 自带 2026.12.26.9。已安装该包的房间服可以直接用 2026.12.26.10 的发布工具在线更新启动器，保留游戏清单 2026122601。使用上一版发布工具会发放它内置的版本，后续发版要使用新版本配套工具。
 
 在服务器电脑运行 `冰桑启动器发布工具.exe`，选择包含 `RoomHost.exe` 和 `Start-Rooms.cmd` 的目录。预检会显示目标目录、四段启动器版本、待补分块和保留的游戏序列。确认后开始发布。该工具不需要安装签名私钥。玩家只拿 `冰桑启动器.exe`。
 
@@ -130,7 +134,7 @@ R14 签名清单管理 21 个插件和库 DLL、266 个配套资源以及 12 个
 
 ## 从源码构建
 
-使用 Windows Git Bash、.NET 10 SDK 和 Python 3.11+。制作动画还需要 Pillow、NumPy、OpenCV 和已核对的画稿。动画复现和鸣谢见 [短片制作说明](cinematic/README.md)。
+使用 Windows Git Bash、.NET 10 SDK 和 Python 3.11+。制作雨巷短片需要 Pillow、NumPy、OpenCV、skia-python 与已核对的画稿。重建校时表还需要 SciPy。动画复现和鸣谢见 [短片制作说明](cinematic/README.md)。
 
 仅改界面时，优先用 `dotnet "$MANAGED_TESTS_DLL" --extract-bundle "$PREVIOUS_LAUNCHER" build/client-launcher-next/assets` 从已核对的发行版提取 `bundle.json` 和 `payload.zip`。测试工具见 [ManagedTests](../../tests/client-launcher-managed/README.md)。输出必须是新目录。复用原安装基线时直接运行下方第二段构建命令。
 
@@ -153,7 +157,7 @@ bash tools/client-launcher/Build.sh \
   --bundle build/client-launcher-next/assets \
   --artwork build/client-launcher-next/artwork \
   --intermediate build/client-launcher-next/compile \
-  --output build/client-launcher-next/publish --version 2026.12.26.7
+  --output build/client-launcher-next/publish --version 2026.12.26.10
 ```
 
 交付目录只放 `冰桑启动器.exe`。渲染帧、程序及组件构建输入、完整发布记录均保留在内部工作区。
@@ -163,7 +167,7 @@ bash tools/client-launcher/Build.sh \
 | 功能 | 源码 | 验证方式 |
 | --- | --- | --- |
 | 窗口、服务器和启动锁 | `LauncherWindow.xaml.cs`、`LauncherState.cs` | WPF 控件回归，启动调用由测试替身记录 |
-| 两幅首页 | `OutbreakScene.cs`、`cinematic/rainwalk.py`、`cinematic/lettering.py` | [WPF 窗口和逐帧回归](../../tests/client-launcher-ui/README.md)、独立海报与隔离桌面播放 |
+| 两幅首页 | `OutbreakScene.cs`、`cinematic/downpour.py`、`cinematic/lettering.py` | [WPF 窗口和逐帧回归](../../tests/client-launcher-ui/README.md)、独立海报与隔离桌面播放 |
 | 安装检查和游戏识别 | `Bundle.cs`、`SteamDiscovery.cs` | 安装资源 SHA-256、组件完整性、旧 CPU 别名和 DLL 搜索路径 |
 | 签名更新与回滚 | `Updates.cs`、`SafeFiles.cs` | 回环 HTTP、实际签名发行、路径与事务回归 |
 | 同端口服务 | `native/engine/launcher_http.cpp` | 原生 socket、路径限制及既有下载隔离回归 |

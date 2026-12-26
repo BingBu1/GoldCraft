@@ -323,7 +323,7 @@ internal static class Program
                   mainTitle.Right < Stage(621, 0).X && mainTitle.Bottom < Stage(0, 336).Y,
                 $"{w}x{h}: the wordmark stays on the empty sky, separate from the cat");
             foreach (var (actor, x, y) in new[] {
-                    ("amber eye", 1089, 156), ("blue eye", 1003, 161), ("ear tip", 1064, 14), ("rear toe", 674, 756),
+                    ("amber eye", 1072, 157), ("blue eye", 988, 164), ("ear tip", 1035, 29), ("rear toe", 674, 743),
                     ("walker", 328, 445) })
             {
                 var face = Stage(x, y);
@@ -377,6 +377,48 @@ internal static class Program
               Bounds(sceneSurface, filmElement) == originalFilm,
             "restoring the headline keeps the same full-bleed image bounds");
 
+        // WPF requests different optical sizes of the same rain portrait.
+        using (var mark = typeof(LauncherWindow).Assembly.GetManifestResourceStream("launcher.ico")!)
+        {
+            var icons = new IconBitmapDecoder(mark, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames;
+            Check(icons.Count == 9 && icons.All(i => i.PixelWidth == i.PixelHeight) &&
+                  icons.Select(i => i.PixelWidth).Order().SequenceEqual(new[] {16, 20, 24, 32, 40, 48, 64, 128, 256}),
+                "all nine authored Windows icon sizes decode through WIC");
+
+            static byte[] Bgra(BitmapSource icon)
+            {
+                var bmp = new FormatConvertedBitmap(icon, PixelFormats.Bgra32, null, 0);
+                byte[] buffer = new byte[bmp.PixelWidth * bmp.PixelHeight * 4];
+                bmp.CopyPixels(buffer, bmp.PixelWidth * 4, 0);
+                return buffer;
+            }
+            foreach (var (slot, size, source) in new[] {
+                ("caption", 16, Find<Image>("TitleIcon").Source),
+                ("navigation", 64, Find<Image>("BrandIcon").Source),
+                ("window", 256, window.Icon)
+            })
+            {
+                byte[] markPixels = Bgra(icons.Single(i => i.PixelWidth == size));
+                Check(source is BitmapSource chosen && chosen.PixelWidth == size &&
+                      Bgra(chosen).AsSpan().SequenceEqual(markPixels),
+                    $"{slot} uses the {size}px drawing in the executable");
+                int blue = 0, gold = 0, red = 0;
+                for (int y = 0; y < size; y++)
+                    for (int x = 0; x < size; x++)
+                    {
+                        int k = (y * size + x) * 4;
+                        if (markPixels[k+3] < 100) continue;
+                        int b = markPixels[k], g = markPixels[k+1], r = markPixels[k+2];
+                        if (y > size*.87 && r-g > 53 && r-b > 30) ++red;
+                        if (y < size*.33 || y > size*.64) continue;
+                        if (x < size*.63 && b-r > 25 && b > 114) ++blue;
+                        if (x > size*.63 && r-g > 23 && g-b > 25 && r > 138) ++gold;
+                    }
+                Check(markPixels[3] == 0 && markPixels[^1] == 0 && blue >= 4 && gold >= 2 && red > 0,
+                    $"{slot} shows two differently colored eyes and a red drop on a transparent field");
+            }
+        }
+
         var film = OutbreakMovie.Embedded.Value;
         Check(film.Width == 1440 && film.Height == 810 && film.Fps == 60 && film.FrameCount == 480 && film.Duration == 8,
             "the single EXE carries the entire eight-second 60-FPS sequence");
@@ -398,12 +440,13 @@ internal static class Program
         // Measure the glance, body contour and two independent lanes of walkers.
         foreach (var (actor, x, y, width, height, poseA, poseB) in new[]
         {
-            ("blue iris", 980, 143, 46, 34, 110, 186),
-            ("amber iris", 1074, 139, 29, 29, 110, 186),
-            ("hind paw", 656, 551, 180, 176, 0, 22),
-            // Mid-swing vs. the first contact frame on each side.
-            ("left boot", 0, 430, 249, 249, 106, 141),
-            ("right boot", 1195, 353, 239, 236, 31, 66)
+            ("blue iris", 968, 147, 45, 33, 128, 202),
+            ("amber iris", 1057, 138, 29, 32, 128, 202),
+            ("hind paw", 645, 551, 179, 176, 189, 212),
+            ("left boot", 58, 380, 274, 252, 322, 369),
+            ("right boot", 1195, 349, 236, 243, 73, 98),
+            ("raised tail", 420, 98, 306, 337, 310, 369),
+            ("splash", 257, 437, 273, 234, 338, 369)
         })
         {
             film.Decode(poseA, pixels);
@@ -422,12 +465,12 @@ internal static class Program
             Check(changed > width * height / 9,
                 $"embedded {actor} changes substantially between poses {poseA} and {poseB} ({changed} pixels)");
         }
-        int IrisArea(int frame, int left, bool amber)
+        int IrisArea(int frame, int left, bool amber, int top = 134)
         {
             film.Decode(frame, pixels);
             int hits = 0;
-            for (int y = 134; y < 179; ++y)
-                for (int x = left; x < left + 55; ++x)
+            for (int y = top; y < top + 60; ++y)
+                for (int x = left; x < left + 78; ++x)
                 {
                     int i = y * film.Stride + x * 4;
                     int b = pixels[i], g = pixels[i+1], r = pixels[i+2];
@@ -436,12 +479,17 @@ internal static class Program
                 }
             return hits;
         }
-        Check(IrisArea(186, 970, false) > 300 && IrisArea(186, 1061, true) > 115 &&
-              IrisArea(110, 970, false) < 30 && IrisArea(110, 1061, true) < 30,
-            "blue and amber irises are visible together only after turning");
-        Check(IrisArea(222, 970, false) < 30 && IrisArea(222, 1061, true) < 30 &&
-              IrisArea(234, 970, false) > 300 && IrisArea(234, 1061, true) > 115,
-            "the blink occludes both irises and restores both original colors");
+        Check(IrisArea(202, 956, false) > 300 && IrisArea(202, 1044, true) > 115 &&
+              IrisArea(128, 956, false) < 30 && IrisArea(128, 1044, true) < 30,
+            "the full turn reveals the blue near eye and the amber far eye together");
+        Check(IrisArea(228, 956, false) > 300 && IrisArea(228, 1044, true) > 115 &&
+              IrisArea(234, 956, false) is > 40 and < 190 &&
+              Enumerable.Range(237, 6).All(f => IrisArea(f, 956, false) < 12 && IrisArea(f, 1044, true) < 12),
+            "the lids narrow and meet over both irises during the blink");
+        Check(IrisArea(246, 975, false, 155) > 25 && IrisArea(246, 1065, true, 155) > 25 &&
+              IrisArea(251, 1030, false, 155) > 60 && IrisArea(251, 1030, true, 155) < 12 &&
+              IrisArea(270, 1030, false, 155) < 12,
+            "the reopened near eye stays blue as the cat turns away and leaves the profile");
         Find<RadioButton>("PlayNav").RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         var playbackScene = Find<OutbreakScene>("Scene");
         playbackScene.SetPreviewTime(14.0/film.Fps);
@@ -519,9 +567,9 @@ internal static class Program
             WritePicture(window, Path.Combine(pictures, "ready-compact.png"), 956, 634);
             WritePicture(window, Path.Combine(pictures, "ready-wide.png"), 1920, 790);
             WritePicture(window, Path.Combine(pictures, "native-wide.png"), 3440, 1440);
-            playbackScene.SetPreviewTime(107.0 / film.Fps);
+            playbackScene.SetPreviewTime(165.0 / film.Fps);
             WritePicture(window, Path.Combine(pictures, "profile.png"), 1248, 720);
-            playbackScene.SetPreviewTime(186.0 / film.Fps);
+            playbackScene.SetPreviewTime(202.0 / film.Fps);
             WritePicture(window, Path.Combine(pictures, "glance.png"), 1248, 720);
             Click("SceneExpandButton");
             WritePicture(window, Path.Combine(pictures, "expanded.png"), 1248, 720);
@@ -648,7 +696,7 @@ internal static class Program
                 if (last.frame >= 472 && next.frame <= 7) wraps++;
                 maximumGapSeconds = Math.Max(maximumGapSeconds, next.seconds - last.seconds);
             }
-            check(wraps == 1 && timestamps.Any(row => row.frame is >= 161 and <= 167),
+            check(wraps == 1 && timestamps.Any(row => row.frame is >= 197 and <= 206),
                 "the real WPF scene passes the glance and loops back through frame zero");
             check(maximumGapSeconds < .4, "the isolated WPF playback did not stall for 400 milliseconds");
             check(!button.IsEnabled, "the real game button stays disabled while the film plays during MetaHook verification");
