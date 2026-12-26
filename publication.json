@@ -1,6 +1,9 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261226-r14b.md",
+    "tools/rooms/LauncherChannel.ps1",
+    "tools/rooms/feedback_update.py",
     "docs/scenario-feedback-20261226.md",
     "tools/client-launcher/server/Install.cs",
     "tools/client-launcher/server/Update-Server.ps1",

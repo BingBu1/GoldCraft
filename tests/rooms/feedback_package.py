@@ -1,0 +1,119 @@
+"""Offline, read-only checks on the delivered one-click EXE and matching player."""
+import argparse
+import csv
+import hashlib
+import io
+import json
+from pathlib import Path
+import struct
+import sys
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools' / 'rooms'))
+from feedback_update import ACCEPTED, FLASH, MANIFEST, MP, SEQUENCE, VOTE, app_tool
+import managed
+from package import digest
+from soul_update import check
+
+
+def embedded(exe, expected):
+    # Windows .NET manifest resources carry a little-endian byte count.
+    # Match the entire package digest, never trust a coincidental ZIP header.
+    raw = exe.read_bytes()
+    pos = 4
+    while (pos := raw.find(b'PK\x03\x04', pos)) != -1:
+        size, = struct.unpack_from('<I', raw, pos - 4)
+        if 0 < size <= len(raw) - pos:
+            data = memoryview(raw)[pos:pos+size]
+            if managed.sha(data) == expected:
+                return zipfile.ZipFile(io.BytesIO(data))
+        pos += 4
+    raise ValueError('No matching installer resource')
+
+
+def verify(folder, build):
+    for path in (folder, build):
+        check(path.resolve() == path and path.is_relative_to(ROOT), 'Use plain workspace paths')
+    receipt = json.loads((build / 'verified.json').read_bytes())
+    sealed = json.loads((build / 'sealed.json').read_bytes())
+    operator = folder / '冰桑一键更新开服.exe'
+    player = folder / '玩家' / '冰桑启动器.exe'
+    check(receipt['verified'] and digest(operator) == receipt['sha256'] and
+          operator.stat().st_size == receipt['bytes'], 'Wrong operator program')
+    check(digest(player) == sealed['player'], 'Wrong player program')
+    with embedded(operator, receipt['package']) as archive:
+        names = archive.namelist()
+        check(len(names) == len(set(names)) and all(
+            item.filename == Path(item.filename).name and 0 < item.file_size < 134217728
+            for item in archive.infolist()), 'Unexpected archive layout')
+        sums = archive.read('SHA256SUMS.txt').decode().splitlines()
+        table = {name: sha for sha, name in (row.split('  ', 1) for row in sums)}
+        check(len(table) == len(sums) == len(names)-1 and
+              set(table) == set(names) - {'SHA256SUMS.txt'}, 'Invalid internal checksum table')
+        for name, expected in table.items():
+            with archive.open(name) as stream:
+                check(hashlib.file_digest(stream, 'sha256').hexdigest() == expected, 'Damaged ' + name)
+        check(table['update-manifest.json'] == receipt['manifest'] and
+              table['data.cab'] == receipt['payload'] and table['CoinSetup.exe'] == receipt['setup'],
+              'Release pins differ')
+        doc = json.loads(archive.read('update-manifest.json'))
+        check(doc['release'] == receipt['release'] and doc['managedSequence'] == SEQUENCE and
+              doc['sourceRevision'] == sealed['source'], 'Wrong game version')
+        rows = {item['path']: item for item in doc['files']}
+        required = {item['path']: item for item in doc['requiredBaseline']}
+        check(len(rows) == len(doc['files']) == 681 and len(required) == len(doc['requiredBaseline']) == 809
+              and len({p.casefold() for p in (*rows, *required)}) == 1490, 'Game inventory mismatch')
+        check(all(rows[k]['sha256'] == ACCEPTED[k] for k in (VOTE, MP, 'RoomHost.exe', FLASH)) and
+              VOTE not in required and rows[VOTE]['priorSha256'] and rows['RoomHost.exe']['priorSha256'],
+              'Vote or host upgrade would be incomplete')
+        key = managed.public_key(archive.read('release-public-key.xml'))
+        check(table['launcher.json'] == doc['launcherSha256'], 'Missing launcher pin')
+        app = app_tool.verify(archive.read('launcher.json'), key)
+        check(app['product'] == app_tool.PRODUCT and app['bundleId'] == doc['bundleId'] and
+              app['version'] == sealed['launcher'] and app['sha256'] == sealed['player'] and
+              app['bytes'] == player.stat().st_size, 'Mismatched launcher channel')
+        exact = {'CoinSetup.exe', 'CompactPayload.ps1', 'data.cab', 'Files.ps1', 'Hash.ps1',
+                 'launcher.json', 'LauncherChannel.ps1', 'LICENSE-OpenSSL.txt', 'LICENSE-PostgreSQL.txt',
+                 'Lifecycle.ps1', 'OpenLobby.ps1', 'OperatorSettings.ps1', 'Publication.ps1',
+                 'release-public-key.xml', 'SHA256SUMS.txt', 'update-manifest.json', 'Update-Server.ps1'}
+        check(set(names) == exact | {h + '.bin' for h in app['parts']}, 'Unexpected installer content')
+        with player.open('rb') as reader:
+            for part in app['parts']:
+                block = archive.read(part + '.bin')
+                check(block == reader.read(app_tool.BLOCK) and managed.sha(block) == part, 'Broken player block')
+            check(not reader.read(1), 'Incomplete player')
+    payload = build / 'payload' / 'verify'
+    check({p.name for p in payload.iterdir()} == {row['sha256'] + '.bin' for row in rows.values()},
+          'Unexpected extracted inventory')
+    for row in rows.values():
+        managed.checked(payload / (row['sha256'] + '.bin'), row)
+    game = managed.verify((payload / (rows[MANIFEST]['sha256'] + '.bin')).read_bytes(), key)
+    check(game['sequence'] == SEQUENCE and game['bundleId'] == app['bundleId'] and
+          (len(game['files']), len(game['plugins']), len(game['resources'])) == (21, 12, 266),
+          'Game channel mismatch')
+    all_rows = {**required, **rows}
+    for row in game['files']:
+        target = all_rows['cs/launcher-public/' + managed.blob(row)]
+        check((row['sha256'], row['bytes']) == (target['sha256'], target['bytes']), 'Missing game blob')
+    check([x['sha256'] for x in game['files'] if x['path'] == managed.UI] == [ACCEPTED[managed.UI]],
+          'Missing client fix')
+    for prefix, n in [('R12', 326), ('R14', 73), ('R14a', 1)]:
+        with (folder / ('FastDL-' + prefix + '-to-R14b.csv')).open(encoding='utf-8-sig', newline='') as f:
+            data = list(csv.reader(f))[1:]
+        check(len(data) == len({x[0].casefold() for x in data}) == n and
+              FLASH in {x[1] for x in data}, 'Wrong external FastDL list')
+        for rel, name, size, sha in data:
+            check(name == 'cs/cstrike/' + rel and (int(size), sha) == (rows[name]['bytes'], rows[name]['sha256'])
+                  and Path(name).suffix.lower() not in {'.dll', '.amxx', '.exe', '.ini', '.cmd', '.ps1', '.cfg'},
+                  'FastDL content differs')
+    return dict(release=doc['release'], game=game['sequence'], app=app['version'], parts=len(app['parts']),
+                files=len(rows), required=len(required), archive=len(names), verified=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--folder', required=True, type=Path)
+    parser.add_argument('--build', required=True, type=Path)
+    args = parser.parse_args()
+    print(json.dumps(verify(args.folder.absolute(), args.build.absolute())))

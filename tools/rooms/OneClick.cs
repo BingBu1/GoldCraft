@@ -137,7 +137,7 @@ namespace BingSang
             }
         }
 
-        static void VerifyOnline(Uri endpoint)
+        static void VerifyOnline(Uri endpoint, string root)
         {
             var status = Json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(Get(endpoint, "status.json", 16384)));
             Check(Object.Equals(status["online"], true) && Object.Equals(status["schema"], 1), "大厅尚未上线。");
@@ -145,6 +145,24 @@ namespace BingSang
                 Check(Hash(data) == release["manifest"], "本机在线更新清单与本次签名版本不一致。");
             using (var data = new MemoryStream(Get(endpoint, "blobs/" + release["link"] + "/RoomLink.dll", 16777216)))
                 Check(Hash(data) == release["link"], "房间组件下载校验失败。");
+            if (release.ContainsKey("launcher"))
+            {
+                // The updater verified the active signature and every part on disk.
+                // It may have retained a later independently published launcher.
+                var bytes = Get(endpoint, "app.json", 32768);
+                using (var data = new MemoryStream(bytes))
+                    Check(Hash(data) == FileHash(Path.Combine(root, "cs", "launcher-public", "app.json")),
+                        "启动器在线清单与已验签的本机文件不一致。");
+                var envelope = Json.Deserialize<Dictionary<string, string>>(Encoding.UTF8.GetString(bytes));
+                var doc = Json.Deserialize<Dictionary<string, object>>(
+                    Encoding.UTF8.GetString(Convert.FromBase64String(envelope["payload"])));
+                var parts = (System.Collections.IList)doc["parts"];
+                string first = (string)parts[0];
+                Check(Regex.IsMatch(first, "^[a-f0-9]{64}$"), "启动器分块名称无效。");
+                using (var data = new MemoryStream(Get(endpoint, "parts/" + first + ".bin", 4 << 20)))
+                    Check(Hash(data) == first, "启动器分块下载校验失败。");
+                Console.WriteLine("玩家启动器    " + doc["version"]);
+            }
             if (release.ContainsKey("ui"))
             {
                 using (var data = new MemoryStream(Get(endpoint, "blobs/" + release["ui"] + "/CSOLSupport.dll", 16777216)))
@@ -268,7 +286,7 @@ namespace BingSang
             {
                 Console.WriteLine("正在从本机大厅读取玩家更新清单和房间组件…");
                 Check(FileHash(Path.Combine(root, "RoomHost.exe")) == release["room"], "大厅程序校验失败。");
-                VerifyOnline(endpoint);
+                VerifyOnline(endpoint, root);
                 Console.WriteLine("Lobby ready.    房间大厅和启动器更新均已就绪。");
                 Console.WriteLine("大厅在后台运行，关闭本窗口不会停服。请保留穿透，不要再开 Start.cmd。");
                 Console.WriteLine("以后只需再双击本程序开服。正常关服用服根的 Stop-Rooms.cmd。");

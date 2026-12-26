@@ -115,7 +115,7 @@ def create(server, setup, output, *, upgrade=None):
     package = build/'installer.zip'
     with zipfile.ZipFile(package, 'x', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for path in sorted(work.iterdir()):
-            z.write(path, path.name, compress_type=zipfile.ZIP_STORED if path.suffix == '.cab' else zipfile.ZIP_DEFLATED)
+            z.write(path, path.name, compress_type=zipfile.ZIP_STORED if path.suffix in ('.cab', '.bin') else zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(package) as z:
         if z.testzip() or any(z.read(p.name) != p.read_bytes() for p in work.iterdir()):
             raise ValueError('Embedded payload changed')
@@ -123,6 +123,8 @@ def create(server, setup, output, *, upgrade=None):
                     link=pins[link], room=pins['RoomHost.exe'], version=manifest['release'].split('-', 1)[1])
     if extra is not None:
         metadata['ui'] = extra['ui']
+        if 'launcher' in extra:
+            metadata['launcher'] = extra['launcher']
     meta = put(build/'release.json', json.dumps(metadata, sort_keys=True).encode('utf-8'))
     source = HERE/'OneClick.cs'
     compiler = Path(os.environ['SystemRoot'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
