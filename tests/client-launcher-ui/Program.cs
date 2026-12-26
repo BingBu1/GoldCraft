@@ -105,6 +105,50 @@ internal static class Program
             "opening the static cover before initial verification never opens the gate");
         Visit("PlayNav");
         await window.LaunchSelectedAsync();
+        static byte[] ManifestFor(RSA key, AppRelease release)
+        {
+            var body = JsonData.Write(release);
+            return JsonData.Write(new SignedEnvelope(Convert.ToBase64String(body),
+                Convert.ToBase64String(key.SignData(body, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))));
+        }
+        var digest = Convert.ToHexStringLower(SHA256.HashData(initial));
+        var app = new AppRelease(AppUpdate.Product, config.BundleId, AppUpdate.Current.ToString(4),
+            initial.Length, digest, [digest]);
+        endpoint.App = ManifestFor(key, app);
+        var appProbe = window.CheckAppAsync();
+        await window.LaunchSelectedAsync();
+        Check(!Enabled() && !await appProbe && !Enabled() && launchArgs.Count == 0 &&
+            Find<TextBlock>("AppStatus").Text.Contains("最新"), "same build keeps launch blocked for the MetaHook probe");
+        using (var updater = new AppUpdate(config))
+        {
+            bool Refused(byte[] body)
+            {
+                try { updater.Verify(body); return false; }
+                catch (InvalidDataException) { return true; }
+            }
+            using var other = RSA.Create(2048);
+            Check(Refused(ManifestFor(other, app)) && Refused(ManifestFor(key, app with { BundleId = "wrong" })) &&
+                Refused(ManifestFor(key, app with { Product = "wrong" })) &&
+                Refused(ManifestFor(key, app with { Parts = [] })) &&
+                Refused(ManifestFor(key, app with { Version = "1.2" })),
+                "launcher rejects foreign signatures, channels, products, part counts and invalid versions");
+            var progress = new Progress<int>();
+            endpoint.Part = initial;
+            string copy = Path.Combine(profile, "app.bin");
+            await updater.Download(app, copy, progress, CancellationToken.None);
+            Check(File.ReadAllBytes(copy).SequenceEqual(initial), "verified launcher data round trip");
+            endpoint.Part = final;
+            bool refused = false;
+            try { await updater.Download(app, copy+"-corrupt", progress, CancellationToken.None); }
+            catch (InvalidDataException) { refused = true; }
+            Check(refused, "bad launcher part refused before replacement");
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            try { await updater.Check(cancelled.Token); throw new Exception("Update ignored cancellation"); }
+            catch (OperationCanceledException) { Check(true, "version check honors cancellation"); }
+            endpoint.App = [];
+            Check(await updater.Check(CancellationToken.None) == null, "previous server without app endpoint");
+        }
         var probe = window.CheckComponentsAsync();
         await window.LaunchSelectedAsync();
         Check(!Enabled() && launchArgs.Count == 0 && endpoint.ManifestRequests == 0,
@@ -268,10 +312,10 @@ internal static class Program
                 $"{w}x{h}: the scene covers the right pane from the rail to all three outer edges");
             Check(picture.Contains(mainTitle) && mainTitle.Width >= 263 &&
                   mainTitle.Right < Stage(621, 0).X && mainTitle.Bottom < Stage(0, 336).Y,
-                $"{w}x{h}: the wordmark stays on the empty sky, separate from the fight");
+                $"{w}x{h}: the wordmark stays on the empty sky, separate from the cat");
             foreach (var (actor, x, y) in new[] {
-                    ("helmet", 1225, 356), ("heavy", 925, 166), ("muzzle", 802, 502),
-                    ("runner", 450, 467) })
+                    ("amber eye", 1070, 192), ("blue eye", 994, 198), ("ear", 904, 111),
+                    ("walker", 328, 445) })
             {
                 var face = Stage(x, y);
                 Check(picture.Contains(face) && !mainTitle.Contains(face) && !launch.Contains(face) &&
@@ -325,10 +369,10 @@ internal static class Program
             "restoring the headline keeps the same full-bleed image bounds");
 
         var film = OutbreakMovie.Embedded.Value;
-        Check(film.Width == 1440 && film.Height == 810 && film.Fps == 24 && film.FrameCount == 288 && film.Duration == 12,
-            "the single EXE carries the entire twelve-second 24-FPS sequence");
+        Check(film.Width == 1440 && film.Height == 810 && film.Fps == 60 && film.FrameCount == 480 && film.Duration == 8,
+            "the single EXE carries the entire eight-second 60-FPS sequence");
         Check(film.FrameAt(0) == 0 && film.FrameAt(film.Duration) == 0 &&
-            film.FrameAt(14.0/24) == 14 && film.FrameAt(25.25) == 30,
+            film.FrameAt(14.0/film.Fps) == 14 && film.FrameAt(25.25) == 75,
             "frame selection wraps and lands on exact times");
         byte[] pixels = new byte[film.BufferLength];
         var hashes = new HashSet<string>();
@@ -342,14 +386,15 @@ internal static class Program
         }
         Check(hashes.Count == film.FrameCount, "every embedded frame decodes and is unique");
         // Compare decoded content, independent of runtime timing or rendering metadata.
-        // Each window follows an isolated detail in the final cut, far from gun flash.
+        // Measure the glance, body contour and two independent lanes of walkers.
         foreach (var (actor, x, y, width, height, poseA, poseB) in new[]
         {
-            ("heavy's eye and jaw", 805, 71, 222, 197, 96, 131),
-            ("swinging glove", 493, 280, 251, 146, 62, 27),
-            ("charging runner", 317, 430, 265, 219, 18, 43),
-            ("guard", 1115, 217, 291, 246, 165, 113),
-            ("rifle flash and tracer", 585, 471, 213, 81, 8, 9)
+            ("blue iris", 976, 151, 46, 34, 110, 186),
+            ("amber iris", 1063, 159, 29, 29, 110, 186),
+            ("hind paw", 656, 551, 180, 176, 0, 22),
+            // Mid-swing vs. the first contact frame on each side.
+            ("left boot", 0, 430, 249, 249, 106, 141),
+            ("right boot", 1195, 353, 239, 236, 31, 66)
         })
         {
             film.Decode(poseA, pixels);
@@ -368,17 +413,49 @@ internal static class Program
             Check(changed > width * height / 9,
                 $"embedded {actor} changes substantially between poses {poseA} and {poseB} ({changed} pixels)");
         }
+        int IrisArea(int frame, int left, bool amber)
+        {
+            film.Decode(frame, pixels);
+            int hits = 0;
+            for (int y = 148; y < 193; ++y)
+                for (int x = left; x < left + 55; ++x)
+                {
+                    int i = y * film.Stride + x * 4;
+                    int b = pixels[i], g = pixels[i+1], r = pixels[i+2];
+                    if (amber ? r > 150 && r-g > 36 && g-b > 42 : b > 120 && b-r > 20 && g > 80)
+                        ++hits;
+                }
+            return hits;
+        }
+        Check(IrisArea(186, 970, false) > 300 && IrisArea(186, 1047, true) > 115 &&
+              IrisArea(110, 970, false) < 30 && IrisArea(110, 1047, true) < 30,
+            "blue and amber irises are visible together only after turning");
         Find<RadioButton>("PlayNav").RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         var playbackScene = Find<OutbreakScene>("Scene");
-        playbackScene.SetPreviewTime(14.0/24);
+        playbackScene.SetPreviewTime(14.0/film.Fps);
         Check(playbackScene.PresentedFrame == 14, "the real WPF scene selects the requested composited frame");
         byte[] firstPreview = WindowPixels(window, 1248, 720);
-        playbackScene.SetPreviewTime(15.0/24);
+        playbackScene.SetPreviewTime(15.0/film.Fps);
         Check(!firstPreview.AsSpan().SequenceEqual(WindowPixels(window, 1248, 720)),
             "offscreen WPF capture flushes the next frame to distinct pixels");
         playbackScene.UseStillFrame();
         Check(playbackScene.PresentedFrame == -1, "pausing replaces the current frame with the non-flashing poster");
         Click("SceneToggle");
+        var original = new byte[44 + 44100 * 4 * 8];
+        var resumed = new byte[original.Length];
+        SceneAudio.Cue(0, original);
+        SceneAudio.Cue(2.5, resumed);
+        const int cut = 44100 * 10;
+        Check(original.AsSpan(44 + cut).SequenceEqual(resumed.AsSpan(44, resumed.Length - cut - 44)) &&
+              original.AsSpan(44, cut).SequenceEqual(resumed.AsSpan(resumed.Length - cut)),
+            "stereo samples rotate at the correct resume instant and preserve the loop tail");
+        Check(SceneAudio.Available && !playbackScene.SoundEnabled, "ambience is embedded and opt-in");
+        if (SystemParameters.ClientAreaAnimation) Click("SceneToggle");
+        Click("SoundToggle");
+        Check(playbackScene.SoundEnabled && JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath)).BackgroundSound,
+            "ambience preference round trips separately from motion");
+        Click("SoundToggle");
+        if (SystemParameters.ClientAreaAnimation) Click("SceneToggle");
         var newPrefs = JsonData.Read<Preferences>(File.ReadAllBytes(prefsPath));
         Check(newPrefs.AnimateBackground == !SystemParameters.ClientAreaAnimation,
             "home motion control persists an explicit override of the Windows default");
@@ -401,10 +478,10 @@ internal static class Program
             WritePicture(window, Path.Combine(pictures, "ready-compact.png"), 956, 634);
             WritePicture(window, Path.Combine(pictures, "ready-wide.png"), 1920, 790);
             WritePicture(window, Path.Combine(pictures, "native-wide.png"), 3440, 1440);
-            playbackScene.SetPreviewTime(10.0 / film.Fps);
-            WritePicture(window, Path.Combine(pictures, "tracer.png"), 1248, 720);
-            playbackScene.SetPreviewTime(18.0 / film.Fps);
-            WritePicture(window, Path.Combine(pictures, "burst.png"), 1248, 720);
+            playbackScene.SetPreviewTime(107.0 / film.Fps);
+            WritePicture(window, Path.Combine(pictures, "profile.png"), 1248, 720);
+            playbackScene.SetPreviewTime(186.0 / film.Fps);
+            WritePicture(window, Path.Combine(pictures, "glance.png"), 1248, 720);
             Click("SceneExpandButton");
             WritePicture(window, Path.Combine(pictures, "expanded.png"), 1248, 720);
             Click("SceneExpandButton");
@@ -501,11 +578,11 @@ internal static class Program
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(12));
             scene.FramePresented += Capture;
             await WaitFor(() => timestamps.Count > 0);
-            check(timestamps[0].frame == 0, "the first visible frame is the start of the first volley");
+            check(timestamps[0].frame == 0, "the first visible frame is the start of the tracking shot");
             using var process = System.Diagnostics.Process.GetCurrentProcess();
             var cpuStart = process.TotalProcessorTime;
             var allocated = GC.GetTotalAllocatedBytes();
-            try { await Task.Delay(TimeSpan.FromSeconds(12.7)); }
+            try { await Task.Delay(TimeSpan.FromSeconds(9.4)); }
             finally { scene.FramePresented -= Capture; }
             var cpuSeconds = (process.TotalProcessorTime - cpuStart).TotalSeconds;
             long managedBytes = GC.GetTotalAllocatedBytes() - allocated;
@@ -517,7 +594,7 @@ internal static class Program
                 activeHwnd = GetActiveWindow().ToInt64(), foregroundHwnd = GetForegroundWindow().ToInt64(), hwnd = hwnd.ToInt64(),
                 frames = timestamps.Select(row => new { frame = row.frame, time = row.seconds }).ToArray()
             }));
-            check(window.IsActive && scene.IsAnimating && timestamps.Count >= 236,
+            check(window.IsActive && scene.IsAnimating && timestamps.Count >= 460,
                 "the active WPF window presents across a full loop during the blocked MetaHook check");
             int wraps = 0;
             double maximumGapSeconds = 0;
@@ -525,11 +602,11 @@ internal static class Program
             {
                 var last = timestamps[i - 1];
                 var next = timestamps[i];
-                if (last.frame >= 280 && next.frame <= 7) wraps++;
+                if (last.frame >= 472 && next.frame <= 7) wraps++;
                 maximumGapSeconds = Math.Max(maximumGapSeconds, next.seconds - last.seconds);
             }
             check(wraps == 1 && timestamps.Any(row => row.frame is >= 161 and <= 167),
-                "the real WPF scene passes the attack pose and loops back through frame zero");
+                "the real WPF scene passes the glance and loops back through frame zero");
             check(maximumGapSeconds < .4, "the isolated WPF playback did not stall for 400 milliseconds");
             check(!button.IsEnabled, "the real game button stays disabled while the film plays during MetaHook verification");
             byte[] activeBefore = WindowPixels(window, 1248, 720);
@@ -549,7 +626,7 @@ internal static class Program
             ((RadioButton)window.FindName("PlayNav")).RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
             await WaitFor(() => scene.PresentedFrame >= 0);
             check(!scene.ShowPrint && scene.IsAnimating && !button.IsEnabled,
-                "resuming the street battle during verification still blocks launch");
+                "resuming the tracking shot during verification still blocks launch");
             for (int cycle = 0; cycle < 8; cycle++)
             {
                 print.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
@@ -696,6 +773,7 @@ internal static class Program
         private readonly Task server;
         private Gate? gate;
         public byte[] Manifest = [];
+        public byte[] App = [], Part = [];
         public byte[] Blob = [];
         public int ManifestRequests;
         public string Root { get; }
@@ -723,7 +801,9 @@ internal static class Program
                     string first = await reader.ReadLineAsync(stop) ?? "";
                     while (!string.IsNullOrEmpty(await reader.ReadLineAsync(stop))) { }
                     byte[] bytes;
-                    if (first.Contains("/manifest.json ", StringComparison.Ordinal))
+                    if (first.Contains("/app.json ", StringComparison.Ordinal)) bytes = App;
+                    else if (first.Contains("/parts/", StringComparison.Ordinal)) bytes = Part;
+                    else if (first.Contains("/manifest.json ", StringComparison.Ordinal))
                     {
                         Interlocked.Increment(ref ManifestRequests);
                         if (Interlocked.Exchange(ref gate, null) is Gate pending)

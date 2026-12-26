@@ -16,6 +16,11 @@ internal static class Program
             return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
         }
 
+        if (args is ["--replace-launcher", var ticket, var parent])
+        {
+            try { return AppUpdate.Replace(Guid.ParseExact(ticket, "N"), int.Parse(parent)); }
+            catch { return 2; }
+        }
         string? preview = Option("--render-preview");
         try
         {
@@ -39,6 +44,11 @@ internal static class Program
                 int height = int.TryParse(Option("--preview-height"), out int h) ? Math.Clamp(h, 634, 2160) : 720;
                 window.RenderPreview(SafeFiles.Plain(preview), Option("--preview-page") ?? "play", seconds, width, height);
                 return 0;
+            }
+            if (Guid.TryParseExact(Option("--updated") ?? Option("--rolled-back"), "N", out var ticketId))
+            {
+                window.Restarted(Option("--rolled-back") != null);
+                _ = Task.Run(() => AppUpdate.Cleanup(data, ticketId));
             }
             return app.Run(window);
         }

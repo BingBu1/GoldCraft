@@ -4,9 +4,22 @@ Windows 10/11 x64 启动器。WPF 界面、背景短片、MetaHook 安装资源�
 
 2026.11.08.2 起支持长期更新协议：同一个启动器自动获取核心 DLL、配套符号目录和 shader，以及新增插件的加载顺序。35 项协议/最终 EXE/旧记录迁移检查、15 项 WinPS 安装器、9 项发布预检及52项原回归通过；正式服入服仍单独验收。原游戏资产由服务器既有 FastDL 提供，Minecraft 整合包独立管理。
 
-[2026.12.22.2 街区版](../../docs/2026-12-22_交付-冰桑启动器街区版.md) 有两幅首页。左侧选「动态首页」看街区交火，选「特感海报」看四个特感的静态插画。两页共用右下角的服务器选择和启动按钮。右上角可隐藏标题，按 Esc 恢复。程序记住上次选中的首页和服务器。
+2026.12.26.5 的动态首页以异色瞳黑猫为主角。8 秒循环，1440×810，每秒 60 帧。右上角「开启环境音」播放湿地脚步和夜雨，默认静音，偏好跟随本机记录。左侧「特感海报」保留静态插画。两页共用右下角的服务器选择和启动按钮。右上角可隐藏标题，按 Esc 恢复。
 
-动态首页为 12 秒无声循环。首次打开遵循 Windows 动画偏好，关闭系统动画时默认进入海报页。要看动画，选「动态首页」并点右上角播放，也可在设置中打开「首页动画」。窗口失去焦点、最小化、切页、安装或准备启动时暂停。红眼骷髅图标由 `icon.py` 输出 16～256 像素共九个尺寸。
+首次打开遵循 Windows 动画偏好。关闭系统动画时可在动态首页点播放，或在设置中打开「首页动画」。失焦、最小化、切页、安装或准备启动时暂停画面和环境音。
+
+## 启动器自身更新
+
+玩家首次从旧渠道迁移时，关闭原启动器，将新版 EXE 放到可写目录，沿用原游戏目录。支持自更新的版本在启动时检查程序版本，设置页可手动重试。新版下载并验证成功后自动重启。检查失败或下载取消时保留当前程序。初检和更新时锁定游戏入口。
+
+服主先部署支持程序更新路由的房间服务。在已有签名渠道使用同一安装基线与本地签名密钥，每次更换程序内容都提高四段版本号。以下命令只生成本地发布目录。
+
+```bash
+python tools/client-launcher/publish_app.py --exe "$RELEASE_EXE" --bundle "$BASELINE_JSON" \
+  --private "$SIGNING_KEY_PATH" --output build/launcher-channel/cs/launcher-public
+```
+
+将输出的 `parts` 合入服务端的 `cs/launcher-public/parts`，确认所有块可读后再原子替换 `app.json`。保留游戏组件清单、旧块和其他发布文件。仅服务端需要这两项更新数据。密钥文件始终留在签名机。旧入口失效时，先通过可达渠道交付一次新版。
 
 ## R14 房间版
 
@@ -20,7 +33,7 @@ Windows 10/11 x64 启动器。WPF 界面、背景短片、MetaHook 安装资源�
 4. 从服务器页选中目标，再点「启动游戏」。最多可收藏 24 个地址，支持编辑或移除收藏。启动器校验签名并安装必要文件，使用 `-bsrooms` 把解析后的 IPv4 入口交给游戏，先打开房间大厅。
 5. 选房或创建房间。非房主点击准备，房主点击开始。单人可直接开始。专服确认开局后才连接。游戏内断开会回大厅，点「返回主菜单」可返回 CS，再从「房间大厅」进入。
 
-要使用新的界面和动画，直接替换启动器 EXE。现有组件仍沿用 2026.11.08.2 引入的更新协议。此后本协议下的 DLL、目录、shader 和新增插件更新继续通过同一个 EXE 获取。
+现有组件仍沿用 2026.11.08.2 引入的更新协议。此后本协议下的 DLL、目录、shader 和新增插件更新继续通过同一个 EXE 获取。
 已安装且完整的 2026.11.08.1 组件可直接点击启动；更旧或缺文件的安装先点击“安装 MetaHook”修复。
 
 默认服每 20 秒刷新名称、地图和人数，也可手动刷新。收藏的地址用于进入目标大厅，需支持本版房间协议。深色窗体只显示玩家需要的状态；不提供下载地址设置，也不在错误信息或用户偏好文件中显示、保存下载地址。服务器更换下载入口时，由服主重新生成启动器。网络请求的目的地址仍可通过抓包发现，界面隐藏不等于地址保密；更新真实性依靠签名和文件白名单。
@@ -57,6 +70,8 @@ gc_launcher_game_address "游戏服务器的公网域名:端口"
 | GET 路径 | 内容 |
 | --- | --- |
 | `/goldcraft/launcher/v1/status.json` | 引擎主线程每秒更新的服务器在线状态、名称、地图、人数和游戏地址 |
+| `/goldcraft/launcher/v1/app.json` | 带签名的启动器版本、总长度、程序摘要和分块目录，最大 32 KiB |
+| `/goldcraft/launcher/v1/parts/<sha256>.bin` | 单个程序分块，最大 4 MiB |
 | `/goldcraft/launcher/v1/manifest.json` | 签名 DLL 清单、加载顺序和压缩配套资源 |
 | `/goldcraft/launcher/v1/blobs/<sha256>/<文件名>.dll` | 按内容哈希命名的不可变 DLL |
 
@@ -102,14 +117,14 @@ python tools/client-launcher/package.py \
   --server-url "$BINGSANG_DOWNLOAD_URL" --game-address "$BINGSANG_GAME_ADDRESS" --version 2026.11.19.1
 ```
 
-准备好安装基线和[街区画面](cinematic/README.md)后，在 Git Bash 运行以下命令。
+准备好安装基线和[雨巷画面](cinematic/README.md)后，在 Git Bash 运行以下命令。
 
 ```bash
 bash tools/client-launcher/Build.sh \
   --bundle build/client-launcher-next/assets \
   --artwork build/client-launcher-next/artwork \
   --intermediate build/client-launcher-next/compile \
-  --output build/client-launcher-next/publish --version 2026.12.22.2
+  --output build/client-launcher-next/publish --version 2026.12.26.5
 ```
 
 交付目录只放 `冰桑启动器.exe`。渲染帧、程序及组件构建输入、完整发布记录均保留在内部工作区。
@@ -119,7 +134,7 @@ bash tools/client-launcher/Build.sh \
 | 功能 | 源码 | 验证方式 |
 | --- | --- | --- |
 | 窗口、服务器和启动锁 | `LauncherWindow.xaml.cs`、`LauncherState.cs` | WPF 控件回归，启动调用由测试替身记录 |
-| 两幅首页 | `OutbreakScene.cs`、`cinematic/breakwater.py`、`cinematic/lettering.py` | [WPF 窗口和逐帧回归](../../tests/client-launcher-ui/README.md)、独立海报与隔离桌面播放 |
+| 两幅首页 | `OutbreakScene.cs`、`cinematic/rainwalk.py`、`cinematic/lettering.py` | [WPF 窗口和逐帧回归](../../tests/client-launcher-ui/README.md)、独立海报与隔离桌面播放 |
 | 安装检查和游戏识别 | `Bundle.cs`、`SteamDiscovery.cs` | 安装资源 SHA-256、组件完整性、旧 CPU 别名和 DLL 搜索路径 |
 | 签名更新与回滚 | `Updates.cs`、`SafeFiles.cs` | 回环 HTTP、实际签名发行、路径与事务回归 |
 | 同端口服务 | `native/engine/launcher_http.cpp` | 原生 socket、路径限制及既有下载隔离回归 |

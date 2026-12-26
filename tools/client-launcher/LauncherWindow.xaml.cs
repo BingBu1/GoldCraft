@@ -29,6 +29,8 @@ public partial class LauncherWindow : Window
     private ServerRow? editing;
     private bool initialized, started, refreshing, closeRequested, closed, replacingSelection;
     private LauncherStep currentStep;
+    private bool checkingApp, skipAutomatic;
+    private readonly BitmapSource filmTitle, printTitle;
     private bool? motionPreference;
     private bool sceneExpanded, preferPrint, contentReady;
 
@@ -63,7 +65,8 @@ public partial class LauncherWindow : Window
             }
         }
 
-        MainTitle.Source = OutbreakMovie.ReadArtwork("masthead.png");
+        printTitle = OutbreakMovie.ReadArtwork("masthead.png");
+        filmTitle = OutbreakMovie.ReadArtwork("night.png");
         SectionArt.Source = OutbreakMovie.ReadArtwork("section.jpg");
         var preferences = LoadPreferences();
         gameDirectory = initialGame ?? preferences.GameDirectory ?? "";
@@ -71,6 +74,7 @@ public partial class LauncherWindow : Window
         LauncherBuild.Text = version?.ToString(4) ?? "冰桑启动器";
         ClientVersion.Text = UserMessages.Clean(bundle.Config.Version, updateBase);
         motionPreference = preferences.AnimateBackground;
+        Scene.SoundEnabled = preferences.BackgroundSound;
         official = new ServerRow(null, Brush("Muted"));
         servers.Add(official);
         foreach (var entry in ServerBookmarks.FromPreferences(preferences.Servers))
@@ -86,7 +90,8 @@ public partial class LauncherWindow : Window
         {
             if (started) return;
             started = true;
-            await CheckComponentsAsync(discover: true);
+            if (!skipAutomatic && await CheckAppAsync()) return;
+            if (!closed) await CheckComponentsAsync(discover: true);
             if (closed) return;
             refreshTimer.Start();
             await RefreshServerAsync();
@@ -175,6 +180,8 @@ public partial class LauncherWindow : Window
         if (home)
         {
             Scene.ShowPrint = target == "poster";
+            MainTitle.Source = Scene.ShowPrint ? printTitle : filmTitle;
+            TitleShade.Visibility = Visible(!Scene.ShowPrint && !sceneExpanded);
             LayoutTitle(PlayPage.RenderSize);
         }
         PrintNav.IsChecked = target == "poster";
@@ -183,6 +190,7 @@ public partial class LauncherWindow : Window
         SettingsNav.IsChecked = target == "settings";
         PlayPage.Visibility = FilmControls.Visibility = Visible(home);
         SceneToggle.Visibility = Visible(target == "play");
+        SoundToggle.Visibility = Visible(target == "play" && SceneAudio.Available);
         SectionArt.Visibility = Visible(!home);
         ServersPage.Visibility = Visible(target == "servers");
         SettingsPage.Visibility = Visible(target == "settings");
@@ -202,7 +210,7 @@ public partial class LauncherWindow : Window
         double unit = scene.Width / (print ? 1536 : 1440);
         double left = width * (print ? .055 : .046);
         double limit = scene.Left + (print ? 943 : 544) * unit - left;
-        double maxWidth = Math.Min(width * (print ? .405 : .362), height * .675);
+        double maxWidth = Math.Min(width * (print ? .405 : .302), height * .675);
         double markWidth = Math.Clamp(limit, Math.Min(264, maxWidth), maxWidth);
         double wide = Math.Clamp((width / height - 1.85) / .48, 0, 1);
         double top = height * (print ? .102 - .04 * wide : .073);
@@ -231,17 +239,19 @@ public partial class LauncherWindow : Window
             _ when installed => ("MetaHook 已就绪", "Healthy"),
             _ => ("需要安装或修复 MetaHook", "Muted")
         };
+        if (checkingApp) label = "正在检查启动器更新";
         GateBadge.Text = label;
         GateBadge.ToolTip = installed ? "启动时校验签名更新，随后进入游戏内房间大厅。" : null;
         ComponentDot.Fill = Brush(color);
         ComponentText.Text = installed ? $"校验通过 · {UserMessages.Clean(gate.Installed!.Version, updateBase)}" : label;
         ComponentText.Foreground = Brush(color);
+        CheckAppButton.IsEnabled = idle && !closeRequested;
         BrowseButton.IsEnabled = idle;
         InstallButton.IsEnabled = idle && hasGame;
         // Check on a healthy installation; install/repair only when a completed check marks it missing.
         InstallButton.Content = installed ? "校验组件" : "安装 MetaHook";
         SetupButton.Visibility = Visible(idle && !installed && page != "settings");
-        CancelButton.Visibility = Visible(work != null && gate.Phase != LauncherPhase.Checking);
+        CancelButton.Visibility = Visible(work != null && (checkingApp || gate.Phase != LauncherPhase.Checking));
         LaunchButton.IsEnabled = gate.CanLaunch && !closeRequested && ServerEditor.Visibility != Visibility.Visible;
         LaunchButton.Content = gate.Phase switch
         {
@@ -278,6 +288,11 @@ public partial class LauncherWindow : Window
     {
         bool animate = AllowsMotion;
         MotionToggle.IsChecked = animate;
+        SoundToggle.IsEnabled = animate;
+        SoundGlyph.Text = Scene.SoundEnabled && animate ? "\uE767" : "\uE74F";
+        string audio = !animate ? "播放动态背景后可开启环境音" : Scene.SoundEnabled ? "静音" : "开启环境音";
+        SoundToggle.ToolTip = audio;
+        AutomationProperties.SetName(SoundToggle, audio);
         SceneToggleGlyph.Text = animate ? "\uE769" : "\uE768";
         string label = animate ? "暂停动态背景" : "播放动态背景";
         AutomationProperties.SetName(SceneToggle, label);
@@ -299,6 +314,14 @@ public partial class LauncherWindow : Window
         SetMotionPreference(MotionToggle.IsChecked == true);
     }
 
+    private void SoundToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (!AllowsMotion || !SceneAudio.Available) return;
+        Scene.SoundEnabled = !Scene.SoundEnabled;
+        UpdateMotion();
+        SavePreferences();
+    }
+
     private void SceneToggle_Click(object sender, RoutedEventArgs e) => SetMotionPreference(!AllowsMotion);
 
     private void SceneExpand_Click(object sender, RoutedEventArgs e) => SetSceneExpanded(!sceneExpanded);
@@ -308,6 +331,7 @@ public partial class LauncherWindow : Window
         if (sceneExpanded == expanded) return;
         sceneExpanded = expanded;
         HeroCopy.Visibility = Visible(!expanded);
+        TitleShade.Visibility = Visible(!expanded && !Scene.ShowPrint);
         SceneExpandGlyph.Text = expanded ? "\uE73F" : "\uE740";
         string label = expanded ? "恢复主标题（Esc）" : "隐藏主标题";
         SceneExpandButton.ToolTip = label;
@@ -329,6 +353,73 @@ public partial class LauncherWindow : Window
         if (Path.GetFileName(path).Equals("cstrike", StringComparison.OrdinalIgnoreCase))
             path = Path.GetDirectoryName(path) ?? "";
         return SafeFiles.Plain(path);
+    }
+
+    internal void Restarted(bool rollback)
+    {
+        skipAutomatic = true;
+        AppStatus.Text = rollback ? "新版打开失败，已恢复原版。请稍后重试。" : "已更新到 " + AppUpdate.Current;
+    }
+
+    private async void CheckApp_Click(object sender, RoutedEventArgs e)
+    {
+        if (closed || closeRequested || !gate.TryCheck()) return;
+        if (!await CheckAppAsync() && !closed) await CheckComponentsAsync();
+    }
+
+    // The gate stays in Checking through both probes. No idle interval is
+    // exposed between the application update and the local MetaHook scan.
+    internal async Task<bool> CheckAppAsync()
+    {
+        if (gate.Phase != LauncherPhase.Checking || work != null) throw new InvalidOperationException();
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        work = operation;
+        checkingApp = true;
+        RenderState();
+        SetStatus(AppStatus.Text = "正在检查启动器版本…");
+        using var update = new AppUpdate(bundle.Config);
+        bool restart = false;
+        try
+        {
+            var app = await Task.Run(() => update.Check(operation.Token), operation.Token);
+            if (app == null) AppStatus.Text = "服务器尚未发布启动器版本。";
+            else if (new Version(app.Version) <= AppUpdate.Current) AppStatus.Text = "当前已是最新版本。";
+            else
+            {
+                operation.Token.ThrowIfCancellationRequested();
+                SavePreferences();
+                var progress = new Progress<int>(n =>
+                {
+                    if (work == operation && !operation.IsCancellationRequested)
+                        SetStatus(AppStatus.Text = n == 100 ? "正在验证新版，完成后自动重启…" :
+                            $"正在获取启动器 {app.Version} · {n}%");
+                });
+                await Task.Run(() => update.Prepare(app, data, progress, operation.Token), operation.Token);
+                restart = true;
+            }
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        {
+            AppStatus.Text = "已取消更新，仍使用当前版本。";
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            AppStatus.Text = ex is UnauthorizedAccessException
+                ? "请将启动器放到可写目录，再检查更新。"
+                : "更新未完成，已保留当前版本。请稍后重试。";
+            await Task.Run(() => UserMessages.SaveDiagnostic(data, AppUpdate.Current.ToString(), LauncherStep.Update, ex));
+        }
+        finally
+        {
+            work = null;
+            checkingApp = false;
+            if (restart || closeRequested)
+            {
+                closeRequested = true;
+                Close();
+            }
+        }
+        return restart || closed;
     }
 
     internal async Task CheckComponentsAsync(bool discover = false, bool announce = true)
@@ -612,7 +703,7 @@ public partial class LauncherWindow : Window
         {
             SafeFiles.WriteAtomic(SafeFiles.Under(data, "preferences.json"), JsonData.Write(new Preferences(gameDirectory,
                 servers.Where(row => row.Bookmark != null).Select(row => row.Bookmark!).ToArray(),
-                Selection.Bookmark?.Address, motionPreference, preferPrint)));
+                Selection.Bookmark?.Address, motionPreference, preferPrint, Scene.SoundEnabled)));
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

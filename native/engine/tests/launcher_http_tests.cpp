@@ -32,6 +32,18 @@ int main(int argc,char** argv) {
         if(name=="models/fixture.mdl")return std::make_shared<const Bytes>(Bytes{1,2,3});
         return {};
     }));
+    std::filesystem::create_directories(root/"parts");
+    const auto part=std::string(64,'b')+".bin";
+    std::ofstream(root/"parts"/part,std::ios::binary) << "app fragment";
+    std::ofstream(root/"app.json") << "app index";
+    CHECK(get(server.port(),"/goldcraft/launcher/v1/app.json").find("app index")!=std::string::npos);
+    CHECK(get(server.port(),"/goldcraft/launcher/v1/parts/"+part).find("app fragment")!=std::string::npos);
+    for (const auto& invalid : {part+".exe", part.substr(1), "A"+part.substr(1), "../"+part, part+"/x"})
+        CHECK(!launcher_name("launcher/v1/parts/"+invalid));
+    std::filesystem::resize_file(root/"parts"/part,4194305);
+    CHECK(!files.request("launcher/v1/parts/"+part));
+    std::filesystem::resize_file(root/"app.json",32769);
+    CHECK(!files.request("launcher/v1/app.json"));
     auto status=get(server.port(),"/goldcraft/launcher/v1/status.json");
     CHECK(status.find("200 OK")!=std::string::npos&&status.find("zs_deadend")!=std::string::npos&&status.find("\\\"server\\\"")!=std::string::npos);
     CHECK(get(server.port(),"/goldcraft/launcher/v1/manifest.json").find("200 OK")!=std::string::npos);

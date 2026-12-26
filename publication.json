@@ -1,6 +1,15 @@
 {
   "format": 1,
   "files": [
+    "tools/client-launcher/AppUpdate.cs",
+    "tools/client-launcher/SceneAudio.cs",
+    "tools/client-launcher/publish_app.py",
+    "tools/client-launcher/cinematic/stage.py",
+    "tools/client-launcher/cinematic/kitten.py",
+    "tools/client-launcher/cinematic/foley.py",
+    "tools/client-launcher/cinematic/rainwalk.py",
+    "tools/rooms/launcher_update.py",
+    "tests/client-launcher-ui/verify_rain.py",
     "docs/release-20261226-r14a.md",
     "tools/rooms/soul_update.py",
     "docs/soulreaperex.md",

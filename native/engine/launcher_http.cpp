@@ -1,6 +1,7 @@
 #include "launcher_http.h"
 #include <algorithm>
 #include <fstream>
+#include <string_view>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -52,6 +53,15 @@ std::string quote(const std::string& input, std::size_t limit) {
 }
 bool launcher_name(const std::string& name) {
     if (name == "launcher/v1/status.json" || name == "launcher/v1/manifest.json") return true;
+    // Application updates are an independent, signed publication. Only
+    // fixed-size content addresses are permitted, never arbitrary executables.
+    if (name == "launcher/v1/app.json") return true;
+    constexpr std::string_view chunks = "launcher/v1/parts/";
+    if (name.compare(0, chunks.size(), chunks) == 0) {
+        const auto hash = std::string_view(name).substr(chunks.size(), 64);
+        return name.size() == chunks.size() + 64 + 4 && name.compare(name.size()-4, 4, ".bin") == 0 &&
+               hash.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+    }
     constexpr auto prefix = "launcher/v1/blobs/";
     constexpr std::size_t length = 18;
     static_assert(sizeof("launcher/v1/blobs/") - 1 == length);
@@ -88,7 +98,9 @@ Body LauncherFiles::request(const std::string& name) const {
     if (!std::filesystem::is_regular_file(path, ec)) return {};
     const auto size = std::filesystem::file_size(path, ec);
     // Launcher payloads keep their own limit when game resources grow.
-    const std::size_t limit = name == "launcher/v1/manifest.json" ? 1024*1024 : (1u << 24) - 1;
+    const std::size_t limit = name == "launcher/v1/app.json" ? 32 * 1024 :
+        name.compare(0, 18, "launcher/v1/parts/") == 0 ? 4 * 1024 * 1024 :
+        name == "launcher/v1/manifest.json" ? 1024*1024 : (1u << 24) - 1;
     if (ec || !size || size > limit) return {};
     std::ifstream stream(path, std::ios::binary);
     if (!stream) return {};

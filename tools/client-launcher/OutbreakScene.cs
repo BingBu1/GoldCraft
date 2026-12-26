@@ -14,15 +14,32 @@ public sealed class OutbreakScene : FrameworkElement
     private readonly BitmapSource poster = OutbreakMovie.ReadArtwork("poster.jpg");
     private BitmapSource? streetPrint;
     private bool showPrint;
-    private readonly WriteableBitmap?[] playback = new WriteableBitmap?[3];
-    private int writeSlot;
     private BitmapSource? source;
     private OutbreakMovie? movie;
     private bool producerRunning;
     private volatile int session;
-    private byte[]? pixels;
     private double position;
-    private bool playing, subscribed, failed;
+    private bool playing, subscribed, failed, soundEnabled;
+    private readonly SceneAudio sound = new();
+
+    internal bool SoundEnabled
+    {
+        get => soundEnabled;
+        set
+        {
+            if (soundEnabled == value) return;
+            soundEnabled = value;
+            SyncSound();
+        }
+    }
+
+    private void SyncSound()
+    {
+        if (subscribed && soundEnabled)
+            sound.Start(position + clock.Elapsed.TotalSeconds);
+        else
+            sound.Stop();
+    }
 
     public OutbreakScene()
     {
@@ -77,10 +94,10 @@ public sealed class OutbreakScene : FrameworkElement
 
     internal static Rect GetFilmBounds(Size viewport, double sourceWidth, double sourceHeight)
     {
-        // Preserve the charging crowd and the guard's eye line on compact monitors.
+        // Keep the cat's ears and eyes clear of the header on ultra-wide displays.
         double scale = Math.Max(viewport.Width / sourceWidth, viewport.Height / sourceHeight);
         double width = sourceWidth * scale, height = sourceHeight * scale;
-        double top = Math.Max((viewport.Height - height) * .21, -height * .052);
+        double top = Math.Max((viewport.Height - height) * .4, -height * .072);
         return new Rect((viewport.Width - width) * .58, top, width, height);
     }
 
@@ -148,6 +165,7 @@ public sealed class OutbreakScene : FrameworkElement
             // Pausing or losing focus cannot leave a flash on the screen.
             ShowPoster();
         }
+        SyncSound();
     }
 
     private async void StartPlayback()
@@ -156,7 +174,7 @@ public sealed class OutbreakScene : FrameworkElement
         try
         {
             // A rapid pause/resume can invalidate the previous worker before its
-            // pending frame is presented. Wait asynchronously before reusing its buffer.
+            // pending frame is presented. Wait for that decoder to retire.
             while (subscribed)
             {
                 int current = session;
@@ -178,7 +196,7 @@ public sealed class OutbreakScene : FrameworkElement
     private void PlayFrames(int current, double start, long origin)
     {
         var film = OutbreakMovie.Embedded.Value;
-        var buffer = pixels ??= GC.AllocateUninitializedArray<byte>(film.BufferLength);
+        BitmapSource? pending = null;
         using var timer = new FrameTimer();
         long number = (long)(start * film.Fps);
         int frame = 0;
@@ -187,7 +205,7 @@ public sealed class OutbreakScene : FrameworkElement
         {
             if (session != current) return;
             movie = film;
-            PresentPlaybackFrame(film, frame, buffer);
+            PublishFrame(frame, pending!);
         }
         Action publish = Present;
         while (current == session && !Dispatcher.HasShutdownStarted)
@@ -196,14 +214,14 @@ public sealed class OutbreakScene : FrameworkElement
             // ahead, then sleep to its absolute position on the looping timeline.
             number = Math.Max(number, (long)(Time() * film.Fps));
             frame = (int)(number % film.FrameCount);
-            film.Decode(frame, buffer);
+            pending = film.ReadFrame(frame);
             if (current != session) return;
             double due = number / (double)film.Fps;
             timer.Delay(due - Time());
             if (current != session) return;
             // Only the decoder waits for the UI. At most one presentation is queued.
-            // Never write the next frame over pixels still in use by the compositor.
-            Dispatcher.Invoke(publish, DispatcherPriority.Background);
+            // The frame is frozen so WPF can finish rendering without blocking the decoder.
+            Dispatcher.Invoke(publish, DispatcherPriority.Render);
             number++;
         }
     }
@@ -236,33 +254,6 @@ public sealed class OutbreakScene : FrameworkElement
                 WaitOne();
             else
                 Thread.Sleep(TimeSpan.FromSeconds(seconds));
-        }
-    }
-
-    private void PresentPlaybackFrame(OutbreakMovie film, int frame, byte[] buffer)
-    {
-        var bounds = new Int32Rect(0, 0, film.Width, film.Height);
-        for (int attempt = 0; attempt < playback.Length; ++attempt)
-        {
-            int slot = (writeSlot + attempt) % playback.Length;
-            var image = playback[slot] ??=
-                new WriteableBitmap(film.Width, film.Height, 96, 96, PixelFormats.Bgr32, null);
-            // Use a spare bitmap if WPF is still consuming the previous
-            // composition. Never wait for the compositor on the UI thread.
-            if (!image.TryLock(new Duration(TimeSpan.Zero))) continue;
-            try
-            {
-                if (image.BackBufferStride == film.Stride)
-                    Marshal.Copy(buffer, 0, image.BackBuffer, film.BufferLength);
-                else
-                    for (int row = 0; row < film.Height; row++)
-                        Marshal.Copy(buffer, row * film.Stride, image.BackBuffer + row * image.BackBufferStride, film.Stride);
-                image.AddDirtyRect(bounds);
-            }
-            finally { image.Unlock(); }
-            writeSlot = (slot + 1) % playback.Length;
-            PublishFrame(frame, image);
-            return;
         }
     }
 
@@ -345,6 +336,12 @@ internal sealed class OutbreakMovie
 
     internal void Decode(int frame, byte[] buffer)
     {
+        var pixels = new FormatConvertedBitmap(ReadFrame(frame), PixelFormats.Bgr32, null, 0);
+        pixels.CopyPixels(buffer, Stride, 0);
+    }
+
+    internal BitmapSource ReadFrame(int frame)
+    {
         var (offset, length) = frames[frame];
         var pool = System.Buffers.ArrayPool<byte>.Shared;
         var compressed = pool.Rent(length);
@@ -359,8 +356,8 @@ internal sealed class OutbreakMovie
             var jpeg = decoder.Frames[0];
             if (jpeg.PixelWidth != Width || jpeg.PixelHeight != Height)
                 throw new InvalidDataException("Incorrect background frame dimensions.");
-            var pixels = new FormatConvertedBitmap(jpeg, PixelFormats.Bgr32, null, 0);
-            pixels.CopyPixels(buffer, Stride, 0);
+            jpeg.Freeze();
+            return jpeg;
         }
         finally { pool.Return(compressed); }
     }
