@@ -1,6 +1,10 @@
 {
   "format": 1,
   "files": [
+    "tools/client-launcher/server/Install.cs",
+    "tools/client-launcher/server/Update-Server.ps1",
+    "tools/client-launcher/server/build.py",
+    "tests/client-launcher-ui/verify_room_release.py",
     "tools/client-launcher/AppUpdate.cs",
     "tools/client-launcher/SceneAudio.cs",
     "tools/client-launcher/publish_app.py",
