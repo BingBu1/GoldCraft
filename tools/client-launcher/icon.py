@@ -1,8 +1,8 @@
-"""Package a hand-finished cracked-skull launcher mark for Windows."""
+"""Package the rain portrait and legacy launcher marks for Windows."""
 import argparse
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+from PIL import Image, ImageColor, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
@@ -96,13 +96,104 @@ def scream_mark(source):
     return result
 
 
-def write_icon(output, source=None, scream=False):
+def cat_mark(source):
+    """Validate and clean the transparent master before scaling in premultiplied RGBA."""
+    with Image.open(source) as plate:
+        if plate.width != plate.height or plate.width < 512 or 'A' not in plate.getbands():
+            raise ValueError("The cat plate must be a square RGBA portrait at least 512 px wide.")
+        art = plate.convert("RGBA")
+    alpha = art.getchannel("A").point(lambda v: v if v >= 8 else 0)
+    if alpha.getextrema() != (0, 255) or any(alpha.getpixel((x, y)) for x in (0, art.width-1)
+                                             for y in (0, art.height-1)):
+        raise ValueError("The cat needs a transparent surround.")
+    art.putalpha(alpha)
+    return art.resize((1254, 1254), Image.Resampling.LANCZOS)
+
+
+def tiny_eyes(icon):
+    """Optical corrections at the three sizes where the pupil is under one pixel."""
+    # Left to right, the blue near eye and the foreshortened amber eye.
+    patterns = {
+        16: ((6, 6, (" -- ", "WBPB", "BLPB", ".LH.")),
+             (11, 6, (".-.", "WPB", "BPB", ".L."))),
+        20: ((7, 8, (".---.", "W+PPB", "BBPPB", ".LPLH", " .LL ")),
+             (13, 7, (" .-.", ".W+B", ".BPB", ".LLH", " .L."))),
+        24: ((9, 10, (".+---.", "BWPPBB", "BBPPBL", ".LLPLH", " .LLL.")),
+             (17, 9, (".--.", "W+PB", "BBPB", "BLPL", ".HL."))),
+    }
+    for (x, y, pattern), colors in zip(patterns[icon.width], (
+            ("#5777B7", "#80BDFF", "#B6DDFF", "#E5F2FF"),
+            ("#AF5822", "#FF9930", "#FFCB50", "#FFF1AB"))):
+        ink = dict(zip("-BLH", colors))
+        ink.update({"P": "#1B1626", "W": "#FCF5E5", "+": "#DDD8DD", ".": "#433852"})
+        for dy, row in enumerate(pattern):
+            for dx, key in enumerate(row):
+                if key != " ":
+                    icon.putpixel((x+dx, y+dy), ImageColor.getrgb(ink[key]) + (255,))
+
+
+def portrait_size(master, size):
+    """Recover individual droplets and eye glints below the size of the desktop mark."""
+    art = master
+    if size <= 64:
+        art = master.copy()
+        d = ImageDraw.Draw(art)
+        strength = min(1., 20 / size)
+
+        def oval(x, y, w, h, ink):
+            d.ellipse((x-w, y-h, x+w, y+h), fill=ink)
+
+        if size > 24:
+            # Preserve the original irises, slit pupils and eyelid contours.
+            for x, y, rx, ry, bias in ((618, 618, 124, 105, 0), (991, 580, 74, 94, -7)):
+                src = master.crop((x-rx, y-ry, x+rx, y+ry))
+                factor = 1 + (.48 if bias else .30)*strength
+                w, h = round(rx*factor), round(ry*factor)
+                face = src.resize((2*w, 2*h), Image.Resampling.LANCZOS)
+                face = ImageEnhance.Color(face).enhance(1.37)
+                face = ImageEnhance.Brightness(face).enhance(1.14)
+                mask = Image.new("L", face.size)
+                ImageDraw.Draw(mask).ellipse((0,0,2*w-1,2*h-1), fill=255)
+                art.paste(face, (x-w+bias, y-h), mask.filter(ImageFilter.GaussianBlur(5)))
+        # Reinforce the red bead below the chin and the trail on the near cheek.
+        for x, y, r in ((586,301,19), (138,530,18), (362,942,19), (822,1206,20)):
+            radius = r * (1 + strength * 1.35)
+            oval(x, y, radius, radius*1.13, "#EE2240")
+            oval(x-3, y-radius*.38, radius*.48, radius*.33, "#FFDDD3")
+        d.line([(421,714), (362,820), (362,941)], fill="#CD1939", width=round(7+23*strength))
+    # Subpixel rose backlight supports the near-black ears on a dark taskbar.
+    target = size * 4
+    pad = max(1, round(target * .013))
+    ink = art.resize((target-2*pad, target-2*pad), Image.Resampling.LANCZOS)
+    high = Image.new("RGBA", (target, target))
+    high.alpha_composite(ink, (pad, pad))
+    rim = high.getchannel("A").filter(ImageFilter.MaxFilter(5 if size < 64 else 7))
+    base = Image.new("RGBA", high.size, "#F38593")
+    base.putalpha(rim.point(lambda a: round(a * (.79 if size <= 32 else .54))))
+    base.alpha_composite(high)
+    result = base.resize((size, size), Image.Resampling.LANCZOS)
+    if size <= 24:
+        tint = result.copy()
+        tiny_eyes(tint)
+        result = Image.blend(result, tint, .76)
+    return result
+
+
+def write_icon(output, source=None, scream=False, cat=False):
     output.parent.mkdir(parents=True, exist_ok=True)
+    if cat and (scream or source is None):
+        raise ValueError("--cat requires a transparent portrait via --source.")
     if scream and source is None:
         raise ValueError("--scream requires the woodcut plate via --source.")
-    master = scream_mark(source) if scream else painted_mark(source) if source else draw_mark()
+    if cat:
+        master = cat_mark(source)
+    else:
+        master = scream_mark(source) if scream else painted_mark(source) if source else draw_mark()
     frames = []
     for size in SIZES:
+        if cat:
+            frames.append(portrait_size(master, size))
+            continue
         ink = master
         if scream and size <= 64:
             ink = master.copy()
@@ -116,13 +207,19 @@ def write_icon(output, source=None, scream=False):
     with Image.open(output) as ico:
         if ico.ico.sizes() != {(v,v) for v in SIZES}:
             raise ValueError("Windows ICO did not retain all authored sizes.")
+        for frame in frames:
+            saved = ico.ico.getimage(frame.size).convert("RGBA")
+            if saved.tobytes() != frame.tobytes():
+                raise ValueError(f"ICO did not retain the original {frame.width} px drawing.")
     print("Prepared nine Windows ICO frames from 16 to 256 px.")
 
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output",type=Path,required=True)
-    parser.add_argument("--source",type=Path,help="Optional transparent painted skull artwork.")
-    parser.add_argument("--scream", action="store_true", help="Prepare the red-eyed woodcut.")
+    parser.add_argument("--source",type=Path,help="Transparent portrait or vintage artwork.")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--cat", action="store_true", help="Prepare the blue and amber rain portrait.")
+    selection.add_argument("--scream", action="store_true", help="Prepare the red-eyed woodcut.")
     options = parser.parse_args()
-    write_icon(options.output, options.source, options.scream)
+    write_icon(options.output, options.source, options.scream, options.cat)

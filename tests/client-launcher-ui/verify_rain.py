@@ -10,6 +10,30 @@ import cv2 as cv
 import numpy as np
 
 
+def inspect_icon(path):
+    """Decode each shell size independently, including the pixel-art eye corrections."""
+    from PIL import Image
+    expected = {16, 20, 24, 32, 40, 48, 64, 128, 256}
+    regions = {}
+    with Image.open(path) as ico:
+        assert ico.format == 'ICO' and ico.ico.sizes() == {(n, n) for n in expected}
+        for n in sorted(expected):
+            image = np.asarray(ico.ico.getimage((n, n)).convert("RGBA")).astype('int16')
+            red, green, blue, alpha = image.transpose(2, 0, 1)
+            assert not alpha[::n-1, ::n-1].any() and .42 < np.mean(alpha > 127) < .66
+            y, x = (np.indices((n, n)) + .5) / n
+            cold = ((blue > 114) & (blue-red > 25) & (green > 75) & (alpha >= 185)
+                    & (abs(x-.5) < .15) & (abs(y-.50) < .14))
+            gold = ((red > 138) & (red-green > 23) & (green-blue > 25) & (alpha >= 185)
+                    & (abs(x-.78) < .12) & (abs(y-.46) < .14))
+            bead = ((red > 115) & (red-green > 53) & (red-blue > 30)
+                    & (alpha > 100) & (y > .89) & (x > .54))
+            regions[n] = [int(m.sum()) for m in (cold, gold, bead)]
+            assert cold.sum() >= max(5, n*n*.008) and gold.sum() >= max(3, n*n*.004)
+            assert bead.sum() >= max(2, n*n*.0015), n
+    return regions
+
+
 def inspect_foley():
     """Check the editor's cue interpretation and circular placement without field assets."""
     import tempfile
@@ -172,6 +196,9 @@ def verify(root):
 
 
 if __name__=='__main__':
-    inspect_foley()
-    if sys.argv[1:] != ['--foley-only']:
-        verify(Path(sys.argv[1]))
+    if len(sys.argv) == 3 and sys.argv[1] == '--icon':
+        print(json.dumps(inspect_icon(Path(sys.argv[2])), indent=2))
+    else:
+        inspect_foley()
+        if sys.argv[1:] != ['--foley-only']:
+            verify(Path(sys.argv[1]))

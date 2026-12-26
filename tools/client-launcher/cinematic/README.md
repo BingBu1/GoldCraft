@@ -1,6 +1,16 @@
 # 冰桑启动器 · 雨巷
 
-动态首页与特感海报独立。保留原有字标、封面和九尺寸图标。新片采用近距离斜后方跟拍，画稿和音频均在制作阶段离线处理。
+动态首页与特感海报独立。保留原有字标和静态海报。动态首页与九尺寸图标共用同一只黑猫的形象。新片采用近距离斜后方跟拍，画稿和音频均在制作阶段离线处理。
+
+## 雨中的黑猫图标
+
+使用回眸原画的近景重绘。输入为透明的正方形 RGBA 图，当前原稿 1254×1254。眼睛、双耳与下颌水珠的坐标固定在这张原稿上。更换构图时需要先调整 `portrait_size` 和 `tiny_eyes`。Windows 资源和 WPF 窗口使用同一个 `launcher.ico`。边长 64 像素及以下加强眼睛与红色水珠，16、20、24 像素另有逐像素的瞳孔和高光。打包会逐档回读比对。
+
+```bash
+python tools/client-launcher/icon.py --cat --source "$ART_ROOT/art10/coraleye.png" --output "$stage/icon/launcher.ico"
+python tests/client-launcher-ui/verify_rain.py --icon "$stage/icon/launcher.ico"
+LAUNCHER_ICON="$stage/icon/launcher.ico"
+```
 
 ## 原画和动画
 
