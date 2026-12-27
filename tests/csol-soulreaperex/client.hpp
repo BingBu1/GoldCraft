@@ -66,6 +66,14 @@ void SoulEffectChecks()
         auto& ring=temps.back();
         Check(ring.entity.model==&studioEffects[s::Ring] && ring.entity.origin[2]==(crouch?14:-2) &&
             ring.entity.angles[0]==0 && ring.frameMax==27 && ring.die==now+.5f);
+        Check((ring.flags&FTENT_FADEOUT) && ring.fadeSpeed==5 && ring.entity.baseline.renderamt==255);
+        now=ring.die+.1f;
+        ring.entity.curstate.renderamt=127;
+        PruneBeamEffects();
+        Check(BeamEffectIdentity(&ring.entity));
+        now=ring.die+.2f;
+        PruneBeamEffects();
+        Check(!BeamEffectIdentity(&ring.entity));
     }
     struct Sample {float distance; int segments;};
     constexpr Sample shots[]={{1394.13f,5},{1352.17f,5},{1365.62f,5},{1361.16f,5},
@@ -83,9 +91,25 @@ void SoulEffectChecks()
             Check(seg.entity.model==&studioEffects[i?s::PillarSecond:s::Pillar] && seg.frameMax==31);
             Check(std::abs(seg.entity.origin[0]-(120.f+314.96f*i))<.01f && seg.entity.origin[1]==27 &&
                 seg.entity.origin[2]==30 && seg.entity.angles[0]==0 && seg.entity.angles[1]==0);
+            Check(seg.entity.baseline.origin[0]==1 && seg.entity.baseline.origin[1]==0 && !seg.entity.baseline.origin[2]);
             Check(BeamEffectIdentity(&seg.entity) && std::abs(seg.entity.curstate.scale-48.f/7)<.001f &&
                 seg.die==now+.97f);
         }
+        // The network clock can lead the interpolated render clock. A
+        // pre-birth callback must not revoke any of the new segments.
+        const float eventTime=now;
+        now-=.008f;
+        PruneBeamEffects();
+        for (int i=0; i<shot.segments; ++i)
+        {
+            auto& seg=temps[at+i];
+            Check(seg.callback!=nullptr);
+            seg.callback(&seg,.016f,now);
+            Check(BeamEffectIdentity(&seg.entity) && !(seg.flags&FTENT_NOMODEL));
+        }
+        DrawBeamgunTracers();
+        ClearBeamCapture();
+        now=eventTime;
         send(s::Event::Holster,1,0,0);
         DrawBeamgunTracers();
         Check(beamFrames==std::vector<int>{0} && !beamVertices.empty() && beamVertices.front()[0]==120);
@@ -118,9 +142,164 @@ void SoulEffectChecks()
     Check(effectPaths.size()==paths);
     EndBeamCapture();
     Check(!BeamEffectIdentity(&first));
+    // A real sprite callback must keep a local jade hidden until the camera
+    // moves behind the owner, then recompute all slots from owner yaw.
+    SetupBeamCapture();
+    temps.clear();
+    engine.pEfxAPI=&fx;
+    static bool exhausted{};
+    fx.R_TempSprite=[](float*,float*,float scale,int index,int mode,int,float,float life,int flags)->TEMPENTITY*
+    {
+        if (exhausted) return nullptr;
+        auto& t=temps.emplace_back();
+        t.entity.model=&beamSprite;
+        t.entity.curstate.scale=scale;
+        t.entity.curstate.rendermode=mode;
+        t.entity.curstate.modelindex=index;
+        t.die=now+life;
+        t.flags=flags;
+        return &t;
+    };
+    auto receive=[](s::Event event,int owner,int jade)
+    {
+        std::array<unsigned char,s::EventBytes> bytes{static_cast<unsigned char>(owner),
+            static_cast<unsigned char>(event),static_cast<unsigned char>(jade)};
+        Check(messages.at(s::Message)(s::Message,int(bytes.size()),bytes.data())==1);
+    };
+    now=36;
+    players[1].model=players[2].model=&effectModel;
+    players[1].curstate.weaponmodel=players[2].curstate.weaponmodel=1;
+    players[1].curstate.solid=players[2].curstate.solid=3;
+    receive(s::Event::Draw,1,27);
+    Check(temps.size()==3);
+    auto tick=[](TEMPENTITY& t) { Check(t.callback!=nullptr); t.callback(&t,.01f,now); };
+    for(auto& t:temps)
+    {
+        Check(t.frameMax==45 && t.die>now+60 && t.entity.curstate.rendermode==kRenderTransTexture &&
+              t.entity.curstate.scale==.03f && t.entity.curstate.framerate==30 && !t.entity.curstate.renderamt);
+        tick(t);
+        Check((t.flags&FTENT_NOMODEL) && t.entity.curstate.renderamt==5);
+    }
+    auto close=[](float a,float b){return std::abs(a-b)<.001f;};
+    testThirdPerson=1;
+    for(auto& t:temps) { tick(t);Check(!(t.flags&FTENT_NOMODEL)); }
+    Check(close(temps[0].entity.origin[0],-10) && close(temps[0].entity.origin[1],10) &&
+          close(temps[0].entity.origin[2],16) && close(temps[1].entity.origin[1],-5) &&
+          close(temps[1].entity.origin[2],24.660254f) && close(temps[2].entity.origin[2],7.339746f));
+    now+=.9f;
+    players[1].origin[0]=23;
+    players[1].angles[1]=90;
+    for(int i=0;i<52;++i)tick(temps[0]);
+    Check(close(temps[0].entity.origin[0],23) && close(temps[0].entity.origin[1],-10) &&
+          close(temps[0].entity.origin[2],26) && temps[0].entity.curstate.renderamt==255);
+    receive(s::Event::Charge,1,18);
+    tick(temps[1]);Check(close(temps[1].entity.origin[2],6));
+    receive(s::Event::Charge,1,27);
+    Check(temps.size()==5);
+    tick(temps[2]);Check(temps[2].die==now && (temps[2].flags&FTENT_NOMODEL));
+    tick(temps[4]);Check(temps[4].frameMax==27 && temps[4].entity.curstate.scale==.1f &&
+        close(temps[4].entity.origin[2],16) && close(temps[4].die,now+1));
+    receive(s::Event::Holster,1,27);
+    tick(temps[0]);Check(temps[0].die==now);
+    testThirdPerson=0;
+    receive(s::Event::Draw,2,9);
+    Check(temps.size()==6);
+    tick(temps.back());Check(!(temps.back().flags&FTENT_NOMODEL));
+    players[2].curstate.messagenum=70;
+    tick(temps.back());Check((temps.back().flags&FTENT_NOMODEL) && temps.back().die>now);
+    players[2].curstate.messagenum=players[1].curstate.messagenum;
+    tick(temps.back());Check(!(temps.back().flags&FTENT_NOMODEL));
+    players[2].curstate.effects=EF_NODRAW;
+    tick(temps.back());Check(temps.back().die==now);
+    players[2].curstate.effects=0;
+    exhausted=true;
+    receive(s::Event::Draw,2,18);
+    Check(temps.size()==6);
+    exhausted=false;
+    receive(s::Event::Charge,2,18);
+    Check(temps.size()==8);
+    receive(s::Event::Charge,2,18);
+    Check(temps.size()==8);
+    WeaponVideoInit();
+    SoulFrame();
+    Check(temps.size()==10);
+    tick(temps[6]);Check(temps[6].die==now);
+    tick(temps[8]);Check(temps[8].die>now);
+    players[2].curstate.weaponmodel=0;
+    tick(temps[8]);Check(temps[8].die==now);
+    receive(s::Event::Holster,2,18);
+    tick(temps[9]);Check(temps[9].die==now);
+    EndBeamCapture();
     engine.pEfxAPI=nullptr;
     weaponView.model=nullptr;
     temps.clear();
+}
+void SoulSoundChecks()
+{
+    namespace s=csol::soul;
+    static int heard,other;
+    static bool enabled=true;
+    heard=other=0;
+    event_api_t ev{};
+    auto* savedApi=engine.pEventAPI;
+    auto savedLocal=engine.GetLocalPlayer;
+    auto savedCvar=engine.pfnGetCvarFloat;
+    auto savedRand=engine.pfnRandomLong;
+    ev.EV_PlaySound=[](int id,float*,int channel,const char* path,float volume,float attenuation,int,int pitch)
+    {
+        Check(!std::strcmp(path,s::Sounds[0]) && channel==CHAN_WEAPON && pitch==109 && volume==1 && attenuation==.64f);
+        if (id==1)++heard;else ++other;
+    };
+    engine.pEventAPI=&ev;
+    engine.pfnRandomLong=[](int lo,int hi){Check(lo==0 && hi==15);return hi;};
+    engine.pfnGetCvarFloat=[](const char* key)->float{return std::strcmp(key,"cl_lw") || enabled ? 1.f : 0.f;};
+    players[1].index=1;
+    engine.GetLocalPlayer=[]()->cl_entity_t*{return &players[1];};
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({s::Id,1,80,200,10}));
+    auto send=[](s::Event e,int owner,int jade)
+    {
+        unsigned char b[s::EventBytes]{static_cast<unsigned char>(owner),static_cast<unsigned char>(e),
+            static_cast<unsigned char>(jade)};
+        Check(messages.at(s::Message)(s::Message,sizeof(b),b)==1);
+    };
+    send(s::Event::Draw,1,0);
+    auto fire=[](int index,int run)
+    {
+        local_state_t src{};
+        src.client.m_iId=src.weapondata[0].m_iId=s::Id;
+        src.client.health=100;src.client.viewmodel=42;src.client.iuser3=1;
+        s::State state;state.clip=s::Clip-index;state.jade=index;
+        s::Write(state,src.weapondata[0]);
+        auto dest=src;
+        usercmd_t cmd{};cmd.msec=10;cmd.buttons=IN_ATTACK;
+        WeaponPostRunCmd(&src,&dest,&cmd,run,now,20+index);
+        Check(dest.weapondata[0].m_iClip==s::Clip-index-1);
+    };
+    fire(0,0);Check(!heard);
+    fire(0,1);Check(heard==1);
+    fire(0,1);fire(0,0);Check(heard==1);
+    now+=.19f;fire(1,1);Check(heard==2);
+    send(s::Event::Fire,2,1);Check(heard==2 && other==1);
+    send(s::Event::Fire,1,1);
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({16,1,12,52,0}));
+    send(s::Event::Fire,1,2);Check(heard==2);
+    send(s::Event::Holster,1,2);
+    Send(WeaponCurrentMessage,EncodeWeaponCurrent({s::Id,1,78,200,10}));
+    send(s::Event::Draw,1,2);
+    enabled=false;fire(2,1);Check(heard==2);
+    send(s::Event::Fire,1,3);Check(heard==3);
+    enabled=true;engine.pEventAPI=nullptr;fire(3,1);
+    engine.pEventAPI=&ev;send(s::Event::Fire,1,4);Check(heard==4);
+    fire(10,1);
+    send(s::Event::Fire,1,2); // auto-launched nine jade units between commands
+    Check(heard==5);
+    fire(11,1);
+    send(s::Event::Holster,1,3);
+    send(s::Event::Draw,1,0);
+    send(s::Event::Fire,1,1);
+    Check(heard==7); // retire an unconfirmed prediction when the weapon left
+    engine.pEventAPI=savedApi;engine.GetLocalPlayer=savedLocal;
+    engine.pfnGetCvarFloat=savedCvar;engine.pfnRandomLong=savedRand;
 }
 int SoulPredictionChecks()
 {
@@ -283,6 +462,7 @@ int SoulPredictionChecks()
         Check(messages.at(s::Message)(s::Message,16,packet.data())==0);
         packet[offset]=saved;
     }
+    SoulSoundChecks();
     SoulEffectChecks();
     ResetWeapons(true);
     Check(SoulViewSkin(&weaponView)==-1);

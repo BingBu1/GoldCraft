@@ -58,11 +58,19 @@ std::array<OwnedEffect,256> ownedEffects;
 int ownedGeneration{};
 
 void UpdateEffect(TEMPENTITY* entity, float, float now);
+// Messages use packet time. The immediately following interpolated frame
+// can precede creation even though the same live tempent still owns the slot.
 bool Owns(const OwnedEffect& effect, double now)
 {
-    return effect.temp && effect.temp->callback==UpdateEffect && effect.temp->entity.model==effect.model &&
-        effect.temp->entity.curstate.iuser2==effect.generation && effect.temp->entity.curstate.animtime==effect.birth &&
-        !(effect.temp->flags&FTENT_NOMODEL) && now>=effect.birth && now<effect.temp->die;
+    const auto* temp=effect.temp;
+    if(!temp || temp->callback!=UpdateEffect || temp->entity.model!=effect.model ||
+        temp->entity.curstate.iuser2!=effect.generation || temp->entity.curstate.animtime!=effect.birth ||
+        (temp->flags&FTENT_NOMODEL))return false;
+    if(now<temp->die)return true;
+    // 02A42253..02A422B4. For a fading tempent die starts the fade.
+    // Keep routing it through its own materials until the last visible frame.
+    if(!(temp->flags&FTENT_FADEOUT) || !(temp->fadeSpeed>0))return false;
+    return temp->entity.baseline.renderamt*(1.f+float(temp->die-now)*temp->fadeSpeed)>=1.f;
 }
 void ForgetEffects()
 {
@@ -88,7 +96,8 @@ void UpdateEffect(TEMPENTITY* entity, float dt, float now)
         if(effect.follow)Follow(entity,dt,now);
         return;
     }
-    entity->die=now;entity->flags|=FTENT_NOMODEL;
+    entity->die=now;
+    entity->flags=(entity->flags&~FTENT_FADEOUT)|FTENT_NOMODEL;
 }
 void RegisterEffect(TEMPENTITY* entity, bool follow)
 {
@@ -98,7 +107,11 @@ void RegisterEffect(TEMPENTITY* entity, bool follow)
     for(auto& effect:ownedEffects)if(effect.temp==entity || !Owns(effect,now))
     {if(effect.temp)ForgetSceneEntity(&effect.temp->entity);effect={};}
     auto slot=std::find_if(ownedEffects.begin(),ownedEffects.end(),[](const OwnedEffect& e){return !e.temp;});
-    if(slot==ownedEffects.end()){entity->die=float(now);entity->flags|=FTENT_NOMODEL;return;}
+    if(slot==ownedEffects.end()){
+        entity->die=float(now);
+        entity->flags=(entity->flags&~FTENT_FADEOUT)|FTENT_NOMODEL;
+        return;
+    }
     ownedGeneration=ownedGeneration==INT_MAX?1:ownedGeneration+1;
     entity->entity.curstate.iuser2=ownedGeneration;
     *slot={entity,entity->entity.model,ownedGeneration,entity->entity.curstate.animtime,follow};
@@ -286,7 +299,7 @@ void QueueWeaponBeam(model_t* sprite, const std::array<float,3>& start,
     if(!sprite || sprite->type!=mod_sprite || sprite->numframes<1 || !engine.GetClientTime)return;
     const double now=engine.GetClientTime();
     auto slot=std::find_if(chargedBeams.begin(),chargedBeams.end(),[&](const ChargedBeam& beam){
-        return !beam.sprite || now<beam.birth || now>=beam.die;
+        return !beam.sprite || now>=beam.die;
     });
     if(slot!=chargedBeams.end())*slot={sprite,start,end,float(now),float(now+life),width,brightness,fps};
 }
@@ -346,7 +359,8 @@ void DrawBeamgunTracers()
         for(auto& beam:chargedBeams)
         {
             if(!beam.sprite)continue;
-            if(now<beam.birth || now>=beam.die){beam={};continue;}
+            if(now>=beam.die){beam={};continue;}
+            if(now<beam.birth)continue;
             // The engine advances frequency once per render frame. Secondary
             // views must use the same age, rather than consume the fade again.
             if(beam.lastFrame!=now){beam.frequency+=std::max(0.f,view.frametime);beam.lastFrame=now;}

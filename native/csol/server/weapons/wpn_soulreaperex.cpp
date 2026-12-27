@@ -66,7 +66,8 @@ bool Alive(const CCSOLScenarioMonster* target, const CCSOLMonsterPool& pool, int
     return target && pool.Borrowed(*target) && target->Type() &&
         target->pev->deadflag == DEAD_NO && target->pev->health > 0 &&
         target->pev->takedamage != DAMAGE_NO && !(target->pev->flags & FL_KILLME) &&
-        target->pev->team != team && target->Type()->propensity == 0;
+        target->pev->team != team && (target->Type()->propensity == 0 ||
+        (target->Type()->propensity == 2 && target->Type()->priority == 2 && target->Type()->skill >= 1000));
 }
 Vector MonsterCenter(const CCSOLScenarioMonster& monster)
 {
@@ -122,7 +123,8 @@ public:
         { return m_pPlayer == &player && pev->owner == player.edict(); }
     bool RestoreInventorySnapshot(const goldcraft::inventory::Snapshot&) noexcept override;
     void Advance(float seconds, std::uint64_t generation);
-    void Reset(bool detached = false);
+    void Reset(bool detached = false, bool spawn = false);
+    bool CarryEnergy(std::uint64_t next) const;
     void Pull();
     void Push();
     void Notify(Event event, const Vector& from, const Vector& to, int flags = 0, bool personal = false);
@@ -278,11 +280,27 @@ void CSoulReaperEX::Spawn()
     FallInit();
     CBasePlayerWeapon::Spawn();
 }
-void CSoulReaperEX::Reset(bool detached)
+bool CSoulReaperEX::CarryEnergy(std::uint64_t next) const
 {
+    // The scenario advances the map generation before respawning survivors.
+    // A replay unlinks the old inventory. Never transfer state by player slot.
+    return round && next == round + 1 && m_pPlayer && m_pPlayer->m_bNotKilled &&
+        !m_pPlayer->has_disconnected && m_pPlayer->pev->deadflag == DEAD_NO && m_pPlayer->pev->health > 0 &&
+        pev->owner == m_pPlayer->edict() && Equipped(*m_pPlayer) == this;
+}
+void CSoulReaperEX::Reset(bool detached, bool spawn)
+{
+    bool carry = false;
+    if (spawn && !detached && round && m_pPlayer && !m_pPlayer->m_iNumSpawns)
+        if (const auto rt = Runtime()) carry = CarryEnergy(rt->session->Map().RoundGeneration());
+    const int energy = carry ? saved.state.energy : 0;
     saved = {};
+    saved.state.energy = energy;
     saved.shield.Reset(gpGlobals->time);
-    firing = hit = committed = refresh = false;
+    firing = hit = committed = false;
+    // Native Spawn can preserve the active item without calling Deploy.
+    // Refresh remote jade and mode state once the new life is established.
+    refresh = carry;
     inFlight = life = 0;
     round = 0;
     flights = {};
@@ -349,6 +367,7 @@ BOOL CSoulReaperEX::Deploy()
             const_cast<char*>("ak47"), UseDecrement()) || !call.Current()) return FALSE;
     m_pPlayer->m_flNextAttack = s::DrawTime;
     saved.deployed = true;
+    refresh = false;
     Push();
     Notify(Event::Draw, m_pPlayer->pev->origin, g_vecZero, saved.notified);
     return call.Current() ? TRUE : FALSE;
@@ -360,6 +379,7 @@ void CSoulReaperEX::Holster(int skip)
     Pull();
     saved.state.Holster();
     saved.deployed = false;
+    refresh = false;
     Push();
     Notify(Event::Holster, m_pPlayer->pev->origin, g_vecZero);
     if (call.Current(false)) CBasePlayerWeapon::Holster(skip);
@@ -730,7 +750,14 @@ void CSoulReaperEX::Advance(float seconds, std::uint64_t generation)
     if (life != m_pPlayer->m_iNumSpawns || round != generation)
     {
         const bool stale = life || round;
-        if (stale) Reset();
+        if (stale)
+        {
+            // Some hosts advance without invoking native Spawn. The ordinary
+            // spawn path already cleared life and round and skips this branch.
+            const int energy = CarryEnergy(generation) ? saved.state.energy : 0;
+            Reset();
+            saved.state.energy = energy;
+        }
         saved.deployed = m_pPlayer->m_pActiveItem == this;
         life = m_pPlayer->m_iNumSpawns;
         round = generation;
@@ -831,7 +858,7 @@ bool CSOL_SoulGuardBlocks(CBasePlayer& player, float damage)
 }
 void CSOL_ResetSoul(CBasePlayerWeapon& w, bool detached)
 {
-    if (CSOL_IsSoul(w)) static_cast<CSoulReaperEX&>(w).Reset(detached);
+    if (CSOL_IsSoul(w)) static_cast<CSoulReaperEX&>(w).Reset(detached, !detached);
 }
 void CSOL_PackSoul(CBasePlayerWeapon& w, weapon_data_s& data)
 {

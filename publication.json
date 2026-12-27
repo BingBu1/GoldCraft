@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "amxx/tests/csol/soul_field.sma",
     "tools/client-launcher/cinematic/downpour.py",
     "tools/client-launcher/cinematic/shot_timing.py",
     "tests/client-launcher-ui/verify_exe_icon.py",

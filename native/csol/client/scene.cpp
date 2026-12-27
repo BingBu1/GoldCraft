@@ -698,7 +698,12 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubm
     const int skin=std::clamp(int(ent->curstate.skin),0,h.numskinfamilies-1);
     // Alpha is shared across meshes in file order, with body overrides scoped
     // to one group, matching the verified engine material-loop trace.
-    float materialAlpha=1,savedAlpha=1;int lastGroup=-1;bool bodyAlpha=false;
+    // Only registered world effects reach this pass without a weapon wrapper.
+    // The engine updates renderamt throughout the activation ring's fade.
+    const float opacity=world && !wrapper && ent->curstate.rendermode==kRenderTransTexture &&
+        ent->curstate.renderamt<255 && BeamEffectIdentity(ent)
+        ? std::clamp(ent->curstate.renderamt,0,255)/255.f : 1.f;
+    float materialAlpha=opacity,savedAlpha=opacity;int lastGroup=-1;bool bodyAlpha=false;
     for(int pass=0;pass<2;++pass)
     {
     if(onlyPass>=0 && onlyPass!=pass)continue;

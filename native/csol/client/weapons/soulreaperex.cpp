@@ -13,9 +13,12 @@
 #include <in_buttons.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <ostream>
+#include <limits>
+#include <numbers>
 
 namespace csol::client
 {
@@ -35,13 +38,48 @@ struct Viewer
 struct Stats
 {
     unsigned predicted{}, received{}, rejected{}, draws{}, casts{}, launches{}, counters{}, segments{};
+    unsigned shots{}, localSounds{}, confirmations{}, fallbackSounds{};
+    float minGap{}, maxGap{};
 } stats;
+// CSOSoul events are reliable and ordered. Track the actual local sound
+// submissions until Fire arrives. A weapon switch may overtake the message
+// locally, so retire at the reliable holster/draw boundary, not on HUD change.
+struct ShotSounds
+{
+    // A server-side auto launch can spend jade while the trigger stays
+    // down. The confirmed jade count cannot identify a particular bullet.
+    int owner{}, clip{-1};
+    unsigned count{};
+    std::chrono::steady_clock::time_point last{};
+    bool Has(int who, int remaining) const
+    {
+        return count && owner == who && clip == remaining;
+    }
+    void Add(int who, int remaining)
+    {
+        if (owner != who) Clear();
+        owner = who;
+        clip = remaining;
+        if (count < s::Clip) ++count;
+    }
+    bool Confirm(int who)
+    {
+        if (!count || owner != who) return false;
+        --count;
+        return true;
+    }
+    void Clear() { *this = {}; }
+} sounds;
 SCREENINFO screen{};
 std::array<int, std::size(s::Visuals)> models{};
 std::array<model_t*, std::size(s::Visuals)> visuals{};
 bool prepared{};
 std::array<unsigned,33> generation{};
 std::array<int,33> charges{};
+// Remember the active instance of each slot. A shot may consume and refill
+// the same slot before the next TEMPENTITY update.
+using OrbSlots = std::array<TEMPENTITY*,s::MaxJade/s::JadeCost>;
+std::array<OrbSlots,33> orbit{};
 float Time() { return engine.GetClientTime ? float(engine.GetClientTime()) : 0; }
 bool Selected()
 {
@@ -58,11 +96,19 @@ void ClearPresentation()
     local.model = local.jade = 0;
     local.orb = -1;
 }
+void ForgetOrbs(int owner)
+{
+    ++generation[owner];
+    charges[owner] = 0;
+    orbit[owner] = {};
+}
 void Reset()
 {
     ReleaseSoulHud();
     for (auto& value : generation) ++value;
     charges = {};
+    orbit = {};
+    sounds.Clear();
     models = {};
     visuals = {};
     screen = {};
@@ -72,6 +118,8 @@ void Reset()
 void Video()
 {
     ReleaseSoulHud();
+    for (auto& value : generation) ++value;
+    orbit = {};
     models = {};
     visuals = {};
     screen = {};
@@ -89,27 +137,53 @@ void Receive(const WeaponCurrent& value)
     local.current = value;
     local.valid = false;
 }
+bool FirstPerson(int owner)
+{
+    const auto* localPlayer = engine.GetLocalPlayer ? engine.GetLocalPlayer() : nullptr;
+    return localPlayer && localPlayer->index == owner && !CameraIsThirdPerson();
+}
 void Follow(TEMPENTITY* temp, float, float now)
 {
     const int owner = temp->clientIndex;
+    const int slot = temp->entity.curstate.iuser1;
     auto* player = owner > 0 && owner <= 32 && engine.GetEntityByIndex ? engine.GetEntityByIndex(owner) : nullptr;
-    if (!player || !player->model || (player->curstate.effects & EF_NODRAW) ||
-        unsigned(temp->entity.curstate.iuser2) != generation[owner] ||
-        (temp->entity.curstate.iuser1 > 0 && temp->entity.curstate.iuser1 > charges[owner]))
+    const auto* viewer = engine.GetLocalPlayer ? engine.GetLocalPlayer() : nullptr;
+    const bool self = viewer && owner == viewer->index;
+    const bool valid = player && player->model && unsigned(temp->entity.curstate.iuser2) == generation[owner] &&
+        (slot < 0 || (slot < charges[owner] && orbit[owner][slot] == temp));
+    // A remote owner can leave our visible set before the reliable holster.
+    if (valid && !self && viewer && player->curstate.messagenum != viewer->curstate.messagenum)
     {
+        temp->flags |= FTENT_NOMODEL;
+        return;
+    }
+    if (!valid || (player->curstate.effects & EF_NODRAW) || player->curstate.spectator ||
+        (!self && (!player->curstate.weaponmodel || !player->curstate.solid)))
+    {
+        if (valid && slot >= 0) orbit[owner][slot] = nullptr;
         temp->die = now;
         temp->flags |= FTENT_NOMODEL;
         return;
     }
-    std::copy_n(player->origin, 3, temp->entity.origin);
-    if (const int slot = temp->entity.curstate.iuser1)
+    float side = 0, up = 16;
+    if (slot >= 0)
     {
-        const float angle = (player->angles[1] + 180 + (slot-2)*50) * .01745329252f;
-        temp->entity.origin[0] += 25.f * std::cos(angle);
-        temp->entity.origin[1] += 25.f * std::sin(angle);
-        temp->entity.origin[2] += 28.f;
+        // 028F52E0: quantize the summed phase to whole degrees, not time
+        // per slot. Redistribution after spending a jade uses the new count.
+        const double angle = int(now*100.f + float((360/charges[owner])*slot)) / 180. * std::numbers::pi;
+        side = float(std::cos(angle)*10.);
+        up = float(16. + std::sin(angle)*10.);
+        auto& alpha = temp->entity.curstate.renderamt;
+        alpha = std::min(255,alpha+5);
     }
-    else std::copy_n(player->angles, 3, temp->entity.angles);
+    const float yaw = float(double(player->angles[1]/180.f)*std::numbers::pi);
+    const float sine = float(std::sin(double(yaw))), cosine = float(std::cos(double(yaw)));
+    auto& p = temp->entity.origin;
+    p[0] = (-10.f*cosine - side*sine) + player->origin[0];
+    p[1] = (-10.f*sine + side*cosine) + player->origin[1];
+    p[2] = player->origin[2] + up;
+    if (self && !CameraIsThirdPerson()) temp->flags |= FTENT_NOMODEL;
+    else temp->flags &= ~FTENT_NOMODEL;
 }
 constexpr float MetresPerUnit = .025400051847100258f;
 constexpr float BeamMetres = s::StrikeRadius * MetresPerUnit;
@@ -142,7 +216,7 @@ Ray Direction(int owner, const Point& start, const Point& end)
     result.distance = length;
     return result;
 }
-bool Model(s::Visual which, Point origin, const Point& angles, float life, float scale, int frames)
+bool Model(s::Visual which, Point origin, const Point& angles, float life, float scale, int frames, const Point& velocity = {})
 {
     auto* fx = engine.pEfxAPI;
     auto* model = visuals[which];
@@ -153,6 +227,8 @@ bool Model(s::Visual which, Point origin, const Point& angles, float life, float
     auto& state = ent.curstate;
     temp->flags = FTENT_PERSIST;
     temp->frameMax = float(frames);
+    // R_TempModel's second argument is integrated via baseline.origin.
+    std::copy_n(velocity.data(), 3, ent.baseline.origin);
     std::copy_n(origin.data(), 3, ent.origin);
     std::copy_n(origin.data(), 3, state.origin);
     std::copy_n(angles.data(), 3, ent.angles);
@@ -205,7 +281,7 @@ void Strike(int owner, bool self, Point from, Point to)
     {
         Point pos;
         for (int j = 0; j < 3; ++j) pos[j] = from[j] + ray.direction[j]*SegmentLength*i;
-        if (!Model(i ? s::PillarSecond : s::Pillar, pos, ray.angles, .97f, SegmentScale, 31)) break;
+        if (!Model(i ? s::PillarSecond : s::Pillar, pos, ray.angles, .97f, SegmentScale, 31, ray.direction)) break;
         ++stats.segments;
     }
 }
@@ -213,46 +289,79 @@ void Sprite(int owner, s::Visual which, Point p, float life, float scale, int sl
 {
     auto* fx = engine.pEfxAPI;
     if (!models[which] || !fx || !fx->R_TempSprite) return;
-    const int flags = FTENT_PERSIST | FTENT_SPRANIMATE | (slot ? FTENT_CLIENTCUSTOM | FTENT_SPRANIMATELOOP : 0);
-    auto* temp = fx->R_TempSprite(p.data(), velocity.data(), scale, models[which], kRenderTransAdd,
+    const bool attached = which == s::Sphere || which == s::SphereB;
+    const int flags = FTENT_PERSIST | FTENT_SPRANIMATE | (attached ? FTENT_CLIENTCUSTOM : 0) |
+        (which == s::Sphere ? FTENT_SPRANIMATELOOP : 0);
+    const int mode = attached ? kRenderTransTexture : kRenderTransAdd;
+    auto* temp = fx->R_TempSprite(p.data(), velocity.data(), scale, models[which], mode,
         kRenderFxNone, 1, life, flags);
     if (!temp) return;
-    temp->entity.curstate.framerate = 30;
-    if (slot)
+    auto& state = temp->entity.curstate;
+    state.framerate = 30;
+    if (attached)
     {
         temp->clientIndex = owner;
-        temp->entity.curstate.iuser1 = slot;
-        temp->entity.curstate.iuser2 = int(generation[owner]);
+        temp->frameMax = which == s::Sphere ? 45.f : 27.f;
+        state.iuser1 = slot;
+        state.iuser2 = int(generation[owner]);
+        state.animtime = Time();
+        state.renderamt = which == s::Sphere ? 0 : 255;
+        if (which == s::Sphere) orbit[owner][slot] = temp;
+        if (FirstPerson(owner)) temp->flags |= FTENT_NOMODEL;
         temp->callback = Follow;
     }
 }
-void Sound(int owner, int which, Point origin, int channel = CHAN_WEAPON)
+bool Sound(int owner, int which, Point origin, int channel = CHAN_WEAPON)
 {
     if (engine.pEventAPI && engine.pEventAPI->EV_PlaySound)
     {
-        const bool shot = which == 0 || which == 2;
+        const bool shot = which == 0 || which == 2 || which == 4;
         const int pitch = shot && engine.pfnRandomLong ? 94 + engine.pfnRandomLong(0,15) : 100;
         engine.pEventAPI->EV_PlaySound(owner, origin.data(), channel, s::Sounds[which], 1, shot ? .64f : .52f, 0, pitch);
+        return true;
     }
+    return false;
 }
-void Orbs(int owner, int jade, const Point& origin, bool firstPerson, float now, bool gained = true)
+void LocalShot(const s::State& value, const clientdata_t& src)
+{
+    const auto* player = engine.GetLocalPlayer ? engine.GetLocalPlayer() : nullptr;
+    if (!player || player->index < 1 || player->index > 32 || sounds.Has(player->index,value.clip) ||
+        (engine.pfnGetCvarFloat && engine.pfnGetCvarFloat("cl_lw") == 0)) return;
+    if (!Sound(player->index,0,{src.origin[0],src.origin[1],src.origin[2]})) return;
+    sounds.Add(player->index,value.clip);
+    ++stats.localSounds;
+    // Measure actual submissions in a continuous burst, independent of
+    // packet-time corrections, deliberate pauses and reloads.
+    const auto now = std::chrono::steady_clock::now();
+    if (sounds.last != std::chrono::steady_clock::time_point{})
+    {
+        const float gap = std::chrono::duration<float>(now-sounds.last).count();
+        if (!stats.minGap || gap < stats.minGap) stats.minGap = gap;
+        stats.maxGap = std::max(stats.maxGap,gap);
+    }
+    sounds.last = now;
+}
+void Orbs(int owner, int jade, const Point& origin, bool self, float now, bool gained = true)
 {
     const int count = jade / s::JadeCost;
-    if (count > charges[owner])
-    {
-        if (gained)
-        {
-            if (firstPerson) local.orb = now;
-            Sound(owner, 4, origin, CHAN_ITEM);
-        }
-        for (int i = charges[owner]; i < count; ++i)
-        {
-            Sprite(owner, s::Sphere, origin, 60, .12f, i+1);
-            if (gained) Sprite(owner, s::SphereB, origin, .6f, .12f, i+1);
-        }
-    }
+    const int previous = charges[owner];
     charges[owner] = count;
-    if (firstPerson) local.jade = jade;
+    for (int i=count; i<previous; ++i) orbit[owner][i] = nullptr;
+    // A full tempent pool may have rejected one slot. Retry only a missing
+    // slot on the next owner event, without a second pickup flash or sound.
+    for (int i=0; i<count; ++i)
+        if (!orbit[owner][i])
+            Sprite(owner, s::Sphere, origin, std::numeric_limits<float>::max(), .03f, i);
+    if (count > previous && gained)
+    {
+        if (self && !CameraIsThirdPerson())
+        {
+            local.orb = now;
+            Sound(owner, 4, origin, CHAN_AUTO);
+        }
+        else Sprite(owner, s::SphereB, origin, 1.f, .1f, -1);
+    }
+    if (self) local.jade = jade;
 }
 int Effect(const char*, int size, void* bytes)
 {
@@ -276,7 +385,9 @@ int Effect(const char*, int size, void* bytes)
     switch (event)
     {
     case Event::Fire:
-        Sound(owner, 0, from);
+        if (self) ++stats.shots;
+        if (self && sounds.Confirm(owner)) ++stats.confirmations;
+        else if (Sound(owner,0,from) && self) ++stats.fallbackSounds;
         Model(s::Fan, from, Direction(owner, from, to).angles, .35f, s::FanRange * MetresPerUnit / 5.f, 21);
         Orbs(owner, jade, from, self, now);
         break;
@@ -311,7 +422,8 @@ int Effect(const char*, int size, void* bytes)
         Strike(owner, self, from, to);
         break;
     case Event::Draw:
-        ++generation[owner]; charges[owner] = 0;
+        if (self) sounds.Clear();
+        ForgetOrbs(owner);
         if (self)
         {
             local.striking = (flags & s::DrawStrike) != 0;
@@ -321,8 +433,8 @@ int Effect(const char*, int size, void* bytes)
         Orbs(owner, jade, from, self, now, false);
         break;
     case Event::Holster:
-        ++generation[owner]; charges[owner] = 0;
-        if (self) ClearPresentation();
+        ForgetOrbs(owner);
+        if (self) { sounds.Clear(); ClearPresentation(); }
         break;
     case Event::Charge: Orbs(owner, jade, from, self, now); break;
     case Event::Bonus: Sprite(owner, s::Charging, from, .5f, .2f); break;
@@ -337,8 +449,8 @@ int Effect(const char*, int size, void* bytes)
         if (self) local.striking = false;
         if (flags)
         {
-            ++generation[owner]; charges[owner] = 0;
-            if (self) ClearPresentation();
+            ForgetOrbs(owner);
+            if (self) { sounds.Clear(); ClearPresentation(); }
         }
         break;
     default: break;
@@ -369,6 +481,7 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* cmd, int run, do
     to->playerstate.oldbuttons = cmd->buttons;
     const bool alive = src.health > 0 && !src.deadflag;
     int animation = -1;
+    bool fired = false;
     if (alive && src.m_flNextAttack <= 0)
     {
         if (value.reloading) { value.clip = s::Clip; value.reloading = false; }
@@ -376,6 +489,7 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* cmd, int run, do
         {
             const auto step = value.Input(cmd->buttons & IN_ATTACK, cmd->buttons & IN_ATTACK2, cmd->buttons & IN_RELOAD);
             animation = step.animation;
+            fired = step.action == s::Action::Shoot;
             if (step.action == s::Action::Reload)
             {
                 out.m_flNextAttack = MasteryReloadTime(data, 2.f);
@@ -404,6 +518,9 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* cmd, int run, do
         local.model = 0;
         return true;
     }
+    if (!(cmd->buttons & IN_ATTACK) || value.striking || value.reloading || !initial.m_iClip)
+        sounds.last = {};
+    if (fired) LocalShot(value,src);
     const int sequence = out.weaponanim;
     // A freeze can end before the first live command. That shot is already
     // in the snapshot, with both timers running and no local action to play.
@@ -439,7 +556,7 @@ void Draw(int hidden, int intermission, bool)
     hud.jade = active ? (Predicted() ? local.predicted.jade : local.jade) : -1;
     if (active) hud.orb = elapsed(local.orb, .6f);
     hud.avoid = elapsed(local.avoid, .96f);
-    if (local.avoid >= 0 && hud.avoid < 0) local.avoid = -1;
+    if (local.avoid >= 0 && now >= local.avoid + .96f) local.avoid = -1;
     if (local.loop >= 0 && now >= local.loop) hud.loop = std::fmod(now - local.loop, .8f);
     if (active || hud.avoid >= 0 || hud.loop >= 0)
     {
@@ -456,6 +573,9 @@ void Diagnostics(std::ostream& out)
         << ",\"hud\":" << stats.draws << ",\"casts\":" << stats.casts
         << ",\"orbs\":" << stats.launches << ",\"guards\":" << stats.counters
         << ",\"presented\":" << (local.model ? local.presentedSequence : -1)
+        << ",\"shots\":" << stats.shots << ",\"localSounds\":" << stats.localSounds
+        << ",\"confirmations\":" << stats.confirmations << ",\"fallbackSounds\":" << stats.fallbackSounds
+        << ",\"pendingSounds\":" << sounds.count << ",\"minGap\":" << stats.minGap << ",\"maxGap\":" << stats.maxGap
         << ",\"segments\":" << stats.segments << '}';
 }
 constexpr int Ids[]{s::Id};
@@ -479,6 +599,17 @@ void SoulFrame()
     }
     PrepareSoulHud({visuals.data(),s::Guard + 1});
     prepared = true;
+    // VidInit invalidates tempent pointers. Rebuild only the last confirmed
+    // slots once, after the new sprite indices are available.
+    if (engine.GetEntityByIndex)
+        for (int owner=1; owner<=32; ++owner)
+        {
+            if (!charges[owner]) continue;
+            auto* player = engine.GetEntityByIndex(owner);
+            if (!player || !player->model) { ForgetOrbs(owner); continue; }
+            Orbs(owner,charges[owner]*s::JadeCost,
+                {player->origin[0],player->origin[1],player->origin[2]},false,0,false);
+        }
 }
 int SoulViewSkin(const cl_entity_t* entity)
 {

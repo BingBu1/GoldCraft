@@ -249,10 +249,11 @@ void Combat(Battle& b)
           "automatic orb tracks, consumes and explodes once on a nearby target");
     Check(m.HostState().soulControl.Active(),"explosion gives ordinary monsters a timed impulse");
     b.Wait(10000);
+    const float beforeCast=m.pev->health;
     b.Input(IN_ATTACK|IN_ATTACK2);
     const float struck=m.pev->health;
     Check(b.Count(s::Event::Activate)==1 && b.Count(s::Event::Strike)==1 && m.pev->gravity==2 &&
-          struck<after,"ring and beam actually affect the monster");
+          struck<beforeCast,"ring and beam actually affect the monster");
     b.Wait(6000);
     Require(!b.ReadGun().striking,"strike drained before charge test");
     for (int i=0;i<12;++i) { b.Input(IN_ATTACK); b.Wait(190); }
@@ -268,6 +269,86 @@ void Combat(Battle& b)
     CSOL_ResetBeamGuard(&p);
     Check(!b.ReadGun().energy && !b.ReadGun().jade && !b.ReadGun().striking,
           "life reset clears owned ability state");
+}
+void Boss(Battle& b)
+{
+    // A controlled receiver verifies the actual pool, weapon filtering, trace,
+    // inflictor and per-cast dispatch. Boss armor/AI are checked in game.
+    struct Receiver final : CCSOLMonsterBehavior
+    {
+        std::vector<float> hits;
+        void Think(CCSOLScenarioMonster&) override {}
+        void Killed(CCSOLScenarioMonster&,entvars_t*,int) override {}
+        BOOL TakeDamage(CCSOLScenarioMonster& m, entvars_t* weapon, entvars_t* who, float damage, int bits) override
+        {
+            Require(weapon==Battle::current->gun.pev && who==Battle::current->player.pev && bits==DMG_GENERIC,
+                    "the original owner and weapon reach TakeDamage");
+            hits.push_back(damage);
+            m.pev->health-=damage;
+            s::OnHit(Battle::current->player,m,&Battle::current->gun);
+            return TRUE;
+        }
+    };
+    static csol::scenario::MonsterType boss;
+    boss.id=30200; boss.skill=1002; boss.priority=2; boss.propensity=2;
+    csol::scenario::SpawnPoints points;
+    auto& pool=b.f.runtime->session->Monsters();
+    auto* m=pool.Acquire(boss,1,points);
+    Require(m && m->InstallBehavior(std::make_unique<Receiver>()),"install a measured boss dispatch target");
+    auto& hits=static_cast<Receiver*>(m->Behavior())->hits;
+    auto& v=*m->pev;
+    v.takedamage=DAMAGE_YES; v.gravity=1; v.health=1000000; v.mins=v.maxs=g_vecZero;
+    v.origin=Vector(100,0,28);
+    b.Wait(38000);
+    const float start=v.health;
+    b.Input(IN_ATTACK|IN_ATTACK2);
+    Check(hits==std::vector<float>{s::RingDamage,s::StrikeDamage} &&
+          v.health==start-s::RingDamage-s::StrikeDamage, "large boss receives the ring and first ray");
+    const auto cast=[&]{b.Wait(1160);b.Input(IN_ATTACK);};
+    cast();
+    Check(hits.size()==3 && hits.back()==s::StrikeDamage && v.health==start-s::RingDamage-2*s::StrikeDamage,
+          "continuation has one distinct impact and no second ring");
+    v.takedamage=DAMAGE_NO;cast();
+    v.takedamage=DAMAGE_YES;v.team=CT;cast();
+    v.team=TERRORIST;
+    b.f.engine.onTrace=[](edict_t*,TraceResult& tr){if(tr.vecEndPos.x<150) tr.flFraction=.3f;};
+    cast();
+    Check(b.Count(s::Event::Strike)==5 && hits.size()==3 && !m->HostState().soulControl.Active() && v.gravity==1,
+          "invulnerability, team and brush occlusion are respected and bosses stay immune to control");
+    std::cout<<"bossDispatch="<<hits.size()<<" delta="<<start-v.health<<std::endl;
+}
+void Stage(Battle& b)
+{
+    auto& p=b.player;
+    auto& rt=*b.f.runtime;
+    b.Wait(22000);
+    for (int i=0;i<9;++i) {b.Input(IN_ATTACK); b.Wait(190);}
+    b.Input(IN_ATTACK|IN_ATTACK2);
+    b.Wait(210);
+    const auto prior=b.ReadGun();
+    Require(prior.energy>30 && prior.jade==9 && prior.striking,"carry a partially spent active charge");
+    const auto generation=rt.session->Map().RoundGeneration();
+    Require(rt.gameplay->BeginRound(0,gpGlobals->time,20,*rt.waveEvents) &&
+            rt.session->Map().RoundGeneration()==generation+1,"advance the real round owner");
+    // ScenarioRestartRound zeros spawns before RoundRespawn. Native Spawn
+    // resets the guard before incrementing the spawn count.
+    const int priorDraws=b.Count(s::Event::Draw);
+    p.m_bNotKilled=true;
+    p.m_iNumSpawns=0;
+    CSOL_ResetBeamGuard(&p);
+    ++p.m_iNumSpawns;
+    s::OnPostThink(p,.01f,generation+1);
+    const auto carried=b.ReadGun();
+    std::cout<<"stageEnergy="<<prior.energy<<"->"<<carried.energy<<std::endl;
+    Check(carried.energy==prior.energy && CSOL_AmmoCount(p,b.gun.m_iSecondaryAmmoType)==prior.energy &&
+          !carried.striking && !carried.jade && carried.strikeLock<=0,
+          "only stored special energy crosses the spawn, mirrored to secondary ammo");
+    s::OnPostThink(p,.67f,generation+1);
+    Check(b.ReadGun().energy==prior.energy+2,"normal regeneration resumes after the transition");
+    Check(b.Count(s::Event::Draw)==priorDraws+1 && b.Count(s::Event::Activate)==1,
+          "survivor clears remote orbs and C once without activating again");
+    CSOL_ResetBeamGuard(&p);
+    Check(!b.ReadGun().energy,"ordinary life change cannot inherit a stage charge");
 }
 void Rollback(Battle& b)
 {
@@ -427,7 +508,9 @@ void Run(const std::filesystem::path& resources, const std::string& group)
         return;
     }
     Battle b(f,*gun);
-    if (group=="switch") Switching(b);
+    if (group=="boss") Boss(b);
+    else if (group=="stage") Stage(b);
+    else if (group=="switch") Switching(b);
     else if (group=="combat") Combat(b);
     else if (group=="rollback") Rollback(b);
     else if (group=="impact") Impact(b);

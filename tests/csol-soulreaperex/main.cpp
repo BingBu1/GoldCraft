@@ -102,6 +102,33 @@ void Inputs()
     const auto primary=state.primary, secondary=state.secondary;
     Check(state.AutoOrb() && state.primary==primary && state.secondary==secondary && !state.jade);
 }
+void Cadence()
+{
+    // A uses the same fixed .185 second primary and secondary locks as MP.
+    // The next shot belongs to the first eligible command, even across
+    // alternating short and long frames. C may interrupt that A recovery.
+    for (int msec : {5, 10, 16, 17, 33})
+    {
+        s::State state;
+        int since=0, shots=0;
+        for (int i=0; shots<80 && i<5000; ++i)
+        {
+            const auto action=state.Input(true,false,false).action;
+            if (action==Action::Shoot)
+            {
+                if (shots) Check(since>=185 && since<=185+msec);
+                Check(state.primary==.185f && state.secondary==.185f);
+                ++shots;
+                since=0;
+            }
+            else Check(since<=185);
+            const int delta=msec+(i&1 && msec==16);
+            Tick(state,delta*.001f);
+            since+=delta;
+        }
+        Check(shots==80 && state.clip==0 && state.jade==27);
+    }
+}
 void WireRoundTrip()
 {
     for (int j=0; j<=27; ++j) for (int e=0; e<=110; ++e)
@@ -179,6 +206,6 @@ void Effects()
 }
 int main()
 {
-    Inputs(); WireRoundTrip(); EventCoordinates(); Effects();
+    Inputs(); Cadence(); WireRoundTrip(); EventCoordinates(); Effects();
     std::cout << "PASS soulreaperex " << checks << " checks\n";
 }
