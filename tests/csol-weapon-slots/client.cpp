@@ -676,6 +676,32 @@ void HudChecks(const WeaponDefinition& knife)
     rectangles.clear();WeaponRedraw(now,0);const auto dynamicCrosshair=rectangles;
     cross=0;rectangles.clear();WeaponRedraw(now,0);Check(rectangles==dynamicCrosshair&&!rectangles.empty());
     cross=1;rectangles.clear();WeaponRedraw(now,0);Check(rectangles==dynamicCrosshair);
+    const auto dot=std::array<int,8>{639,359,3,3,255,0,80,255};
+    for (int alpha:{0,1})for(int kind:{-1,0,1,2,3,4,5})
+    {
+        crossType=float(kind);
+        translucent=float(alpha);
+        const int calls=blendCalls;
+        rectangles.clear();WeaponRedraw(now,0);
+        Check(!rectangles.empty() && blendCalls==calls+(alpha?0:int(rectangles.size())));
+        if(kind<=0 || kind>=5)Check(rectangles==dynamicCrosshair);
+        if(kind==1)Check(rectangles.size()==5 && rectangles.back()==dot);
+        if(kind==2)Check(rectangles.size()>5 && rectangles.size()%8==1 && rectangles.back()==dot);
+        if(kind==3)Check(rectangles.size()>5 && rectangles.size()%8==5 && rectangles[rectangles.size()-5]==dot);
+        if(kind==4)Check(rectangles.size()==1 && rectangles.front()==dot);
+        for(unsigned char mask:{1,4,64})
+        {
+            messages["HideWeapon"]("HideWeapon",1,&mask);
+            rectangles.clear();WeaponRedraw(now,0);Check(rectangles.empty());
+            messages["HideWeapon"]("HideWeapon",1,&zero);
+        }
+        unsigned char scope=45;
+        messages["SetFOV"]("SetFOV",1,&scope);
+        rectangles.clear();WeaponRedraw(now,0);Check(rectangles.empty());
+        messages["SetFOV"]("SetFOV",1,&zero);
+        hud=0;rectangles.clear();WeaponRedraw(now,0);Check(rectangles.empty());hud=1;
+    }
+    crossType=0;translucent=0;
     Send(WeaponCurrentMessage,EncodeWeaponCurrent({28,1,30,90,0}));rectangles.clear();WeaponRedraw(now,0);Check(rectangles.empty());
     Send(WeaponCurrentMessage,EncodeWeaponCurrent({220,1,1,29,0}));WeaponRedraw(now,0);Check(rectangles.size()==4);
     const int before=nativeMessages;

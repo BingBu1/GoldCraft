@@ -8,6 +8,7 @@
 #include "../../characters.hpp"
 #include "scenario_map_vote.hpp"
 #include "challenge_phase.hpp"
+#include "../bosses/damage_meter.hpp"
 #include "night_player_lights.hpp"
 #include "../../weapons/weapon_inventory.hpp"
 #include "../../../scenario/custom/phase_snapshot.hpp"
@@ -173,7 +174,10 @@ void Text(const wchar_t* text,int count,int x,int y)
 }
 void PaintPhase()
 {
-    const auto& p=layout;const unsigned phase=custom::PhaseOrder(display.phase);
+    auto p=layout;
+    if (meter::Active())
+        p.x=damage_meter::PhaseLeft(screenWidth,p.x,p.y,p.width,p.height,p.padding);
+    const unsigned phase=custom::PhaseOrder(display.phase);
     const bool night=display.phase==custom::Phase::Night;
     surface->DrawSetColor(13,19,28,205);surface->DrawFilledRect(p.x,p.y,p.x+p.width,p.y+p.height);
     surface->DrawSetColor(255,255,255,255);

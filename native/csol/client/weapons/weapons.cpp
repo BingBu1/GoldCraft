@@ -13,6 +13,7 @@
 #include "../hud_style.hpp"
 #include "../character_skill_effects.hpp"
 #include "../crosshair.hpp"
+#include <intrin.h>
 #include "../pickup_history.hpp"
 #include <usercmd.h>
 #include <in_buttons.h>
@@ -149,6 +150,77 @@ pfnUserMsgHook oldWeaponList{}, oldCurWeapon{}, oldAmmo{}, oldHide{}, oldReset{}
 decltype(engine.pfnSPR_Set) originalSet{};
 decltype(engine.pfnSPR_DrawAdditive) originalDraw{};
 decltype(engine.pfnFillRGBA) originalFill{};
+decltype(engine.pfnFillRGBABlend) originalBlend{};
+cvar_t* typeOption{};
+struct NativeAim
+{
+    const std::byte* client{};
+    int type{};
+    unsigned draws{}, next{};
+    void Init()
+    {
+        *this = {};
+        if (!api || !api->GetClientBase || !api->GetClientSize ||
+            !api->GetModuleCRC64 || !api->ResolveGameSymbol) return;
+        auto* base = static_cast<std::byte*>(api->GetClientBase());
+        std::uint64_t crc{};
+        void* health{};
+        // Same pinned 10210 client as the native health HUD. Fail closed
+        // to the stock painter on all other versions.
+        if (base && api->GetClientSize() >= 0x11c088 &&
+            api->GetModuleCRC64(base,&crc) == MH_GAMESYMBOL_OK && crc == 0x124d6034a6b28b40ULL &&
+            api->ResolveGameSymbol(base,"GoldCraftVitals_Health",MH_GAMESYMBOL_KIND_GLOBAL,&health) ==
+                MH_GAMESYMBOL_OK && health == base + 0x117d50)
+            client = base;
+    }
+    template<class T> T Read(unsigned rva) const
+    {
+        T value;
+        std::memcpy(&value,client+rva,sizeof(value));
+        return value;
+    }
+    bool Draw(const void* caller, crosshair::Fill fill, int x, int y, int w, int h,
+              int r, int g, int b, int alpha)
+    {
+        if (!type || !client || !fill) return false;
+        // Only CHudAmmo::DrawCrosshair's own four consecutive fills are
+        // eligible, including the separate night vision branch. The native
+        // HUD still owns visibility, the current weapon and recoil decay.
+        const auto site = std::uintptr_t(caller) - std::uintptr_t(client);
+        constexpr unsigned calls[][4]{
+            {0x44614,0x4463f,0x44670,0x4469b},
+            {0x446b8,0x446e3,0x44714,0x4473f},
+            {0x44579,0x445a4,0x445d5,0x4473f}
+        };
+        if (next)
+        {
+            if (site != calls[next / 4][next % 4]) return false;
+            if ((++next & 3) == 0) next = 0;
+            return true;
+        }
+        unsigned branch{};
+        if (site == calls[1][0]) branch = 1;
+        else if (site == calls[2][0]) branch = 2;
+        else if (site != calls[0][0]) return false;
+        // 100444E9..10044542. Preserve the fraction used by the CSO
+        // circle before the host truncates its integer rectangle positions.
+        const int width = Read<int>(0x11c080), height = Read<int>(0x11c084);
+        const int scale = Read<int>(0x117ccc + 0x6c);
+        if ((scale != 640 && scale != 800 && scale != 1024) ||
+            width <= 0 || height <= 0 || width > 65535 || height > 65535) return false;
+        const float gap = Read<float>(0x117ccc + 0x44)*width/scale;
+        if (!std::isfinite(gap) || gap < 0 || gap > width || w < 1 || w > width || h != 1 ||
+            y != height/2 || x != width/2-int(gap)-w+1) return false;
+        next = branch*4+1;
+        crosshair::DrawAt({width,height,scale,type,r,g,b},gap,w,alpha,fill);
+        ++draws;
+        return true;
+    }
+} nativeAim;
+int AimType()
+{
+    return crosshair::Type(typeOption ? typeOption->value : engine.pfnGetCvarFloat("cl_crosshair_type"));
+}
 
 bool Custom()
 {
@@ -184,7 +256,7 @@ void DrawCrosshair(int intermission)
     crosshair::Style style;
     style.width=screen.iWidth;style.height=screen.iHeight;
     style.virtualWidth=crosshair::VirtualWidth(engine.pfnGetCvarString("cl_crosshair_size"),style.width);
-    style.type=int(engine.pfnGetCvarFloat("cl_crosshair_type"));
+    style.type=AimType();
     if(const auto* color=engine.pfnGetCvarString("cl_crosshair_color"))
         std::sscanf(color,"%d %d %d",&style.r,&style.g,&style.b);
     style.r=std::clamp(style.r,0,255);style.g=std::clamp(style.g,0,255);style.b=std::clamp(style.b,0,255);
@@ -407,8 +479,14 @@ void DrawSprite(int frame,int x,int y,const wrect_t* rect)
     if(HudStyleMoneyVisible() && NativeMoneySprite(x,y,rect))return;
     originalDraw(frame,x,MoneySpriteY(x,y,rect),rect);
 }
+void FillBlend(int x,int y,int width,int height,int r,int g,int b,int a)
+{
+    if (drawingNative && nativeAim.Draw(_ReturnAddress(),originalBlend,x,y,width,height,r,g,b,a)) return;
+    originalBlend(x,y,width,height,r,g,b,a);
+}
 void Fill(int x,int y,int width,int height,int r,int g,int b,int a)
 {
+    if (drawingNative && nativeAim.Draw(_ReturnAddress(),originalFill,x,y,width,height,r,g,b,a)) return;
     if(drawingNative && HudStyleWeaponVisible())
     {
         if(nativeAmmoDivider.enabled && x==nativeAmmoDivider.x && y==nativeAmmoDivider.y &&
@@ -656,6 +734,12 @@ void InitializeWeapons()
 {
     InitializePickupHistory();
     InitializeWeaponModules();
+    if (engine.pfnGetCvarPointer)
+    {
+        typeOption=engine.pfnGetCvarPointer("cl_crosshair_type");
+        if (!typeOption) typeOption=engine.pfnRegisterVariable("cl_crosshair_type","0",FCVAR_ARCHIVE);
+    }
+    nativeAim.Init();
     at_attack::Install();
     oldWeaponList=api->HookUserMsg("WeaponList",WeaponList);
     oldCurWeapon=api->HookUserMsg("CurWeapon",CurWeapon);
@@ -667,6 +751,8 @@ void InitializeWeapons()
     Hook(reinterpret_cast<void*>(engine.pfnSPR_Set),reinterpret_cast<void*>(SetSprite),reinterpret_cast<void**>(&originalSet));
     Hook(reinterpret_cast<void*>(engine.pfnSPR_DrawAdditive),reinterpret_cast<void*>(DrawSprite),reinterpret_cast<void**>(&originalDraw));
     Hook(reinterpret_cast<void*>(engine.pfnFillRGBA),reinterpret_cast<void*>(Fill),reinterpret_cast<void**>(&originalFill));
+    if (nativeAim.client && engine.pfnFillRGBABlend && engine.pfnFillRGBABlend != engine.pfnFillRGBA)
+        Hook(reinterpret_cast<void*>(engine.pfnFillRGBABlend),reinterpret_cast<void*>(FillBlend),reinterpret_cast<void**>(&originalBlend));
 }
 void ResetWeapons(bool forgetRegistration)
 {
@@ -701,6 +787,8 @@ void ClearAtAttackFuel()
 
 void ShutdownWeapons()
 {
+    typeOption=nullptr;
+    nativeAim={};
     at_attack::Reset();
     ShutdownWeaponModules();
 }
@@ -785,9 +873,14 @@ int WeaponRedraw(float time,int intermission)
     PrepareWideAmmo(intermission);
     moneyAnchor=false;
     nativeTimer={};
+    nativeAim.next=0;
+    nativeAim.type=nativeWeapon && !module && !intermission && !view.spectator && !nativeDeadHud &&
+        fieldOfView>=90 && !(hidden&69) && nativeAim.client ? AimType() : 0;
     drawingNative=true;
     const int result=downstream.HUD_Redraw(time,intermission);
     drawingNative=false;
+    nativeAim.type=0;
+    nativeAim.next=0;
     wideAmmo.enabled=false;
     adjustMoney=moneyAnchor=false;
     DrawWeaponSelection(hidden,intermission);
@@ -869,6 +962,8 @@ void WeaponDiagnostics(std::ostream& out)
         <<",\"health\":"<<view.health<<",\"draws\":"<<hudDraws<<",\"predictionCalls\":"<<predictionCalls
         <<",\"total\":"<<AmmoTotal()<<",\"postRunCalls\":"<<postRunCalls<<",\"sourceWeaponId\":"<<sourceWeaponId
         <<",\"cl_lw\":"<<engine.pfnGetCvarFloat("cl_lw")
+        <<",\"aimType\":"<<AimType()<<",\"nativeAimReady\":"<<(nativeAim.client!=nullptr)
+        <<",\"nativeAimDraws\":"<<nativeAim.draws
         <<",\"crosshairDraws\":"<<crosshairDraws<<",\"crosshairGap\":"<<crosshairState.gap
         <<",\"digitSprite\":"<<digits[0].handle<<",\"ammoSprite\":"<<ammoIcon.handle
         <<",\"screenWidth\":"<<screen.iWidth<<",\"screenHeight\":"<<screen.iHeight

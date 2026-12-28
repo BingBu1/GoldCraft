@@ -40,12 +40,19 @@ void Draw(const State& state,int baseGap,const Style& s,Fill fill)
     if(!fill || s.width<=0 || s.height<=0 || s.virtualWidth<=0)return;
     const int length=(5-int((state.gap-baseGap)*-.5f))*s.width/s.virtualWidth;
     const float distance=state.gap*s.width/s.virtualWidth;
+    DrawAt(s,distance,length,state.alpha,fill);
+}
+
+namespace
+{
+void Raster(const Style& s,float distance,int length,int alpha,float correction,Fill fill)
+{
     const int gap=int(distance),x=s.width/2,y=s.height/2;
     const int type=s.type>=0 && s.type<=4?s.type:0;
-    const auto rect=[&](int a,int b,int w,int h){fill(a,b,w,h,s.r,s.g,s.b,state.alpha);};
+    const auto rect=[&](int a,int b,int w,int h){fill(a,b,w,h,s.r,s.g,s.b,alpha);};
     if(type==2 || type==3)
     {
-        const float radius=distance+length/2+(s.virtualWidth==1024?.5f:s.virtualWidth==800?.8f:.1f);
+        const float radius=distance+length/2+correction;
         const int end=int(float(std::sin(0.7853981852531433))*radius+.5f);
         const float square=radius*radius;
         for(int i=0;i<=end;++i)
@@ -62,5 +69,21 @@ void Draw(const State& state,int baseGap,const Style& s,Fill fill)
         rect(x,y-gap-length,1,length);rect(x,y+gap,1,length);
     }
     if(type!=0 && type!=3)rect(x-1,y-1,3,3);
+}
+}
+
+void DrawAt(const Style& s,float distance,int length,int alpha,Fill fill)
+{
+    if (!fill || s.width<=0 || s.height<=0 || s.virtualWidth<=0 || length<0 ||
+        !std::isfinite(distance) || distance<0 || distance>s.width || length>s.width) return;
+    Raster(s,distance,length,alpha,s.virtualWidth==1024?.5f:s.virtualWidth==800?.8f:.1f,fill);
+}
+
+void Preview(const Style& s,int width,Fill fill)
+{
+    if (!fill || s.width<=0 || s.height<=0 || s.virtualWidth<=0 || width<=0 || width>65535) return;
+    // GameUI 1806FF7E0 and 1806FE370. Unlike in-game spread, both sizes
+    // are integer divisions and all three resolutions add half a pixel.
+    Raster(s,float(5*width/s.virtualWidth),9*width/s.virtualWidth,255,.5f,fill);
 }
 }

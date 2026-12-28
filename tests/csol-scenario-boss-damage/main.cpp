@@ -6,6 +6,13 @@
 #include "../../native/csol/scenario/core/map_support.hpp"
 #include "../../native/csol/server/scenario/monsters/scenario_monster_damage_behavior.h"
 #include "../../native/csol/server/scenario/core/scenario_entity_access.h"
+#include "../../native/csol/scenario/bosses/damage_meter.hpp"
+#include "../../native/csol/scenario/core/classic_damage.hpp"
+#include "../../native/csol/scenario/core/rules_profile.hpp"
+#include "../../native/csol/scenario/custom/refund_cap.hpp"
+#include "../../native/csol/scenario/custom/weapon_mastery.hpp"
+#include "../../native/csol/server/scenario/core/human_kick_damage.h"
+#include "../../native/csol/server/weapons/wpn_soulreaperex.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -47,7 +54,7 @@ struct EHANDLE
     template<class T>T* Get()const{return Get()?dynamic_cast<T*>(Get()->entity):nullptr;}
     int GetSerialNumber()const{return serial;}
 };
-struct Type { int id{30200},skill{1002};const char* appearance{"boss"}; };
+struct Type { int id{30200},skill{1002},propensity{},priority{};const char* appearance{"boss"}; };
 struct BehaviorBase{virtual ~BehaviorBase()=default;};
 struct MonsterPool;
 struct CCSOLScenarioMonster:CBaseEntity
@@ -67,7 +74,12 @@ struct MonsterPool
 };
 struct Map
 {
-    struct Table{std::string mapName{"zs_deadend"};int scenarioType{1};}table;
+    struct Table
+    {
+        std::string mapName{"zs_deadend"};
+        int scenarioType{1};
+        csol::scenario::RulesProfile rulesProfile{csol::scenario::RulesProfile::StandardVer2};
+    } table;
     std::uint64_t round{1};std::uint64_t RoundGeneration()const{return round;}
     std::shared_ptr<CSOLScenarioEntityAccess> access=std::make_shared<CSOLScenarioEntityAccess>();
     std::shared_ptr<const CSOLScenarioEntityAccess> EntityAccess(){return access;}
@@ -100,6 +112,9 @@ struct CSOLMonsterDamageCall
     bool Cancel(){cancelled=true;return false;}
     CBaseEntity* Attacker()const{return player;}
     float OriginalDamage()const{return original;}
+    CSOLMonsterActionCredit action;
+    CSOLMonsterActionKind Action()const{return action.kind;}
+    const CSOLMonsterActionCredit& ActionCredit()const{return action;}
 };
 struct CSOLWeaponDamageSource{virtual int DamageWeaponId()const=0;};
 struct Globals{int maxClients{32};} globals;
@@ -178,10 +193,52 @@ public:
 using BOOL=int;
 constexpr int TRUE=1,FALSE=0;
 enum class CSOLMonsterRewardResult{Credited,Cancelled,Failed};
-enum class CSOLDeathRequestResult{Executed,Failed};
-struct CSOLMonsterDeathArguments{EHANDLE inflictor,attacker;CSOLMonsterDeathContext context;};
+enum class CSOLDeathRequestResult{Ignored,Executed,Deferred,Failed};
+enum class CSOLZombieGibKill : std::uint8_t { None,Normal,WeaponHeadshot,HumanKick };
+struct CSOLMonsterDeathArguments
+{
+    EHANDLE inflictor,attacker;
+    CSOLMonsterDeathContext context;
+    CSOLMonsterActionCredit action;
+    CSOLZombieGibKill gibKill{};
+    csol::scenario::custom::MasteryCredit mastery;
+};
+// This fixture supplies a direct weapon hit. No active headshot, action,
+// mastery or equipment registration may be consumed by that path.
+struct CSOLWeaponHeadshotDamage
+{
+    static bool Dispatching() noexcept{return false;}
+    [[noreturn]] static bool Consume(const CCSOLScenarioMonster&,const entvars_t*,const entvars_t*) noexcept
+    {std::abort();}
+};
+struct CSOLMasteryHit
+{
+    static csol::scenario::custom::MasteryCredit Credit(const CCSOLScenarioMonster& m,
+        const entvars_t*,const entvars_t*)
+    {
+        if(m.pev->health>0)std::abort();
+        return {};
+    }
+};
+bool CSOL_CaptureMonsterActionDamage(CSOLMonsterDamageCall& c){return c.Action()!=CSOLMonsterActionKind::None;}
+void CSOL_CommitMonsterActionHealth(CSOLMonsterDamageCall& c){if(!c.Current()||c.Action()!=CSOLMonsterActionKind::None)std::abort();}
+void CSOL_FinishMonsterActionDamage(CSOLMonsterDamageCall& c,bool){if(c.Action()!=CSOLMonsterActionKind::None)std::abort();}
 struct PipelineRewards;
-struct CSOLMonsterHitAccount{std::shared_ptr<PipelineRewards> rewards;bool moneyExtractor{};int roomOption{};};
+struct CSOLScenarioPlayerRuntimeState{std::uint64_t generation{};};
+struct CCSOLScenarioPlayerRuntime
+{
+    std::shared_ptr<const CSOLScenarioPlayerRuntimeState> Find(const EHANDLE&) const {std::abort();}
+};
+struct CSOLMonsterHitAccount
+{
+    std::shared_ptr<PipelineRewards> rewards;
+    bool moneyExtractor{};
+    int roomOption{};
+    csol::scenario::custom::RefundPlayer refundPlayer;
+    std::uint64_t refundGeneration{};
+    std::shared_ptr<CCSOLScenarioPlayerRuntime> refundRegistry;
+    std::shared_ptr<const CSOLScenarioPlayerRuntimeState> refundRegistration;
+};
 namespace csol::scenario{enum class UpgradeStat{Damage};}
 std::vector<std::string> pipelineStages;
 std::function<void(const char*,CSOLMonsterDamageCall&)> pipelineHook;
@@ -189,6 +246,9 @@ void PipelineStage(const char* name,CSOLMonsterDamageCall& call)
 {pipelineStages.emplace_back(name);if(pipelineHook)pipelineHook(name,call);}
 struct PipelineUpgrade
 {
+    struct Wall{int attackLevel{1};};
+    bool Classic()const{return false;}
+    const Wall* WallState()const{std::abort();}
     bool Current()const{return true;}
     bool StatValue(csol::scenario::UpgradeStat,float& value){value=1;return true;}
     int experience{};bool AddExperience(int value){experience+=value;return true;}
@@ -208,8 +268,12 @@ struct PipelineWeapons
 struct PipelineRewards
 {
     float damage{};ConfigError error;
-    CSOLMonsterRewardResult Credit(CSOLMonsterSpawnCall&,const EHANDLE&,const EHANDLE&,float value,bool,int,bool(*)(const void*),const void*)
-    {damage=value;pipelineStages.emplace_back("reward");return CSOLMonsterRewardResult::Credited;}
+    CSOLMonsterRewardResult Credit(CSOLMonsterSpawnCall&,const EHANDLE&,const EHANDLE&,float value,
+        bool,int,bool(*valid)(const void*),const void* owner,csol::scenario::custom::RefundPlayer refund)
+    {
+        if(!valid || !valid(owner) || refund.slot || refund.generation)return CSOLMonsterRewardResult::Cancelled;
+        damage=value;pipelineStages.emplace_back("reward");return CSOLMonsterRewardResult::Credited;
+    }
     const ConfigError& Error()const{return error;}
 };
 struct PipelineServices
@@ -286,8 +350,78 @@ struct Missile:CBaseEntity,CSOLBlockMissileDamageSource
     bool OberonDamageMultiplier(CSOLMonsterDamageCall&,float& value,ConfigError&)const override
     {value=multiplier;if(callback)callback();return true;}
 };
+// Feed actual MESSAGE_BEGIN / WRITE_* fields to the client decoder. Keep
+// the server's recipient filtering outside the payload, as the engine does.
+void TestContributionWire()
+{
+    using namespace csol::damage_meter;
+    Fixture f;
+    std::array<Board, Slots + 1> viewers{};
+    const auto damage=[&](int who,float amount)
+    {
+        f.call.player=&f.players[who-1];
+        f.call.damage=amount;
+        packets.clear();
+        Check(f.services->RecordBossParticipation(f.call,f.error),"server accepts hit");
+        for(const auto& p:packets)
+        {
+            Check(p.id==190 && (p.recipient ? p.dest==MSG_ONE : p.dest==MSG_ALL),"message destination");
+            Check(p.recipient>=0 && p.recipient<=Slots && p.fields.size()==5,"recipient and field count");
+            std::array<std::byte,9> bytes{};
+            unsigned used{};
+            for(auto [kind,number]:p.fields)
+            {
+                const unsigned width=kind=='b'?1:kind=='s'?2:kind=='l'?4:0;
+                Check(width && used+width<=bytes.size(),"bounded byte packing");
+                const auto bits=static_cast<std::uint32_t>(static_cast<std::int64_t>(number));
+                for(unsigned i=0;i<width;++i)bytes[used++]=std::byte((bits>>(8*i))&255);
+            }
+            Entry e;
+            Check(used==9 && Decode(bytes,e)==Result::Accepted,"actual nine-byte MPToCL 76");
+            Check(e.rank<3 || p.recipient>0,"no fourth-place broadcast");
+            for(int slot=1;slot<=Slots;++slot)
+                if(!p.recipient || p.recipient==slot)viewers[slot].Apply(e,slot);
+        }
+    };
+    for(int i=1;i<=Slots;++i)damage(i,float(100*i));
+    for(int i=1;i<=Slots;++i)
+    {
+        damage(i,1.f);
+        const auto& v=viewers[i];
+        Check(v.Visible(3,i)==(i<=Slots-3),"personal row visible only beyond third");
+        for(int rank=0;rank<3;++rank)
+        {
+            const int slot=Slots-rank;
+            const int pct=int(float(slot*100+(i>=slot))/float(52800+i)*100);
+            Check(v.Visible(rank,i) && v.rows[rank]==Entry{rank,slot,slot,pct},"top three from real wire");
+        }
+        if(i<=Slots-3)
+        {
+            const int pct=int(float(100*i+1)/float(52800+i)*100);
+            Check(v.rows[3]==Entry{Slots-i,i,i,pct},"unrounded personal position through slot 32");
+            Check(v.Bar(3)==int((float(pct)/v.rows[0].percent)*120),"percentage bars");
+        }
+    }
+    damage(1,6000.f);
+    Check(viewers[1].rows[0].player==1 && !viewers[1].Visible(3,1),"promoted personal row hidden");
+    f.services->RemoveBossParticipant(EHANDLE(&f.players[0]));
+    ++f.players[0].ed.serial;
+    viewers[1]={};
+    damage(1,301.f);
+    Check(viewers[1].rows[3].hundreds==3 && viewers[1].rows[3].player==1,"reused slot has no former damage");
+    ++f.runtime->session->map.round;
+    for(auto& table:viewers)table.Clock(2,5,0);
+    damage(29,900.f);
+    for(int slot=1;slot<=Slots;++slot)
+    {
+        auto& table=viewers[slot];
+        Check(table.rows[0]==Entry{0,29,9,100} && table.Bar(0)==BarWidth,"new stage and new leader");
+        Check(!table.Visible(1,slot) && !table.Visible(2,slot) && !table.Visible(3,slot),"vacant rows retired");
+    }
+}
 int main()
 {
+    TestContributionWire();
     {
         Fixture f;Rocket rocket;f.monster.behavior=std::make_shared<TestBoss>();
         f.monster.pev->team=1;f.players[0].pev->team=2;

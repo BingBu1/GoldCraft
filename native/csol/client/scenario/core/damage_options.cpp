@@ -3,6 +3,7 @@
 #include "../../rooms/lobby_ui.hpp"
 #include "damage_display.hpp"
 #include "../../hd_spray.hpp"
+#include "../../crosshair_options.hpp"
 #include "../../../image_codec.hpp"
 #include <IVGUI2Extension.h>
 #include <vgui_controls/Controls.h>
@@ -327,10 +328,18 @@ public:
     }
     void COptionsSubVideo_ApplyVidSettings(void*&,bool&,VGUI2Extension_CallbackContext*)override{}
     void COptionsDialogSubPage_ctor(IGameUIOptionsDialogSubPageCtorCallbackContext* c)override{
-        if(ready&&!std::strcmp(c->GetName(),"COptionsSubMultiplayer"))CreateSprayOptions(c->GetPage());
+        if(ready&&!std::strcmp(c->GetName(),"COptionsSubMultiplayer"))
+        {
+            CreateSprayOptions(c->GetPage());
+            aim_options::Create(c->GetPage());
+        }
     }
     void COptionsSubPage_OnApplyChanges(void*& page,const char* name,VGUI2Extension_CallbackContext* c)override{
-        if(c->IsPost&&!std::strcmp(name,"COptionsSubMultiplayer"))ApplySprayOptions(page);
+        if(!std::strcmp(name,"COptionsSubMultiplayer"))
+        {
+            aim_options::Apply(page,c->IsPost);
+            if (c->IsPost) ApplySprayOptions(page);
+        }
     }
 } optionCallbacks;
 void ReleaseDamageUI()
@@ -339,6 +348,7 @@ void ReleaseDamageUI()
     // vgui2.dll. Release DHANDLEs and textures while those interfaces live.
     if (!ready) return;
     roomsui::Shutdown();
+    aim_options::Shutdown();
     ReleaseSprayOptions();
     for (auto& page : pages) if (page.Get()) delete page.Get();
     pages.clear();
@@ -383,7 +393,10 @@ public:
     void ActivateGameUI(VGUI2Extension_CallbackContext*)override{}
     void ActivateDemoUI(VGUI2Extension_CallbackContext*)override{}
     void HasExclusiveInput(VGUI2Extension_CallbackContext*)override{}
-    void RunFrame(VGUI2Extension_CallbackContext* ctx)override{SprayOptionsFrame();if(ctx->IsPost)roomsui::Frame();}
+    void RunFrame(VGUI2Extension_CallbackContext* ctx)override{
+        SprayOptionsFrame();
+        if(ctx->IsPost){aim_options::Frame();roomsui::Frame();}
+    }
     void ConnectToServer(const char*&,int&,int& port,VGUI2Extension_CallbackContext* ctx)override{ResetDamageDisplay();ResetSpray();if(!ctx->IsPost)roomsui::ServerContact(port);}
     void DisconnectFromServer(VGUI2Extension_CallbackContext* ctx)override{ResetDamageDisplay();ResetSpray();if(ctx->IsPost)roomsui::Disconnect();}
     void HideGameUI(VGUI2Extension_CallbackContext*)override{}

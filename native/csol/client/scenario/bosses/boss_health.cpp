@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../runtime.hpp"
+#include "../../resource_refresh.hpp"
 #include "../../overlay_layers.hpp"
 #include "../../user_message_chain.hpp"
 #include "boss_health.hpp"
+#include "damage_meter.hpp"
 #include "../../../scenario/bosses/boss_health.hpp"
 #include "../../../scenario/custom/siren_health.hpp"
 #include "../../../scenario/core/scenario_round_hud.hpp"
@@ -48,6 +50,7 @@ std::uint64_t impacts{}, stuns{};
 
 void Release()
 {
+    meter::Release(surface);
     if (surface) for (const int texture : textures) if (texture) surface->DeleteTextureByID(texture);
     if (surface) for (const int texture : abilityTextures) if (texture) surface->DeleteTextureByID(texture);
     if (surface) for (const auto& [path, texture] : leftTextures) if (texture) surface->DeleteTextureByID(texture);
@@ -192,12 +195,19 @@ void Paint()
     if (!requested) return;
     requested = false;
     const auto* current = state.Current();
-    if (!surface || !prepared || (!current && !siren.maximum) || gameUI || console || (hidden & 4) ||
+    if (!surface || !prepared || (!current && !siren.maximum && !meter::Active()) || gameUI || console || (hidden & 4) ||
         engine.pfnGetCvarFloat("hud_draw") == 0) return;
     int width{}, height{};
     surface->GetScreenSize(width, height);
     const auto root = surface->GetEmbeddedPanel();
     if (!root) return;
+    if (meter::Active())
+    {
+        surface->PushMakeCurrent(root, false);
+        meter::Paint(*surface, width);
+        surface->DrawFlushText();
+        surface->PopMakeCurrent(root);
+    }
     if (siren.maximum)
     {
         surface->PushMakeCurrent(root, false);
@@ -238,7 +248,7 @@ public:
     int GetAltitude() const override { return 23; }
     void Initialize(CreateInterfaceFn*, int) override {}
     void Start(cl_enginefuncs_s*, int) override {}
-    void Shutdown() override { ResetBossHealth(); surface = nullptr; textures = {}; abilityTextures = {}; leftTextures.clear(); leftPath = nullptr; leftAppearance = -1; abilityFont = {}; prepared = false; }
+    void Shutdown() override { ResetBossHealth(); meter::Release(nullptr, true); surface = nullptr; textures = {}; abilityTextures = {}; leftTextures.clear(); leftPath = nullptr; leftAppearance = -1; abilityFont = {}; prepared = false; }
     void Key_Event(int&, int&, const char*&, VGUI2Extension_CallbackContext*) override {}
     void CallEngineSurfaceAppProc(void*&, void*&, VGUI2Extension_CallbackContext*) override {}
     void CallEngineSurfaceWndProc(void*&, unsigned int&, unsigned int&, long&, VGUI2Extension_CallbackContext*) override {}
@@ -255,6 +265,9 @@ int Receive(const char* name, int size, void* data)
     if (data && size >= 0)
     {
         const auto* bytes = static_cast<const unsigned char*>(data);
+        const auto ranked = meter::Receive({static_cast<const std::byte*>(data), std::size_t(size)});
+        if (ranked == damage_meter::Result::Malformed) { ++malformed; return 1; }
+        if (ranked == damage_meter::Result::Accepted) { ++accepted; return 1; }
         boss_health::AbilityMessage abilities;
         const auto abilityParsed = boss_health::DecodeAbilities({static_cast<const std::byte*>(data), std::size_t(size)}, abilities);
         if (abilityParsed == boss_health::ParseResult::Malformed) { ++malformed; return 1; }
@@ -340,8 +353,13 @@ void InitializeBossHealth()
         if (extension && surface) extension->RegisterBaseUICallbacks(&overlay);
     }
 }
-void ResetBossHealth() { state.Reset(); siren = {}; hidden = 0; requested = false; impact = {}; }
-void BossHealthFrame() { if (state.Current() || siren.maximum) Prepare(); }
+void ResetBossHealth() { meter::Reset(); state.Reset(); siren = {}; hidden = 0; requested = false; impact = {}; }
+void BossHealthFrame()
+{
+    if (!surface || !ResourceReadsAllowed() || (!state.Current() && !siren.maximum && !meter::Active())) return;
+    Prepare();
+    if (state.Current() || meter::Active()) meter::Prepare(*surface, abilityFont);
+}
 void BossImpactCreateMove(int active)
 {
     if (!active || (impact[0] == 0 && impact[1] == 0) || !engine.GetViewAngles || !engine.SetViewAngles) return;
@@ -356,15 +374,15 @@ void BossImpactCreateMove(int active)
     // its normal input stage. This is an aim change, not a one-frame overlay.
     engine.SetViewAngles(angles);
 }
-void BossHealthVideoInit() { Release(); }
+void BossHealthVideoInit() { meter::Reset(); Release(); }
 void DrawBossHealth(int intermission)
 {
-    requested = !intermission && (state.Current() || siren.maximum);
+    requested = !intermission && (state.Current() || siren.maximum || meter::Active());
     if (requested) ++drawRequests;
 }
 void ShutdownBossHealth()
 {
-    ResetBossHealth(); Release();
+    ResetBossHealth(); Release(); meter::Release(nullptr, true);
     if (extension && surface) extension->UnregisterBaseUICallbacks(&overlay);
     extension = nullptr; surface = nullptr; gameUI = console = false;
     abilityFont = {};
@@ -372,6 +390,7 @@ void ShutdownBossHealth()
 }
 void BossHealthDiagnostics(std::ostream& out)
 {
+    meter::Diagnostics(out);
     const auto* current = state.Current();
     out << "sirenHealth current=" << siren.current << " maximum=" << siren.maximum << " draws=" << sirenDraws << '\n';
     out << "bossHealth appearance=" << state.Appearance() << " entity=" << (current ? current->entity : 0)

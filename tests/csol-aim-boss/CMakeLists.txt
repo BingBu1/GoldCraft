@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.22)
+project(CSOLAimBoss LANGUAGES CXX)
+enable_testing()
+
+set(CSOL "${CMAKE_CURRENT_SOURCE_DIR}/../../native/csol")
+add_executable(csol_aim_boss main.cpp "${CSOL}/client/crosshair.cpp")
+target_compile_features(csol_aim_boss PRIVATE cxx_std_20)
+target_include_directories(csol_aim_boss PRIVATE "${CSOL}")
+if(MSVC)
+    target_compile_options(csol_aim_boss PRIVATE /utf-8 /fp:precise /arch:AVX2)
+else()
+    target_compile_options(csol_aim_boss PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME csol_aim_boss COMMAND csol_aim_boss)

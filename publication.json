@@ -1,6 +1,10 @@
 {
   "format": 1,
   "files": [
+    "amxx/tests/csol/boss_meter_field.sma",
+    "docs/scenario-aim-boss.md",
+    "tests/csol-aim-boss/CMakeLists.txt",
+    "tests/csol-aim-boss/README.md",
     "amxx/tests/csol/scene_classic.sma",
     "docs/scenario-classic-difficulty.md",
     "tools/Prepare-CSOLClassicDifficulty.py",

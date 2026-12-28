@@ -15,8 +15,25 @@ set(CSOL_DAMAGE_VGUI_DEFINITIONS VGUI_USE_SURFACE2 VGUI_USE_SCHEME2 VGUI_USE_INP
 target_include_directories(csol_damage_vgui PRIVATE ${CSOL_DAMAGE_INCLUDES} ${CSOL_DAMAGE_VGUI_INCLUDES})
 target_compile_definitions(csol_damage_vgui PRIVATE WIN32 _WINDOWS NOMINMAX _CRT_SECURE_NO_WARNINGS ${CSOL_DAMAGE_VGUI_DEFINITIONS})
 target_compile_options(csol_damage_vgui PRIVATE /W3 /wd4996)
-target_sources(CSOLSupport PRIVATE client/rooms/lobby_ui.cpp client/rooms/scene.cpp)
-set_source_files_properties(client/rooms/lobby_ui.cpp client/rooms/scene.cpp client/scenario/core/damage_options.cpp client/characters.cpp client/buy_menu.cpp client/hd_spray_options.cpp client/scenario/core/scenario_map_vote.cpp PROPERTIES
+target_sources(CSOLSupport PRIVATE client/rooms/lobby_ui.cpp client/rooms/scene.cpp
+    client/crosshair_options.cpp client/scenario/bosses/damage_meter.cpp)
+set_source_files_properties(client/scenario/bosses/damage_meter.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${CSOL_DAMAGE_VGUI_INCLUDES}")
+# No artwork in the source distribution. A local build can carry the exact
+# supplied row in the signed client, independent of the server's HUD cache.
+set(CSOL_DAMAGE_METER_BACKGROUND "" CACHE FILEPATH "Local original damagebg.tga")
+if(CSOL_DAMAGE_METER_BACKGROUND)
+    file(SHA256 "${CSOL_DAMAGE_METER_BACKGROUND}" METER_SHA)
+    if(NOT METER_SHA STREQUAL "f0eef3c10a8c40d08a8f2d49a4e85e813ac528d1d6ceed0d1e5366005be5e5e0")
+        message(FATAL_ERROR "Unexpected DamageMeter row image")
+    endif()
+    enable_language(RC)
+    configure_file("${CSOL_DAMAGE_METER_BACKGROUND}" "${CMAKE_CURRENT_BINARY_DIR}/damagebg.tga" COPYONLY)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/damage_meter.rc"
+        "2300 RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/damagebg.tga\"\n")
+    target_sources(CSOLSupport PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/damage_meter.rc")
+endif()
+set_source_files_properties(client/crosshair_options.cpp client/rooms/lobby_ui.cpp client/rooms/scene.cpp client/scenario/core/damage_options.cpp client/characters.cpp client/buy_menu.cpp client/hd_spray_options.cpp client/scenario/core/scenario_map_vote.cpp PROPERTIES
     INCLUDE_DIRECTORIES "${CSOL_DAMAGE_VGUI_INCLUDES}"
     COMPILE_DEFINITIONS "${CSOL_DAMAGE_VGUI_DEFINITIONS}")
 target_link_libraries(CSOLSupport PRIVATE csol_damage_vgui imm32 winmm shell32 ws2_32)
