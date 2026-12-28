@@ -1,4 +1,4 @@
-"""Seal R14b through R14d from an issued predecessor and two signed channels."""
+"""Seal R14b through R14e from an issued predecessor and two signed channels."""
 import argparse
 import csv
 from dataclasses import dataclass
@@ -21,6 +21,10 @@ app_tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(app_tool)
 
 VOTE = 'cs/cstrike/addons/amxmodx/plugins/scenario_difficulty_vote.amxx'
+ADMIN = 'cs/cstrike/addons/amxmodx/plugins/goldcraft_scenario_admin.amxx'
+R14D_ADMIN = 'f42d3bba3059cffd750e9ac3b7b5f4fefb71cada4d01e5eaaa41630db7eb905d'
+R14D_GAME = '5d155ceee36ff059793986d22b798446f1f6aef5a2ceb75a484d2a3d9932f41a'
+R14D_LINK = '55a9c234ffaca6bf0735a8a5753d8233218cb0dfa141b475249f1783207b2b90'
 FLASH = 'cs/cstrike/sprites/muzzleflash12.spr'
 ACCEPTED_B = {
     VOTE: '5ff4dbde0581d03e231096f57cb74308b5c81bace85ed31d730d50895f6addf8',
@@ -62,7 +66,61 @@ R14D = Release('20261228-R14d', 2026122801, '2026.12.28.1',
                    **R14C.accepted,
                    managed.UI: '8749099d0ae627601e02d955c370c374596c6152556ddf280a2939401cb1c652',
                })
-RELEASES = (R14B, R14C, R14D)
+R14E = Release('20261228-R14e', 2026122804, '2026.12.28.4',
+               '358a73790d4ce243d138883823f6f89e6777561e7fc6c9a4fd568d6dd65b7e9c',
+               R14D.sequence, R14D.game_files + 69 + 2, {
+                   FLASH: R14D.accepted[FLASH],
+                   MP: '03da9c76ba975083bc718b7519f89063c2a292ff7311cee5acf22842fc9cb140',
+                   VOTE: 'f6191b5390d2ec37701249bea1a472f1270c0b03ae00131fc73492a890c4420f',
+                   ADMIN: '67b6ed32413fab970420b0c6e1d3b9107b23ff8ff7624a9181d4c4070e842e94',
+                   'RoomHost.exe': '5c7d88dc55c010c9ff0e355dcdf1df116216d2b4c81ca9c4140ffa4f3916d9d2',
+                   managed.LINK: '0e333dac0bcb2519d0ee5487f8bf5559bb4b7f202c2841fac5f2d7fd212d5493',
+                   managed.UI: 'f37610d02c586e6427c290db589090724eaad98fc4ad4c0301bd93d68e73859d',
+               })
+RELEASES = (R14B, R14C, R14D, R14E)
+
+# Four assets go to players. The map tables stay on the server.
+CLASSIC_MEDIA = ('resource/csol/classic/v1/directitem.tga', 'resource/csol/classic/v1/level.tga',
+                 'sound/zombi/TD_Buff.wav', 'sound/zombi/TD_Heal.wav')
+CLASSIC_SHA = 'baae86792e8bb1f283ca6ef5774babf1b83c7be6e6811e74219a89645b3ab835'
+
+
+def check_classic(inventory):
+    expected = sorted(inventory.items())
+    check(len(expected) == 69 and set(CLASSIC_MEDIA) <= inventory.keys() and
+          managed.sha(json.dumps(expected, separators=(',', ':')).encode()) == CLASSIC_SHA,
+          'Expected the verified 65 classic tables, two images and two sounds')
+
+
+def classic_assets(root):
+    check(root is not None and root.is_dir() and root.resolve() == root and root.is_relative_to(ROOT),
+          'Supply the prepared cstrike directory with --classic-root')
+    tables = root / 'maps/classic'
+    check(tables.resolve() == tables and tables.is_dir(), 'Missing classic map directory')
+    files = {path.relative_to(root).as_posix(): path for path in tables.iterdir()}
+    check(len(files) == 65 and all(name.endswith('.cso') for name in files), 'Expected 65 classic tables')
+    files.update((name, root / name) for name in CLASSIC_MEDIA)
+    check(all(path.resolve() == path and path.is_file() for path in files.values()), 'Invalid classic file')
+    check_classic({name: digest(path) for name, path in files.items()})
+    return {'cs/cstrike/' + name: path for name, path in files.items()}
+
+
+def classic_products(args, ui, server, old):
+    check(args.admin is not None and args.host.name == 'RoomHost.exe',
+          'Supply --admin and the matching v2 room build')
+    link = args.host.with_name('RoomLink.dll')
+    check(link.resolve() == link and link.is_file(), 'Missing v2 room client')
+    room = read(args.host.parent / 'receipt.json')['products']
+    check(room.get(link.name) == digest(link) and room.get(args.host.name) == digest(args.host),
+          'Room components must come from one build')
+    check({r['path']: r['sha256'] for r in old['files'] if r['path'] in (managed.UI, managed.LINK)} ==
+          {managed.UI: R14D.accepted[managed.UI], managed.LINK: R14D_LINK},
+          'Unexpected R14d client baseline')
+    binaries = {MP: server, VOTE: args.vote, ADMIN: args.admin, 'RoomHost.exe': args.host}
+    inputs = {**binaries, FLASH: args.flash, managed.UI: ui, managed.LINK: link}
+    check({name: digest(path) for name, path in inputs.items()} == R14E.accepted,
+          'Use the accepted classic release binaries and the R14d muzzle flash')
+    return {**binaries, **classic_assets(args.classic_root)}, link
 
 
 def game(args, doc, public, release):
@@ -72,7 +130,7 @@ def game(args, doc, public, release):
         check(len(rows) == 678 and len(baseline) == 810 and VOTE in baseline, 'Expected R14a')
         rows[VOTE] = baseline.pop(VOTE)
     else:
-        prior = R14C if release is R14D else R14B
+        prior = RELEASES[RELEASES.index(release) - 1]
         check(doc['release'] == prior.name and len(rows) == prior.game_files and len(baseline) == 809 and
               all(rows[p]['sha256'] == prior.accepted[p] for p in (MP, VOTE, FLASH, 'RoomHost.exe')),
               'Expected issued ' + prior.label)
@@ -83,29 +141,40 @@ def game(args, doc, public, release):
     old = managed.verify(sources[rows[MANIFEST]['sha256']].read_bytes(), public)
     ui = product(args.client_receipt, 'CSOLSupport.dll')
     server = product(args.server_receipt, 'mp.dll')
-    products = {MP: server, VOTE: args.vote, FLASH: args.flash, 'RoomHost.exe': args.host}
-    check({k: digest(p) for k, p in {**products, managed.UI: ui}.items()} == release.accepted,
-          'Supply the tested launcher host and the accepted feedback products')
-    check(read(args.host.parent / 'receipt.json')['products'][args.host.name] == digest(args.host),
-          'Room host receipt differs')
-    if release is R14C:
-        # These three are already managed by R14b. Keep their complete install history.
-        products = {MP: server}
-    elif release is R14D:
-        # Client-only update. A new MP history entry would discard a
-        # supported predecessor even though the game server is unchanged.
-        check([x['sha256'] for x in old['files'] if x['path'] == managed.UI] == [R14C.accepted[managed.UI]],
-              'Expected the issued R14c client')
-        products = {}
+    replacements = {managed.UI: ui}
+    if release is R14E:
+        check(rows[ADMIN]['sha256'] == R14D_ADMIN and rows[MANIFEST]['sha256'] == R14D_GAME,
+              'Unexpected R14d administration or signed channel')
+        products, replacements[managed.LINK] = classic_products(args, ui, server, old)
+    else:
+        check(getattr(args, 'admin', None) is None and getattr(args, 'classic_root', None) is None,
+              'Classic inputs require an issued R14d base')
+        products = {MP: server, VOTE: args.vote, FLASH: args.flash, 'RoomHost.exe': args.host}
+        check({k: digest(p) for k, p in {**products, managed.UI: ui}.items()} == release.accepted,
+              'Supply the tested launcher host and the accepted feedback products')
+        check(read(args.host.parent / 'receipt.json')['products'][args.host.name] == digest(args.host),
+              'Room host receipt differs')
+        if release is R14C:
+            # These three are already managed by R14b. Keep their complete install history.
+            products = {MP: server}
+        elif release is R14D:
+            # Client-only update. A new MP history entry would discard a
+            # supported predecessor even though the game server is unchanged.
+            check([x['sha256'] for x in old['files'] if x['path'] == managed.UI] == [R14C.accepted[managed.UI]],
+                  'Expected the issued R14c client')
+            products = {}
     new = managed.verify(args.signed.read_bytes(), public)
-    replacement = {'path': managed.UI, **managed.image(ui)}
-    expected = [replacement if x['path'] == managed.UI else x for x in old['files']]
+    changed = {name: dict(path=name, **managed.image(path)) for name, path in replacements.items()}
+    expected = [changed.get(x['path'], x) for x in old['files']]
+    names = {x['path'] for x in expected}
+    check(len(names) == len(expected) and changed.keys() <= names, 'Missing or duplicate signed component')
     check(old['sequence'] == doc['managedSequence'] == release.base_sequence and len(expected) == 21 and
           len(old['resources']) == 266 and len(old['plugins']) == 12 and old['bundleId'] == doc['bundleId'] and
           new == dict(old, files=expected, version=release.version, sequence=release.sequence),
           'Unexpected change in signed game release')
     products[MANIFEST] = args.signed
-    products['cs/launcher-public/' + managed.blob(replacement)] = ui
+    for name, path in replacements.items():
+        products['cs/launcher-public/' + managed.blob(changed[name])] = path
     for path, src in products.items():
         before = rows.get(path)
         prior = sorted(set(before['priorSha256'] + [before['sha256']])) if before else []
@@ -160,11 +229,18 @@ def fastdl(args, build, original, rows, label):
     check(len(supplied) == 72, 'Expected R14a FastDL additions')
     flash = [FLASH.removeprefix('cs/cstrike/'), FLASH, str(rows[FLASH]['bytes']), rows[FLASH]['sha256']]
     combined = table[1:] + supplied + [flash]
-    check(len({line[1].casefold() for line in combined}) == 326, 'Duplicate FastDL path')
+    counts = [('R12', 326), ('R14', 73), ('R14a', 1)]
+    if label == R14E.label:
+        for rel in CLASSIC_MEDIA:
+            name = 'cs/cstrike/' + rel
+            combined.append([rel, name, str(rows[name]['bytes']), rows[name]['sha256']])
+        counts = [(base, count + len(CLASSIC_MEDIA)) for base, count in counts]
+        counts.append(('R14d', len(CLASSIC_MEDIA)))
+    check(len({line[1].casefold() for line in combined}) == counts[0][1], 'Duplicate FastDL path')
     for rel, path, size, sha in combined:
         check('cs/cstrike/' + rel == path and not path.endswith(('.dll', '.amxx', '.exe')) and
               rows[path]['sha256'] == sha and str(rows[path]['bytes']) == size, 'Invalid FastDL entry')
-    for base, count in [('R12', 326), ('R14', 73), ('R14a', 1)]:
+    for base, count in counts:
         out = io.StringIO(newline='')
         csv.writer(out, lineterminator='\r\n').writerows([table[0], *combined[-count:]])
         put(build / ('FastDL-' + base + '-to-' + label + '.csv'), out.getvalue().encode('utf-8-sig'))
@@ -206,7 +282,7 @@ def seal(args, files, build):
     check(previous.resolve() == previous, 'Unexpected manifest path')
     pin = digest(previous)
     release = next((r for r in RELEASES if r.previous == pin), None)
-    check(release is not None, 'Expected an issued R14a, R14b or R14c manifest')
+    check(release is not None, 'Expected an issued R14a through R14d manifest')
     doc = read(previous)
     public = managed.public_key(files['release-public-key.xml'])
     rows, sources, changes, link = game(args, doc, public, release)
@@ -215,7 +291,10 @@ def seal(args, files, build):
         check(changes == sorted([MANIFEST, 'cs/launcher-public/' + managed.blob(
                   {'path': managed.UI, 'sha256': release.accepted[managed.UI]})]) and
               doc['launcherSha256'] == read(previous)['launcherSha256'], 'R14d is client-only')
-    if release in (R14C, R14D):
+    if release is R14E:
+        check(len(changes) == 76 and doc['launcherSha256'] == read(previous)['launcherSha256'],
+              'Unexpected changes outside the paired classic release')
+    if release in (R14C, R14D, R14E):
         check(app['version'] == '2026.12.26.10' and
               app['sha256'] == '44f17d1e0d2eb11a38eaf52af176c1b81dfe5ec0e0b43c76da672b22a915efc5',
               'Expected the verified .10 player')
@@ -237,10 +316,13 @@ def seal(args, files, build):
     files.update(payload)
     result = dict(verified=True, release=release.name, previous=oneclick.SERVER, previousManifest=release.previous,
                   source=args.source, sequence=release.sequence, files=len(rows), unique=len(sources),
-                  baseline=len(doc['requiredBaseline']), fastdl=int(release is R14B), ui=release.accepted[managed.UI], link=link,
+                  baseline=len(doc['requiredBaseline']), ui=release.accepted[managed.UI], link=link,
+                  fastdl=len(CLASSIC_MEDIA) if release is R14E else int(release is R14B),
                   server=rows[MP]['sha256'], vote=rows[VOTE]['sha256'], host=rows['RoomHost.exe']['sha256'],
                   launcher=app['version'], player=app['sha256'], parts=len(app['parts']),
                   sealed={name: managed.sha(data) for name, data in payload.items()}, changes=changes, tools=tools)
+    if release is R14E:
+        result.update(admin=rows[ADMIN]['sha256'], classic=CLASSIC_SHA, roomProtocol=2)
     put(build / 'sealed.json', (json.dumps(result, indent=2) + '\n').encode())
     return result
 
@@ -251,6 +333,9 @@ def main():
                  'host', 'player', 'channel', 'fastdl', 'setup', 'output'):
         parser.add_argument('--' + flag, type=lambda x: Path(x).absolute(), required=True)
     parser.add_argument('--source', required=True)
+    parser.add_argument('--admin', type=lambda x: Path(x).absolute(), help='R14e scenario admin .amxx')
+    parser.add_argument('--classic-root', type=lambda x: Path(x).absolute(),
+                        help='R14e cstrike output of Prepare-CSOLClassicDifficulty.py')
     args = parser.parse_args()
     for path in vars(args).values():
         if isinstance(path, Path):

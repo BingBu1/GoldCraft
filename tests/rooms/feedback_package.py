@@ -12,7 +12,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools' / 'rooms'))
-from feedback_update import FLASH, MANIFEST, MP, R14B, R14C, R14D, RELEASES, VOTE, app_tool
+from feedback_update import (ADMIN, CLASSIC_MEDIA, CLASSIC_SHA, FLASH, MANIFEST, MP, R14B, R14C,
+                             R14D, R14D_ADMIN, R14D_GAME, R14D_LINK, R14E, RELEASES, VOTE, app_tool,
+                             check_classic)
 import managed
 from package import digest, system
 from soul_update import check
@@ -31,6 +33,39 @@ def embedded(exe, expected):
                 return zipfile.ZipFile(io.BytesIO(data))
         pos += 4
     raise ValueError('No matching installer resource')
+
+
+def verify_classic(rows, sealed, game):
+    check(sealed['roomProtocol'] == 2 and sealed['fastdl'] == 4 and sealed['classic'] == CLASSIC_SHA,
+          'Unexpected classic room release')
+    previous = {MP: R14D.accepted[MP], 'RoomHost.exe': R14D.accepted['RoomHost.exe'],
+                VOTE: R14D.accepted[VOTE], ADMIN: R14D_ADMIN, MANIFEST: R14D_GAME}
+    for name, sha in previous.items():
+        check(sha in rows[name]['priorSha256'] and sha != rows[name]['sha256'],
+              'Broken R14d upgrade path for ' + name)
+        if name != MANIFEST:
+            check(rows[name]['sha256'] == R14E.accepted[name], 'Wrong server file ' + name)
+    check(all(sealed[field] == rows[name]['sha256'] for field, name in
+              [('host', 'RoomHost.exe'), ('server', MP), ('vote', VOTE), ('admin', ADMIN)]),
+          'Server receipt and payload disagree')
+    clients = {managed.UI: R14D.accepted[managed.UI], managed.LINK: R14D_LINK}
+    new_blobs = set()
+    for name, former in clients.items():
+        image = R14E.accepted[name]
+        check([r['sha256'] for r in game['files'] if r['path'] == name] == [image],
+              'Mismatched managed client ' + name)
+        for sha in (former, image):
+            blob = 'cs/launcher-public/' + managed.blob({'path': name, 'sha256': sha})
+            check(rows[blob]['sha256'] == sha and not rows[blob]['priorSha256'], 'Broken blob ' + name)
+            if sha == image:
+                new_blobs.add(blob)
+    assets = {p.removeprefix('cs/cstrike/'): r['sha256'] for p, r in rows.items()
+              if p.startswith('cs/cstrike/maps/classic/') or p.removeprefix('cs/cstrike/') in CLASSIC_MEDIA}
+    check_classic(assets)
+    new_files = {'cs/cstrike/' + path for path in assets}
+    check(not any(rows[p]['priorSha256'] for p in new_files) and
+          sealed['changes'] == sorted(previous.keys() | new_blobs | new_files),
+          'Unexpected classic migration inventory')
 
 
 def verify(folder, build):
@@ -86,11 +121,11 @@ def verify(folder, build):
                   rows[path]['sha256'] == upgraded and not rows[path]['priorSha256'] and
                   sealed['changes'] == sorted([MANIFEST, path]),
                   'Expected only a signed game manifest and the new crosshair client')
-        if release in (R14C, R14D):
+        if release in (R14C, R14D, R14E):
             check(R14B.accepted[MP] in rows[MP]['priorSha256'] and
                   R14B.accepted[managed.UI] in {r['sha256'] for r in rows.values()} and
                   app['version'] == '2026.12.26.10' and len(app['parts']) == 38 and
-                  sealed['fastdl'] == 0, 'Incorrect R14b migration')
+                  sealed['fastdl'] == (4 if release is R14E else 0), 'Incorrect R14b migration')
         exact = {'CoinSetup.exe', 'CompactPayload.ps1', 'data.cab', 'Files.ps1', 'Hash.ps1',
                  'launcher.json', 'LauncherChannel.ps1', 'LICENSE-OpenSSL.txt', 'LICENSE-PostgreSQL.txt',
                  'Lifecycle.ps1', 'OpenLobby.ps1', 'OperatorSettings.ps1', 'Publication.ps1',
@@ -128,13 +163,26 @@ def verify(folder, build):
     for row in game['files']:
         target = all_rows['cs/launcher-public/' + managed.blob(row)]
         check((row['sha256'], row['bytes']) == (target['sha256'], target['bytes']), 'Missing game blob')
-    check([x['sha256'] for x in game['files'] if x['path'] == managed.UI] == [release.accepted[managed.UI]],
-          'Missing client fix')
-    for prefix, n in [('R12', 326), ('R14', 73), ('R14a', 1)]:
+    check([x['sha256'] for x in game['files'] if x['path'] == managed.UI] ==
+          [release.accepted[managed.UI]] == [sealed['ui']] and
+          [x['sha256'] for x in game['files'] if x['path'] == managed.LINK] == [sealed['link']],
+          'Missing client fix or room library')
+    counts = [('R12', 326), ('R14', 73), ('R14a', 1)]
+    if release is R14E:
+        verify_classic(rows, sealed, game)
+        counts = [('R12', 330), ('R14', 77), ('R14a', 5), ('R14d', 4)]
+    full = None
+    for prefix, n in counts:
         with (folder / ('FastDL-' + prefix + '-to-' + release.label + '.csv')).open(encoding='utf-8-sig', newline='') as f:
             data = list(csv.reader(f))[1:]
-        check(len(data) == len({x[0].casefold() for x in data}) == n and
-              FLASH in {x[1] for x in data}, 'Wrong external FastDL list')
+        if full is None:
+            full = data
+        check(len(data) == len({x[0].casefold() for x in data}) == n and data == full[-n:] and
+              (FLASH in {x[1] for x in data}) == (prefix != 'R14d'), 'Wrong external FastDL list')
+        if release is R14E:
+            check(tuple(x[0] for x in data[-4:]) == CLASSIC_MEDIA and
+                  all(not x[0].casefold().startswith('maps/classic/') for x in data),
+                  'Only the two sounds and two images should be added to FastDL')
         for rel, name, size, sha in data:
             check(name == 'cs/cstrike/' + rel and (int(size), sha) == (rows[name]['bytes'], rows[name]['sha256'])
                   and Path(name).suffix.lower() not in {'.dll', '.amxx', '.exe', '.ini', '.cmd', '.ps1', '.cfg'},
