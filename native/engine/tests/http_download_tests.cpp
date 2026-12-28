@@ -210,6 +210,115 @@ static void transport_tests(){
     server.stop();
     std::cout<<"real Winsock backpressure suite seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<std::endl;
 }
+// A cold game uses all eight workers. A simultaneous menu fetch must get
+// intact replies once those reads finish, without starting extra providers.
+static void admission_test(std::chrono::milliseconds hold=50ms){
+    constexpr unsigned active=8, extra=4;
+    const auto body=std::make_shared<const Bytes>(transport_pattern(65537));
+    std::atomic<unsigned> calls{0};
+    std::promise<void> resume;
+    const auto gate=resume.get_future().share();
+    Server server;
+    CHECK(server.start("127.0.0.1",0,[&](const std::string&)->Body{
+        ++calls;
+        CHECK(gate.wait_for(5s)==std::future_status::ready);
+        return body;
+    }));
+    const auto port=server.port();
+    std::vector<std::future<Response>> initial;
+    for(unsigned i=0;i<active;++i)initial.emplace_back(async_request(port,"models/game.mdl"));
+    until([&]{return calls==active;});
+    std::vector<SOCKET> menu;
+    fd_set ready;FD_ZERO(&ready);
+    const char query[]="GET /goldcraft/resource/csol/hud/menu.tga HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    for(unsigned i=0;i<extra;++i){
+        const auto client=connect_to(port);
+        menu.push_back(client);
+        FD_SET(client,&ready);
+        fixture_send(client,query,sizeof(query)-1);
+    }
+    timeval delay{0,static_cast<long>(hold.count()*1000)};
+    const auto early=select(0,&ready,nullptr,nullptr,&delay);
+    const auto held=calls.load();
+    resume.set_value();
+    for(auto& f:initial){
+        const auto response=f.get();
+        CHECK(response.status==200&&response.body==*body);
+    }
+    unsigned delivered=0;
+    for(auto client:menu){
+        const auto response=receive(client);
+        if(response.status==200&&response.body==*body)++delivered;
+    }
+    server.stop();
+    std::cout<<"HTTP burst held="<<held<<" early="<<early<<" delivered="<<delivered
+             <<" rejected="<<server.stats().rejected<<std::endl;
+    if(early!=0||held!=active||delivered!=extra||calls!=active+extra||server.stats().rejected)
+        throw std::runtime_error("concurrent menu request lost during cold admission");
+    // A pending connection must not stall shutdown or leak into the next map.
+    CHECK(server.start("127.0.0.1",port,[&](const std::string&)->Body{return body;}));
+    std::vector<SOCKET> idle;
+    for(unsigned i=0;i<=active;++i)idle.push_back(connect_to(port));
+    std::this_thread::sleep_for(50ms);
+    const auto start=std::chrono::steady_clock::now();
+    server.stop();
+    CHECK(std::chrono::steady_clock::now()-start<1500ms);
+    for(auto client:idle)closesocket(client);
+    CHECK(server.start("127.0.0.1",port,[&](const std::string&)->Body{return body;}));
+    CHECK(request(port,"/goldcraft/models/again.mdl").body==*body);
+    server.stop();
+}
+// Exercise a sustained overload with complete, already queued GETs. A
+// connection reset must not be mistaken for a complete retryable HTTP reply.
+static void overload_test(){
+    Server server;
+    std::promise<void> resume;
+    const auto gate=resume.get_future().share();
+    std::atomic<unsigned> calls{0};
+    const auto body=std::make_shared<const Bytes>(pattern(4096));
+    CHECK(server.start("127.0.0.1",0,[&](const std::string&)->Body{
+        ++calls;
+        CHECK(gate.wait_for(12s)==std::future_status::ready);
+        return body;
+    }));
+    const auto port=server.port();
+    std::vector<std::future<Response>> active;
+    for(int i=0;i<8;++i)active.emplace_back(async_request(port,"models/large.mdl"));
+    until([&]{return calls==8;});
+    const std::string query="GET /goldcraft/resource/menu.tga HTTP/1.1\r\nHost: localhost\r\nX-Pad: "
+        +std::string(4096,'x')+"\r\n\r\n";
+    std::vector<SOCKET> readers;
+    const auto began=std::chrono::steady_clock::now();
+    for(int i=0;i<4;++i){
+        auto s=connect_to(port);
+        readers.push_back(s);
+        fixture_send(s,query.data(),query.size());
+    }
+    unsigned complete=0, closed=0;
+    for(auto s:readers){
+        std::string wire;
+        char part[512];
+        for(;;){
+            const int n=recv(s,part,sizeof(part),0);
+            if(n==0)++closed;
+            if(n<=0)break;
+            wire.append(part,n);
+        }
+        closesocket(s);
+        if(wire.starts_with("HTTP/1.1 503 ")&&wire.ends_with("\r\n\r\n")
+           &&wire.find("\r\nRetry-After: 1\r\n")!=std::string::npos
+           &&wire.find("\r\nContent-Length: 0\r\n")!=std::string::npos)++complete;
+    }
+    const auto elapsed=std::chrono::steady_clock::now()-began;
+    resume.set_value();
+    for(auto& x:active)CHECK(x.get().body==*body);
+    std::cout<<"HTTP saturation complete="<<complete<<" eof="<<closed<<" rejected="
+             <<server.stats().rejected<<" ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()<<std::endl;
+    if(complete!=4||closed!=4||calls!=8||server.stats().rejected!=4||elapsed>=3500ms)
+        throw std::runtime_error("incomplete retry response under load");
+    CHECK(request(port,"/goldcraft/models/recovered.mdl").body==*body);
+    server.stop();
+}
 static void server_tests(){
     const auto data=std::make_shared<const Bytes>(pattern(1024*1024+17));
     Server s;std::atomic<unsigned> providers{0};CHECK(!s.start("hostname",0,{}));
@@ -429,6 +538,15 @@ static void resource_sync_http_tests() {
 }
 int main(int argc,char** argv){try{
     WSADATA w;CHECK(WSAStartup(MAKEWORD(2,2),&w)==0);
+    if(argc==2&&std::string_view(argv[1])=="--overload"){
+        overload_test();WSACleanup();return 0;
+    }
+    if(argc==2&&std::string_view(argv[1])=="--bulk"){
+        admission_test(700ms);WSACleanup();return 0;
+    }
+    if(argc==2&&std::string_view(argv[1])=="--admission"){
+        admission_test();WSACleanup();return 0;
+    }
     if(argc==2&&std::string_view(argv[1])=="--capacity"){
         capacity_http_test();WSACleanup();return 0;
     }
@@ -450,6 +568,7 @@ int main(int argc,char** argv){try{
         "resource/font/a.otf","resource/font/../other.ttf","resource/font/CON.ttf","resource/font/font.ttf:private"})CHECK(!resource_name(name));
     for(const char* name:{"inventoryitems/guest/cof/weapons/weapon_glock.txt","inventoryitems/guest/cof/weapons/weapon_p345.txt","inventoryitems/guest/cof/weapons/weapon_revolver.txt","AURORA/GUEST/COF/GUNSMOKE.AUR"})CHECK(resource_name(name));
     for(const char* name:{"inventoryitems/private.txt","inventoryitems/guest/cof2/weapons/weapon_glock.txt","inventoryitems/guest/cof/weapons/../private.txt","inventoryitems/guest/cof/weapons/CON.txt","inventoryitems/guest/cof/weapons/item.txt.exe","aurora/private.aur","aurora/guest/cof2/gunsmoke.aur","aurora/guest/cof/gunsmoke.aur.exe","aurora/guest/cof/../secret.aur"})CHECK(!resource_name(name));
+    admission_test();admission_test(700ms);overload_test();
     transport_tests();server_tests();store_tests();capacity_http_test();pending_http_test();adapter_tests();resource_sync_http_tests();WSACleanup();
     std::cout<<"HTTP production server/store/adapter checks="<<checks.load()<<" passed\n";
 }catch(const std::exception& error){std::cerr<<error.what()<<std::endl;WSACleanup();return 1;}}

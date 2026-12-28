@@ -39,6 +39,9 @@ namespace goldcraft::http {
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr std::size_t workers = 8;
+constexpr int socket_wait_ms = 250;
+constexpr std::size_t request_header_limit = 8192;
+constexpr auto admission_wait = std::chrono::seconds(1);
 std::string lower(std::string value) {
     for (auto& c : value) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     return value;
@@ -74,22 +77,22 @@ std::string decode(const std::string& value) {
 }
 void socket_timeout(Socket socket) {
 #ifdef _WIN32
-    DWORD ms = 250;
+    DWORD ms = socket_wait_ms;
     setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
     setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
 #else
-    timeval value{0, 250000};
+    timeval value{0, socket_wait_ms * 1000};
     setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &value, sizeof(value));
     setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &value, sizeof(value));
 #endif
 }
 // A blocking Winsock send can time out after bytes have already entered the
 // stream. Retrying the same buffer then duplicates data. All caller-owned
-// sockets here are blocking; use explicit readiness only while sending, then
-// restore the mode for the relay's bounded receives.
-class NonblockingSend {
+// sockets here are blocking. Temporarily switch modes for backpressure
+// handling and draining pending requests, then restore the caller's mode.
+class NonblockingSocket {
 public:
-    explicit NonblockingSend(Socket socket) : socket_(socket) {
+    explicit NonblockingSocket(Socket socket) : socket_(socket) {
 #ifdef _WIN32
         u_long mode = 1;
         valid_ = ioctlsocket(socket_, FIONBIO, &mode) == 0;
@@ -98,7 +101,7 @@ public:
         valid_ = flags_ != -1 && fcntl(socket_, F_SETFL, flags_ | O_NONBLOCK) == 0;
 #endif
     }
-    ~NonblockingSend() {
+    ~NonblockingSocket() {
         if (!valid_) return;
 #ifdef _WIN32
         u_long mode = 0;
@@ -192,7 +195,7 @@ struct Server::Impl {
     std::thread acceptor;
     std::vector<std::thread> pool;
     std::mutex mutex;
-    std::condition_variable wake;
+    std::condition_variable wake, space;
     std::deque<Socket> queue;
     std::unordered_set<Socket> sockets;
     unsigned short spray_port = 0;
@@ -205,7 +208,7 @@ struct Server::Impl {
 
     bool send_all(Socket socket, const void* data, std::size_t size, Clock::time_point deadline) {
         if (!size) return true;
-        const NonblockingSend mode(socket);
+        const NonblockingSocket mode(socket);
         if (!mode) return false;
         const auto* p = static_cast<const char*>(data);
         auto progress = Clock::now();
@@ -371,17 +374,43 @@ struct Server::Impl {
             remaining -= n;
         }
     }
+    void reject_busy(Socket socket) {
+        // Closing with the queued GET unread can turn a retryable 503 into
+        // a TCP reset. Drain at most one header, never wait for more bytes.
+        {
+            const NonblockingSocket mode(socket);
+            if (mode) {
+                std::array<char, request_header_limit> buffer;
+                auto remaining = buffer.size();
+                while (remaining) {
+                    const auto n = recv(socket, buffer.data(), static_cast<int>(remaining), 0);
+                    if (n <= 0) break;
+                    remaining -= static_cast<std::size_t>(n);
+                }
+            }
+        }
+        constexpr char reply[] = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\n"
+                                 "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        send_all(socket, reply, sizeof(reply) - 1, Clock::now() + std::chrono::milliseconds(socket_wait_ms));
+#ifdef _WIN32
+        shutdown(socket, SD_SEND);
+#else
+        shutdown(socket, SHUT_WR);
+#endif
+        ++rejected;
+        close_socket(socket);
+    }
     void serve(Socket socket) {
         std::string header;
         std::array<char, 1024> buffer;
         const auto deadline = Clock::now() + std::chrono::seconds(5);
-        while (!stopping && Clock::now() < deadline && header.size() < 8192 && header.find("\r\n\r\n") == std::string::npos) {
+        while (!stopping && Clock::now() < deadline && header.size() < request_header_limit && header.find("\r\n\r\n") == std::string::npos) {
             const auto n = recv(socket, buffer.data(), static_cast<int>(buffer.size()), 0);
             if (n > 0) header.append(buffer.data(), n);
             else if (n == 0 || !retry_socket()) return;
         }
         const auto end = header.find("\r\n\r\n"), line = header.find("\r\n");
-        if (end == std::string::npos || header.size() > 8192 || line == std::string::npos) { reply(socket, 400); return; }
+        if (end == std::string::npos || header.size() > request_header_limit || line == std::string::npos) { reply(socket, 400); return; }
         ++requests;
         const auto request = header.substr(0, line);
         const auto first = request.find(' '), last = request.rfind(' ');
@@ -498,12 +527,18 @@ bool Server::start(const std::string& bind, unsigned short port, Provider provid
                 socket = c.queue.front(); c.queue.pop_front();
             }
             c.serve(socket);
-            std::lock_guard<std::mutex> lock(c.mutex);
-            c.sockets.erase(socket);
-            close_socket(socket);
+            bool was_full;
+            {
+                std::lock_guard<std::mutex> lock(c.mutex);
+                was_full = c.sockets.size() == workers;
+                c.sockets.erase(socket);
+                close_socket(socket);
+            }
+            if (was_full) c.space.notify_one();
         }
     });
     c.acceptor = std::thread([&c] {
+        bool overloaded = false;
         while (!c.stopping) {
             fd_set readable;
             FD_ZERO(&readable); FD_SET(c.listener, &readable);
@@ -514,22 +549,25 @@ bool Server::start(const std::string& bind, unsigned short port, Provider provid
             socket_timeout(incoming);
             bool accepted = false;
             {
-                std::lock_guard<std::mutex> lock(c.mutex);
-                if (!c.stopping && c.sockets.size() < workers) {
+                std::unique_lock<std::mutex> lock(c.mutex);
+                // Large model transfers can occupy every worker for several
+                // socket intervals. Give the first waiter a longer grace period,
+                // then shorten it until a worker is available to avoid building
+                // a full second of latency per request in the listen backlog.
+                if (c.sockets.size() == workers) {
+                    const auto wait = overloaded ? std::chrono::milliseconds(socket_wait_ms) : admission_wait;
+                    c.space.wait_for(lock, wait, [&] {
+                        return c.stopping || c.sockets.size() < workers;
+                    });
+                }
+                if (c.stopping) { close_socket(incoming); break; }
+                if (c.sockets.size() < workers) {
                     c.sockets.insert(incoming); c.queue.push_back(incoming); accepted = true;
                 }
             }
+            overloaded = !accepted;
             if (accepted) c.wake.notify_one();
-            else {
-                // A bounded, single send; overload cannot monopolise accept().
-                const char response[] = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-#ifdef _WIN32
-                send(incoming, response, sizeof(response) - 1, 0);
-#else
-                send(incoming, response, sizeof(response) - 1, MSG_NOSIGNAL);
-#endif
-                ++c.rejected; close_socket(incoming);
-            }
+            else c.reject_busy(incoming);
         }
     });
     return true;
@@ -539,6 +577,7 @@ void Server::stop() {
     auto& c = *impl_;
     c.stopping = true;
     spray_backend(0);
+    c.space.notify_one();
     // Listener remains valid until acceptor has observed the stop flag.
     if (c.acceptor.joinable()) c.acceptor.join();
     if (c.listener != invalid_socket) { close_socket(c.listener); c.listener = invalid_socket; }
