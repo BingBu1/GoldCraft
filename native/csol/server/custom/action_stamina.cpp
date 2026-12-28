@@ -383,7 +383,8 @@ bool CSOL_TickStandaloneMovementFrame(const Runtime& runtime, csol::scenario::Co
         if (!state) { if (!error.message.empty()) return false; continue; }
         const auto serial = state->serial;
         const auto valid = [&] { return current() && state->Current(runtime, *player) && state->serial == serial; };
-        if (!unlocked && state->frameMovement)
+        const bool maySprint = unlocked && (!runtime->players || runtime->players->SirenReference(*player, now) <= 0);
+        if (!maySprint && state->frameMovement)
         {
             state->frameMovement = false;
             state->stamina.ClearRun();
@@ -392,7 +393,7 @@ bool CSOL_TickStandaloneMovementFrame(const Runtime& runtime, csol::scenario::Co
                 return false;
             state->input = {};
         }
-        if (!unlocked || !state->input.ready)
+        if (!maySprint || !state->input.ready)
         {
             if (!AdvanceRecovery(*state, runtime, *player, now, error, false) || !valid() ||
                 (!state->input.probed && (!PublishInput(*state, runtime, *player, error, InputUpdate::Probe) || !valid())))
@@ -434,7 +435,8 @@ bool CSOL_ActionStaminaInputReady(const Runtime& runtime, CBasePlayer& player,
 }
 bool CSOL_ActionStaminaRunCommand(const Runtime& runtime, CBasePlayer& player, bool requested, std::string_view life)
 {
-    if (operating || life.empty() || !SprintUnlocked(runtime)) return false;
+    if (operating || life.empty() || !SprintUnlocked(runtime) ||
+        (requested && runtime->players && runtime->players->SirenReference(player, gpGlobals->time) > 0)) return false;
     std::uint64_t token{};
     const auto parsed = std::from_chars(life.data(), life.data() + life.size(), token);
     if (parsed.ec != std::errc{} || parsed.ptr != life.data() + life.size() || !token) return false;

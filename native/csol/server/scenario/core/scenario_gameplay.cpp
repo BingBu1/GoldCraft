@@ -70,6 +70,10 @@ bool CCSOLScenarioGameplay::BeginRound(std::size_t roundIndex, float now, float 
     struct ResetScope { bool& flag; ~ResetScope() { flag = false; } } scope{m_resetting};
     m_resetting = true;
     ++m_generation;
+    const auto previousRound = m_session.Map().RoundIndex();
+    const auto* tables = m_session.Map().Tables();
+    m_specialDirector.BeginRound(!replay && tables && tables->scenarioType == 0 &&
+        previousRound && roundIndex == *previousRound + 1);
     if (replay)
     {
         SetPopulationPhase(csol::scenario::custom::Phase::Ended);
@@ -283,6 +287,8 @@ bool CCSOLScenarioGameplay::Update(CHalfLifeMultiplay& rules, float thinkTime,
     }
     if (!m_deaths.Error().message.empty()) return Fail(m_deaths.Error().message.c_str());
     if (!m_deaths.Requests().Error().empty()) return Fail(m_deaths.Requests().Error().c_str());
+    m_specialDirector.Update(m_session, m_populationPhase, aliveCtCount);
+    if (m_generation != generation || !Active()) return false;
     if (!frame.managerTailReached) return true;
     // MP11388566 joins both the completed and skipped player-scan paths.
     // Preserve Frame's actual continuation rather than re-reading rule gates

@@ -174,13 +174,14 @@ bool CCSOLMonsterPathFollower::UpdateStuck(const Vector& centroid, bool usingLad
 
 bool CCSOLMonsterPathFollower::Build(CSOLMonsterSpawnCall& call,
     const CCSOLScenarioNavWorld& world, const Vector& feet, const Vector& goal,
-    bool climber, std::span<const CNavLadder* const> climberLadders)
+    bool climber, std::span<const CNavLadder* const> climberLadders, bool allowLadders,
+    std::span<const CSOLNavBlockedEdge> blocked)
 {
     Reset();
     const auto revision = m_revision, generation = world.Generation();
     if (!Active(call)) return false;
     CSOLScenarioRoute candidate;
-    const bool built = CSOL_BuildScenarioRoute(candidate, world, feet, goal, climber, climberLadders);
+    const bool built = CSOL_BuildScenarioRoute(candidate, world, feet, goal, climber, climberLadders, allowLadders, blocked);
     // Nested callbacks can replace this route without replacing the entity.
     if (revision != m_revision || generation != world.Generation() || !Active(call))
     {
@@ -195,6 +196,21 @@ bool CCSOLMonsterPathFollower::Build(CSOLMonsterSpawnCall& call,
     m_route = candidate;
     m_owner.emplace(call);
     return true;
+}
+
+bool CCSOLMonsterPathFollower::NextGroundPortal(const CCSOLScenarioNavWorld& world, const CNavArea* here,
+    CSOLNavBlockedEdge& edge, Vector& point) const
+{
+    if (!here || m_route.generation != world.Generation()) return false;
+    for (int i = 1; i < m_route.count; ++i)
+    {
+        const auto& next = m_route.segments[i];
+        if (m_route.segments[i-1].area != here || next.area == here || next.ladder) continue;
+        edge = {here->GetID(), next.area->GetID()};
+        point = next.pos;
+        return true;
+    }
+    return false;
 }
 
 int CCSOLMonsterPathFollower::FindClosest(Query& q, Vector& close) const
@@ -376,7 +392,15 @@ CSOLMonsterFollowStep CCSOLMonsterPathFollower::Update(CSOLMonsterSpawnCall& cal
     const CCSOLScenarioNavWorld& world, const csol::scenario::MonsterAppearance& appearance,
     const CSOLMonsterFollowInput& input)
 {
+    return Update(call, world, appearance, input, nullptr);
+}
+
+CSOLMonsterFollowStep CCSOLMonsterPathFollower::Update(CSOLMonsterSpawnCall& call,
+    const CCSOLScenarioNavWorld& world, const csol::scenario::MonsterAppearance& appearance,
+    const CSOLMonsterFollowInput& input, CSOLNavBlockedEdge* failedCrossing)
+{
     using Result = CSOLMonsterFollowResult;
+    if (failedCrossing) *failedCrossing = {};
     CSOLMonsterFollowStep step;
     step.revision = m_revision;
     step.segment = m_segment;
@@ -447,13 +471,22 @@ CSOLMonsterFollowStep CCSOLMonsterPathFollower::Update(CSOLMonsterSpawnCall& cal
     if (!UpdateStuck(q.centroid, input.usingLadder, gpGlobals->time))
     { step.result = Result::Failed; return step; }
     const float stuckTime = m_stuck ? (m_stuckStart > 0 ? gpGlobals->time - m_stuckStart : 99999.9f) : 0;
-    if (stuckTime > 2.0f)
-    { step.result = Result::Stuck; Reset(); return step; }
-    if (step.goal.z - q.feet.z > JumpCrouchHeight && Square2(q.feet - step.goal) < 5625.0f)
+    if (stuckTime > 2.0f) step.result = Result::Stuck;
+    else if (step.goal.z - q.feet.z > JumpCrouchHeight && Square2(q.feet - step.goal) < 5625.0f)
     {
         const int nextBehind = behind + 1;
         if (behind < 0 || nextBehind >= m_route.count || m_route.segments[nextBehind].pos.z - q.feet.z > JumpCrouchHeight)
-        { step.result = Result::FellOff; Reset(); return step; }
+            step.result = Result::FellOff;
+    }
+    if (step.result == Result::Stuck || step.result == Result::FellOff)
+    {
+        if (failedCrossing)
+        {
+            Vector portal;
+            NextGroundPortal(world, world.AreaAt(q.feet + Vector(0,0,4)), *failedCrossing, portal);
+        }
+        Reset();
+        return step;
     }
     q.input.crouching = step.crouch;
     if (input.avoidObstacles && !step.approachingJump && !input.jumping && m_segment < m_route.count - 1)

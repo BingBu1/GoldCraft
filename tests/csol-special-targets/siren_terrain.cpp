@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "../../native/csol/server/scenario/special/siren_terrain.h"
+#include "../../native/csol/server/scenario/special/director.h"
 #include <cstdio>
 
 namespace
@@ -10,7 +11,7 @@ mplane_t planes[5]{}, brushPlanes[6]{};
 dclipnode_t nodes[5]{}, brushNodes[6]{};
 hull_t world{}, brush{};
 edict_t ents[2]{};
-bool brushActive{};
+bool brushActive{}, clipOnly{};
 float grade;
 int failures;
 struct Guard { bool Current() const { return true; } };
@@ -78,7 +79,7 @@ void UTIL_TraceLine(const Vector& a,const Vector& b,IGNORE_MONSTERS,edict_t*,Tra
 void UTIL_TraceHull(const Vector& a,const Vector& b,IGNORE_MONSTERS,int,edict_t*,TraceResult* tr)
 {
     *tr={};
-    const bool blocked=a.z-18 < Floor(a.x+16) || b.z-18 < Floor(b.x+16);
+    const bool blocked=clipOnly || a.z-18 < Floor(a.x+16) || b.z-18 < Floor(b.x+16);
     tr->flFraction=blocked ? 0 : 1;
     tr->fStartSolid=a.z-18 < Floor(a.x+16);
     tr->pHit=blocked ? ents : nullptr;
@@ -120,10 +121,81 @@ int main()
     Brush(235,270,42,96,110,126); Check(t.Passage(at,f)==Clearance::SideBlocked,"side overhang outside the foot path");
     Brush(235,270,-96,96,-12,600); Check(t.Passage(at,f)==Clearance::SideBlocked,"full solid wall");
     brushActive=false;
+    clipOnly=true;
+    const Vector from(190,0,1), to(305,0,1);
+    Check(t.Duck(from,to) && t.Step(from,to) && t.Duck(at,at), "ignore player clip on steps, sweeps and placement");
+    Brush(235,270,-96,96,-12,600);
+    Check(!t.Duck(from,to) && !t.Duck(at,at), "real brush behind clip still blocks");
+    ents[1].v.flags=FL_MONSTERCLIP;
+    Check(t.Duck(from,to) && t.Passage(at,f,true)==Clearance::Open, "monster clip is not a physical wall");
+    ents[1].v.flags=0;
+    ents[1].v.solid=SOLID_TRIGGER;
+    Check(t.Duck(from,to), "non-solid trigger behind clip");
+    for (int solid : {SOLID_BBOX,SOLID_SLIDEBOX})
+    {
+        auto& actor=ents[1].v;
+        actor.solid=solid;
+        actor.movetype=MOVETYPE_WALK;
+        actor.origin=at;
+        actor.mins=Vector(-16,-16,0);
+        actor.maxs=Vector(16,16,72);
+        actor.absmin=at+actor.mins;
+        actor.absmax=at+actor.maxs;
+        Check(!t.Duck(from,to) && !t.Duck(at,at), "solid entity behind clip blocks feet");
+        Check(t.Duck(from,to,false), "path planning ignores transient crowds");
+        Terrain self{guard,ents+1,model};
+        Check(self.Duck(from,to), "continuing actor ignores its own body");
+        actor.movetype=MOVETYPE_PUSHSTEP;
+        Check(!t.Duck(from,to,false), "movable map solid remains a path obstacle");
+        actor.movetype=MOVETYPE_WALK;
+        actor.origin.z+=125;
+        actor.absmin=actor.origin+actor.mins;
+        actor.absmax=actor.origin+actor.maxs;
+        Check(t.Duck(at,at) && t.Passage(at,f,true)==Clearance::SideBlocked,
+            "spawn never overlaps an actor above the feet");
+        Check(t.Passage(at,f)==Clearance::Open, "an actor cannot force a low-ceiling pose while walking");
+    }
+    clipOnly=brushActive=false;
     Vector unsupported(-100,0,54);
     Check(!t.Footing(unsupported),"no floating step above a drop");
     Landscape(1.5f);
     Vector steep(60,0,91);
     Check(!t.Footing(steep),"unwalkable steep face");
+    for (float duration : {120.f,180.f})
+    {
+        CSOLSpecialDirector director{};
+        director.BeginRound(false);
+        director.ActiveFrame(20);
+        director.nextSiren=320;
+        director.nextSpawn=120;
+        director.ActiveFrame(20+duration);
+        director.BeginRound(true);
+        Check(director.resumeSiren==300-duration && !director.nextSiren && !director.nextSpawn,
+            "only unused siren cooldown carries across survival rounds");
+        director.ActiveFrame(500);
+        director.ActiveFrame(515);
+        Check(director.nextSiren==800-duration && director.resumeSiren<0, "freeze excluded and remainder applied once");
+        if (duration==120)
+        {
+            director.ActiveFrame(620);
+            director.BeginRound(true);
+            director.ActiveFrame(720);
+            Check(director.nextSiren==780, "third short round reaches the longest daytime cooldown");
+        }
+        director.warningEnds=director.nextSiren+=2.5f;
+        director.warningRotation=3;
+        director.warningFeet={1,2,3};
+        director.warningStanding=true;
+        director.ActiveFrame(director.warningEnds-1);
+        director.BeginRound(true);
+        Check(!director.warningEnds && !director.warningRotation && !director.warningStanding &&
+            director.warningFeet==std::array<float,3>{}, "never reuse a previous warning or brush position");
+        director.ActiveFrame(1000);
+        Check(director.nextSiren==1000, "expired warning requires fresh site and full warning");
+        director.nextSiren=1200;
+        director.BeginRound(false);
+        director.ActiveFrame(1300);
+        Check(!director.nextSiren && director.resumeSiren<0, "map, replay and non-survival begin with fresh clocks");
+    }
     return failures!=0;
 }

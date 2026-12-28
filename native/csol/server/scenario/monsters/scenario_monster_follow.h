@@ -61,11 +61,17 @@ public:
     void ResetStuck();
     bool Build(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavWorld& world,
         const Vector& feet, const Vector& goal, bool climber,
-        std::span<const CNavLadder* const> climberLadders);
+        std::span<const CNavLadder* const> climberLadders, bool allowLadders = true,
+        std::span<const CSOLNavBlockedEdge> blocked = {});
+    bool NextGroundPortal(const CCSOLScenarioNavWorld& world, const CNavArea* here,
+        CSOLNavBlockedEdge& edge, Vector& point) const;
     CSOLMonsterFollowStep Update(CSOLMonsterSpawnCall& call,
         const CCSOLScenarioNavWorld& world,
         const csol::scenario::MonsterAppearance& appearance,
         const CSOLMonsterFollowInput& input);
+    CSOLMonsterFollowStep Update(CSOLMonsterSpawnCall& call,
+        const CCSOLScenarioNavWorld& world, const csol::scenario::MonsterAppearance& appearance,
+        const CSOLMonsterFollowInput& input, CSOLNavBlockedEdge* failedCrossing);
     // Concrete ordinary consumer: applies pose, ladder state/vertical speed,
     // and TrackPath acceleration. The caller subsequently applies friction,
     // state effects and neighboring-monster forces to the planar accumulator.
@@ -78,6 +84,11 @@ public:
         const CCSOLScenarioNavWorld& world);
     std::uint64_t Revision() const { return m_revision; }
     bool HasRoute() const { return m_route.count > 0; }
+    std::span<const CNavPath::PathSegment> Segments(const CCSOLScenarioNavWorld& world) const
+    {
+        if (m_route.generation != world.Generation()) return {};
+        return {m_route.segments.data(), static_cast<std::size_t>(m_route.count)};
+    }
     bool ReachesGoal() const { return HasRoute() && m_route.search == CSOLNavSearchResult::Reached; }
     std::optional<NavDirType> LadderDirection(CSOLMonsterSpawnCall& call,
         const CCSOLScenarioNavWorld& world) const;

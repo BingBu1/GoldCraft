@@ -21,7 +21,7 @@ namespace csol::scenario::custom
 inline constexpr std::size_t MaximumBytes = 128 * 1024;
 enum class Feature : std::uint8_t
 { Kick, TimeCycle, BlindBox, Mastery, CofSprint, Blood, DuskBuff, NightBuff, ZombiePopulation, RandomHorde, DamageRefundCap, NightPlayerLights, ZombieGibs,
-    CofStart, ZombieKillMoneyCap, LootCoins, NightEquipment, AmmoRefill, Count };
+    CofStart, ZombieKillMoneyCap, LootCoins, NightEquipment, AmmoRefill, SpecialInfected, Count };
 enum class Setting : std::uint8_t
 {
     MiddaySeconds, DuskSeconds, BlindBoxPrice1, BlindBoxPrice2, BlindBoxPrice3,

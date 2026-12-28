@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "gameplay_settings.h"
+#include "../scenario/special/scp682.h"
+#include "../scenario/special/siren_head.h"
 #include "settings_store.hpp"
 #include "body_stains.h"
 #include "../../scenario/monsters/monster_types.hpp"
@@ -33,6 +35,8 @@ csol::GameplayEditResult lastResult{csol::GameplayEditResult::Unavailable};
 std::string failure;
 bool Available(custom::Feature feature)
 {
+    if (feature == custom::Feature::SpecialInfected)
+        return CSOL_Scp682Ready() || CSOL_SirenHeadReady();
     if (feature == custom::Feature::Blood) return CSOL_BodyStainDeltaReady();
     // Consumers register their capability as they are integrated. Publishing
     // a configuration flag alone cannot claim an unimplemented gameplay path.

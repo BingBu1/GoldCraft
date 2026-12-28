@@ -94,6 +94,33 @@ bool CCSOLScenarioPlayerRuntime::ApplyMonsterStatusMovement(CBasePlayer& player,
     return true;
 }
 
+bool CCSOLScenarioPlayerRuntime::ApplySirenShock(CBasePlayer& player, float now, float duration)
+{
+    const EHANDLE handle(&player);
+    const auto state = Resolve(handle);
+    if (!state || player.pev->deadflag != DEAD_NO || player.pev->health <= 0 ||
+        !std::isfinite(now + duration) || duration <= 0) return false;
+    const auto life = state->monsterLifeSerial;
+    if (state->sirenShockUntil <= now) state->sirenReferenceSpeed = player.pev->maxspeed;
+    state->sirenShockUntil = std::max(state->sirenShockUntil, now + duration);
+    player.ResetMaxSpeed();
+    return Resolve(handle) == state && state->monsterLifeSerial == life;
+}
+
+void CCSOLScenarioPlayerRuntime::LimitSirenSpeed(CBasePlayer& player, float now)
+{
+    const auto state = Resolve(EHANDLE(&player));
+    if (!state || state->sirenShockUntil <= now || player.pev->deadflag != DEAD_NO) return;
+    state->sirenReferenceSpeed = player.pev->maxspeed;
+    if (player.pev->maxspeed > 1.f) player.pev->maxspeed = std::max(1.f, player.pev->maxspeed * .5f);
+}
+
+float CCSOLScenarioPlayerRuntime::SirenReference(CBasePlayer& player, float now) const
+{
+    const auto state = Find(EHANDLE(&player), player.entindex());
+    return state && state->sirenShockUntil > now ? state->sirenReferenceSpeed : 0.f;
+}
+
 bool CCSOLScenarioPlayerRuntime::RemoveMonsterFrost(const EHANDLE& handle)
 {
     const auto keepAlive = shared_from_this();

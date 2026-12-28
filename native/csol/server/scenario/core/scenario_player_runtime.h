@@ -308,6 +308,7 @@ struct CSOLScenarioPlayerRuntimeState
     // Original +2E94 changes only on the ordinary weapon-speed branch.
     // Switching weapons during an active ring changes its final cap, not B.
     float monsterMotionWeaponSpeed{};
+    float sirenShockUntil{}, sirenReferenceSpeed{};
     int classId{-1};
     CSOLScenarioPlayerProfile profile;
     CSOLScenarioClassModSource classModSource{CSOLScenarioClassModSource::Uninitialized};
@@ -455,6 +456,7 @@ public:
     bool CurrentClassModPair(const EHANDLE& player, int type, int subtype,
         std::optional<csol::scenario::ClassModDefinition>& result, csol::scenario::ConfigError& error);
     std::shared_ptr<const CSOLScenarioPlayerRuntimeState> Find(const EHANDLE& player) const;
+    const CSOLScenarioPlayerRuntimeState* Find(const EHANDLE& player, int slot) const;
     // Map-local server identity for elite ownership/contributions. Stable
     // across respawn and character changes, never a client-supplied CSO oid.
     bool ReadLocalIdentity(const EHANDLE& player, std::int32_t& identity,
@@ -503,6 +505,9 @@ public:
     bool ApplyMonsterStatusMovement(CBasePlayer& player, float weaponSpeed, float now,
         bool& active, csol::scenario::ConfigError& error);
     bool RemoveMonsterFrost(const EHANDLE& player);
+    bool ApplySirenShock(CBasePlayer& player, float now, float duration);
+    void LimitSirenSpeed(CBasePlayer& player, float now);
+    float SirenReference(CBasePlayer& player, float now) const;
     bool ResetMonsterSkillState(const EHANDLE& player);
     bool ActivateCharacterSkill(CSOLPlayerRecoveryCall& call, bool& activated,
         csol::scenario::ConfigError& error);

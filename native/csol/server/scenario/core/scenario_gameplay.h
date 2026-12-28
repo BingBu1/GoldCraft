@@ -4,6 +4,7 @@
 #include "scenario_session.h"
 #include "../monsters/scenario_monster_factory.h"
 #include "scenario_event_sink.h"
+#include "../special/director.h"
 #include "../../../scenario/core/map_support.hpp"
 #include "../../../scenario/custom/phase.hpp"
 
@@ -70,6 +71,7 @@ private:
     bool m_active{}, m_updating{}, m_resetting{}, m_selecting{};
     csol::scenario::custom::Phase m_populationPhase{csol::scenario::custom::Phase::Ended};
     std::uint64_t m_populationCycle{};
+    CSOLSpecialDirector m_specialDirector;
     std::optional<double> m_hordeCooldownFrom, m_hordeStartedAt;
     std::optional<std::size_t> m_ordinaryWaveLimit;
     bool m_ordinaryWaveLimitRead{}, m_hordeTipPending{};

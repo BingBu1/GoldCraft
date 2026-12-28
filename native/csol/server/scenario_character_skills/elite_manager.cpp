@@ -87,6 +87,16 @@ bool CCSOLScenarioEliteManager::SetWebActive(bool active)
     return true;
 }
 
+bool CCSOLScenarioEliteManager::Cutscene() const
+{ return Current() && m_state->cutscene; }
+
+bool CCSOLScenarioEliteManager::SetCutscene(bool active)
+{
+    if (!Current()) return false;
+    m_state->cutscene = active;
+    return true;
+}
+
 void CCSOLScenarioEliteManager::Invalidate()
 { m_state.reset(); }
 

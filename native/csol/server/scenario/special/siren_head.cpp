@@ -274,7 +274,7 @@ bool SirenBehavior::Start(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self
     Terrain terrain{call, self.edict(), model_};
     Vector feet = self.pev->origin;
     if (!terrain.Footing(feet) || !terrain.Duck(feet,feet)) return false;
-    const auto passage = terrain.Passage(feet,f);
+    const auto passage = terrain.Passage(feet,f,true);
     if (!call.Current() || passage == Clearance::SideBlocked) return false;
     const bool standing = passage == Clearance::Open;
     Resize(self, standing ? 1 : 0);

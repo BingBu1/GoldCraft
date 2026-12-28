@@ -57,7 +57,8 @@ constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::ZombieKillMoneyCap, "zombie_kill_money_cap", "csol_custom_zombie_kill_money_cap", "普通僵尸的直接击杀奖励按当前难度封顶，BOSS和精英发放完整奖励。", true, Scope::Immediate},
     {Feature::LootCoins, "loot_coins", "csol_custom_loot_coins", "本人拾取专属战利品箱时获得独立金币，M首页显示余额。", true, Scope::Immediate},
     {Feature::NightEquipment, "night_equipment", "csol_custom_night_equipment", "允许玩家在永夜期间购买提灯和照明弹。", true, Scope::Immediate},
-    {Feature::AmmoRefill, "ammo_refill", "csol_custom_ammo_refill", "允许存活玩家在任意地点一次补满主副武器的弹匣和备弹。", true, Scope::Immediate}
+    {Feature::AmmoRefill, "ammo_refill", "csol_custom_ammo_refill", "允许存活玩家在任意地点一次补满主副武器的弹匣和备弹。", true, Scope::Immediate},
+    {Feature::SpecialInfected, "special_infected", "csol_custom_special_infected", "自动在幸存者附近的可达暗处刷出特别感染者，原图 BOSS 战期间暂停。", false, Scope::Immediate},
 }};
 
 // Bounds are host configuration/overflow limits, not recovered CSOL values.

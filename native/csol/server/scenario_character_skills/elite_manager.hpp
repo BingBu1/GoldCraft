@@ -30,6 +30,11 @@ public:
     bool Disabled() const;
     bool WebActive() const;
     bool SetWebActive(bool active);
+    // Manager+1388 byte +136 (10969730): set by cutscene_camera start/end.
+    // Elite spawn scheduling (1096A24F) and elite D0 (109679F0) pause while
+    // set; 10969D00's round reset (10969D83) clears it.
+    bool Cutscene() const;
+    bool SetCutscene(bool active);
     bool SetPrimary(const EHANDLE& target, csol::scenario::ConfigError& error);
     bool AddFollower(const EHANDLE& target, csol::scenario::ConfigError& error);
     //11384CF0: group<=0 is an ordinary no-op. A primary spawn kills the old
@@ -92,7 +97,7 @@ private:
         std::set<std::int32_t> executions;
         float lastSpawnCheck{};
         int failedSpawns{}, successfulSpawns{};
-        bool pendingCleanup{}, spawnGate{}, scheduleGate{}, followerSpawn{}, disabled{}, webActive{};
+        bool pendingCleanup{}, spawnGate{}, scheduleGate{}, followerSpawn{}, disabled{}, webActive{}, cutscene{};
     };
     struct Call;
     bool ClearFollowers(Call& call, csol::scenario::ConfigError& error, bool requireType = false);

@@ -23,8 +23,9 @@ struct Profile
     CSOLSpecialKind kind;
     float minimum, maximum, cooldownLow, cooldownHigh;
 };
+constexpr float SpecialMinimum = 450;
 constexpr std::array Profiles{
-    Profile{CSOLSpecialKind::Scp682,450,1100,90,150},
+    Profile{CSOLSpecialKind::Scp682,SpecialMinimum,1100,90,150},
     Profile{CSOLSpecialKind::SirenHead,800,1800,180,300}
 };
 struct Site { Vector feet; bool standing{}; };
@@ -62,12 +63,12 @@ struct Survey
         return count != 0;
     }
 
-    bool Hidden(const Vector& feet, float top) const
+    bool Hidden(const Vector& feet, float top, float minimum) const
     {
         for (int i=0; i<count; ++i)
         {
             const auto& viewer = views[i];
-            if ((feet-viewer.feet).LengthSquared() < profile.minimum*profile.minimum) return false;
+            if ((feet-viewer.feet).LengthSquared() < minimum*minimum) return false;
             for (float height : {top*.5f, top})
             {
                 const Vector sample = feet + Vector(0,0,height);
@@ -110,7 +111,9 @@ struct Survey
             Vector portal;
             float width{};
             entry.area->ComputePortal(next.area, entry.back, &portal, &width);
-            if (width < (profile.kind == CSOLSpecialKind::SirenHead ? 16.f : 18.f)) return false;
+            // Thin NAV subdivisions are not walls. The siren sweeps its
+            // actual foot volume along both legs and through the portal.
+            if (profile.kind != CSOLSpecialKind::SirenHead && width < 18.f) return false;
             portal.z = entry.area->GetZ(&portal);
             Vector landing = portal;
             landing.z = next.area->GetZ(&landing);
@@ -137,6 +140,22 @@ struct Survey
             session.Monsters().Borrowed(*monster) && monster->pev->takedamage != DAMAGE_NO;
     }
 
+    bool SirenSite(const csol::siren::ModelData& model, const Vector& pos, const Vector& anchor,
+        Site& result, const Site* required, float minimum) const
+    {
+        csol::siren::Terrain terrain{*this,nullptr,model};
+        const Vector f = csol::siren::Facing(UTIL_VecToYaw(anchor-pos));
+        Vector feet = pos;
+        if (!Current() || !terrain.Footing(feet) || !terrain.Duck(feet,feet)) return false;
+        const auto passage = terrain.Passage(feet,f,true);
+        const bool standing = passage == csol::siren::Clearance::Open;
+        const float top = standing ? model.standMax.z : model.crouchTop;
+        if (!Current() || passage == csol::siren::Clearance::SideBlocked ||
+            (required && required->standing != standing) || !Hidden(feet,top,minimum) || !Current()) return false;
+        result = {pos,standing};
+        return true;
+    }
+
     bool Search(int player, unsigned rotation, Site& result, const Site* required = nullptr) const
     {
         auto nav = session.ScenarioNavigation();
@@ -157,7 +176,7 @@ struct Survey
             const Vector pos = *area->GetCenter();
             const float distance = (pos-anchor).LengthSquared();
             if (distance >= profile.minimum*profile.minimum && distance <= profile.maximum*profile.maximum &&
-                (!required || (required->feet-pos).LengthSquared() < 4) && Hidden(pos,56))
+                (!required || (required->feet-pos).LengthSquared() < 4) && Hidden(pos,56,profile.minimum))
             {
                 if (!Current()) return false;
                 if (!model)
@@ -166,22 +185,12 @@ struct Survey
                 }
                 else
                 {
-                    csol::siren::Terrain terrain{*this,nullptr,*model};
-                    const Vector f = csol::siren::Facing(UTIL_VecToYaw(anchor-pos));
-                    Vector feet = pos;
-                    if (terrain.Footing(feet) && terrain.Duck(feet,feet))
+                    Site found{};
+                    if (SirenSite(*model,pos,anchor,found,required,profile.minimum) && Reachable(nodes,int(i),anchor))
                     {
-                        const auto passage = terrain.Passage(feet,f);
-                        const bool standing = passage == csol::siren::Clearance::Open;
-                        const float top = standing ? model->standMax.z : model->crouchTop;
-                        if (Current() && passage != csol::siren::Clearance::SideBlocked &&
-                            (!required || required->standing == standing) &&
-                            Hidden(feet,top) && Reachable(nodes,int(i),anchor))
-                        {
-                            result = {pos,standing};
-                            if (required || standing) return true;
-                            fallback = true;
-                        }
+                        result = found;
+                        if (required || found.standing) return true;
+                        fallback = true;
                     }
                 }
                 if (++traces >= 12 || !Current()) break;
@@ -204,7 +213,47 @@ struct Survey
                 }
             }
         }
-        return fallback && Current();
+        if (fallback) return Current();
+        if (!model || !Current() || !session.Map().Tables() ||
+            session.Map().Tables()->scenarioType != 0) return false;
+
+        // A single broad floor can cover most of a survival arena. Its
+        // centre is near the survivors even when a distant corner is safe.
+        const auto& bounds = *start->GetExtent();
+        const float radius = std::hypot(std::max(-model->hullMin.x,model->hullMax.x),
+                                        std::max(-model->hullMin.y,model->hullMax.y));
+        const float dx = (bounds.hi.x-bounds.lo.x)*.5f-radius, dy = (bounds.hi.y-bounds.lo.y)*.5f-radius;
+        if (dx <= 0 || dy <= 0) return false;
+        // A central survivor can be nearer than 800 to every usable corner
+        // (zs_trap). Bound that distance by the inset half-diagonal without
+        // ever placing a warning inside the shared special spawn exclusion.
+        const Vector center = *start->GetCenter();
+        for (float inset : {0.f,radius})
+        {
+            // Elevated solid ledges can occupy the outer shoulder space.
+            if (dx <= inset || dy <= inset || !Current()) return false;
+            const float x = dx-inset, y = dy-inset;
+            const float minimum = std::clamp(std::hypot(x,y),SpecialMinimum,profile.minimum);
+            float best = -1;
+            for (unsigned i=0; i<4 && Current(); ++i)
+            {
+                const auto corner = (i+rotation)%4;
+                Vector pos = center + Vector((corner&1) ? x : -x,(corner&2) ? y : -y,0);
+                pos.z = start->GetZ(&pos);
+                const float distance = (pos-anchor).LengthSquared();
+                if (distance <= best || distance > profile.maximum*profile.maximum ||
+                    (required && (required->feet-pos).LengthSquared() >= 4) ||
+                    !Hidden(pos,56,minimum) || !Current()) continue;
+                Site found{};
+                if (SirenSite(*model,pos,anchor,found,required,minimum) && ClearLeg(pos,anchor))
+                {
+                    best = distance;
+                    result = found;
+                }
+            }
+            if (best >= 0) return Current();
+        }
+        return false;
     }
 };
 
@@ -229,6 +278,7 @@ void CSOLSpecialDirector::Update(CCSOLScenarioSession& session, csol::scenario::
         return;
     }
     const float now = gpGlobals->time;
+    ActiveFrame(now);
     if (now < nextCheck) return;
     nextCheck = now + 1;
     auto& pool = session.Monsters();
@@ -266,7 +316,7 @@ void CSOLSpecialDirector::Update(CCSOLScenarioSession& session, csol::scenario::
             continue;
         }
         if (!survey.Collect()) continue;
-        const unsigned rotation = unsigned(RANDOM_LONG(0,3));
+        const unsigned rotation = siren && warningEnds ? warningRotation : unsigned(RANDOM_LONG(0,3));
         if (!survey.Current()) return;
         const int player = RANDOM_LONG(0,survey.count-1);
         if (!survey.Current() || player < 0 || player >= survey.count) return;
@@ -293,6 +343,7 @@ void CSOLSpecialDirector::Update(CCSOLScenarioSession& session, csol::scenario::
         if (!siren) { deadline = 0; continue; }
         warningFeet = {found.feet.x,found.feet.y,found.feet.z};
         warningStanding = found.standing;
+        warningRotation = rotation;
         warningEnds = now + 2.5f;
         deadline = warningEnds;
         // A positional warning can be heard before the entity exists. At its

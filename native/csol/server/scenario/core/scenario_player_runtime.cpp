@@ -152,6 +152,7 @@ std::vector<CSOLScenarioStatBuff> ReleaseProtection(CSOLScenarioPlayerRuntimeSta
     state.monsterTrapUntil = 0;
     state.monsterTrapPending = false;
     state.monsterTrapMovementApplied = false;
+    state.sirenShockUntil = state.sirenReferenceSpeed = 0;
     state.monsterMotion.Clear();
     state.monsterMotionApplied = false;
     ++state.skillLifeSerial;
@@ -381,6 +382,14 @@ std::shared_ptr<CSOLScenarioPlayerRuntimeState> CCSOLScenarioPlayerRuntime::Reso
 std::shared_ptr<const CSOLScenarioPlayerRuntimeState> CCSOLScenarioPlayerRuntime::Find(const EHANDLE& player) const
 {
     return Resolve(player);
+}
+
+const CSOLScenarioPlayerRuntimeState* CCSOLScenarioPlayerRuntime::Find(const EHANDLE& player, int slot) const
+{
+    if (slot < 1 || slot >= static_cast<int>(m_players.size()) || !Active()) return nullptr;
+    const auto* state = m_players[slot].get();
+    const auto* entity = player.Get();
+    return entity && state && state->generation && state->player.Get() == entity ? state : nullptr;
 }
 
 bool CCSOLScenarioPlayerRuntime::ReadLocalIdentity(const EHANDLE& player,
@@ -1446,7 +1455,9 @@ bool CCSOLScenarioPlayerRuntime::UpdatePlayerBuffs(CBasePlayer& player, float no
     }
     // Expiry can expose another ring entry, including an expired middle one.
     // At equality keep the entry, but return to the ordinary speed branch.
-    if (state->monsterMotion.HasExpiredEnd(now) ||
+    const bool shockExpired = state->sirenShockUntil > 0 && now >= state->sirenShockUntil;
+    if (shockExpired) state->sirenShockUntil = state->sirenReferenceSpeed = 0;
+    if (shockExpired || state->monsterMotion.HasExpiredEnd(now) ||
         (state->monsterMotionApplied && !state->monsterMotion.AnyActive(now)))
     {
         const auto life = state->monsterLifeSerial;
@@ -1482,7 +1493,9 @@ bool CCSOLScenarioPlayerRuntime::ResetMonsterSkillState(const EHANDLE& handle)
     auto* player = state ? dynamic_cast<CBasePlayer*>(handle.Get<CBaseEntity>()) : nullptr;
     if (!player) return true;
     const auto life = ++state->monsterLifeSerial;
-    const bool movement = state->monsterTrapMovementApplied || !state->monsterMotion.Empty() || state->monsterMotionApplied;
+    const bool movement = state->sirenShockUntil > 0 || state->monsterTrapMovementApplied ||
+        !state->monsterMotion.Empty() || state->monsterMotionApplied;
+    state->sirenShockUntil = state->sirenReferenceSpeed = 0;
     const bool restoreGravity = state->monsterTrapMovementApplied;
     state->monsterTrapUntil = 0;
     state->monsterTrapPending = false;

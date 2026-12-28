@@ -2625,7 +2625,11 @@ public:
             csol::scenario::ConfigError error;
             if (!profiles->ApplyMonsterStatusMovement(player, weaponSpeed, gpGlobals->time, limited, error))
             { CSOL_RejectGameRules(error.message.c_str()); return; }
-            if (limited) return;
+            if (limited)
+            {
+                profiles->LimitSirenSpeed(player, gpGlobals->time);
+                return;
+            }
         }
         // StandAlone1080DD40 takes the native selected weapon speed. Existing
         // status/freeze/observer restrictions keep their higher-priority path;
@@ -2637,6 +2641,7 @@ public:
         if (standalone)
         {
             player.pev->maxspeed = *standalone;
+            if (profiles && gpGlobals) profiles->LimitSirenSpeed(player, gpGlobals->time);
             return;
         }
         const auto players = session->Players();
@@ -2653,6 +2658,7 @@ public:
             float speed = absolute > 0 ? absolute : player.pev->maxspeed;
             speed += profiles->SkillSpeed(handle, gpGlobals->time);
             player.pev->maxspeed = csol::scenario::skills::CharacterActionMaxSpeed(player, speed);
+            profiles->LimitSirenSpeed(player, gpGlobals->time);
         }
     }
 private:

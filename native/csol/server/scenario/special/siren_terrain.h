@@ -37,7 +37,12 @@ template<class Guard> struct Terrain
                        actors ? dont_ignore_monsters : ignore_monsters, head_hull, skip, &tr);
         if (!guard.Current()) return false;
         if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1) return true;
-        if (tr.pHit && tr.pHit->v.solid != SOLID_BSP)
+        // A player hull can stop at CLIP before the first actual blocker.
+        // Never use a clip-only hit as either a solid or proof of clear space.
+        if (tr.pHit && !tr.pHit->free && tr.pHit != skip &&
+            (tr.pHit->v.solid == SOLID_BBOX || tr.pHit->v.solid == SOLID_SLIDEBOX) &&
+            !(tr.pHit->v.flags & (FL_MONSTERCLIP | FL_KILLME)) &&
+            (actors || tr.pHit->v.movetype == MOVETYPE_PUSHSTEP))
         {
             if (blocker) *blocker = tr.pHit;
             return false;
@@ -45,7 +50,8 @@ template<class Guard> struct Terrain
         const BodyBox feet{a - Vector(16,16,0), {Vector(32,0,0),Vector(0,32,0),Vector(0,0,36)}};
         int actor = 0;
         const bool clear = PhysicalSpace(model, feet, b-a, skip, actors, blocker ? &actor : nullptr);
-        if (actor && guard.Current()) *blocker = INDEXENT(actor);
+        if (!guard.Current()) return false;
+        if (blocker && actor) *blocker = INDEXENT(actor);
         return clear;
     }
 
@@ -130,9 +136,13 @@ template<class Guard> struct Terrain
             PhysicalSpace(model,UprightBox(at,f,shin,top),delta,skip,actors);
     }
 
-    Clearance Passage(const Vector& at, const Vector& facing) const
+    Clearance Passage(const Vector& at, const Vector& facing, bool placing = false) const
     {
-        if (Standing(at,facing)) return Clearance::Open;
+        if (Standing(at,facing,g_vecZero,placing)) return Clearance::Open;
+        if (!guard.Current()) return Clearance::SideBlocked;
+        // A blocked shoulder at spawn is occupied space, never a signal
+        // to crouch through a player. Walking has its own push resolution.
+        if (placing && Standing(at,facing)) return Clearance::SideBlocked;
         if (!guard.Current()) return Clearance::SideBlocked;
         // A lateral ledge can touch a shoulder without covering the path.
         // Only commit to ducking where the foot corridor fits under a solid.
