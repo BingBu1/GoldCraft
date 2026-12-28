@@ -12,7 +12,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools' / 'rooms'))
-from feedback_update import FLASH, MANIFEST, MP, R14B, R14C, RELEASES, VOTE, app_tool
+from feedback_update import FLASH, MANIFEST, MP, R14B, R14C, R14D, RELEASES, VOTE, app_tool
 import managed
 from package import digest, system
 from soul_update import check
@@ -77,7 +77,16 @@ def verify(folder, build):
         check(app['product'] == app_tool.PRODUCT and app['bundleId'] == doc['bundleId'] and
               app['version'] == sealed['launcher'] and app['sha256'] == sealed['player'] and
               app['bytes'] == player.stat().st_size, 'Mismatched launcher channel')
-        if release is R14C:
+        if release is R14D:
+            prior = R14C.accepted[managed.UI]
+            upgraded = R14D.accepted[managed.UI]
+            path = 'cs/launcher-public/' + managed.blob({'path': managed.UI, 'sha256': upgraded})
+            check(rows[MP]['sha256'] == R14C.accepted[MP] and
+                  prior in {r['sha256'] for r in rows.values()} and
+                  rows[path]['sha256'] == upgraded and not rows[path]['priorSha256'] and
+                  sealed['changes'] == sorted([MANIFEST, path]),
+                  'Expected only a signed game manifest and the new crosshair client')
+        if release in (R14C, R14D):
             check(R14B.accepted[MP] in rows[MP]['priorSha256'] and
                   R14B.accepted[managed.UI] in {r['sha256'] for r in rows.values()} and
                   app['version'] == '2026.12.26.10' and len(app['parts']) == 38 and

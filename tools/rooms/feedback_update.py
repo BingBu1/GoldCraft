@@ -1,4 +1,4 @@
-"""Seal R14b or R14c from the previous issued release and two independently signed channels."""
+"""Seal R14b through R14d from an issued predecessor and two signed channels."""
 import argparse
 import csv
 from dataclasses import dataclass
@@ -56,7 +56,13 @@ R14C = Release('20261227-R14c', 2026122701, '2026.12.27.1',
                    MP: 'dc1d94f32bfeea0e6ac40fb7146207eaaa79c1dd1be75d257f86e5e41ca1e0ee',
                    managed.UI: 'c68c51224c12151356b273602ef951c944339e7df18523b9bea632636112b309',
                })
-RELEASES = (R14B, R14C)
+R14D = Release('20261228-R14d', 2026122801, '2026.12.28.1',
+               '24f3f8e4dcc9d6a48d95f072496ee6c7f7d0df97ff7954923a8f8d46b09e4e97',
+               R14C.sequence, 683, {
+                   **R14C.accepted,
+                   managed.UI: '8749099d0ae627601e02d955c370c374596c6152556ddf280a2939401cb1c652',
+               })
+RELEASES = (R14B, R14C, R14D)
 
 
 def game(args, doc, public, release):
@@ -66,9 +72,10 @@ def game(args, doc, public, release):
         check(len(rows) == 678 and len(baseline) == 810 and VOTE in baseline, 'Expected R14a')
         rows[VOTE] = baseline.pop(VOTE)
     else:
-        check(doc['release'] == R14B.name and len(rows) == R14B.game_files and len(baseline) == 809 and
-              all(rows[p]['sha256'] == ACCEPTED_B[p] for p in (MP, VOTE, FLASH, 'RoomHost.exe')),
-              'Expected issued R14b')
+        prior = R14C if release is R14D else R14B
+        check(doc['release'] == prior.name and len(rows) == prior.game_files and len(baseline) == 809 and
+              all(rows[p]['sha256'] == prior.accepted[p] for p in (MP, VOTE, FLASH, 'RoomHost.exe')),
+              'Expected issued ' + prior.label)
     sources = {}
     for row in doc['files']:
         sha = row['sha256']
@@ -84,6 +91,12 @@ def game(args, doc, public, release):
     if release is R14C:
         # These three are already managed by R14b. Keep their complete install history.
         products = {MP: server}
+    elif release is R14D:
+        # Client-only update. A new MP history entry would discard a
+        # supported predecessor even though the game server is unchanged.
+        check([x['sha256'] for x in old['files'] if x['path'] == managed.UI] == [R14C.accepted[managed.UI]],
+              'Expected the issued R14c client')
+        products = {}
     new = managed.verify(args.signed.read_bytes(), public)
     replacement = {'path': managed.UI, **managed.image(ui)}
     expected = [replacement if x['path'] == managed.UI else x for x in old['files']]
@@ -193,12 +206,16 @@ def seal(args, files, build):
     check(previous.resolve() == previous, 'Unexpected manifest path')
     pin = digest(previous)
     release = next((r for r in RELEASES if r.previous == pin), None)
-    check(release is not None, 'Expected immutable R14a or R14b manifest')
+    check(release is not None, 'Expected an issued R14a, R14b or R14c manifest')
     doc = read(previous)
     public = managed.public_key(files['release-public-key.xml'])
     rows, sources, changes, link = game(args, doc, public, release)
     app, envelope = launcher(args, build, doc, public)
-    if release is R14C:
+    if release is R14D:
+        check(changes == sorted([MANIFEST, 'cs/launcher-public/' + managed.blob(
+                  {'path': managed.UI, 'sha256': release.accepted[managed.UI]})]) and
+              doc['launcherSha256'] == read(previous)['launcherSha256'], 'R14d is client-only')
+    if release in (R14C, R14D):
         check(app['version'] == '2026.12.26.10' and
               app['sha256'] == '44f17d1e0d2eb11a38eaf52af176c1b81dfe5ec0e0b43c76da672b22a915efc5',
               'Expected the verified .10 player')

@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261228-r14d.md",
     "amxx/tests/csol/boss_meter_field.sma",
     "docs/scenario-aim-boss.md",
     "tests/csol-aim-boss/CMakeLists.txt",
