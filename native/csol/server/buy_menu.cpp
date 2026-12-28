@@ -111,8 +111,9 @@ bool DirectOfferAvailable(CBasePlayer& player, const Item& item)
     {
         const CSOLScenarioSdkScope scope;
         const auto runtime = CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
-        if (!scope.Current() || !runtime || !runtime->session ||
-            !DirectPurchaseAllowed(item, runtime->session->Difficulty().SelectedRow())) return false;
+        if (!scope.Current() || !runtime || !runtime->session) return false;
+        const auto& difficulty = runtime->session->Difficulty();
+        if (!DirectPurchaseAllowed(item, difficulty.SelectedRow(), difficulty.Classic())) return false;
     }
     return Available(&player, item);
 }

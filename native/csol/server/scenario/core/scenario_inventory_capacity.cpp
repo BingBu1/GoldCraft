@@ -9,14 +9,14 @@
 
 namespace
 {
-bool ReadStat(CBasePlayer& player, csol::scenario::UpgradeStat stat, float& value)
+bool ReadStat(CBasePlayer& player, csol::scenario::UpgradeStat stat, float& value, bool* classic = nullptr)
 {
     CSOLScenarioSdkScope scope;
     if (!scope.Scenario() || !scope.Current() || player.has_disconnected ||
         player.m_iTeam != CT || (player.pev->flags & (FL_SPECTATOR | FL_DORMANT | FL_KILLME))) return false;
     const auto authority = CSOL_ScenarioPlayerAuthority(scope.EntityAccess().get());
     const EHANDLE handle(&player);
-    return authority && authority->ReadUpgradeStat(handle, stat, value) && scope.Current() &&
+    return authority && authority->ReadUpgradeStat(handle, stat, value, classic) && scope.Current() &&
         handle.Get<CBaseEntity>() == &player && std::isfinite(value) && value >= 0 &&
         static_cast<double>(value) < static_cast<double>(std::numeric_limits<int>::max());
 }
@@ -35,12 +35,21 @@ int CSOL_PlayerAmmoCapacity(CBasePlayer* player, const char* ammo, int nativeCap
         !Q_stricmp(ammo, "SmokeGrenade") || !Q_stricmp(ammo, "C4")) return nativeCapacity;
 
     float tableValue{};
-    if (!ReadStat(*player, csol::scenario::UpgradeStat::Ammo, tableValue)) return nativeCapacity;
-    // MP scenario vC0 (108237A0), followed by base vC0's mode15 overrides.
+    bool classic{};
+    if (!ReadStat(*player, csol::scenario::UpgradeStat::Ammo, tableValue, &classic)) return nativeCapacity;
+    // 2024 MP 10255390 uses the out parameter even on false. 10270D30
+    // handles exactly four names before overwriting the base fallback.
     struct Fixed { const char* name; int capacity; };
+    static constexpr Fixed shared[]{
+        {"at4rocket", 10}, {"M32grenades", 36}, {"fglauncher_rocket", 40}, {"tknife", 30}
+    };
+    for (const auto& entry : shared)
+        if (!Q_strcmp(ammo, entry.name)) return entry.capacity;
+    if (classic) return static_cast<int>(tableValue);
+
+    // Modern MP scenario vC0 (108237A0) and its base mode15 overrides.
     static constexpr Fixed fixed[]{
-        {"at4rocket", 10}, {"M32grenades", 36}, {"m32grenade_venom", 36},
-        {"fglauncher_rocket", 40}, {"tknife", 30}, {"buckshot_dfpistol", 540},
+        {"m32grenade_venom", 36}, {"buckshot_dfpistol", 540},
         {"50bmg_lockongunma", 200}, {"50bmg_lockongunmb", 300},
         {"50bmg_lockongunmc", 400}, {"50bmg_lockongunmd", 500}
     };

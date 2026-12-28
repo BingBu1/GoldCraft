@@ -26,6 +26,7 @@ void CheckDirectOffers()
             Check(IsDirectPurchaseItem(sample) == priced);
             for (int level = 0; level <= 8; ++level) {
                 const int minimum = grade == 6 || grade == 8 ? 4 : 2;
+                Check(DirectPurchaseAllowed(sample, level, true) == (priced && grade != 6));
                 Check(DirectPurchaseAllowed(sample, level) ==
                     (priced && level >= minimum && level <= 7));
             }
@@ -35,20 +36,23 @@ void CheckDirectOffers()
         auto disguised = *rifle;
         disguised.id = static_cast<std::uint16_t>(id);
         Check(!IsDirectPurchaseItem(disguised));
+        Check(!DirectPurchaseAllowed(disguised, 0, true));
     }
     for (const auto& item : Catalog()) {
+        const bool legendary = item.id == 692 || item.id == 725 || item.id == 726;
+        Check(DirectPurchaseAllowed(item, 0, true) == !legendary);
+        if (item.source == WeaponSource::Csol) Check(!DirectPurchaseAllowed(item, 0));
         for (int level = 1; level <= 7; ++level) {
             if (item.source != WeaponSource::Csol) {
                 Check(MinimumPurchaseDifficulty(item) == 0 && DirectPurchaseAllowed(item, level));
                 continue;
             }
-            const bool legendary = item.id == 725 || item.id == 726;
             Check(item.itemGrade >= 0 && item.itemGrade <= 6 && (item.itemGrade == 6) == legendary);
             Check(DirectPurchaseAllowed(item, level) ==
                 (level >= (legendary ? 4 : 2)));
         }
     }
-    for (int id : {725,726}) {
+    for (int id : {692,725,726}) {
         const auto* item = Find(id);
         Check(item && item->itemGrade == 6 && item->extendedPrice == 6100);
         Check(!DirectPurchaseAllowed(*item,3) && DirectPurchaseAllowed(*item,4));

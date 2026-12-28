@@ -386,7 +386,8 @@ bool CCSOLScenarioPlayerUpgrades::StatValue(UpgradeStat stat, float& value) cons
     case UpgradeStat::Health: value = static_cast<float>(classic::MaxHealth(levels.health)); return true;
     case UpgradeStat::Damage: value = static_cast<float>(classic::Attack(levels.attack)); return true;
     case UpgradeStat::Speed: value = 0; return true;
-    default: return false; // Native armor and ammunition limits.
+    case UpgradeStat::Ammo: value = 600; return true; // 2024 mode 15, MP 10270E8A.
+    default: return false; // Native armor limit.
     }
 }
 

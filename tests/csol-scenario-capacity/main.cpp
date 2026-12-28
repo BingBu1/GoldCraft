@@ -39,7 +39,7 @@ int CSOL_PlayerArmorCapacity(struct CBasePlayer*);
 struct CBasePlayer
 {
     Vars vars{}, *pev = &vars;
-    bool ready = true, canBuy = true, restricted{}, refuseAmmo{};
+    bool ready = true, canBuy = true, restricted{}, refuseAmmo{}, classic{};
     float ammoValue = 500, armorValue = 100;
     int m_rgAmmo[32]{}, m_iAccount = 10000, m_iKevlar = ARMOR_NONE;
     CBasePlayerItem* owned{};
@@ -56,10 +56,14 @@ struct CBasePlayer
     void AddAccount(int amount, int) { m_iAccount += amount; }
     void* edict() { return nullptr; }
 };
+constexpr int CSOL_AmmoSlotCount() { return 32; }
+int CSOL_AmmoCount(const CBasePlayer& p, int i) { return p.m_rgAmmo[i]; }
+void CSOL_SetAmmoCount(CBasePlayer& p, int i, int n) { p.m_rgAmmo[i] = n; }
 int mode = 2;
 bool CSOL_UsesScenarioRules() { return mode == 2; }
-bool ReadStat(CBasePlayer& p, csol::scenario::UpgradeStat stat, float& value)
+bool ReadStat(CBasePlayer& p, csol::scenario::UpgradeStat stat, float& value, bool* classic = nullptr)
 {
+    if (classic) *classic = p.classic;
     value = stat == csol::scenario::UpgradeStat::Ammo ? p.ammoValue : p.armorValue;
     return p.ready && std::isfinite(value) && value >= 0 && value < 2147483647.0;
 }
@@ -77,7 +81,7 @@ struct CBasePlayerItem
     int iMaxAmmo1() const;
     const char* pszAmmo1() const { return m_ItemInfoEx.pszAmmo1; }
 };
-struct CBasePlayerWeapon : CBasePlayerItem {};
+struct CBasePlayerWeapon : CBasePlayerItem { int iMaxClip() const { return m_iId == CSOL_WEAPON_CANNON ? 20 : 30; } };
 bool CSOL_ClipAmmo(CBasePlayerWeapon* w) { return w && w->m_iId == CSOL_WEAPON_CANNON; }
 int CSOL_GiveClipAmmo(CBasePlayer*, CBasePlayerWeapon* w, int amount)
 {
@@ -137,6 +141,17 @@ int main()
     for (auto entry : {std::pair{"TKnife",29}, {"cannon",20}, {"beamgun_c",100}, {"beamgunle_c",100},
                       {"HEGrenade",1}, {"Flashbang",2}, {"SmokeGrenade",1}, {"C4",1}})
         Check(CSOL_PlayerAmmoCapacity(&p,entry.first,entry.second) == entry.second, "existing inventory adapter preserved");
+    p.classic = true;
+    p.ammoValue = 600;
+    for (auto e : {std::pair{"at4rocket",10}, {"M32grenades",36}, {"fglauncher_rocket",40}, {"tknife",30},
+                    {"762Nato",600}, {"58mm",600}, {"50bmgbox",600}, {"m32grenade_venom",600},
+                    {"buckshot_dfpistol",600}, {"50bmg_lockongunma",600}, {"50bmg_lockongunmd",600}})
+        Check(CSOL_PlayerAmmoCapacity(&p,e.first,90) == e.second, "classic named exceptions and final out value");
+    for (auto e : {std::pair{"TKnife",29}, {"cannon",20}, {"beamgun_c",100}, {"beamgunle_c",100},
+                    {"soulreaperex",0}, {"soulreaperex_c",60}, {"HEGrenade",1}, {"Flashbang",2}, {"C4",1}})
+        Check(CSOL_PlayerAmmoCapacity(&p,e.first,e.second) == e.second, "classic separate inventory adapter");
+    p.classic = false;
+    p.ammoValue = 500;
     Check(CSOL_PlayerAmmoCapacity(nullptr,"762Nato",90) == 90, "ownerless item definition unchanged");
     Check(CSOL_PlayerAmmoCapacity(&p,nullptr,90) == 90, "no-ammo item unchanged");
     Check(CSOL_PlayerAmmoCapacity(&p,"762Nato",-1) == -1, "unlimited sentinel unchanged");

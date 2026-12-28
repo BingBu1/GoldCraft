@@ -71,10 +71,12 @@ constexpr int MinimumPurchaseDifficulty(const Item& item)
     return item.source != WeaponSource::Csol ? 0 :
         (item.itemGrade == LegendaryGrade || item.itemGrade == EpicGrade) ? NightmareDifficulty : NormalDifficulty;
 }
-constexpr bool DirectPurchaseAllowed(const Item& item, int appliedDifficulty)
+constexpr bool DirectPurchaseAllowed(const Item& item, int appliedDifficulty, bool classic = false)
 {
-    return IsDirectPurchaseItem(item) && (item.source != WeaponSource::Csol ||
-        (appliedDifficulty >= MinimumPurchaseDifficulty(item) && appliedDifficulty <= 7));
+    if (!IsDirectPurchaseItem(item)) return false;
+    if (item.source != WeaponSource::Csol) return true;
+    if (classic) return item.itemGrade != LegendaryGrade;
+    return appliedDifficulty >= MinimumPurchaseDifficulty(item) && appliedDifficulty <= 7;
 }
 constexpr int RebuySlot(const Item& item)
 {

@@ -460,7 +460,8 @@ public:
     bool ReadLocalIdentity(const EHANDLE& player, std::int32_t& identity,
         csol::scenario::ConfigError& error) const;
     // Current character/effect-adjusted level, read by inventory rule consumers.
-    bool ReadUpgradeStat(const EHANDLE& player, csol::scenario::UpgradeStat stat, float& value) const;
+    bool ReadUpgradeStat(const EHANDLE& player, csol::scenario::UpgradeStat stat, float& value,
+        bool* classic = nullptr) const;
     // Disconnect detaches profiles before the SDK sets has_disconnected.
     // Distinguish that window from an active player never registered here.
     bool WasRemoved(const EHANDLE& player) const;

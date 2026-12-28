@@ -6,6 +6,7 @@
 #undef main
 #include "../../native/csol/server/scenario/core/game_rules_gate.h"
 #include "../../native/csol/server/scenario/core/scenario_money.h"
+#include "../../native/csol/server/scenario/core/scenario_inventory_capacity.h"
 #include "../../native/csol/server/scenario/core/scenario_consumables_host.h"
 #include "../../native/csol/server/scenario/core/scenario_player_upgrades.h"
 #include "../../native/csol/scenario/core/classic_maps.hpp"
@@ -243,7 +244,61 @@ void BeforeSpawn(IReGameHook_CBasePlayer_RoundRespawn*,CBasePlayer* player)
     cashAtRespawn=player->m_iAccount;
 }
 
-void Run(Fixture& f,bool classic,bool combat,bool recovery,int roundBonus)
+void InventoryPurchases(Fixture& f)
+{
+    auto& p=*f.player;
+    p.m_iAccount=32000;
+    int token=120;
+    OwnedKnife(f);
+    f.packets.clear();
+    Require(f.Command({"csol_buy_menu",std::to_string(++token)}),"classic weapon catalog");
+    int available=0;
+    for (const auto& item : Catalog())
+    {
+        if (item.source!=WeaponSource::Csol) continue;
+        const bool expected=item.itemGrade!=LegendaryGrade && CSOL_CanDeliverScenarioWeapon(&p,item.id);
+        const auto quoted=std::count_if(f.packets.begin(),f.packets.end(),[&](const auto& bytes) {
+            Packet packet;
+            return Decode(bytes,packet) && packet.kind==Kind::Item && packet.id==item.id &&
+                packet.result==Result::Available;
+        });
+        Check(quoted==int(expected),"classic weapon quote honours readiness and excludes only legendary grades");
+        available+=expected;
+    }
+    Check(available>=5,"real classic shop offers registered guns and knives");
+    for (int id : {692,725,726})
+    {
+        const int before=p.m_iAccount;
+        f.Buy(++token,id);
+        Check(f.Last().result==Result::Unavailable && p.m_iAccount==before,"legendary purchase debits nothing");
+    }
+    f.Buy(++token,1022);
+    Require(f.Last().result==Result::Success && p.m_rgpPlayerItems[KNIFE_SLOT] &&
+        p.m_rgpPlayerItems[KNIFE_SLOT]->m_iId==1022,"classic shop delivers the dragon sword");
+    for (auto [id,clip] : {std::pair{197,150}, {142,35}, {144,20}})
+    {
+        p.m_iAccount=32000;
+        f.Buy(++token,id);
+        auto* gun=dynamic_cast<CBasePlayerWeapon*>(p.GetItemById(static_cast<WeaponIdType>(id)));
+        Require(f.Last().result==Result::Success && gun && gun->m_pPlayer==&p,"classic gun purchase");
+        Check(gun->iMaxClip()==clip && gun->m_iClip==clip,"initial magazine equals weapon capacity");
+        if (id==144)
+        {
+            Check(CSOL_ClipAmmo(gun) && gun->iMaxAmmo1()==20, "cannon keeps its own charge pool");
+            continue;
+        }
+        Check(gun->iMaxAmmo1()==600,"ordinary classic reserve follows recipient mode");
+        gun->m_iClip=3;
+        f.Ammo(*gun)=0;
+        f.Buy(++token,2001);
+        std::cout<<"classic ammo "<<id<<" clip "<<gun->m_iClip<<"/"<<gun->iMaxClip()
+                 <<" reserve "<<f.Ammo(*gun)<<" available "<<available<<'\n';
+        Check(f.Last().result==Result::Success && f.Ammo(*gun)==600 && gun->m_iClip==3,
+            "buying ammunition fills reserve without a free reload");
+    }
+}
+
+void Run(Fixture& f,bool classic,bool combat,bool recovery,int roundBonus,bool inventory)
 {
     auto& p=*f.player;
     auto command=[&](const char* name,int request){
@@ -292,9 +347,18 @@ void Run(Fixture& f,bool classic,bool combat,bool recovery,int roundBonus)
     Require(f.runtime->session->PrepareEquippedPlayer(p,0,0,false,std::move(loadout)),"spawn upgrades");
     const auto levels=f.runtime->session->Players()->Upgrades(EHANDLE(&p));
     Require(levels && levels->Classic()==classic && levels->ApplySpawnHealth(),"spawn health");
+    float ammo{};
+    Require(levels->StatValue(csol::scenario::UpgradeStat::Ammo, ammo), "prepared ammo capacity");
+    Check(CSOL_PlayerAmmoCapacity(&p,"762Nato",90)==int(ammo), "recipient has the armed mode capacity");
+    if (classic)
+    {
+        Check(ammo==600 && CSOL_PlayerAmmoCapacity(&p,"M32grenades",6)==36, "2024 reserve and fixed launcher");
+        Check(CSOL_PlayerAmmoCapacity(&p,"buckshot_dfpistol",90)==600, "modern exception not applied");
+    }
     p.m_signals.Signal(SIGNAL_BUY);p.m_signals.Update();
     p.m_iAccount=7500;
     f.debits.clear();
+    if (inventory) { InventoryPurchases(f); return; }
     quote(2);
     command("hup",9);
     Check(p.m_iAccount==7500 && f.debits.empty(),"stale quote not charged");
@@ -449,19 +513,20 @@ int main(int argc,char** argv)
 {
     try
     {
-        Require(argc==3,"transaction classic|modern|combat|recovery|survived|fallen <input>");
+        Require(argc==3,"transaction classic|modern|combat|recovery|survived|fallen|inventory <input>");
         const bool combat=std::string_view(argv[1])=="combat";
         const bool recovery=std::string_view(argv[1])=="recovery";
         const int bonus=std::string_view(argv[1])=="survived" ? 2000 :
             std::string_view(argv[1])=="fallen" ? 1000 : 0;
-        const bool classic=combat || recovery || bonus || std::string_view(argv[1])=="classic";
+        const bool inventory=std::string_view(argv[1])=="inventory";
+        const bool classic=inventory || combat || recovery || bonus || std::string_view(argv[1])=="classic";
         Require(classic || std::string_view(argv[1])=="modern","unknown profile");
         if (classic) Engine::startupArguments["-bs_room_classic"]=std::nullopt;
         const auto root=fs::absolute(argv[2]);
         rebuy_test::PreparePurchaseSettings(fs::absolute(argv[0]).parent_path()/(std::string(argv[1])+"-game"),
             false,false,"transaction");
         Fixture fixture(root,false,false,1,false,false,{},{},Vector(0,0,0),false,classic?Map:nullptr,combat?SpawnWall:nullptr);
-        Run(fixture,classic,combat,recovery,bonus);
+        Run(fixture,classic,combat,recovery,bonus,inventory);
         std::cout<<argv[1]<<" SDK checks="<<sdk_test::checks<<" failures="<<sdk_test::failures<<'\n';
         return sdk_test::failures ? 1 : 0;
     }

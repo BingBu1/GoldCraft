@@ -396,14 +396,16 @@ bool CCSOLScenarioPlayerRuntime::ReadLocalIdentity(const EHANDLE& player,
 }
 
 bool CCSOLScenarioPlayerRuntime::ReadUpgradeStat(const EHANDLE& player,
-    csol::scenario::UpgradeStat stat, float& value) const
+    csol::scenario::UpgradeStat stat, float& value, bool* classic) const
 {
     const auto state = Resolve(player);
     if (!state) return false;
     const auto players = m_session->Players();
     const auto upgrades = players ? players->Upgrades(player) : nullptr;
-    return upgrades && upgrades->StatValue(stat, value) && Active() &&
-        m_session->Players() == players && Resolve(player) == state;
+    if (!upgrades || !upgrades->StatValue(stat, value) || !Active() ||
+        m_session->Players() != players || Resolve(player) != state) return false;
+    if (classic) *classic = upgrades->Classic();
+    return true;
 }
 
 bool CCSOLScenarioPlayerRuntime::WasRemoved(const EHANDLE& player) const
