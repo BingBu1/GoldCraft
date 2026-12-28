@@ -495,8 +495,14 @@ void InitializeScenarioRoundHud()
         if (extension && surface) extension->RegisterBaseUICallbacks(&overlay);
     }
 }
+static unsigned presentationSession = 1;
+unsigned ScenarioPresentationSession()
+{
+    return state.Active() ? presentationSession : 0;
+}
 void ResetScenarioRoundHud()
 {
+    if (!++presentationSession) ++presentationSession;
     head_name::Reset();
     maneuver::Reset();
     state.Reset(); messages = {}; lines.clear(); localLines = {}; catalogLoaded = false;

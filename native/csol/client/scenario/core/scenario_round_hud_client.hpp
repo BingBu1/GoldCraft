@@ -8,6 +8,7 @@ namespace csol::client
 {
 void InitializeScenarioRoundHud();
 void ResetScenarioRoundHud();
+unsigned ScenarioPresentationSession();
 void ScenarioRoundHudFrame();
 void ScenarioRoundHudVideoInit();
 void DrawScenarioRoundHud(float time, int intermission);

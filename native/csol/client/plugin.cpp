@@ -80,6 +80,9 @@
 #include "scenario/core/scenario_round_hud_client.hpp"
 #include "scenario/core/scenario_respawn_ui.hpp"
 #include "scenario/core/playerclip.hpp"
+#include "scenario/core/remote_motion.hpp"
+#include <entity_types.h>
+#include <chrono>
 #include <pm_defs.h>
 #include "../player_collision.hpp"
 #include "../scenario/custom/sprint_prediction.hpp"
@@ -131,6 +134,10 @@ static void ObserveViewAnimation(cl_entity_t* entity,int flags)
     viewAnimationSamples[(sample.serial-1)%viewAnimationSamples.size()]=sample;
 }
 static cvar_t* studioBoneCache{};
+static RemoteMotion remoteMotion;
+static const cvar_t* remoteDelay{};
+static int remoteLocal{};
+static bool newMotionFrame{true};
 static std::array<std::array<float,3>,3> playerPose{};
 static std::array<float,3> leftHandInRight{};
 static studiohdr_t* observedPlayerHeader{};
@@ -207,6 +214,12 @@ static int StudioDrawPlayer(int flags,entity_state_t* player)
     auto* entity=studio.GetCurrentEntity();
     if(!entity || !player || !entity->player || player->number<1 || player->number>32)
         return originalDrawPlayer(flags,player);
+    const auto& state = entity->curstate;
+    if (!newMotionFrame && entity->index == player->number && entity->index != remoteLocal &&
+        state.movetype == MOVETYPE_WALK && !state.spectator && state.solid != SOLID_NOT &&
+        !(state.effects & (EF_NOINTERP | EF_NODRAW)))
+        remoteMotion.RestorePlayer(ScenarioPresentationSession(), entity->index, state.modelindex,
+            state.messagenum, state.msg_time, entity->origin);
     auto* model=studio.SetupPlayerModel(player->number-1);
     const auto* minmodels=engine.pfnGetCvarPointer("cl_minmodels");
     if(!model || (minmodels && minmodels->value!=0) ||
@@ -388,6 +401,9 @@ static void Init()
     RefreshChainedUserMessageHeads(messageHeads);
     RefreshChainedCommandHeads(commandHeads);
     studioBoneCache=engine.pfnGetCvarPointer("r_studio_bone_caches");
+    remoteDelay=engine.pfnGetCvarPointer("ex_interp");
+    remoteMotion.Stop();
+    newMotionFrame=true;
     roomsui::InitCommands();
     engine.pfnAddCommand("csol_info",Report);
     engine.pfnAddCommand("csol_scenario_hud_info",ScenarioHudInfo);
@@ -525,6 +541,7 @@ static void HudShutdown()
 }
 static void Frame(double time)
 {
+    newMotionFrame=true;
     SynchronizeFrameSession();
     PrepareScenarioRadar();
     BodyStainsFrame();
@@ -624,9 +641,44 @@ static void CalcRefdef(ref_params_t* params)
     PresentWeaponSwitch(*params);
     view=*params;
 }
+static void PresentRemoteMotion(int type, cl_entity_t& entity, bool visible)
+{
+    if (type != ET_PLAYER && type != ET_NORMAL) return;
+    if (newMotionFrame)
+    {
+        newMotionFrame = false;
+        const auto session = ScenarioPresentationSession();
+        const auto* local = session && engine.GetLocalPlayer ? engine.GetLocalPlayer() : nullptr;
+        if (!local || view.paused || view.spectator || view.intermission || view.health <= 0 ||
+            !remoteDelay || !engine.GetClientTime) remoteMotion.Stop();
+        else
+        {
+            remoteLocal = local->index;
+            const auto wall = std::chrono::steady_clock::now().time_since_epoch();
+            remoteMotion.Begin(session, engine.GetClientTime(), std::chrono::duration<double>(wall).count(),
+                remoteDelay->value);
+        }
+    }
+    if (!remoteMotion.Active() || entity.index <= 0) return;
+    const auto& s = entity.curstate;
+    const bool human = type == ET_PLAYER && entity.player && s.movetype == MOVETYPE_WALK;
+    const bool monster = type == ET_NORMAL && !entity.player && s.movetype == MOVETYPE_STEP &&
+        entity.model && !std::memcmp(entity.model->name, "models/player/", 14);
+    if (!visible || (!human && !monster) || entity.index == remoteLocal || !entity.model ||
+        s.spectator || s.solid == SOLID_NOT || (s.effects & (EF_NOINTERP | EF_NODRAW)))
+    {
+        remoteMotion.Forget(entity.index);
+        return;
+    }
+    RemoteMotion::Point point;
+    if (remoteMotion.Sample(entity.index, s.modelindex, s.messagenum, s.msg_time,
+            {s.origin[0], s.origin[1], s.origin[2]}, point, human ? &entity.origin[0] : nullptr))
+        for (unsigned i = 0; i < 3; ++i) entity.origin[i] = point[i];
+}
 static int AddEntity(int type,cl_entity_t* entity,const char* name)
 {
     const int visible=ProjectileAddEntity(type,entity,name);
+    if (entity) PresentRemoteMotion(type, *entity, visible != 0);
     if(visible && entity)CofLightEquipmentEntity(*entity);
     return visible;
 }
