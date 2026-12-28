@@ -1,4 +1,4 @@
-"""Offline, read-only checks on the delivered one-click EXE and matching player."""
+"""Offline verification of paired and game-only one-click updates."""
 import argparse
 import csv
 import hashlib
@@ -13,7 +13,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools' / 'rooms'))
 from feedback_update import (ADMIN, CLASSIC_MEDIA, CLASSIC_SHA, FLASH, MANIFEST, MP, R14B, R14C,
-                             R14D, R14D_ADMIN, R14D_GAME, R14D_LINK, R14E, RELEASES, VOTE, app_tool,
+                             R14D, R14D_ADMIN, R14D_GAME, R14D_LINK, R14E, R14F, RELEASES, VOTE, app_tool,
                              check_classic)
 import managed
 from package import digest, system
@@ -77,7 +77,13 @@ def verify(folder, build):
     player = folder / '玩家' / '冰桑启动器.exe'
     check(receipt['verified'] and digest(operator) == receipt['sha256'] and
           operator.stat().st_size == receipt['bytes'], 'Wrong operator program')
-    check(digest(player) == sealed['player'], 'Wrong player program')
+    game_only = sealed['release'] == R14F.name
+    delta = game_only and 'deltaBase' in sealed
+    if game_only:
+        check(not player.exists() and 'player' not in sealed and 'launcher' not in sealed and
+              sealed['parts'] == 0 and sealed['fastdl'] == 0, 'Unexpected player in a game-only release')
+    else:
+        check(digest(player) == sealed['player'], 'Wrong player program')
     with embedded(operator, receipt['package']) as archive:
         names = archive.namelist()
         check(len(names) == len(set(names)) and all(
@@ -101,17 +107,46 @@ def verify(folder, build):
               doc['sourceRevision'] == sealed['source'], 'Wrong game version')
         rows = {item['path']: item for item in doc['files']}
         required = {item['path']: item for item in doc['requiredBaseline']}
-        check(len(rows) == len(doc['files']) == release.game_files and len(required) == len(doc['requiredBaseline']) == 809
-              and len({p.casefold() for p in (*rows, *required)}) == release.game_files + 809, 'Game inventory mismatch')
-        check(all(rows[k]['sha256'] == release.accepted[k] for k in (VOTE, MP, 'RoomHost.exe', FLASH)) and
-              VOTE not in required and rows[VOTE]['priorSha256'] and rows['RoomHost.exe']['priorSha256'],
+        all_rows = {**required, **rows}
+        footprint = R14E.game_files + 1 if delta else release.game_files
+        count = 3 if delta else footprint
+        check(len(rows) == len(doc['files']) == sealed['files'] == count and
+              len(required) == len(doc['requiredBaseline']) == sealed['baseline'] == 809 + footprint - count and
+              len({p.casefold() for p in (*rows, *required)}) == footprint + 809, 'Game inventory mismatch')
+        check(all(all_rows[k]['sha256'] == release.accepted[k] for k in (VOTE, MP, 'RoomHost.exe', FLASH)) and
+              (VOTE in required) == delta and all_rows[VOTE]['priorSha256'] and all_rows['RoomHost.exe']['priorSha256'],
               'Vote or host upgrade would be incomplete')
         key = managed.public_key(archive.read('release-public-key.xml'))
-        check(table['launcher.json'] == doc['launcherSha256'], 'Missing launcher pin')
-        app = app_tool.verify(archive.read('launcher.json'), key)
-        check(app['product'] == app_tool.PRODUCT and app['bundleId'] == doc['bundleId'] and
-              app['version'] == sealed['launcher'] and app['sha256'] == sealed['player'] and
-              app['bytes'] == player.stat().st_size, 'Mismatched launcher channel')
+        app = None
+        if game_only:
+            check('launcher.json' not in table and not any(n.endswith('.bin') for n in names) and
+                  'launcherSha256' not in doc and doc['launcherPolicy'] == 'preserve' and
+                  not any(n.startswith('cs/launcher-public/parts/') or n == 'cs/launcher-public/app.json'
+                          for n in all_rows), 'Embedded launcher content')
+            check(archive.read('Lifecycle.ps1') == (ROOT/'tools/server-update-lifecycle/Lifecycle.ps1').read_bytes() and
+                  all(name in (required if delta else rows) for name in ('RoomHost.exe', 'Start-Rooms.cmd')),
+                  'Room startup must verify the supplied or retained service and entry script')
+            check(doc.get('deltaBase') == sealed.get('deltaBase') == (R14E.name if delta else None),
+                  'Unexpected predecessor for incremental update')
+            ui = 'cs/launcher-public/' + managed.blob({'path': managed.UI, 'sha256': R14F.accepted[managed.UI]})
+            check(sealed['changes'] == sorted([MANIFEST, MP, ui]) and
+                  (not delta or set(rows) == set(sealed['changes'])) and
+                  R14E.accepted[MP] in rows[MP]['priorSha256'] and
+                  (R14E.accepted[managed.UI] in {r['sha256'] for r in all_rows.values()}) == delta and
+                  (not delta or (rows[MP]['priorSha256'] == [R14E.accepted[MP]] and
+                                 len(rows[MANIFEST]['priorSha256']) == 1)) and
+                  all_rows[ADMIN]['sha256'] == sealed['admin'] == R14E.accepted[ADMIN] and
+                  sealed['link'] == R14E.accepted[managed.LINK] and
+                  sealed['roomProtocol'] == 2 and sealed['classic'] == CLASSIC_SHA,
+                  'Unexpected change outside signed game or server DLL')
+            check_classic({p.removeprefix('cs/cstrike/'): r['sha256'] for p, r in all_rows.items()
+                           if p.startswith('cs/cstrike/maps/classic/') or p.removeprefix('cs/cstrike/') in CLASSIC_MEDIA})
+        else:
+            check(table['launcher.json'] == doc['launcherSha256'], 'Missing launcher pin')
+            app = app_tool.verify(archive.read('launcher.json'), key)
+            check(app['product'] == app_tool.PRODUCT and app['bundleId'] == doc['bundleId'] and
+                  app['version'] == sealed['launcher'] and app['sha256'] == sealed['player'] and
+                  app['bytes'] == player.stat().st_size, 'Mismatched launcher channel')
         if release is R14D:
             prior = R14C.accepted[managed.UI]
             upgraded = R14D.accepted[managed.UI]
@@ -130,12 +165,16 @@ def verify(folder, build):
                  'launcher.json', 'LauncherChannel.ps1', 'LICENSE-OpenSSL.txt', 'LICENSE-PostgreSQL.txt',
                  'Lifecycle.ps1', 'OpenLobby.ps1', 'OperatorSettings.ps1', 'Publication.ps1',
                  'release-public-key.xml', 'SHA256SUMS.txt', 'update-manifest.json', 'Update-Server.ps1'}
-        check(set(names) == exact | {h + '.bin' for h in app['parts']}, 'Unexpected installer content')
-        with player.open('rb') as reader:
-            for part in app['parts']:
-                block = archive.read(part + '.bin')
-                check(block == reader.read(app_tool.BLOCK) and managed.sha(block) == part, 'Broken player block')
-            check(not reader.read(1), 'Incomplete player')
+        if game_only:
+            exact.remove('launcher.json')
+        else:
+            exact.update(h + '.bin' for h in app['parts'])
+            with player.open('rb') as reader:
+                for part in app['parts']:
+                    block = archive.read(part + '.bin')
+                    check(block == reader.read(app_tool.BLOCK) and managed.sha(block) == part, 'Broken player block')
+                check(not reader.read(1), 'Incomplete player')
+        check(set(names) == exact, 'Unexpected installer content')
         # Recheck the actual CAB from the delivered program even after the
         # builder's extraction cache has been retired.
         scratch = ROOT / 'build'
@@ -156,10 +195,13 @@ def verify(folder, build):
                 managed.checked(payload / (row['sha256'] + '.bin'), row)
             game = managed.verify((payload / (rows[MANIFEST]['sha256'] + '.bin')).read_bytes(), key)
     check(game['sequence'] == release.sequence and game['version'] == release.version and
-          game['bundleId'] == app['bundleId'] and
+          game['bundleId'] == doc['bundleId'] and (game_only or game['bundleId'] == app['bundleId']) and
           (len(game['files']), len(game['plugins']), len(game['resources'])) == (21, 12, 266),
           'Game channel mismatch')
-    all_rows = {**required, **rows}
+    if game_only and not delta:
+        active = {'cs/launcher-public/' + managed.blob(row) for row in game['files']}
+        check(active == {p for p in all_rows if p.startswith('cs/launcher-public/blobs/')},
+              'Unused or missing game library')
     for row in game['files']:
         target = all_rows['cs/launcher-public/' + managed.blob(row)]
         check((row['sha256'], row['bytes']) == (target['sha256'], target['bytes']), 'Missing game blob')
@@ -170,7 +212,8 @@ def verify(folder, build):
     counts = [('R12', 326), ('R14', 73), ('R14a', 1)]
     if release is R14E:
         verify_classic(rows, sealed, game)
-        counts = [('R12', 330), ('R14', 77), ('R14a', 5), ('R14d', 4)]
+    if release in (R14E, R14F):
+        counts = [] if delta else [('R12', 330), ('R14', 77), ('R14a', 5), ('R14d', 4)]
     full = None
     for prefix, n in counts:
         with (folder / ('FastDL-' + prefix + '-to-' + release.label + '.csv')).open(encoding='utf-8-sig', newline='') as f:
@@ -179,7 +222,7 @@ def verify(folder, build):
             full = data
         check(len(data) == len({x[0].casefold() for x in data}) == n and data == full[-n:] and
               (FLASH in {x[1] for x in data}) == (prefix != 'R14d'), 'Wrong external FastDL list')
-        if release is R14E:
+        if release in (R14E, R14F):
             check(tuple(x[0] for x in data[-4:]) == CLASSIC_MEDIA and
                   all(not x[0].casefold().startswith('maps/classic/') for x in data),
                   'Only the two sounds and two images should be added to FastDL')
@@ -187,7 +230,7 @@ def verify(folder, build):
             check(name == 'cs/cstrike/' + rel and (int(size), sha) == (rows[name]['bytes'], rows[name]['sha256'])
                   and Path(name).suffix.lower() not in {'.dll', '.amxx', '.exe', '.ini', '.cmd', '.ps1', '.cfg'},
                   'FastDL content differs')
-    return dict(release=doc['release'], game=game['sequence'], app=app['version'], parts=len(app['parts']),
+    return dict(release=doc['release'], game=game['sequence'], app=app['version'] if app else None, parts=len(app['parts']) if app else 0,
                 files=len(rows), required=len(required), archive=len(names), verified=True)
 
 

@@ -82,13 +82,18 @@ def create(server, setup, output, *, upgrade=None):
     default, = re.findall(r"\$TargetDirectory='([^']+)'", src)
     manifest = json.loads(files['update-manifest.json'].decode('utf-8-sig'))
     pins = {x['path']: x['sha256'] for x in manifest['files']}
+    if extra is not None and extra.get('deltaBase'):
+        if (manifest.get('deltaBase') != extra['deltaBase'] or
+                {row['path'] for row in manifest['requiredBaseline']} & pins.keys()):
+            raise ValueError('Inconsistent incremental inventory')
+        pins.update({row['path']: row['sha256'] for row in manifest['requiredBaseline']})
     if extra is None:
         if manifest['release'] != '20261225-R14' or len(pins) != 604:
             raise ValueError('Unexpected game release')
         link, = [p for p in pins if p.endswith('/RoomLink.dll')]
     else:
         if (not extra['verified'] or extra['previous'] != SERVER or extra['release'] != manifest['release']
-                or len(pins) != extra['files'] or manifest['managedSequence'] != extra['sequence']
+                or len(manifest['files']) != extra['files'] or manifest['managedSequence'] != extra['sequence']
                 or manifest['sourceRevision'] != extra['source']):
             raise ValueError('Unexpected cumulative release')
         for name, sha in extra['sealed'].items():
@@ -125,6 +130,10 @@ def create(server, setup, output, *, upgrade=None):
         metadata['ui'] = extra['ui']
         if 'launcher' in extra:
             metadata['launcher'] = extra['launcher']
+        elif manifest.get('launcherPolicy') == 'preserve':
+            if 'launcher.json' in files or any(work.glob('*.bin')):
+                raise ValueError('Unexpected embedded player')
+            metadata['launcherPolicy'] = 'preserve'
     meta = put(build/'release.json', json.dumps(metadata, sort_keys=True).encode('utf-8'))
     source = HERE/'OneClick.cs'
     compiler = Path(os.environ['SystemRoot'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'

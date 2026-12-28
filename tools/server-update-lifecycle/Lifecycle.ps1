@@ -99,10 +99,14 @@ function Confirm-RoomFiles([string]$Root) {
     # The updater has verified its manifest before any call to this function.
     # Never execute a local supervisor or restart script with an unknown hash.
     foreach($rel in @('RoomHost.exe','Start-Rooms.cmd')){
-        if(!$files.ContainsKey($rel)){throw 'No verified room runtime in this update.'}
-        $item=$files[$rel]
+        # Only a bundled replacement can accept a prior version. Omitted
+        # launch files must still match the exact verified baseline on disk.
+        $bundled=$files.ContainsKey($rel)
+        if($bundled){$item=$files[$rel]}
+        elseif($all.ContainsKey($rel)){$item=$all[$rel]}
+        else{throw 'No verified room runtime in this update.'}
         $sha=Hash (Under $Root $rel)
-        if(!$sha -or ($sha -cne $item.sha256 -and $sha -cnotin $item.priorSha256)){
+        if(!$sha -or ($sha -cne $item.sha256 -and (!$bundled -or $sha -cnotin $item.priorSha256))){
             throw "Room service file changed. No restart or stop attempted: $rel"
         }
     }

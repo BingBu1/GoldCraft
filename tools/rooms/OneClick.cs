@@ -145,7 +145,9 @@ namespace BingSang
                 Check(Hash(data) == release["manifest"], "本机在线更新清单与本次签名版本不一致。");
             using (var data = new MemoryStream(Get(endpoint, "blobs/" + release["link"] + "/RoomLink.dll", 16777216)))
                 Check(Hash(data) == release["link"], "房间组件下载校验失败。");
-            if (release.ContainsKey("launcher"))
+            if (release.ContainsKey("launcher") ||
+                (release.ContainsKey("launcherPolicy") && release["launcherPolicy"] == "preserve" &&
+                 File.Exists(Path.Combine(root, "cs", "launcher-public", "app.json"))))
             {
                 // The updater verified the active signature and every part on disk.
                 // It may have retained a later independently published launcher.

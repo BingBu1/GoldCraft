@@ -1,4 +1,4 @@
-"""Seal R14b through R14e from an issued predecessor and two signed channels."""
+"""Seal paired releases through R14e and game-only R14f from a verified predecessor."""
 import argparse
 import csv
 from dataclasses import dataclass
@@ -77,7 +77,17 @@ R14E = Release('20261228-R14e', 2026122804, '2026.12.28.4',
                    managed.LINK: '0e333dac0bcb2519d0ee5487f8bf5559bb4b7f202c2841fac5f2d7fd212d5493',
                    managed.UI: 'f37610d02c586e6427c290db589090724eaad98fc4ad4c0301bd93d68e73859d',
                })
-RELEASES = (R14B, R14C, R14D, R14E)
+# Only currently signed blobs travel in the cumulative release. Existing
+# content-addressed copies stay on disk for each installation's rollback.
+R14F_RETIRED = 9
+R14F = Release('20261228-R14f', 2026122807, '2026.12.28.7',
+               '659f810cf8e9ddea62d9e60f40f85f42b227b54c3f73166b809926284b1b7498',
+               R14E.sequence, R14E.game_files + 1 - R14F_RETIRED, {
+                   **R14E.accepted,
+                   MP: '09661fe8fc51d650f680bd41a2f319adf2692f7d197fbec2b7881c68718780c0',
+                   managed.UI: 'ca7a83d6eb7a551f490e73e360b67d2630135cb1e2d17d4eb4f7ff36130b7291',
+               })
+RELEASES = (R14B, R14C, R14D, R14E, R14F)
 
 # Four assets go to players. The map tables stay on the server.
 CLASSIC_MEDIA = ('resource/csol/classic/v1/directitem.tga', 'resource/csol/classic/v1/level.tga',
@@ -142,7 +152,16 @@ def game(args, doc, public, release):
     ui = product(args.client_receipt, 'CSOLSupport.dll')
     server = product(args.server_receipt, 'mp.dll')
     replacements = {managed.UI: ui}
-    if release is R14E:
+    if release is R14F:
+        check(all(getattr(args, name, None) is None for name in ('admin', 'classic_root', 'player', 'channel')),
+              'Game-only release does not take launcher or classic inputs')
+        check(digest(ui) == R14F.accepted[managed.UI] and digest(server) == R14F.accepted[MP] and
+              rows[ADMIN]['sha256'] == R14E.accepted[ADMIN] and
+              {r['path']: r['sha256'] for r in old['files'] if r['path'] in (managed.UI, managed.LINK)}
+              == {name: R14E.accepted[name] for name in (managed.UI, managed.LINK)},
+              'Expected tested binaries and the signed R14e room components')
+        products = {MP: server}
+    elif release is R14E:
         check(rows[ADMIN]['sha256'] == R14D_ADMIN and rows[MANIFEST]['sha256'] == R14D_GAME,
               'Unexpected R14d administration or signed channel')
         products, replacements[managed.LINK] = classic_products(args, ui, server, old)
@@ -178,12 +197,27 @@ def game(args, doc, public, release):
     for path, src in products.items():
         before = rows.get(path)
         prior = sorted(set(before['priorSha256'] + [before['sha256']])) if before else []
+        if before and getattr(args, 'delta', False):
+            prior = [before['sha256']]
         sha = digest(src)
         check(sha not in prior and path not in baseline, 'Unexpected baseline or replacement')
         rows[path] = dict(path=path, bytes=src.stat().st_size, sha256=sha, priorSha256=prior)
         sources[sha] = src
-    check(len(rows) == release.game_files and len(baseline) == 809 and
-          len({name.casefold() for name in (*rows, *baseline)}) == release.game_files + 809, 'Unexpected install footprint')
+    count = release.game_files
+    if release is R14F:
+        active = {'cs/launcher-public/' + managed.blob(r) for r in expected}
+        retired = {p for p in rows if p.startswith('cs/launcher-public/blobs/') and p not in active}
+        check(len(retired) == R14F_RETIRED and
+              all(p.endswith(('/CSOLSupport.dll', '/RoomLink.dll')) for p in retired),
+              'Unexpected historical client components')
+        if getattr(args, 'delta', False):
+            # The small patch validates the full original R14e install.
+            count += len(retired)
+        else:
+            for p in retired:
+                del rows[p]
+    check(len(rows) == count and len(baseline) == 809 and
+          len({name.casefold() for name in (*rows, *baseline)}) == count + 809, 'Unexpected install footprint')
     all_files = {**baseline, **rows}
     for item in expected:
         row = all_files['cs/launcher-public/' + managed.blob(item)]
@@ -230,7 +264,7 @@ def fastdl(args, build, original, rows, label):
     flash = [FLASH.removeprefix('cs/cstrike/'), FLASH, str(rows[FLASH]['bytes']), rows[FLASH]['sha256']]
     combined = table[1:] + supplied + [flash]
     counts = [('R12', 326), ('R14', 73), ('R14a', 1)]
-    if label == R14E.label:
+    if label in (R14E.label, R14F.label):
         for rel in CLASSIC_MEDIA:
             name = 'cs/cstrike/' + rel
             combined.append([rel, name, str(rows[name]['bytes']), rows[name]['sha256']])
@@ -282,11 +316,22 @@ def seal(args, files, build):
     check(previous.resolve() == previous, 'Unexpected manifest path')
     pin = digest(previous)
     release = next((r for r in RELEASES if r.previous == pin), None)
-    check(release is not None, 'Expected an issued R14a through R14d manifest')
+    check(release is not None, 'Expected an issued R14a through R14e manifest')
     doc = read(previous)
     public = managed.public_key(files['release-public-key.xml'])
     rows, sources, changes, link = game(args, doc, public, release)
-    app, envelope = launcher(args, build, doc, public)
+    delta = getattr(args, 'delta', False)
+    check(not delta or release is R14F, 'Only R14e to R14f supports the small game patch')
+    if release is R14F:
+        new_ui = 'cs/launcher-public/' + managed.blob({'path': managed.UI, 'sha256': release.accepted[managed.UI]})
+        check(changes == sorted([MP, MANIFEST, new_ui]) and link == R14E.accepted[managed.LINK],
+              'R14f must change only the server, client and signed game manifest')
+        doc.pop('launcherSha256')
+        doc['launcherPolicy'] = 'preserve'
+        app = envelope = None
+    else:
+        check(args.channel and args.player, 'Paired release needs player and channel')
+        app, envelope = launcher(args, build, doc, public)
     if release is R14D:
         check(changes == sorted([MANIFEST, 'cs/launcher-public/' + managed.blob(
                   {'path': managed.UI, 'sha256': release.accepted[managed.UI]})]) and
@@ -300,9 +345,19 @@ def seal(args, files, build):
               'Expected the verified .10 player')
     check(digest(args.fastdl) == 'd2651eea3f87fa4823d114d436bc9b594029c76f73ee9ba8a5e9bffea32cc861',
           'Unexpected FastDL base')
-    fastdl(args, build, files['FastDL-R12-to-R14.csv'], rows, release.label)
+    if delta:
+        # The R14e base is pinned above. Require byte-for-byte identity of
+        # every omitted resource before stopping an existing managed server.
+        doc['deltaBase'] = R14E.name
+        doc['requiredBaseline'].extend(dict(r, baselineRelease=R14E.name)
+                                       for r in doc['files'] if r['path'] not in changes)
+        rows = {p: rows[p] for p in changes}
+        doc['files'] = list(rows.values())
+        sources = {r['sha256']: sources[r['sha256']] for r in rows.values()}
+    else:
+        fastdl(args, build, files['FastDL-R12-to-R14.csv'], rows, release.label)
     manifest = (json.dumps(doc, ensure_ascii=False, indent=2) + '\n').encode()
-    print('Packing', len(rows), 'game files and', len(app['parts']), 'launcher blocks', flush=True)
+    print('Packing', len(rows), 'game files and', len(app['parts']) if app else 0, 'launcher blocks', flush=True)
     work = folder(build / 'payload')
     cab = cabinet(work, rows, sources)
     out = folder(work / 'verify')
@@ -310,19 +365,25 @@ def seal(args, files, build):
     check({p.name for p in out.iterdir()} == {h + '.bin' for h in sources}, 'CAB file list mismatch')
     for h, p in sources.items():
         check(digest(out / (h + '.bin')) == h == digest(p), 'CAB round trip failed')
-    payload = {'data.cab': cab, 'update-manifest.json': manifest, 'launcher.json': envelope,
+    payload = {'data.cab': cab, 'update-manifest.json': manifest,
                'LauncherChannel.ps1': utf(helper.read_text('utf-8-sig')),
                'Update-Server.ps1': installer(files, manifest, cab, rows[MP]['sha256'], release)}
+    if app:
+        payload['launcher.json'] = envelope
     files.update(payload)
     result = dict(verified=True, release=release.name, previous=oneclick.SERVER, previousManifest=release.previous,
                   source=args.source, sequence=release.sequence, files=len(rows), unique=len(sources),
                   baseline=len(doc['requiredBaseline']), ui=release.accepted[managed.UI], link=link,
                   fastdl=len(CLASSIC_MEDIA) if release is R14E else int(release is R14B),
-                  server=rows[MP]['sha256'], vote=rows[VOTE]['sha256'], host=rows['RoomHost.exe']['sha256'],
-                  launcher=app['version'], player=app['sha256'], parts=len(app['parts']),
+                  server=rows[MP]['sha256'], vote=release.accepted[VOTE], host=release.accepted['RoomHost.exe'],
+                  parts=len(app['parts']) if app else 0,
                   sealed={name: managed.sha(data) for name, data in payload.items()}, changes=changes, tools=tools)
-    if release is R14E:
-        result.update(admin=rows[ADMIN]['sha256'], classic=CLASSIC_SHA, roomProtocol=2)
+    if app:
+        result.update(launcher=app['version'], player=app['sha256'])
+    if delta:
+        result.update(deltaBase=R14E.name)
+    if release in (R14E, R14F):
+        result.update(admin=release.accepted[ADMIN], classic=CLASSIC_SHA, roomProtocol=2)
     put(build / 'sealed.json', (json.dumps(result, indent=2) + '\n').encode())
     return result
 
@@ -330,8 +391,11 @@ def seal(args, files, build):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ('server', 'base', 'signed', 'server-receipt', 'client-receipt', 'flash', 'vote',
-                 'host', 'player', 'channel', 'fastdl', 'setup', 'output'):
+                 'host', 'fastdl', 'setup', 'output'):
         parser.add_argument('--' + flag, type=lambda x: Path(x).absolute(), required=True)
+    for flag in ('player', 'channel'):
+        parser.add_argument('--' + flag, type=lambda x: Path(x).absolute())
+    parser.add_argument('--delta', action='store_true', help='Only include files changed from R14e')
     parser.add_argument('--source', required=True)
     parser.add_argument('--admin', type=lambda x: Path(x).absolute(), help='R14e scenario admin .amxx')
     parser.add_argument('--classic-root', type=lambda x: Path(x).absolute(),

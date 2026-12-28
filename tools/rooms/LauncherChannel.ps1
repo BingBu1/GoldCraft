@@ -1,4 +1,5 @@
-# The separately signed launcher and game use one stop and one rollback journal.
+# Game-only releases leave the independently signed launcher in place.
+# Legacy paired releases share one stop and one rollback journal.
 $script:appName='cs/launcher-public/app.json'
 $script:appFiles=@{}
 $script:appLock=$null
@@ -52,11 +53,17 @@ function Open-LauncherChannel {
     if((Hash (Under $package 'release-public-key.xml')) -cne '0b2d4fb9163980b5a5c4cf3af61539c76a0bf8c8f1153b87b1328fe20118c8fb'){
         throw 'Unexpected launcher public key'
     }
-    $source=Under $package 'launcher.json'
-    if((Hash $source) -cne $manifest.launcherSha256){throw 'Damaged embedded launcher manifest'}
-    $script:appRelease=Read-Launcher $source
-    $script:appFiles[$appName]=$manifest.launcherSha256
-    foreach($id in $appRelease.parts){$script:appFiles[(Launcher-Part $id)]=$id}
+    $script:keepLauncher=$null -ne $manifest.PSObject.Properties['launcherPolicy']
+    if($keepLauncher){
+        if($manifest.launcherPolicy -cne 'preserve' -or $manifest.PSObject.Properties['launcherSha256'] -or
+           (Test-Path -LiteralPath (Under $package 'launcher.json'))){throw 'Unexpected launcher payload'}
+    }else{
+        $source=Under $package 'launcher.json'
+        if((Hash $source) -cne $manifest.launcherSha256){throw 'Damaged embedded launcher manifest'}
+        $script:appRelease=Read-Launcher $source
+        $script:appFiles[$appName]=$manifest.launcherSha256
+        foreach($id in $appRelease.parts){$script:appFiles[(Launcher-Part $id)]=$id}
+    }
     if(!$Plan){
         $vault=Under $target '.bingsang-current-update'
         [void][IO.Directory]::CreateDirectory($vault)
@@ -68,6 +75,14 @@ function Get-LauncherChanges {
     $dest=Under $target $appName
     if([IO.Directory]::Exists($dest)){throw 'A directory occupies the launcher manifest path'}
     $before=Hash $dest
+    if($keepLauncher){
+        if($before){
+            $current=Read-Launcher $dest
+            Check-LauncherParts $current $false
+            Write-Host "已校验并保留现有启动器 $($current.version)。"
+        }
+        return
+    }
     if($before){
         $current=Read-Launcher $dest
         if($current.version -ceq $appRelease.version -and $before -cne $manifest.launcherSha256){
@@ -99,7 +114,7 @@ function Launcher-Source([string]$Name){
 }
 
 function Check-LauncherJournal($Row) {
-    if(!$appFiles.ContainsKey($Row.path) -or $Row.after -cne $appFiles[$Row.path]){
+    if($keepLauncher -or !$appFiles.ContainsKey($Row.path) -or $Row.after -cne $appFiles[$Row.path]){
         throw 'Unrecognized launcher rollback entry'
     }
     if($Row.existed){
@@ -113,7 +128,7 @@ function Check-LauncherJournal($Row) {
 # channel, including blocks used by players already downloading the old app.
 function Restore-Release([string]$Root,[string]$Backup,$Journal) {
     $app=Under $Root $appName
-    if($Journal.status -ceq 'installed' -and [IO.File]::Exists($app)){
+    if(!$keepLauncher -and $Journal.status -ceq 'installed' -and [IO.File]::Exists($app)){
         $active=Read-Launcher $app
         if([version]$active.version -gt [version]$appRelease.version){
             Check-LauncherParts $active $false

@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261228-r14f.md",
     "tests/csol-remote-motion/CMakeLists.txt",
     "docs/release-20261228-r14e.md",
     "docs/release-20261228-r14d.md",
