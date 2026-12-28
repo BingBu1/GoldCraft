@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "amxx/tests/csol/headname_field.sma",
+    "docs/scenario-headname.md",
     "amxx/tests/csol/soul_field.sma",
     "tools/client-launcher/cinematic/downpour.py",
     "tools/client-launcher/cinematic/shot_timing.py",

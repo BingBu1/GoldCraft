@@ -5,6 +5,7 @@
 #include "../../user_message_chain.hpp"
 #include "../../weapons/weapons.hpp"
 #include "scenario_round_hud_client.hpp"
+#include "head_name.hpp"
 #include "maneuver_gear.hpp"
 #include "../../../scenario/core/maneuver_gear.hpp"
 #include "../../../scenario/core/scenario_round_hud.hpp"
@@ -163,6 +164,7 @@ void ReleaseFuelImages()
 }
 void ReleaseImages()
 {
+    head_name::VideoInit(surface);
     ReleaseFuelImages();
     if (surface) for (int texture : textures) if (texture) surface->DeleteTextureByID(texture);
     textures = {};
@@ -354,6 +356,7 @@ void Paint()
     const auto* local = engine.GetLocalPlayer();
     const auto frame = state.Layout(width, local ? local->index : 0, frameTime);
     surface->PushMakeCurrent(root, false);
+    if (state.Active()) head_name::Paint(*surface, width, height);
     PaintFuelHud(width, height);
     for (unsigned i = 0; i < frame.count; ++i)
     {
@@ -466,7 +469,7 @@ int Sync(const char* name, int size, void* data)
 int Init(const char* name, int size, void* data)
 { ResetScenarioRoundHud(); return previousInit ? previousInit(name, size, data) : 1; }
 int ResetLife(const char* name, int size, void* data)
-{ state.ClearPresentation(); localLines = {}; hidden = 0; requested = false; return previousReset ? previousReset(name, size, data) : 1; }
+{ head_name::ResetLife(); state.ClearPresentation(); localLines = {}; hidden = 0; requested = false; return previousReset ? previousReset(name, size, data) : 1; }
 int Hide(const char* name, int size, void* data)
 { if (data && size == 1) hidden = *static_cast<unsigned char*>(data); return previousHide ? previousHide(name, size, data) : 1; }
 void Install(const char* name, pfnUserMsgHook hook, pfnUserMsgHook& previous)
@@ -477,6 +480,7 @@ void Install(const char* name, pfnUserMsgHook hook, pfnUserMsgHook& previous)
 void InitializeScenarioRoundHud()
 {
     maneuver::Initialize();
+    head_name::Initialize();
     Install("MPToCL", Receive, previousMP); Install("ValueSync", Sync, previousSync);
     Install("InitHUD", Init, previousInit); Install("ResetHUD", ResetLife, previousReset);
     Install("HideWeapon", Hide, previousHide);
@@ -493,6 +497,7 @@ void InitializeScenarioRoundHud()
 }
 void ResetScenarioRoundHud()
 {
+    head_name::Reset();
     maneuver::Reset();
     state.Reset(); messages = {}; lines.clear(); localLines = {}; catalogLoaded = false;
     ReleaseDialogueImages(); catalogRetryAfter = 0; catalogReported = false;
@@ -503,7 +508,11 @@ void ResetScenarioRoundHud()
 void ScenarioRoundHudFrame()
 {
     maneuver::Frame();
-    if (state.Active()) { LoadCatalog(); Prepare(); }
+    if (state.Active())
+    {
+        LoadCatalog(); Prepare();
+        head_name::Prepare(surface, privateFont ? fonts[unsigned(hud::Font::Default)] : 0);
+    }
     else if (catalogLoaded || std::any_of(localLines.begin(), localLines.end(), [](const auto& text) { return !text.empty(); })) Prepare();
     PrepareDialogueImages();
     PrepareFuelHud(AtAttackFuel());
@@ -515,7 +524,9 @@ void ScenarioRoundHudVideoInit()
     ReleaseImages();
 }
 void DrawScenarioRoundHud(float time, int intermission)
-{ frameTime = time; requested = !intermission && (AtAttackFuel() >= 0 || state.Active() || catalogLoaded ||
+{
+    head_name::Collect(state.Active() && !intermission && !gameUI && !console && !(hidden & 4));
+    frameTime = time; requested = !intermission && (AtAttackFuel() >= 0 || state.Active() || catalogLoaded ||
     std::any_of(localLines.begin(), localLines.end(), [](const auto& text) { return !text.empty(); })); }
 bool ShowScenarioRoundHudText(unsigned channel, std::wstring_view text,
     const std::array<std::uint8_t, 3>& color)
@@ -547,6 +558,7 @@ void ShutdownScenarioRoundHud()
 }
 void ScenarioRoundHudDiagnostics(std::ostream& out)
 {
+    head_name::Diagnostics(out);
     out << "scenarioRound active=" << state.Active() << " prepared=" << prepared
         << " messageRows=" << messages.rows.size() << " localizedRows=" << lines.size()
         << " accepted=" << accepted << " malformed=" << malformed
