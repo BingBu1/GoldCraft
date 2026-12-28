@@ -21,7 +21,7 @@
 namespace csol::client {
 namespace {
 int presentedWeapon{}, presentedModel{}, presentedAnimation{-1};
-std::uint16_t presentedSerial{};
+std::uint16_t presentedSerial{}, animationSerial{};
 int predictedAttacks{}, completions{}, dragonEffects{}, rejected{};
 int effectPoseUpdates{};
 unsigned effectEpoch{};
@@ -30,25 +30,47 @@ std::vector<DragonVisual> dragonVisuals;
 std::array<std::uint16_t, 2> consumedSerial{};
 std::array<bool, 2> haveConsumedSerial{};
 int authoritativeAnimation{-1};
+bool predictedPresentation{}, waitingForThrustSerial{};
 
 std::size_t WeaponIndex(int id) { return id == melee::DragonSwordId ? 0 : 1; }
 void ClearPresentation()
 {
-    if (melee::IsWeapon(presentedWeapon)) {
+    if (predictedPresentation && melee::IsWeapon(presentedWeapon)) {
         const auto index = WeaponIndex(presentedWeapon);
-        consumedSerial[index] = presentedSerial; haveConsumedSerial[index] = true;
+        if (!haveConsumedSerial[index] || std::uint16_t(presentedSerial - consumedSerial[index]) < 32768) {
+            consumedSerial[index] = presentedSerial;
+            haveConsumedSerial[index] = true;
+        }
     }
     presentedWeapon = presentedModel = 0;
-    presentedAnimation = authoritativeAnimation = -1; presentedSerial = 0;
+    presentedAnimation = authoritativeAnimation = -1; presentedSerial = animationSerial = 0;
+    predictedPresentation = waitingForThrustSerial = false;
     ++effectEpoch;
     dragonVisuals.clear();
 }
 
-void PresentAnimation(int sequence)
+// A predicted finisher and its reliable completion can arrive in either
+// order. The next thrust uses the same clip but owns a different serial.
+void PresentAnimation(int id, int viewmodel, int sequence, std::uint16_t serial, bool action, bool snapshot = false)
 {
+    const bool thrust = id == melee::DragonSwordId && sequence == 5;
+    if (presentedWeapon == id && presentedModel == viewmodel && presentedAnimation == sequence)
+    {
+        if (!action) return;
+        if (thrust && (waitingForThrustSerial || animationSerial == serial))
+        {
+            waitingForThrustSerial = false;
+            animationSerial = serial;
+            return;
+        }
+    }
+    // ReHLDS only transmits weapon data (including fuser2) with cl_lw.
+    // A passive unpredicted finisher waits for its reliable serial.
+    waitingForThrustSerial = thrust && snapshot;
     auto* model = engine.GetViewModel ? engine.GetViewModel() : nullptr;
-    if (engine.pfnWeaponAnim) engine.pfnWeaponAnim(sequence, model ? model->curstate.body : 0);
+    ReconcileWeaponAnimation(id,viewmodel,sequence,model ? model->curstate.body : 0,action);
     presentedAnimation = sequence;
+    animationSerial = serial;
 }
 void FollowDragonEffect(TEMPENTITY* temp, float, float now)
 {
@@ -135,7 +157,7 @@ int ReceiveCompletion(const char*, int size, void* pointer)
     if (haveConsumedSerial[index] && std::uint16_t(serial - consumedSerial[index]) >= 32768) { ++rejected; return 0; }
     if (haveConsumedSerial[index] && serial == consumedSerial[index]) return 1;
     // An older response must not restart a later attack after packet delay.
-    if (presentedWeapon == id && serial != presentedSerial &&
+    if (predictedPresentation && presentedWeapon == id && serial != presentedSerial &&
         std::uint16_t(presentedSerial - serial) < 32768) { ++rejected; return 0; }
     const auto attack = melee::PendingAttack(variant, animation);
     const auto complete = melee::CompleteAttack(attack, melee::Contact(contact));
@@ -149,7 +171,9 @@ int ReceiveCompletion(const char*, int size, void* pointer)
         ++completions; return 1;
     }
     consumedSerial[index] = serial; haveConsumedSerial[index] = true;
-    if (complete.animation >= 0 && presentedAnimation != complete.animation) PresentAnimation(complete.animation);
+    if (complete.animation >= 0 &&
+        (waitingForThrustSerial || presentedAnimation != complete.animation || animationSerial != serial))
+        PresentAnimation(id,presentedModel,complete.animation,serial,true);
     if (complete.dragonEffect >= 0 && engine.GetClientTime)
         DragonEffect(complete.dragonEffect, float(engine.GetClientTime()) + offset / 100.f);
     ++completions;
@@ -302,10 +326,15 @@ bool PredictMeleeWeapon(local_state_t* from, local_state_t* to, usercmd_t* comma
         if (animation >= 0 || presentedWeapon != id || presentedModel != source.viewmodel ||
             (!predict && authoritativeAnimation != source.weaponanim))
         {
-            auto* model = engine.GetViewModel ? engine.GetViewModel() : nullptr;
-            ReconcileWeaponAnimation(id,source.viewmodel,to->client.weaponanim,model ? model->curstate.body : 0,animation>=0);
+            // Replaying an old command can produce a windup after the
+            // completion was already shown. Keep the live pose in that case.
+            if (id == melee::DragonSwordId && animation == 4 && presentedWeapon == id &&
+                presentedModel == source.viewmodel && presentedAnimation == 5 &&
+                prediction.serial == animationSerial) to->client.weaponanim = 5;
+            PresentAnimation(id,source.viewmodel,to->client.weaponanim,prediction.serial,animation>=0,!predict);
         }
         presentedWeapon = id; presentedModel = source.viewmodel; presentedSerial = prediction.serial;
+        predictedPresentation = predict;
         authoritativeAnimation = source.weaponanim;
     } else if (!humanKickActive && runFunctions && presentedWeapon) ClearPresentation();
     const float dt = command->msec / 1000.f;

@@ -17,12 +17,18 @@ WeaponDefinition definitions[2]{{melee::DragonSwordId,2,1,-1,-1,-1,-1,-1,0,"weap
     {melee::SkullAxeId,2,1,-1,-1,-1,-1,-1,0,"weapon_skullaxe"}};
 WeaponCurrent current{};
 bool presentation = true;
+bool humanKickActive = false;
 int cameraMode{};
 int CameraIsThirdPerson() { return cameraMode; }
+void ReconcileWeaponAnimation(int, int, int sequence, int body, bool)
+{
+    engine.pfnWeaponAnim(sequence, body);
+}
 const WeaponDefinition* FindWeaponDefinition(int id)
 { return id == melee::DragonSwordId ? &definitions[0] : id == melee::SkullAxeId ? &definitions[1] : nullptr; }
 const WeaponCurrent& CurrentExtendedWeapon() { return current; }
 bool WeaponPresentationAllowed(int id) { return presentation && current.id == id; }
+bool HumanKickActive() noexcept { return humanKickActive; }
 }
 using namespace csol;
 using namespace csol::client;
@@ -385,6 +391,88 @@ int main()
     Check(receiver("CSOMelee",0,nullptr)==0,"bad packet rejected");
     EffectLifecycle();
     ThirdPersonCreationGate();
+    presentation = true; haveViewModel = true; localPrediction = 1;
+    for (bool messageFirst : {false,true}) {
+        const int id = melee::DragonSwordId;
+        auto draw = State(id);
+        for (int serial = 1; serial <= 3; ++serial) {
+            draw.weapondata[0].m_flNextSecondaryAttack = -.001f;
+            draw = Predict(draw,IN_ATTACK2);
+            Check(lastAnimation==4,"each right click winds up");
+            const int starts = animations, effectsBefore = temporaryCalls;
+            draw.weapondata[0].fuser1 = -.008f;
+            if (messageFirst) Check(Complete(id,serial,4,0)==1,"early completion accepted");
+            draw = Predict(draw,0);
+            Check(Complete(id,serial,4,0)==1 && animations==starts+1 && lastAnimation==5,
+                "one finisher per serial, regardless of confirmation order");
+            Check(temporaryCalls==effectsBefore+1,"one matching effect per finisher");
+        }
+    }
+    {
+        const int id = melee::DragonSwordId;
+        auto draw = Predict(State(id),IN_ATTACK2);
+        const int starts = animations;
+        draw.weapondata[0].fuser1 = -.008f;
+        draw = Predict(draw,0,10,0); // replay advances state without drawing
+        Check(Complete(id,1,4,0)==1 && lastAnimation==5 && animations==starts+1,
+            "authoritative message fills an unpresented completion");
+        draw.weapondata[0].m_flNextSecondaryAttack = -.001f;
+        draw = Predict(draw,IN_ATTACK2);
+        Check(lastAnimation==4,"new serial after a message-only finish");
+        Check(Complete(id,2,4,0)==1 && lastAnimation==5 && animations==starts+3,
+            "second authoritative completion cannot get stuck on windup");
+        const int finished = animations;
+        Check(Complete(id,1,4,0)==0 && animations==finished,"old completion cannot rewind the arm");
+    }
+    {
+        const int id = melee::DragonSwordId;
+        localPrediction = 0;
+        auto draw = State(id);
+        draw.client.weaponanim = 4; draw.weapondata[0].fuser2 = .125f;
+        draw = Predict(draw,0);
+        const int starts = animations;
+        Check(Complete(id,1,4,0)==1 && lastAnimation==5,"unpredicted thrust completes");
+        draw.client.weaponanim = 5;
+        draw = Predict(draw,0);
+        Check(animations==starts+1,"server snapshot cannot replay the unpredicted finisher");
+        draw.client.weaponanim = 4; draw.weapondata[0].fuser2 = .25f;
+        draw = Predict(draw,0);
+        Check(Complete(id,2,4,0)==1 && lastAnimation==5 && animations==starts+3,
+            "consecutive unpredicted completions both play");
+        for (bool early : {false,true}) {
+            auto unseen = State(id);
+            // ReHLDS omits weapon data when cl_lw is off. Only clientdata
+            // and the reliable completion may carry fresh information.
+            for (int serial : {65535,0,1}) {
+                unseen.client.weaponanim = 4;
+                unseen = Predict(unseen,0);
+                const int before = animations;
+                if (early) Check(Complete(id,serial,4,0)==1,"unpredicted early event");
+                unseen.client.weaponanim = 5;
+                unseen = Predict(unseen,0);
+                Check(Complete(id,serial,4,0)==1 && animations==before+1 && lastAnimation==5,
+                    "unpredicted serial wrap, no new weapon data");
+            }
+        }
+        localPrediction = 1;
+    }
+    {
+        const int id = melee::DragonSwordId;
+        auto from = State(id);
+        from.weapondata[0].fuser2 = 65534/8.f;
+        for (int serial : {65535,0,1}) {
+            from.weapondata[0].m_flNextSecondaryAttack = -.001f;
+            auto windup = Predict(from,IN_ATTACK2);
+            const int before = animations;
+            Check(Complete(id,serial,4,0)==1 && lastAnimation==5 && animations==before+1,
+                "fresh thrust on either side of serial wrap");
+            Predict(from,IN_ATTACK2);
+            Check(lastAnimation==5 && animations==before+1,"replayed command cannot rewind a completed thrust");
+            windup.weapondata[0].fuser1 = -.008f;
+            from = Predict(windup,0);
+            Check(animations==before+1 && lastAnimation==5,"replayed thrust cannot duplicate completion");
+        }
+    }
     std::cout<<"melee client "<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }

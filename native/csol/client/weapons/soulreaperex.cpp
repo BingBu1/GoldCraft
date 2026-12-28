@@ -39,6 +39,7 @@ struct Stats
 {
     unsigned predicted{}, received{}, rejected{}, draws{}, casts{}, launches{}, counters{}, segments{};
     unsigned shots{}, localSounds{}, confirmations{}, fallbackSounds{};
+    unsigned remoteSounds{}, remoteFans{};
     float minGap{}, maxGap{};
 } stats;
 // CSOSoul events are reliable and ordered. Track the actual local sound
@@ -387,8 +388,13 @@ int Effect(const char*, int size, void* bytes)
     case Event::Fire:
         if (self) ++stats.shots;
         if (self && sounds.Confirm(owner)) ++stats.confirmations;
-        else if (Sound(owner,0,from) && self) ++stats.fallbackSounds;
-        Model(s::Fan, from, Direction(owner, from, to).angles, .35f, s::FanRange * MetresPerUnit / 5.f, 21);
+        else if (Sound(owner,0,from))
+        {
+            if (self) ++stats.fallbackSounds;
+            else ++stats.remoteSounds;
+        }
+        if (Model(s::Fan, from, Direction(owner, from, to).angles, .35f, s::FanRange * MetresPerUnit / 5.f, 21)
+            && !self) ++stats.remoteFans;
         Orbs(owner, jade, from, self, now);
         break;
     case Event::Launch:
@@ -575,6 +581,7 @@ void Diagnostics(std::ostream& out)
         << ",\"presented\":" << (local.model ? local.presentedSequence : -1)
         << ",\"shots\":" << stats.shots << ",\"localSounds\":" << stats.localSounds
         << ",\"confirmations\":" << stats.confirmations << ",\"fallbackSounds\":" << stats.fallbackSounds
+        << ",\"remoteSounds\":" << stats.remoteSounds << ",\"remoteFans\":" << stats.remoteFans
         << ",\"pendingSounds\":" << sounds.count << ",\"minGap\":" << stats.minGap << ",\"maxGap\":" << stats.maxGap
         << ",\"segments\":" << stats.segments << '}';
 }

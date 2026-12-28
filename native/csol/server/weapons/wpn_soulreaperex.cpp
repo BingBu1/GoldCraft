@@ -349,7 +349,9 @@ void CSoulReaperEX::Notify(Event event, const Vector& from, const Vector& to, in
     if (!message || !m_pPlayer) return;
     const int owner = m_pPlayer->entindex(), jade = saved.state.jade;
     const Vector a = from, b = to;
-    MESSAGE_BEGIN(personal ? MSG_ONE : MSG_ALL, message, nullptr, personal ? m_pPlayer->pev : nullptr);
+    // The entvars_t overload calls ENT unconditionally, including for MSG_ALL.
+    if (personal) MESSAGE_BEGIN(MSG_ONE, message, nullptr, m_pPlayer->pev);
+    else MESSAGE_BEGIN(MSG_ALL, message);
     WRITE_BYTE(owner); WRITE_BYTE(static_cast<int>(event)); WRITE_BYTE(jade); WRITE_BYTE(flags);
     for (int i = 0; i < 3; ++i) WRITE_SHORT(s::Position(a[i], s::PositionScale(event, false)));
     for (int i = 0; i < 3; ++i) WRITE_SHORT(s::Position(b[i], s::PositionScale(event, true)));
