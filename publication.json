@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261227-r14c.md",
     "amxx/tests/csol/headname_field.sma",
     "docs/scenario-headname.md",
     "amxx/tests/csol/soul_field.sma",

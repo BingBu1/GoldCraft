@@ -7,13 +7,14 @@ import json
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools' / 'rooms'))
-from feedback_update import ACCEPTED, FLASH, MANIFEST, MP, SEQUENCE, VOTE, app_tool
+from feedback_update import FLASH, MANIFEST, MP, R14B, R14C, RELEASES, VOTE, app_tool
 import managed
-from package import digest
+from package import digest, system
 from soul_update import check
 
 
@@ -58,13 +59,16 @@ def verify(folder, build):
               table['data.cab'] == receipt['payload'] and table['CoinSetup.exe'] == receipt['setup'],
               'Release pins differ')
         doc = json.loads(archive.read('update-manifest.json'))
-        check(doc['release'] == receipt['release'] and doc['managedSequence'] == SEQUENCE and
+        release = next((r for r in RELEASES if r.name == doc['release']), None)
+        check(release is not None and release.name == receipt['release'] == sealed['release'] and
+              sealed['previousManifest'] == release.previous and
+              doc['managedSequence'] == release.sequence == sealed['sequence'] and
               doc['sourceRevision'] == sealed['source'], 'Wrong game version')
         rows = {item['path']: item for item in doc['files']}
         required = {item['path']: item for item in doc['requiredBaseline']}
-        check(len(rows) == len(doc['files']) == 681 and len(required) == len(doc['requiredBaseline']) == 809
-              and len({p.casefold() for p in (*rows, *required)}) == 1490, 'Game inventory mismatch')
-        check(all(rows[k]['sha256'] == ACCEPTED[k] for k in (VOTE, MP, 'RoomHost.exe', FLASH)) and
+        check(len(rows) == len(doc['files']) == release.game_files and len(required) == len(doc['requiredBaseline']) == 809
+              and len({p.casefold() for p in (*rows, *required)}) == release.game_files + 809, 'Game inventory mismatch')
+        check(all(rows[k]['sha256'] == release.accepted[k] for k in (VOTE, MP, 'RoomHost.exe', FLASH)) and
               VOTE not in required and rows[VOTE]['priorSha256'] and rows['RoomHost.exe']['priorSha256'],
               'Vote or host upgrade would be incomplete')
         key = managed.public_key(archive.read('release-public-key.xml'))
@@ -73,6 +77,11 @@ def verify(folder, build):
         check(app['product'] == app_tool.PRODUCT and app['bundleId'] == doc['bundleId'] and
               app['version'] == sealed['launcher'] and app['sha256'] == sealed['player'] and
               app['bytes'] == player.stat().st_size, 'Mismatched launcher channel')
+        if release is R14C:
+            check(R14B.accepted[MP] in rows[MP]['priorSha256'] and
+                  R14B.accepted[managed.UI] in {r['sha256'] for r in rows.values()} and
+                  app['version'] == '2026.12.26.10' and len(app['parts']) == 38 and
+                  sealed['fastdl'] == 0, 'Incorrect R14b migration')
         exact = {'CoinSetup.exe', 'CompactPayload.ps1', 'data.cab', 'Files.ps1', 'Hash.ps1',
                  'launcher.json', 'LauncherChannel.ps1', 'LICENSE-OpenSSL.txt', 'LICENSE-PostgreSQL.txt',
                  'Lifecycle.ps1', 'OpenLobby.ps1', 'OperatorSettings.ps1', 'Publication.ps1',
@@ -83,23 +92,37 @@ def verify(folder, build):
                 block = archive.read(part + '.bin')
                 check(block == reader.read(app_tool.BLOCK) and managed.sha(block) == part, 'Broken player block')
             check(not reader.read(1), 'Incomplete player')
-    payload = build / 'payload' / 'verify'
-    check({p.name for p in payload.iterdir()} == {row['sha256'] + '.bin' for row in rows.values()},
-          'Unexpected extracted inventory')
-    for row in rows.values():
-        managed.checked(payload / (row['sha256'] + '.bin'), row)
-    game = managed.verify((payload / (rows[MANIFEST]['sha256'] + '.bin')).read_bytes(), key)
-    check(game['sequence'] == SEQUENCE and game['bundleId'] == app['bundleId'] and
+        # Recheck the actual CAB from the delivered program even after the
+        # builder's extraction cache has been retired.
+        scratch = ROOT / 'build'
+        check(scratch.resolve() == scratch, 'Use a plain workspace scratch directory')
+        with tempfile.TemporaryDirectory(prefix='feedback-check-', dir=scratch) as tmp:
+            working = Path(tmp)
+            check(working.resolve() == working and working.parent == scratch, 'Invalid scratch path')
+            cab = working / 'data.cab'
+            with cab.open('xb') as stream:
+                stream.write(archive.read('data.cab'))
+            check(digest(cab) == receipt['payload'], 'CAB changed during extraction')
+            payload = working / 'files'
+            payload.mkdir()
+            system('expand.exe', [cab, '-F:*', payload], working)
+            check({p.name for p in payload.iterdir()} == {row['sha256'] + '.bin' for row in rows.values()},
+                  'Unexpected extracted inventory')
+            for row in rows.values():
+                managed.checked(payload / (row['sha256'] + '.bin'), row)
+            game = managed.verify((payload / (rows[MANIFEST]['sha256'] + '.bin')).read_bytes(), key)
+    check(game['sequence'] == release.sequence and game['version'] == release.version and
+          game['bundleId'] == app['bundleId'] and
           (len(game['files']), len(game['plugins']), len(game['resources'])) == (21, 12, 266),
           'Game channel mismatch')
     all_rows = {**required, **rows}
     for row in game['files']:
         target = all_rows['cs/launcher-public/' + managed.blob(row)]
         check((row['sha256'], row['bytes']) == (target['sha256'], target['bytes']), 'Missing game blob')
-    check([x['sha256'] for x in game['files'] if x['path'] == managed.UI] == [ACCEPTED[managed.UI]],
+    check([x['sha256'] for x in game['files'] if x['path'] == managed.UI] == [release.accepted[managed.UI]],
           'Missing client fix')
     for prefix, n in [('R12', 326), ('R14', 73), ('R14a', 1)]:
-        with (folder / ('FastDL-' + prefix + '-to-R14b.csv')).open(encoding='utf-8-sig', newline='') as f:
+        with (folder / ('FastDL-' + prefix + '-to-' + release.label + '.csv')).open(encoding='utf-8-sig', newline='') as f:
             data = list(csv.reader(f))[1:]
         check(len(data) == len({x[0].casefold() for x in data}) == n and
               FLASH in {x[1] for x in data}, 'Wrong external FastDL list')
