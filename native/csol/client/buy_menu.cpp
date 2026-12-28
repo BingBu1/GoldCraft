@@ -68,15 +68,29 @@ bool capability{},equipmentCatalog{},loaded{},visible{},catalogReady{},swallowMo
 bool inputSuspended{};
 bool classicOffer{};
 constexpr int ClassicFirst = 42;
-constexpr MenuRect ClassicRow(int row) { return {375, 230 + row * 33, 210, 30}; }
+constexpr MenuRect ClassicRow(int row) { return {375, 50 + row * 45, 210, 40}; }
 constexpr classic::Stat ClassicStat(int row)
 {
     return row ? classic::Stat::Attack : classic::Stat::Health;
 }
+struct ClassicLabel
+{
+    std::wstring_view text;
+    int width{},height{};
+    void Measure(const wchar_t* label)
+    {
+        text = label;
+        surface->GetTextSize(font,label,width,height);
+    }
+};
 struct ClassicLine
 {
     wchar_t level[24]{}, value[32]{};
     int displayed{};
+    // Views refer only to the fixed buffers above or to string literals.
+    ClassicLabel title,preview,price,action;
+    vgui::HFont measuredFont{};
+    bool enabled{};
 };
 std::array<ClassicLine,2> classicLines{};
 unsigned upgradeRequests{};
@@ -196,7 +210,11 @@ bool ExpireRequest()
 void ResumeInput()
 {
     inputSuspended=false;
-    if(menuLayer)menuLayer->SetMouseInputEnabled(true);
+    if (menuLayer)
+    {
+        menuLayer->SetMouseInputEnabled(true);
+        surface->MovePopupToFront(menuLayer->GetVPanel());
+    }
     if(searchEntry)searchEntry->SetMouseInputEnabled(true);
     leftInput.Reset(input->IsMouseDown(vgui::MOUSE_LEFT));
     rightInput.Reset(input->IsMouseDown(vgui::MOUSE_RIGHT));
@@ -218,8 +236,10 @@ void OpenMenu(bool fallback)
         searchEntry->SetAllowNonAsciiCharacters(true);
         searchEntry->SetMaximumCharCount(48);searchEntry->SetCatchEnterKey(true);searchEntry->SetZPos(300);
     }
+    // SetParent inherits the parent's keyboard flag. Open with no active edit.
+    PrepareDetailControls();
     if(searchEntry){searchEntry->SetText(L"");searchEntry->SetVisible(true);searchEntry->SetKeyBoardInputEnabled(false);}
-    PrepareDetailControls();Layout();UpdateDetail();
+    Layout();UpdateDetail();
     engine.GetViewAngles(angles);
     if(Focused())ResumeInput();
     else SuspendInput();
@@ -254,6 +274,12 @@ void Purchase(const Item& item)
     // stack. A later authority reply must not keep input/cursor ownership.
     Close();
 }
+// Mode 15 replaces the favorites panel. Reserve its input even while the
+// level message and the menu quote are arriving, or an upgrade is disabled.
+bool ClassicPanel()
+{
+    return classicOffer || ClassicUpgrades().has_value();
+}
 bool ClassicShop()
 {
     return visible && catalogReady && classicOffer && ClassicUpgrades().has_value();
@@ -274,6 +300,7 @@ void UpdateClassicShop()
         const int level = levels.Get(ClassicStat(i));
         if (line.displayed == level) continue;
         line.displayed = level;
+        line.measuredFont = 0;
         const auto value = i ? classic::AttackPercent : classic::MaxHealth;
         std::swprintf(line.level,std::size(line.level),L"%ls  Lv.%d",i ? L"攻击力" : L"生命值",level);
         if (level == classic::Limit)
@@ -285,7 +312,11 @@ void UpdateClassicShop()
 }
 void BuyLevel(int row)
 {
-    if (!ClassicShop() || row < 0 || row >= 2 || !ClassicUpgrades()->Available(ClassicStat(row),balance)) return;
+    if (!ClassicShop() || row < 0 || row >= 2 || inputSuspended || view.health <= 0 ||
+        view.spectator || (engine.Con_IsVisible && engine.Con_IsVisible())) return;
+    // A Money message may have arrived since the last HUD frame.
+    UpdateClassicShop();
+    if (!ClassicUpgrades()->Available(ClassicStat(row),balance)) return;
     char command[32];
     std::snprintf(command,sizeof(command),"%s %u\n",row ? "dmgup" : "hup",unsigned(request));
     classicOffer = false;
@@ -488,10 +519,14 @@ void Tab(int index)
     surface->DrawSetTextFont(tabFont);surface->DrawSetTextColor(color[0],color[1],color[2],color[3]);
     surface->DrawSetTextPos(rect.x+(rect.w-width)/2,rect.y+(rect.h-height)/2);surface->DrawPrintText(label.c_str(),int(label.size()));
 }
-void Button(const MenuRect& r,std::wstring_view label,int hit,bool enabled=true)
+void ButtonBackground(const MenuRect& r,int hit,bool enabled)
 {
     const int state=enabled&&hover==hit?(leftInput.Depressed(hit)?2:1):0;const auto& b=presentation.buttons[state];
     Image(b[0],{r.x,r.y,b[0].width,r.h},enabled?255:100);Image(b[1],{r.x+b[0].width,r.y,r.w-b[0].width-b[2].width,r.h},enabled?255:100);Image(b[2],{r.x+r.w-b[2].width,r.y,b[2].width,r.h},enabled?255:100);
+}
+void Button(const MenuRect& r,std::wstring_view label,int hit,bool enabled=true)
+{
+    ButtonBackground(r,hit,enabled);
     Text(r.x+7,r.y+int((r.h-fontHeight/scale)/2),label,enabled&&hover==hit?"brightcontroltext":enabled?"basetext":"labeldimtext");
 }
 void Slot(const MenuRect& r,std::wstring_view label,int hit,bool enabled=true,const Item* item=nullptr){
@@ -536,6 +571,7 @@ void Layout()
     const auto tab=menuFonts.GetCSOScaled(*surface,presentation.font,8,0,vgui::FONTFLAG_ANTIALIAS);
     const auto close=menuFonts.GetCSOScaled(*surface,"Marlett",11,0,vgui::FONTFLAG_SYMBOL);
     font=body.handle;titleFont=title.handle;fontHeight=body.tall;
+    for (auto& line : classicLines) line.measuredFont = 0;
     tabFont=tab.handle;closeFont=close.handle;fontRecipeTall=body.recipeTall;titleRecipeTall=title.recipeTall;tabRecipeTall=tab.recipeTall;
     fontScreenW=w;fontScreenH=h;
     if(presentation.normalizedLayout){
@@ -559,7 +595,8 @@ int Hit(int x,int y)
         if(PixelBounds(presentation.next).Contains(x,y))return 11;
         if(CloseBounds().Contains(x,y))return 12;
         const auto teams=TeamBounds();for(int i=0;i<2;++i)if(teams[i].Contains(x,y))return 20+i;
-        for(int i=0;i<8;++i)if(FavoriteBounds(i).Contains(x,y))return 30+i;
+        if (!ClassicPanel())
+            for(int i=0;i<8;++i)if(FavoriteBounds(i).Contains(x,y))return 30+i;
         if(SearchBounds().search.Contains(x,y))return 40;
         if(PixelBounds(presentation.rebuy).Contains(x,y))return 41;
         return -1;
@@ -569,7 +606,8 @@ int Hit(int x,int y)
     if(presentation.previous.Contains(px,py))return 10;if(presentation.next.Contains(px,py))return 11;
     if(CloseRect().Contains(px,py))return 12;
     for(int i=0;i<2;++i)if(presentation.teams[i].Contains(px,py))return 20+i;
-    for(int i=0;i<8;++i)if(presentation.favorites[i].Contains(px,py))return 30+i;
+    if (!ClassicPanel())
+        for(int i=0;i<8;++i)if(presentation.favorites[i].Contains(px,py))return 30+i;
     if(presentation.search.Contains(px,py))return 40;
     if(presentation.rebuy.Contains(px,py))return 41;
     return -1;
@@ -580,13 +618,22 @@ void Click(int hit)
     if(hit>=0&&hit<10)Select(hit);
     else if(hit==12)Close();
     else if(hit==20||hit==21){surface->PlaySound(MenuTabClickSound);team=hit-19;page=0;rowsCategory=-2;LoadFavorites();}
-    else if(hit>=30&&hit<38){if(const auto* item=Find(favorites[hit-30]))Purchase(*item);}
+    else if(hit>=30&&hit<38&&!ClassicPanel()){if(const auto* item=Find(favorites[hit-30]))Purchase(*item);}
     else if(hit==40){if(searchEntry){searchEntry->SetKeyBoardInputEnabled(true);searchEntry->RequestFocus();}}
     else if(hit==41)StartRebuy();
     else if(hit==ClassicFirst||hit==ClassicFirst+1)BuyLevel(hit-ClassicFirst);
     else if((category>=0||!query.empty())&&(hit==10||hit==11)){const auto& rows=Rows();page=std::clamp(page+(hit==10?-1:1),0,std::max(0,(int(rows.size())-1)/9));}
 }
+void LeftButton(bool down,int hit,bool event)
+{
+    // Blank space has no Click command, but still ends an active search.
+    if (down && !leftInput.Held() && hit < 0 && searchEntry)
+        searchEntry->SetKeyBoardInputEnabled(false);
+    const int clicked = event ? leftInput.Event(down,hit) : leftInput.Poll(down,hit);
+    if (clicked >= 0) Click(clicked);
+}
 void EditFavorite(int hit){
+    if (ClassicPanel()) return;
     if(hit>=30&&hit<38){favorites[hit-30]=0;SaveFavorites();return;}
     if(hit<0||hit>=9||(category<0&&query.empty()))return;
     const auto& rows=Rows();if(page*9+hit>=int(rows.size()))return;const auto id=rows[page*9+hit]->id;
@@ -802,6 +849,9 @@ void PrepareDetailControls()
     if(!menuLayer){
         menuLayer=std::make_unique<MenuLayerPanel>(surface->GetEmbeddedPanel(),"CSOLBuyControls");
         menuLayer->SetZPos(300);
+        // The host dispatches text to the focused popup. An embedded child
+        // alone can have local navigation focus yet never receive KeyTyped.
+        menuLayer->MakePopup(false);
         detailPanel=new MenuPaintPanel(menuLayer.get(),"WeaponInfo",PaintWeaponInfo);
         detailPanel->SetMouseInputEnabled(true);
         descriptionPanel=new WeaponDescription(detailPanel);
@@ -813,7 +863,7 @@ void UpdateDetail()
 {
     const auto& rows=Rows();
     if((category>=0||!query.empty())&&hover>=0&&hover<9&&page*9+hover<int(rows.size()))detailItem=rows[page*9+hover]->id;
-    else if(hover>=30&&hover<38 && Find(favorites[hover-30]))detailItem=favorites[hover-30];
+    else if(hover>=30&&hover<38 && !ClassicPanel() && Find(favorites[hover-30]))detailItem=favorites[hover-30];
     if(!menuLayer)return;
     menuLayer->SetVisible(visible);
     const auto root=menuRoot;
@@ -866,22 +916,60 @@ void PaintWeaponInfo()
         }
     }
 }
+void PaintFavorites()
+{
+    const int savedLeft=left,savedTop=top;
+    if(presentation.normalizedLayout){const auto& r=presentation.favoritePanel;const auto origin=menuViewport.Child(menuRoot,r.x,r.y,r.w,r.h);left=origin.x;top=origin.y;}
+    if(!presentation.normalizedLayout)Text(414,32,L"收藏武器");
+    for(int i=0;i<8;++i){const auto& r=presentation.favorites[i];const auto* item=Find(favorites[i]);
+        Image(presentation.favoriteBackground,r);if(hover==30+i)Image(presentation.slotBackground[1],r,130);
+        Image(presentation.keyboard,{r.x+3,r.y+7,17,17});Text(r.x+9,r.y+11,std::wstring(1,wchar_t(std::towupper(favoriteKeys[i]))));
+        if(item)ItemImage(*item,{r.x+24,r.y+2,r.w-27,r.h-4},CanPurchase(*item)?255:110);
+    }
+    left=savedLeft;top=savedTop;
+    Text(375,202,presentation.normalizedLayout?std::wstring_view(favoriteDescription):L"右键点击武器可收藏，右键点击收藏可移除。","labeldimtext");
+}
+// The original upgrade control has a level pane and a separate price and
+// action pane. Its background is the same prepared image as the item info.
 void PaintClassicShop()
 {
     if (!ClassicShop()) return;
     const auto levels = *ClassicUpgrades();
+    const auto center = [](MenuRect area, const ClassicLabel& label, NameColor color) {
+        const auto rect = PixelBounds(area);
+        surface->DrawSetTextColor(color[0],color[1],color[2],color[3]);
+        surface->DrawSetTextPos(rect.x+(rect.w-label.width)/2,rect.y+(rect.h-label.height)/2);
+        surface->DrawPrintText(label.text.data(),int(label.text.size()));
+    };
+    const auto dim = MenuColor(presentation.colors,"labeldimtext");
+    const auto& background = presentation.weaponInfo.background;
+    Text(375,35,L"升级",NameColor{163,163,163,255});
     for (int i=0; i<2; ++i)
     {
         const auto r = ClassicRow(i);
-        const auto& line = classicLines[i];
+        auto& line = classicLines[i];
         const int hit = ClassicFirst+i;
-        const bool capped = levels.Get(ClassicStat(i)) >= classic::Limit;
         const bool enabled = levels.Available(ClassicStat(i),balance);
+        if (line.measuredFont != font || line.enabled != enabled)
+        {
+            const bool capped = levels.Get(ClassicStat(i)) >= classic::Limit;
+            line.title.Measure(line.level);
+            line.preview.Measure(line.value);
+            line.price.Measure(capped ? L"已满级" : enabled ? L"$3000" : L"$3000  金钱不足");
+            line.action.Measure(i ? L"升级(D)" : L"升级(S)");
+            line.measuredFont = font;
+            line.enabled = enabled;
+        }
         const bool armed = enabled && hover == hit;
-        Image(presentation.slotBackground[armed ? 1 : 0],r,armed ? 255 : 190);
-        Text(r.x+7,r.y+4,line.level,armed ? "brightcontroltext" : "basetext");
-        Text(r.x+7,r.y+16,line.value,NameColor{253,238,154,255});
-        Button({r.x+123,r.y+4,82,22},capped ? L"已满级" : enabled ? L"升级  $3000" : L"金钱不足",hit,enabled);
+        const auto color = MenuColor(presentation.colors,armed ? "brightcontroltext" : "basetext");
+        Image(background,{r.x,r.y,117,40});
+        Image(background,{r.x+120,r.y,96,40});
+        center({r.x,r.y,117,20},line.title,color);
+        center({r.x,r.y+18,117,20},line.preview,{253,238,154,255});
+        center({r.x+120,r.y,96,20},line.price,enabled ? color : dim);
+        const MenuRect button{r.x+128,r.y+18,80,20};
+        ButtonBackground(button,hit,enabled);
+        center(button,line.action,enabled ? color : dim);
     }
 }
 void Paint()
@@ -913,23 +1001,14 @@ void Paint()
     if(category>=0||!query.empty()){if(page>0)Button(presentation.previous,L"上一页",10);if((page+1)*9<int(rows.size()))Button(presentation.next,L"下一页",11);if(rows.empty())Text(presentation.info.x,presentation.info.y,L"暂无可用武器","labeldimtext");}
     const Item* selected=nullptr;if((category>=0||!query.empty())&&hover>=0&&hover<9&&page*9+hover<int(rows.size()))selected=rows[page*9+hover];
     else if((category>=0||!query.empty())&&!rows.empty()&&page*9<int(rows.size()))selected=rows[page*9];
-    if(hover>=30&&hover<38)selected=Find(favorites[hover-30]);
+    if(hover>=30&&hover<38&&!ClassicPanel())selected=Find(favorites[hover-30]);
     if(!presentation.normalizedLayout&&selected){
         const auto& r=presentation.info;ItemImage(*selected,{r.x,r.y,r.w,r.h-35});
         Text(presentation.info.x,presentation.info.y+presentation.info.h-25,Wide(selected->name),"brightcontroltext");
         auto offer=offers.find(selected->id);if(offer!=offers.end())Text(presentation.info.x,presentation.info.y+presentation.info.h-7,L"价格：$"+std::to_wstring(offer->second.price));
     }
-    const int savedLeft=left,savedTop=top;
-    if(presentation.normalizedLayout){const auto& r=presentation.favoritePanel;const auto origin=menuViewport.Child(menuRoot,r.x,r.y,r.w,r.h);left=origin.x;top=origin.y;}
-    if(!presentation.normalizedLayout)Text(414,32,L"收藏武器");
-    for(int i=0;i<8;++i){const auto& r=presentation.favorites[i];const auto* item=Find(favorites[i]);
-        Image(presentation.favoriteBackground,r);if(hover==30+i)Image(presentation.slotBackground[1],r,130);
-        Image(presentation.keyboard,{r.x+3,r.y+7,17,17});Text(r.x+9,r.y+11,std::wstring(1,wchar_t(std::towupper(favoriteKeys[i]))));
-        if(item)ItemImage(*item,{r.x+24,r.y+2,r.w-27,r.h-4},CanPurchase(*item)?255:110);
-    }
-    left=savedLeft;top=savedTop;
-    Text(375,202,presentation.normalizedLayout?std::wstring_view(favoriteDescription):L"右键点击武器可收藏，右键点击收藏可移除。","labeldimtext");
-    PaintClassicShop();
+    if (ClassicPanel()) PaintClassicShop();
+    else PaintFavorites();
     const auto& account=presentation.account;surface->DrawSetColor(0,0,0,130);surface->DrawFilledRect(X(account.x),Y(account.y),X(account.x+account.w),Y(account.y+account.h));
     Text(account.x+2,account.y+4,L"当前金钱");int moneyWidth,moneyHeight;surface->GetTextSize(font,balanceText.c_str(),moneyWidth,moneyHeight);Text(account.x+account.w-4-int(moneyWidth/scale),account.y+4,balanceText,"brightcontroltext");
     Button(presentation.rebuy,L"重新购买（R）",41,true);
@@ -946,12 +1025,42 @@ public:
         if(!visible||context->IsPost)return;
         if(!inputSuspended&&!Focused())SuspendInput();
         if(!inputSuspended){
-            // Let the native VGUI text entry own Unicode/IME, editing, and paste.
-            // Its key focus consumes bindings instead of interpreting B/R as buys.
-            if(searchEntry&&searchEntry->IsKeyBoardInputEnabled()&&searchEntry->HasFocus()&&key!=27&&key!=241&&key!=242)return;
-            if(binding&&(!std::strcmp(binding,"toggleconsole")||!std::strcmp(binding,"snapshot")||!std::strcmp(binding,"screenshot"))){if(down){if(!std::strcmp(binding,"toggleconsole"))Close(false);std::string command=std::string(binding)+"\n";engine.pfnClientCmd(command.data());}}
-            else if(key==241||key==242){int x,y;input->GetCursorPos(x,y);const int hit=Hit(x,y);hover=hit;const int clicked=(key==241?leftInput:rightInput).Event(down!=0,hit);if(clicked>=0){if(key==241)Click(clicked);else EditFavorite(clicked);}}
-            else if(down){if(key==27||(binding&&!std::strcmp(binding,"buy")))Close();else if(key>='0'&&key<='9')Select(key=='0'?9:key-'1');else if(key==149||key==150)Click(key==149?11:10);else if(key=='j')Click(team==1?21:20);else if(key=='r')Click(41);else if(key>0&&key<128&&std::strchr(favoriteKeys,key))Click(30+int(std::strchr(favoriteKeys,key)-favoriteKeys));else if(key==8)Select(9);}
+            // Reserve input from the press through native focus delivery.
+            // Only a focused TextEntry can safely receive the underlying binding.
+            if (key != 27 && key != 241 && key != 242 && searchEntry &&
+                (leftInput.Captured() == 40 || searchEntry->IsKeyBoardInputEnabled()))
+            {
+                if (searchEntry->IsKeyBoardInputEnabled() && searchEntry->HasFocus()) return;
+            }
+            else if(binding&&(!std::strcmp(binding,"toggleconsole")||!std::strcmp(binding,"snapshot")||!std::strcmp(binding,"screenshot"))){if(down){if(!std::strcmp(binding,"toggleconsole"))Close(false);std::string command=std::string(binding)+"\n";engine.pfnClientCmd(command.data());}}
+            else if (key == 241 || key == 242)
+            {
+                int x,y;
+                input->GetCursorPos(x,y);
+                hover = Hit(x,y);
+                if (key == 241) LeftButton(down != 0,hover,true);
+                else if (const int clicked = rightInput.Event(down != 0,hover); clicked >= 0)
+                    EditFavorite(clicked);
+            }
+            else if (down)
+            {
+                if (key == 27 || (binding && !std::strcmp(binding,"buy"))) Close();
+                else if (key >= '0' && key <= '9') Select(key == '0' ? 9 : key - '1');
+                else if (key == 149 || key == 150) Click(key == 149 ? 11 : 10);
+                else if (key == 'j') Click(team == 1 ? 21 : 20);
+                else if (key == 'r') Click(41);
+                else if (key == 8) Select(9);
+                else if (ClassicPanel())
+                {
+                    if (key == 's' || key == 'S') BuyLevel(0);
+                    else if (key == 'd' || key == 'D') BuyLevel(1);
+                }
+                else if (key > 0 && key < 128)
+                {
+                    if (const auto* slot = std::strchr(favoriteKeys,key))
+                        Click(30 + int(slot-favoriteKeys));
+                }
+            }
         }
         if(context->pPluginReturnValue)*static_cast<int*>(context->pPluginReturnValue)=1;context->Result=VGUI2Extension_Result::SUPERCEDE_SKIP_PLUGINS;
     }
@@ -1068,7 +1177,7 @@ void BuyMenuFrame()
     Layout();
     if(downstream.IN_DeactivateMouse)downstream.IN_DeactivateMouse();surface->UnlockCursor();surface->SetCursor(2);
     int x,y;input->GetCursorPos(x,y);hover=Hit(x,y);
-    const int leftClick=leftInput.Poll(input->IsMouseDown(vgui::MOUSE_LEFT),hover);if(leftClick>=0)Click(leftClick);
+    LeftButton(input->IsMouseDown(vgui::MOUSE_LEFT),hover,false);
     if(!visible)return;
     UpdateDetail();
     const int rightClick=rightInput.Poll(input->IsMouseDown(vgui::MOUSE_RIGHT),hover);if(rightClick>=0)EditFavorite(rightClick);

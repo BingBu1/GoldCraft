@@ -70,7 +70,8 @@ struct Surface final:vgui::HudTestSurface {
  int CreateNewTextureID(bool)override{live.insert(++next);return next;}
  void DrawSetTextureRGBA(int id,const unsigned char*,int,int,int,bool)override{++uploads;Check(live.contains(id),"upload owns real surface texture ID");}
  bool DeleteTextureByID(int id)override{++deletes;Check(live.erase(id)==1,"texture deleted once");return true;}
- void GetTextSize(vgui::HFont,const wchar_t* text,int& x,int& y)override{x=int(std::wcslen(text))*7;y=13;}
+ unsigned textMeasures{};
+ void GetTextSize(vgui::HFont,const wchar_t* text,int& x,int& y)override{++textMeasures;x=int(std::wcslen(text))*7;y=13;}
  int GetFontTall(vgui::HFont)override{return 13;}
  void GetProportionalBase(int& x,int& y)override{x=640;y=480;}
  void DrawSetTexture(int id)override{selectedTexture=id;}
@@ -656,6 +657,10 @@ void ClassicShopTests(){
  BuyMenuFrame();
  Check(hit(0)==-1 && hit(1)==ClassicFirst+1,"health cap is separate from attack");
  Paint();
+ const auto measured=capture.textMeasures;
+ for(int i=0;i<100;++i)PaintClassicShop();
+ std::cout<<"classic paint100 text measurements="<<capture.textMeasures-measured<<'\n';
+ Check(capture.textMeasures==measured,"stable upgrade labels do not remeasure text each paint");
  const auto cold=std::pair{reads,uploads};
  allocation_probe::calls=0;allocation_probe::active=true;
  for(int i=0;i<100;++i){UpdateClassicShop();Paint();}
@@ -680,6 +685,120 @@ void ClassicShopTests(){
        "health sends the current request and closes");
  classicTest.reset();testMoney={};
  Fresh();Check(!ClassicShop(),"modern room does not show upgrade controls");
+}
+void ClassicShortcutTests(){
+ const auto saved=favorites;
+ const auto savedConfig=favoriteStrings;
+ const auto press=[](int key,bool down=true,bool post=false){
+  const char* binding=key=='s'?"+back":"+moveright";
+  int state=down,value{};
+  VGUI2Extension_CallbackContext ctx{};
+  ctx.IsPost=post;ctx.pPluginReturnValue=&value;
+  overlay.Key_Event(state,key,binding,&ctx);
+  return value==1 && ctx.Result==VGUI2Extension_Result::SUPERCEDE_SKIP_PLUGINS;
+ };
+ const auto begin=[](int cash){
+  Fresh();
+  favorites={22,16,112,22,16,112,22,16};
+  Deliver(Kind::Begin,0,Result::Available,-1,cash,3000);
+  for(int id:{22,16,112})Deliver(Kind::Item,id,Result::Available,-1,cash,100);
+ };
+ const auto finish=[](int cash){Deliver(Kind::End,0,Result::Available,-1,cash,0);};
+ const auto paint=[]{
+  capture.labels.clear();capture.recordLabels=true;Paint();capture.recordLabels=false;
+ };
+ const auto count=[](std::wstring_view label){
+  return std::count_if(capture.labels.begin(),capture.labels.end(),[&](const auto& draw){return draw.text==label;});
+ };
+ const auto sounds=healSounds;
+ begin(7500);finish(7500);
+ press('s');press('d');
+ Check(visible&&commands.empty(),"a classic quote without levels cannot buy a saved weapon");
+ classicTest=scenario::classic::Levels{1,1};
+ begin(7500);
+ press('s');press('d');
+ Check(visible&&commands.empty(),"pending classic offers never queue keystrokes");
+ finish(7500);
+ Check(commands.empty()&&healSounds==sounds,"catalog completion does not spend a pending key");
+ paint();
+ Check(count(L"升级(S)")==1&&count(L"升级(D)")==1&&count(L"$3000")==2,
+       "the two visible upgrade buttons advertise their own key and cost");
+ Check(count(L"S")==0&&count(L"D")==0&&count(L"F")==0,"classic menu removes competing favorite hints");
+ testMoney={2999,0,true};UpdateClassicShop();paint();
+ Check(count(L"$3000  金钱不足")==2&&!count(L"$3000"),"wallet change refreshes both prices");
+ classicTest->health=41;UpdateClassicShop();paint();
+ Check(count(L"已满级")==1&&count(L"900 HP")==1&&count(L"$3000  金钱不足")==1,
+       "a disabled level becoming capped changes only its own price and preview");
+ const auto originalFont=font;
+ ++font;const auto used=capture.textMeasures;PaintClassicShop();
+ Check(capture.textMeasures>used,"a new font reflows cached upgrade labels");
+ font=originalFont;testMoney={};classicTest->health=1;
+ begin(7500);finish(7500);paint();
+ Check(count(L"$3000")==2&&count(L"100  →  120 HP")==1&&!count(L"已满级"),"new room resets cap labels and preview");
+ for(int i=0;i<8;++i){
+  const auto r=FavoriteBounds(i);
+  const int hit=Hit(r.x+r.w/2,r.y+r.h/2);
+  Check(hit<30||hit>=38,"hidden favorite cannot receive a mouse click");
+ }
+ const auto slots=favorites;
+ category=4;EditFavorite(30);EditFavorite(0);
+ Check(favorites==slots&&favoriteStrings==savedConfig,"classic right click cannot change hidden favorites");
+ for(int key:std::string_view("fgzxcv"))press(key);
+ Check(visible&&commands.empty(),"classic does not route other hidden favorites");
+ begin(7500);finish(7500);
+ Check(press('s',false)&&press('d',false)&&!press('s',true,true)&&visible&&commands.empty(),
+       "key-up and the post callback never submit a purchase");
+ for(int key:{'s','d','S','D'}){
+  begin(7500);finish(7500);
+  const bool health=key=='s'||key=='S';
+  if(!health)Select(3);
+  const auto previous=upgradeRequests;
+  const auto sound=healSounds;
+  const auto before=favorites;
+  Check(press(key)&&!visible&&upgradeRequests==previous+1&&healSounds==sound+1,
+        "one key-down buys one level and closes from the root or weapon page");
+  Check(!press(key)&&!press(key,false)&&!press(key,true,true)&&!press(health?'d':'s'),
+        "closed shop leaves repeated input, release and movement bindings to the game");
+  Check(commands==std::vector<std::string>{health?"hup 7\n":"dmgup 7\n"}&&favorites==before,
+        "upgrade consumes only the current quote even with overlapping favorites");
+ }
+ begin(3000);finish(3000);
+ testMoney={2999,0,true};
+ press('s');press('d');
+ Check(visible&&commands.empty(),"a wallet change before the next frame disables both shortcuts");
+ testMoney={};classicTest=scenario::classic::Levels{41,1};
+ begin(3000);finish(3000);press('s');
+ Check(visible&&commands.empty()&&press('d')&&commands==std::vector<std::string>{"dmgup 7\n"},
+       "max health never spills into favorites and attack remains independent");
+ classicTest=scenario::classic::Levels{1,41};
+ begin(3000);finish(3000);press('d');
+ Check(visible&&commands.empty()&&press('s')&&commands==std::vector<std::string>{"hup 7\n"},
+       "max attack never spills into favorites and health remains independent");
+ begin(7500);finish(7500);
+ buyFixtureFocused=false;press('s');buyFixtureFocused=true;press('s');
+ Check(inputSuspended&&visible&&commands.empty(),"loss of focus suppresses queued upgrade keys");
+ BuyMenuFrame();
+ view.health=0;press('s');view.health=100;
+ view.spectator=1;press('s');view.spectator=0;
+ engine.Con_IsVisible=[](){return 1;};press('s');engine.Con_IsVisible=[](){return 0;};
+ Check(commands.empty(),"death, spectating and the console block upgrade presses before HUD_Frame");
+ BuyMenuLeaveZone();
+ Check(!press('s')&&!press('d')&&commands.empty(),"leaving the buy zone restores native keys");
+ begin(7500);finish(7500);
+ Refresh();commands.clear();press('s');Deliver(Kind::End,0,Result::Available,7);
+ Check(visible&&commands.empty()&&!catalogReady,"refresh discards old shortcuts and late catalog end");
+ Deliver(Kind::Begin,0,Result::Available,8,7500,3000);finish(7500);press('s');
+ Check(commands==std::vector<std::string>{"hup 8\n"},"reopening uses the new request id");
+ classicTest.reset();
+ for(int key:{'s','d'}){
+  Fresh();favorites[0]=22;favorites[1]=16;paint();
+  Check(count(L"S")==1&&count(L"D")==1&&!count(L"升级(S)")&&!count(L"升级(D)"),"modern favorites return on mode switch");
+  Check(press(key)&&!visible&&commands==std::vector<std::string>{key=='s'?"csol_buy 7 22\n":"csol_buy 7 16\n"},
+        "modern S and D retain their saved weapon commands");
+ }
+ favorites=saved;
+ Check(favoriteStrings==savedConfig,"switching modes preserves the saved favorite configuration");
+ Fresh();
 }
 void NativeControls(){
  using namespace buy_native;
@@ -841,6 +960,7 @@ void SearchFocus(){
  OpenMenu(false);gui.RunFrame();Offers();
  Check(visible&&searchEntry&&menuLayer,"production open constructs actual TextEntry under menu layer");
  Check(searchEntry&&searchEntry->GetVParent()==menuLayer->GetVPanel(),"actual search entry retains production native parent");
+ Check(searchEntry&&!searchEntry->IsKeyBoardInputEnabled(),"opening and reparenting cannot start an edit");
  if(!searchEntry||!menuLayer){menuLayer.reset();embedded.reset();return;}
  auto message=[&](const char* name,const char* field,int value){
    const auto target=nativeInput.GetFocus();
@@ -884,6 +1004,65 @@ void SearchFocus(){
    Check(shortcut=='b'?!visible:(visible&&category==1),"B closes and number opens category after leaving actual search focus");
    Check(context.Result==VGUI2Extension_Result::SUPERCEDE_SKIP_PLUGINS,"resumed B and number shortcuts stay inside menu input owner");
  }
+ classicTest=scenario::classic::Levels{1,1};
+ const auto openClassic=[&]{
+  Close(false);OpenMenu(false);gui.RunFrame();
+  Deliver(Kind::Begin,0,Result::Available,-1,7500,3000);Deliver(Kind::End,0,Result::Available,-1,7500,0);
+  // No engine font service in this fixture. Use the same viewport conversion
+  // as Layout with a fixed title extent for the actual pointer hit test.
+  searchPixels=menu::BuySearch(menuViewport,menuRoot,84,15,presentation.controlScale);
+  const auto box=SearchBounds().search;
+  searchEntry->SetBounds(box.x-menuRoot.x,box.y-menuRoot.y,box.w,box.h);
+  inputCapture.x=box.x+box.w/2;inputCapture.y=box.y+box.h/2;
+  Check(Hit(inputCapture.x,inputCapture.y)==40,"target the visible search field");
+ };
+ openClassic();
+ const auto rootFocus=nativeInput.keyRoot;
+ nativeInput.keyRoot=0;nativeInput.focus=0;
+ const auto editing=commands.size();
+ Key(241,true);Key('s',true);Key('s',false);
+ Check(visible&&commands.size()==editing,"press inside search protects keys before mouse release");
+ Key(241,false);gui.RunFrame();
+ Check(searchEntry->IsKeyBoardInputEnabled()&&!searchEntry->HasFocus(),"root delivery may lag a real focus request");
+ const auto pending=commands.size();
+ Key('d',true);Key('d',false);Key('r',true);Key('1',true);
+ Check(visible&&category==-1&&commands.size()==pending,"delayed search focus swallows menu bindings without spending");
+ openClassic();
+ inputCapture.left=true;BuyMenuFrame();inputCapture.left=false;BuyMenuFrame();gui.RunFrame();
+ Check(searchEntry->IsKeyBoardInputEnabled()&&!searchEntry->HasFocus(),"polled press and release request search focus");
+ inputCapture.x=inputCapture.y=-100;inputCapture.left=true;BuyMenuFrame();inputCapture.left=false;BuyMenuFrame();gui.RunFrame();
+ Check(!searchEntry->IsKeyBoardInputEnabled(),"clicking outside controls retires a pending edit");
+ Key('s',true);
+ Check(!visible&&commands.back()=="hup "+std::to_string(request)+"\n","S resumes after leaving the search field");
+ nativeInput.keyRoot=rootFocus;
+ openClassic();
+ Check(!searchEntry->IsKeyBoardInputEnabled(),"reopening clears search ownership after upgrade");
+ Key(241,true);Key(241,false);gui.RunFrame();
+ const auto beforeSearch=commands.size();
+ for(int letter:{'s','d'}){
+  context={};context.pPluginReturnValue=&consumed;down=1;key=letter;binding=letter=='s'?"+back":"+moveright";
+  overlay.Key_Event(down,key,binding,&context);
+  Check(context.Result!=VGUI2Extension_Result::SUPERCEDE_SKIP_PLUGINS&&message("KeyTyped","unichar",letter),
+        "classic shortcuts remain text in the SDK search box");
+ }
+ BuyMenuFrame();
+ Check(visible&&query==L"sd"&&commands.size()==beforeSearch,"typing sd never buys a level or a weapon");
+ Click(team==1?21:20);gui.RunFrame();Key('d',true);
+ Check(!visible&&commands.size()==beforeSearch+1&&commands.back()=="dmgup "+std::to_string(request)+"\n",
+       "D upgrades only after focus leaves the text entry");
+ classicTest.reset();
+ OpenMenu(false);gui.RunFrame();Offers();
+ favorites[0]=22;favorites[1]=16;
+ const auto beforeFavorite=commands.size();
+ nativeInput.keyRoot=0;nativeInput.focus=0;
+ Click(40);gui.RunFrame();
+ Key('s',true);Key('d',true);
+ Check(visible&&commands.size()==beforeFavorite,"delayed search focus cannot purchase modern favorites");
+ nativeInput.keyRoot=rootFocus;
+ inputCapture.x=inputCapture.y=-100;
+ Key(241,true);Key(241,false);gui.RunFrame();Key('d',true);
+ Check(!visible&&commands.size()==beforeFavorite+1&&commands.back()=="csol_buy "+std::to_string(request)+" 16\n",
+       "modern favorite D resumes after a blank click via the event path");
  Close(false);
  Check(!menuLayer->IsVisible()&&!searchEntry->IsVisible()&&!searchEntry->IsKeyBoardInputEnabled(),"close hides actual search and retires keyboard input");
  menuLayer.reset();detailPanel=nullptr;descriptionPanel=nullptr;searchEntry=nullptr;gui.RunFrame();embedded.reset();gui.RunFrame();
@@ -909,7 +1088,7 @@ int main(int argc,char** argv){
   else fixture::resourceOverlay=argv[2];
  }
  fixture::Setup();
- try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::MeleeCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::ClassicShopTests();fixture::NativeControls();fixture::SearchFocus();}
+ try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::MeleeCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::ClassicShopTests();fixture::ClassicShortcutTests();fixture::NativeControls();fixture::SearchFocus();}
  catch(const std::exception& e){++fixture::failures;std::cerr<<"EXCEPTION "<<e.what()<<'\n';}
  csol::client::extension=nullptr;csol::client::ResetBuyMenu();std::cout<<"checks="<<fixture::checks<<" failures="<<fixture::failures<<'\n';return fixture::failures?1:0;
 }
