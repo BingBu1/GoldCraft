@@ -192,7 +192,7 @@ bool CCSOLScenarioEliteServices::ReadSpawnClock(CCSOLScenarioEliteManager::Spawn
     CCSOLScenarioEliteManager::SpawnClock result;
     // Host's real game-started state, set by ScenarioRestartRound and cleared
     // in selection/waiting. Do not substitute true or current CT population.
-    result.enabled = rules->IsGameStarted();
+    result.enabled = !call.session->Difficulty().Classic() && rules->IsGameStarted();
     result.elapsed = call.state->savedElapsed > 0 ?
         (now - call.state->roundStarted) + static_cast<float>(call.state->savedElapsed) :
         now - call.session->ChallengeTimeOrigin();

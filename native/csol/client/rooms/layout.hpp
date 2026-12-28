@@ -63,6 +63,7 @@ inline constexpr Rect Table=Directory.At(39,47,945,300);
 inline constexpr Rect Sheet{461,97,359,526};
 inline constexpr Rect RoomName=Sheet.At(108,92,197,23);
 inline constexpr Rect GameMode=Sheet.At(147,121,158,23);
+inline constexpr Rect Family(unsigned classic) {return GameMode.At(int(classic)*80,0,78,GameMode.h);}
 inline constexpr Rect MapName=Sheet.At(147,151,158,23);
 inline constexpr Rect Preview=Sheet.At(38,191,270,131);
 inline constexpr Rect Capacity=Sheet.At(147,325,158,23);
@@ -137,28 +138,51 @@ inline constexpr auto BallotOrder=[] {
     return order;
 }();
 
+// Choose the corresponding full-length ticket when entering classic. Never
+// substitute a short or event map just because it shares the same BSP.
+constexpr unsigned ClassicTicket(unsigned map,bing::rooms::MapMask installed) {
+    using namespace bing::rooms;
+    if (Available(installed,map)) return map;
+    if (map<std::size(Maps)) {
+        for (unsigned i:BallotOrder)
+            if (Available(installed,i) && std::string_view(Maps[i].bsp)==Maps[map].bsp) return i;
+    }
+    for (unsigned i:BallotOrder) if (Available(installed,i)) return i;
+    return TicketCount;
+}
+
 struct Scroll {
-    int offset{};
+    int offset{},count{TicketCount};
+    std::array<unsigned,TicketCount> order{BallotOrder};
+    void Catalog(bing::rooms::MapMask mask) {
+        count=0;
+        for (auto i:BallotOrder) if (!mask || bing::rooms::Available(mask,i)) order[count++]=i;
+        offset=0;
+    }
+    int Range() const {return std::max(0,((count-1)/Columns)*StepY+CardHeight-Grid.h);}
     static constexpr int Max=((TicketCount-1)/Columns)*StepY+CardHeight-Grid.h;
     static_assert(Max>0);
-    void Set(int value) {offset=std::clamp(value,0,Max);}
+    void Set(int value) {offset=std::clamp(value,0,Range());}
     void MoveRows(int rows) { Set(offset+std::clamp(rows,-TicketCount,TicketCount)*StepY); }
     Rect Thumb() const {
-        constexpr int h=std::max(24,Track.h*Grid.h/(Grid.h+Max));
-        return Track.At(0,offset*(Track.h-h)/Max,Track.w,h);
+        const int limit=Range();
+        if (!limit) return Track;
+        const int h=std::max(24,Track.h*Grid.h/(Grid.h+limit));
+        return Track.At(0,offset*(Track.h-h)/limit,Track.w,h);
     }
     void Drag(int pointerY,int grip) {
         const int range=Track.h-Thumb().h;
+        if (!range) return;
         const int y=std::clamp(pointerY-Track.y-grip,0,range);
-        Set((y*Max+range/2)/range);
+        Set((y*Range()+range/2)/range);
     }
     Rect Card(int pos) const {
         return Grid.At(pos%Columns*StepX,pos/Columns*StepY-offset,CardWidth,CardHeight);
     }
     void Reveal(unsigned map) {
-        auto it=std::find(BallotOrder.begin(),BallotOrder.end(),map);
-        if (it==BallotOrder.end()) return;
-        auto box=Card(int(it-BallotOrder.begin()));
+        auto it=std::find(order.begin(),order.begin()+count,map);
+        if (it==order.begin()+count) return;
+        auto box=Card(int(it-order.begin()));
         if (box.y<Grid.y) Set(offset+box.y-Grid.y);
         if (box.Bottom()>Grid.Bottom()) Set(offset+box.Bottom()-Grid.Bottom());
     }
@@ -167,8 +191,8 @@ struct Scroll {
         int col=(x-Grid.x)/StepX;
         int row=(y-Grid.y+offset)/StepY;
         int index=row*Columns+col;
-        if (col>=Columns || index>=TicketCount || !Card(index).Contains(x,y)) return -1;
-        return int(BallotOrder[index]);
+        if (col>=Columns || index>=count || !Card(index).Contains(x,y)) return -1;
+        return int(order[index]);
     }
 };
 
@@ -178,9 +202,9 @@ struct MapPicker {
     Scroll scroll;
     bool active{};
     unsigned candidate{};
-    void Open(unsigned initial) {
+    void Open(unsigned initial,bing::rooms::MapMask mask=0) {
         active=true;
-        scroll.Set(0);
+        scroll.Catalog(mask);
         Select(initial);
     }
     void Select(unsigned index) {
@@ -188,16 +212,19 @@ struct MapPicker {
         scroll.Reveal(index);
     }
     void Move(int step,const bing::rooms::Grades& grades) {
-        auto i=std::find(BallotOrder.begin(),BallotOrder.end(),candidate);
-        if (i==BallotOrder.end() || !step) return;
+        const auto& order=scroll.order;
+        auto i=std::find(order.begin(),order.begin()+scroll.count,candidate);
+        if (i==order.begin()+scroll.count || !step) return;
         int delta=std::clamp(step,-TicketCount,TicketCount);
-        int pos=std::clamp(int(i-BallotOrder.begin())+delta,0,TicketCount-1);
-        for (;pos>=0 && pos<TicketCount;pos+=step>0?1:-1) {
-            if (grades[BallotOrder[pos]]) {Select(BallotOrder[pos]);break;}
+        int pos=std::clamp(int(i-order.begin())+delta,0,scroll.count-1);
+        for (;pos>=0 && pos<scroll.count;pos+=step>0?1:-1) {
+            if (grades[order[pos]]) {Select(order[pos]);break;}
         }
     }
     bool Apply(const bing::rooms::Grades& grades,unsigned& map,unsigned& grade) {
-        if (!active || candidate>=grades.size() || !grades[candidate]) return false;
+        if (!active || candidate>=grades.size() || !grades[candidate] ||
+            std::find(scroll.order.begin(),scroll.order.begin()+scroll.count,candidate)==scroll.order.begin()+scroll.count)
+            return false;
         map=candidate;
         grade=std::clamp(grade,1u,unsigned(grades[map]));
         active=false;

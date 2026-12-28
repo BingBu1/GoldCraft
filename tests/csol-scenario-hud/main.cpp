@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Real core and separately compiled consumers; engine message/time edges are fixtures.
 #include "native/csol/client/runtime.hpp"
+#include "native/csol/client/hud_style.hpp"
 #include "native/csol/client/scenario/core/scenario_abilities.hpp"
 #include "native/csol/client/scenario/core/scenario_upgrades.hpp"
 #include "native/csol/scenario/core/scenario_abilities.hpp"
@@ -58,6 +59,13 @@ metahook_api_t* api{};
 cl_enginefunc_t engine{};
 ref_params_t view{};
 void SynchronizeSession() {++test::syncs;}
+hud_style::Rect HudStyleWeaponRegion() {return {};}
+void* RegisterResourceFont(void*&,const char*,const char*,std::span<const std::byte>,unsigned long*)
+{throw std::runtime_error("unexpected font registration");}
+bool BuyMenuVisible() {return false;}
+void BuyMenuLeaveZone() {}
+bool CharacterMenuVisible() {return false;}
+bool WeaponTextMenuVisible() {return false;}
 std::vector<std::byte> ReadResource(const char*) {throw std::runtime_error("unexpected resource read");}
 }
 

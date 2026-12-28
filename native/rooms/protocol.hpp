@@ -14,7 +14,9 @@ using Byte=std::uint8_t;
 using Id=std::uint32_t;
 using Bytes=std::span<const Byte>;
 constexpr unsigned MaxRooms=12, MaxMembers=32, ControlLimit=1152, WireLimit=1100;
-constexpr std::uint16_t Version=1;
+// v2 carries a per-room rule family and the host's installed classic catalog.
+// Never let a v1 receiver silently interpret a classic room as modern grade 1.
+constexpr std::uint16_t Version=2;
 
 struct Map { int ticket; const char* bsp; const wchar_t* title; };
 // Protocol indices are stable. Variant tickets use their full base BSP.
@@ -31,6 +33,16 @@ inline constexpr Map Maps[]={
     {60101,"zs_nightmare_event",L"噩梦之末 · 泰迪熊"}, {60102,"zs_nightmare_lightzombie",L"噩梦之末 · 僵尸少女"}
 };
 using Grades=std::array<Byte,std::size(Maps)>;
+using MapMask=std::uint32_t;
+static_assert(std::size(Maps)<32);
+constexpr bool Available(MapMask mask,unsigned map) {
+    return map<std::size(Maps) && (mask & (MapMask{1}<<map))!=0;
+}
+constexpr bool ValidSelection(const Grades& grades,MapMask installed,unsigned map,unsigned grade,unsigned classic) {
+    if (map>=grades.size() || !grades[map] || !grade || classic>1) return false;
+    // 1 is the canonical transport value for an ungraded classic map.
+    return classic ? grade==1 && Available(installed,map) : grade<=grades[map];
+}
 enum class Type:Byte { Request=1,View,Payload };
 enum class Op:Byte { Poll,Create,Join,Ready,Start,Leave,Transfer,Kick,Close,Change };
 enum class Phase:Byte { Empty,Waiting,Starting,Playing,Closing };
@@ -66,14 +78,14 @@ struct Request {
     Name name{};
     Title title{};
     Password password{};
-    Byte unlock{},reserved[2]{};
+    Byte unlock{},classic{},reserved{};
 };
 struct Listing {
     Id id{},leader{};
     Title title{};
     Byte number{},map{},grade{},limit{},count{},locked{};
     Phase phase{};
-    Byte reserved{};
+    Byte classic{};
 };
 struct Player { Id id{}; Name name{}; Byte ready{},reserved[3]{}; };
 struct View {
@@ -83,6 +95,7 @@ struct View {
     Id reply{},self{},sequence{};
     Grades grades{};
     Byte count{},capacity{},reserved[2]{};
+    MapMask classicMaps{};
     Listing current{};
     std::array<Player,MaxMembers> players{};
     std::array<Listing,MaxRooms> list{};
@@ -92,7 +105,7 @@ struct ClientState { View view{}; std::uint16_t proxyPort{}; Link link{}; bool p
 // cross the network or the DLL boundary.
 static_assert(std::endian::native==std::endian::little);
 static_assert(sizeof(Request)==120 && sizeof(Listing)==56 && sizeof(Player)==32);
-static_assert(offsetof(View,players)==96 && std::is_trivially_copyable_v<View>);
+static_assert(offsetof(View,players)==100 && std::is_trivially_copyable_v<View>);
 static_assert(offsetof(View,players)+MaxMembers*sizeof(Player)<=ControlLimit);
 static_assert(offsetof(View,players)+MaxRooms*sizeof(Listing)<=ControlLimit);
 template<class T> Bytes AsBytes(const T& v) {
@@ -116,11 +129,13 @@ inline bool Decode(Bytes raw,View& out) {
     std::memcpy(&v,raw.data(),fixed);
     if (v.type!=Type::View || v.version!=Version || v.result>=Result::Count ||
         !v.self || !v.sequence || !v.capacity || v.capacity>MaxRooms) return false;
-    for (auto n:v.grades) if (n>7) return false;
+    if (v.classicMaps>>v.grades.size()) return false;
+    for (unsigned i=0;i<v.grades.size();++i)
+        if (v.grades[i]>7 || (!v.grades[i] && Available(v.classicMaps,i))) return false;
     const auto good=[&](const Listing& r) {
         return r.id && r.leader && r.number && r.number<=v.capacity &&
             r.count && r.count<=r.limit && r.limit<=MaxMembers &&
-            r.locked<=1 && r.map<v.grades.size() && r.grade && r.grade<=v.grades[r.map] &&
+            r.locked<=1 && ValidSelection(v.grades,v.classicMaps,r.map,r.grade,r.classic) &&
             r.phase>=Phase::Waiting && r.phase<=Phase::Playing && Valid(r.title);
     };
     if (v.current.id) {

@@ -344,7 +344,7 @@ ShowPlayerMenu(id)
     g_MenuUserid[id] = get_user_userid(id);
     menu_additem(menu, "购买系统", "0");
     if (Administrator(id)) menu_additem(menu, "管理员菜单", "2");
-    if (g_BallotState >= 0 && get_xvar_num(g_BallotState) == 0)
+    if (g_BallotState >= 0 && get_xvar_num(g_BallotState) == 0 && !ClassicDifficulty())
         menu_additem(menu, "发起难度投票", "v");
     menu_setprop(menu, MPROP_EXITNAME, "关闭");
     menu_display(id, menu);
@@ -391,7 +391,10 @@ ShowPurchaseMenu(id)
     g_Menu[id] = menu;
     g_MenuUserid[id] = get_user_userid(id);
     menu_setprop(menu, MPROP_TITLE, "^n大灾变    购买系统");
-    menu_additem(menu, "武器商店（购买区内按难度解锁 CSOL 枪械）", "weapons");
+    if (ClassicDifficulty())
+        menu_additem(menu, "武器商店（可用现金升级生命和攻击）", "weapons");
+    else
+        menu_additem(menu, "武器商店（购买区内按难度解锁 CSOL 枪械）", "weapons");
     menu_additem(menu, "神秘盲盒  200 战利品金币（奖池暂未开放）", "mystery");
 
     if (g_AmmoRefillEnabled && get_pcvar_float(g_AmmoRefillEnabled) == 1.0)
@@ -640,8 +643,16 @@ ShowFinishMenu(id)
     menu_additem(menu, "通关后切换目标地图");
     menu_additem(menu, "通关后重新挑战本图");
     menu_additem(menu, "查看目标地图设置命令");
-    menu_additem(menu, "大灾变难度（下次重玩生效）");
-    menu_additem(menu, "立即重玩本图（应用待用难度）");
+    if (g_MenuMap[id] && !maximum)
+    {
+        menu_additem(menu, "经典难度（由地图决定）");
+        menu_additem(menu, "立即重玩本图（经典难度）");
+    }
+    else
+    {
+        menu_additem(menu, "大灾变难度（下次重玩生效）");
+        menu_additem(menu, "立即重玩本图（应用待用难度）");
+    }
     menu_additem(menu, "通关后投票切换地图（默认）");
     menu_additem(menu, "立即发起选图投票");
     menu_additem(menu, "持久玩法设置（JSON / 可反复开关）");
@@ -719,9 +730,17 @@ public FinishMenuHandler(id, menu, item)
 
 bool:DifficultyInfo(&active, &requested, &maximum, &mapId)
 {
-    return ScenarioActive() && csol_scenario_difficulty_info(active, requested, maximum, mapId)
-        && maximum >= 1 && maximum < sizeof g_DifficultyNames
+    if (!ScenarioActive() || !csol_scenario_difficulty_info(active, requested, maximum, mapId) || mapId <= 0)
+        return false;
+    if (!maximum) return !active && !requested;
+    return maximum >= 1 && maximum < sizeof g_DifficultyNames
         && active >= 1 && active <= maximum && requested >= 0 && requested <= maximum;
+}
+
+bool:ClassicDifficulty()
+{
+    new active, requested, maximum, mapId;
+    return DifficultyInfo(active, requested, maximum, mapId) && !maximum;
 }
 
 ShowDifficultyMenu(id)
@@ -731,6 +750,12 @@ ShowDifficultyMenu(id)
     if (!DifficultyInfo(active, requested, maximum, mapId))
     {
         client_print(id, print_chat, "[大灾变] 当前地图难度资源尚未就绪，暂时无法设置。");
+        return;
+    }
+    if (!maximum)
+    {
+        client_print(id, print_chat, "[大灾变] 经典难度由地图决定。可在房间设置中切换为现代难度。");
+        ShowFinishMenu(id);
         return;
     }
     CloseFinishMenu(id);
@@ -786,6 +811,11 @@ public CommandDifficulty(id, level, cid)
         console_print(id, "当前不是大灾变，或地图难度资源尚未就绪。");
         return PLUGIN_HANDLED;
     }
+    if (!maximum)
+    {
+        console_print(id, "本房间为经典难度，按原地图配置运行，无可调整档位。");
+        return PLUGIN_HANDLED;
+    }
     if (read_argc() == 1)
     {
         if (id) ShowDifficultyMenu(id);
@@ -811,6 +841,12 @@ SubmitReplay(id, mapId)
     {
         console_print(id, "无法重玩：地图状态已改变、难度资源无效或已有重玩请求。");
         if (id) client_print(id, print_chat, "[大灾变] 重玩请求未接受，请重新打开管理菜单。");
+        return;
+    }
+    if (ClassicDifficulty())
+    {
+        log_amx("管理员 %d 请求按经典难度重玩地图 %d", id ? get_user_userid(id) : 0, mapId);
+        client_print(0, print_chat, "[大灾变] 管理员已请求按经典难度重新挑战本图。");
         return;
     }
     log_amx("管理员 %d 请求按待用难度重玩地图 %d", id ? get_user_userid(id) : 0, mapId);

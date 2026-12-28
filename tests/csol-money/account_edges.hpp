@@ -25,6 +25,8 @@ inline CSOLScenarioSdkScope::~CSOLScenarioSdkScope(){--activePins;}
 inline bool CSOLScenarioSdkScope::Current()const{return g_pGameRules==m_rules&&(!m_record||(m_access&&m_access->Allowed()));}
 inline void CSOLScenarioSdkScope::RequestClose(){if(m_rules)m_rules->access->allowed=false;}
 inline bool CSOL_UsesScenarioRules(){return scenarioMode;}
+inline std::int16_t clearedClassicRounds{};
+inline std::int16_t CSOL_ClassicClearedRounds(){return clearedClassicRounds;}
 enum RewardType {RT_NONE,RT_INTO_GAME,RT_PLAYER_JOIN,RT_PLAYER_RESET,RT_PLAYER_SPEC_JOIN};
 struct entvars_t{int flags{};};
 constexpr int FL_KILLME=1;

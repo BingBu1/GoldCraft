@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../scenario/core/classic_maps.hpp"
 #include "scenario_map_vote.h"
 #include "scenario_gameplay.h"
 #include "../../../scenario/core/map_catalog.hpp"
@@ -173,6 +174,12 @@ bool CSOL_StartScenarioMapVote(RulesProfile profile, unsigned seconds)
     {
         if (!availableCards.test(index)) continue;
         const auto& [id, name] = voteMaps[index];
+        if (profile == RulesProfile::Classic)
+        {
+            const auto* original = FindClassicMap(id);
+            if (!original || !g_engfuncs.pfnGetFileSize || !ClassicFilesPresent(*original,
+                [&](const char* file) { return epoch == startEpoch && g_engfuncs.pfnGetFileSize(file) > 0; })) continue;
+        }
         const auto* variant = FindSurvivalMapVariant(id);
         const char* bsp = variant ? variant->bsp : name;
         const auto* entry=catalog.Find(variant ? variant->mapId : id);

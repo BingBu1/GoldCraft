@@ -37,7 +37,7 @@ using Wide=std::array<wchar_t,96>;
 enum class Page { Root,Create,Edit,Password,Number,Address,Kick,Exit };
 enum class Action { Back,Menu,Home,Directory,Quick,Previous,Next,Primary,Create,Join,Number,Confirm,Select,
                     OpenMap,AcceptMap,
-                    Capacity,Difficulty,Edit,Transfer,Kick,Refresh,Address,Filter,ToggleLock };
+                    Capacity,Family,Difficulty,Edit,Transfer,Kick,Refresh,Address,Filter,ToggleLock };
 struct Hit {Rect r;Action action;unsigned data;};
 using layout::Popup;
 constexpr Action Entrances[]{Action::Create,Action::Quick,Action::Directory,Action::Number};
@@ -296,6 +296,8 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
     std::array<Wide,MaxRooms> rooms_{};
     Wide currentTitle_{},notice_{},nickname_{};
     unsigned visibleCount_{},offset_{},map_{},grade_{1},limit_{10};
+    unsigned modernMap_{},modernGrade_{1};
+    bool classic_{};
     bool openOnly_{},ready_{},allReady_{},protect_{},dragging_{},interactive_{};
     int grip_{},mx_{-1},my_{-1};
     Id selected_{},target_{},shownRoom_{},seenReply_{},refreshAfter_{};
@@ -420,12 +422,27 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
         directory_=directory;
         Screen(Page::Root);
     }
+    void Family(bool classic) {
+        if (!Settings() || !Idle() || classic==classic_) return;
+        const auto& v=state.view;
+        if (classic) {
+            const auto next=layout::ClassicTicket(map_,v.classicMaps);
+            if (next==layout::TicketCount) {Notice(L"当前服务器尚未安装经典地图。");return;}
+            modernMap_=map_;modernGrade_=grade_;
+            map_=next;grade_=1;
+        } else {
+            if (map_==layout::ClassicTicket(modernMap_,v.classicMaps)) map_=modernMap_;
+            grade_=std::clamp(modernGrade_,1u,std::max(1u,unsigned(v.grades[map_])));
+        }
+        classic_=classic;
+        RequestFocus();
+    }
     void ToggleMap(bool accept) {
         if (!Settings()) return;
         EndDrag();
         if (!picker_.active) {
             if (!Idle() || accept) return;
-            picker_.Open(map_);
+            picker_.Open(map_,classic_?state.view.classicMaps:0);
         } else if (accept) {
             if (!Idle() || !picker_.Apply(state.view.grades,map_,grade_)) return;
         } else picker_.Cancel();
@@ -440,7 +457,7 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
         const auto& r=v.current;
         if (edit) {
             if (!Leader() || r.phase!=Phase::Waiting) return;
-            map_=r.map;grade_=r.grade;limit_=r.limit;
+            map_=r.map;grade_=r.grade;limit_=r.limit;classic_=r.classic!=0;
             title_->SetText(currentTitle_.data());
         } else {
             if (r.id) return;
@@ -448,9 +465,10 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
             unsigned map=layout::TicketCount;
             for (auto index:layout::BallotOrder) if (v.grades[index]) {map=index;break;}
             if (map>=v.grades.size() || !v.grades[map]) {Notice(L"当前没有可用地图。");return;}
-            map_=map;grade_=1;limit_=10;
+            map_=map;grade_=1;limit_=10;classic_=false;
             title_->SetText(L"大灾变小队");
         }
+        modernMap_=map_;modernGrade_=grade_;
         protect_=edit && r.locked;
         Screen(edit?Page::Edit:Page::Create);
         title_->SelectAllText(true);
@@ -546,12 +564,12 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
         const bool edit=page_==Page::Edit;
         if (edit && (!Leader() || v.current.phase!=Phase::Waiting)) return;
         if (!edit && !layout::CanCreate(v)) {Notice(ResultText(Result::Full));return;}
-        if (!v.grades[map_] || grade_>v.grades[map_]) {Notice(L"请重新选择地图和难度。");return;}
+        if (!ValidSelection(v.grades,v.classicMaps,map_,grade_,classic_)) {Notice(L"请重新选择地图和难度。");return;}
         if (limit_<v.current.count) {Notice(L"人数上限不能低于当前人数。");return;}
         Request q;
         q.op=edit?Op::Change:Op::Create;
         q.room=v.current.id;
-        q.map=Byte(map_);q.grade=Byte(grade_);q.limit=Byte(limit_);
+        q.map=Byte(map_);q.grade=Byte(grade_);q.limit=Byte(limit_);q.classic=Byte(classic_);
         q.unlock=Byte(edit && v.current.locked && !protect_);
         Wide name{};
         title_->GetText(name.data(),sizeof(name));
@@ -673,12 +691,13 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
             Position();
             if (protect_) password_->RequestFocus();else RequestFocus();
             break;
+        case Action::Family:Family(value!=0);break;
         case Action::Difficulty:
         case Action::Capacity:
             RequestFocus();
             if (action==Action::Capacity)
                 choices_.Show(Popup::Limit,std::max(1u,unsigned(v.current.count)),MaxMembers,limit_);
-            else choices_.Show(Popup::Grade,1,v.grades[map_],grade_);
+            else if (!classic_) choices_.Show(Popup::Grade,1,v.grades[map_],grade_);
             Position();
             break;
         case Action::Transfer:
@@ -704,7 +723,7 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
         if (choices_.Open()) {Choose(choices_.Hit(mx_,my_));return;}
         if (picker_.active) {
             auto& scroll=picker_.scroll;
-            if (layout::Track.Contains(mx_,my_)) {
+            if (scroll.Range() && layout::Track.Contains(mx_,my_)) {
                 auto thumb=scroll.Thumb();
                 if (!thumb.Contains(mx_,my_)) {
                     scroll.Set(scroll.offset+(my_<thumb.y?-layout::Grid.h:layout::Grid.h));
@@ -922,7 +941,8 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
             if (hot) Fill(line,{104,143,167,69});
             Value(line.x+7,line.y+13,29,0,hot?gold:muted,L"%02u",unsigned(room.number));
             if (room.locked) Lock(line.x+33,line.y+6,gold);
-            Label(line.x+50,line.y+13,140,1,hot?gold:white,rooms_[slot].data());
+            Label(line.x+50,line.y+13,room.classic?103:140,1,hot?gold:white,rooms_[slot].data());
+            if (room.classic) Label(line.x+156,line.y+13,36,0,gold,L"经典");
             wchar_t count[20];
             swprintf_s(count,L"%u / %u",unsigned(room.count),unsigned(room.limit));
             Caption(line.At(193,0,53,27),0,layout::CanJoin(room)?mint:dim,count,Right);
@@ -1018,9 +1038,9 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
             swprintf_s(text,L"%02u",unsigned(room.number));
             Caption(cell(row,1),1,chosen?gold:white,text);
             Caption(cell(row,2),1,chosen?gold:white,rooms_[slot].data(),Left);
-            Caption(cell(row,3),1,silver,L"大灾变");
+            Caption(cell(row,3),1,room.classic?gold:silver,room.classic?L"经典难度":L"现代难度");
             Caption(cell(row,4),1,white,art_.Title(room.map));
-            Caption(cell(row,5),1,silver,layout::GradeName(room.grade));
+            Caption(cell(row,5),1,silver,room.classic?L"原版":layout::GradeName(room.grade));
             swprintf_s(text,L"%u / %u",unsigned(room.count),unsigned(room.limit));
             Caption(cell(row,6),1,room.count==room.limit?red:white,text);
             Caption(cell(row,7),1,room.phase==Phase::Playing?gold:room.phase==Phase::Waiting?mint:muted,
@@ -1055,16 +1075,16 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
         BeginClip(clip_->GetVPanel(),layout::Grid);
         const auto& scroll=picker_.scroll;
         const int hover=dragging_?-1:scroll.Hit(mx_,my_);
-        for (int i=0;i<layout::TicketCount;++i) {
+        for (int i=0;i<scroll.count;++i) {
             const auto r=scroll.Card(i);
             if (r.Bottom()<=layout::Grid.y || r.y>=layout::Grid.Bottom()) continue;
-            const unsigned index=layout::BallotOrder[i];
+            const unsigned index=scroll.order[i];
             Card(index,r,index==map,int(index)==hover,state.view.grades[index]!=0);
         }
         EndClip(clip_->GetVPanel());
-        Thumb(scroll.Thumb());
+        if (scroll.Range()) Thumb(scroll.Thumb());
         CloseButton(f);
-        Label(info.x+6,info.y+15,194,BallotFace,ballotWhite,L"大灾变 · 选择地图");
+        Label(info.x+6,info.y+15,194,BallotFace,ballotWhite,classic_?L"经典难度 · 选择地图":L"大灾变 · 选择地图");
         MapImage(map,layout::DetailImage);
         Label(info.x+7,layout::DetailImage.Bottom()+18,192,BallotFace,ballotWhite,art_.Title(map));
         int y=layout::DetailsTextY;
@@ -1120,9 +1140,18 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
         };
         label(layout::RoomName,L"房间名");
         Field(layout::RoomName,title_);
-        label(layout::GameMode,L"游戏模式");
-        Inset(layout::GameMode);
-        Label(layout::GameMode.x+8,layout::GameMode.y+11,141,1,white,L"大灾变");
+        label(layout::GameMode,L"难度模式");
+        for (unsigned i=0;i<2;++i) {
+            const auto r=layout::Family(i);
+            const bool selected=bool(i)==classic_, available=!i || state.view.classicMaps;
+            Inset(r);
+            if (selected) {
+                Fill(r.At(1,1,r.w-2,r.h-2),{164,120,54,93});
+                Fill(r.At(1,r.h-2,r.w-2,2),gold);
+            } else if (Hot(r) && available) Border(r,muted);
+            Caption(r,1,selected?gold:available?white:dim,i?L"经典难度":L"现代难度");
+            if (Idle()) Region(r,Action::Family,i);
+        }
         label(layout::MapName,L"地图");
         Inset(layout::MapName);
         const bool hot=Hot(layout::MapName) || Hot(layout::Preview);
@@ -1142,7 +1171,10 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
         wchar_t text[32]{};
         swprintf_s(text,L"%u 人",limit_);
         Selector(layout::Capacity,text,Popup::Limit);
-        Selector(layout::Difficulty,layout::GradeName(grade_),Popup::Grade);
+        if (classic_) {
+            Inset(layout::Difficulty);
+            Label(layout::Difficulty.x+9,layout::Difficulty.y+11,143,1,silver,L"地图原始难度");
+        } else Selector(layout::Difficulty,layout::GradeName(grade_),Popup::Grade);
         const auto p=layout::Protect;
         Check(p.At(0,4,16,16),protect_,Hot(p));
         Label(p.x+22,p.y+11,77,1,Hot(p)?gold:silver,L"设置密码");
@@ -1157,6 +1189,7 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
         else if (edit && state.view.current.locked)
             Label(f.x+36,f.y+429,275,0,gold,protect_?L"留空保留原密码":L"保存后解除密码",Center);
         else if (edit) Label(f.x+36,f.y+429,275,0,muted,L"保存后，队员需要重新准备",Center);
+        else if (classic_) Label(f.x+29,f.y+429,296,0,gold,L"在购买菜单用现金提升生命和攻击",Center);
         else if (protect_) Label(f.x+36,f.y+429,275,0,muted,L"其他玩家需要输入密码才能加入",Center);
         Button(layout::Confirm,state.pending?L"提交中…":edit?L"保存设置":L"创建房间",Action::Confirm,Idle(),true);
         Button(layout::Cancel,L"取消",Action::Back,!state.pending);
@@ -1174,7 +1207,7 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
             Label(f.x+x+6,f.y+y+11,260-x,0,white,value);
         };
         item(44,L"房间名",currentTitle_.data(),75);
-        item(74,L"游戏模式",L"大灾变");
+        item(74,L"难度模式",r.classic?L"经典难度":L"现代难度");
         Label(f.x+10,f.y+115,101,1,silver,L"地图");
         Inset(f.At(114,104,158,23));
         MapLabel(f.x+120,f.y+115,146,white,r.map);
@@ -1182,7 +1215,7 @@ class LobbyPanel final:public vgui::EditablePanel,private Painter {
         wchar_t text[32];
         swprintf_s(text,L"%u 人",unsigned(r.limit));
         item(272,L"人数上限",text);
-        item(302,L"难度",layout::GradeName(r.grade));
+        item(302,L"难度",r.classic?L"地图原始难度":layout::GradeName(r.grade));
         item(332,L"房间类型",r.locked?L"密码房间":L"公开房间");
         for (unsigned i=0;i<state.view.count;++i)
             if (state.view.players[i].id==r.leader) item(362,L"房主",players_[i].data());

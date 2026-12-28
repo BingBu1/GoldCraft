@@ -1,6 +1,9 @@
 {
   "format": 1,
   "files": [
+    "amxx/tests/csol/scene_classic.sma",
+    "docs/scenario-classic-difficulty.md",
+    "tools/Prepare-CSOLClassicDifficulty.py",
     "docs/release-20261227-r14c.md",
     "amxx/tests/csol/headname_field.sma",
     "docs/scenario-headname.md",

@@ -235,6 +235,36 @@ struct VM
 };
 void RootCases()
 {
+    {
+        VM v;
+        v.s.active=0; v.s.maximum=0; v.s.pending=0; v.s.ballotState=0;
+        v.Call("plugin_cfg");
+        v.Call("CommandChooseTeam", {1});
+        const int root = v.s.shown;
+        Check(v.s.menus.at(root).items.size()==2, "classic room hides only the grade ballot");
+        v.Call("PlayerMenuHandler", {1,root,0});
+        Check(v.s.menus.at(v.s.shown).items.front().first.find("升级生命")!=std::string::npos,
+            "classic shop announces cash upgrades");
+        v.Call("CommandChooseTeam", {1});
+        v.Call("PlayerMenuHandler", {1,v.s.shown,1});
+        const int admin = v.s.shown;
+        Check(v.s.menus.at(admin).items[4].first.find("经典难度")!=std::string::npos,
+            "administrator sees the fixed map profile");
+        v.Call("FinishMenuHandler", {1,admin,4});
+        Check(!v.s.requests && v.s.menus.at(v.s.shown).handler=="FinishMenuHandler",
+            "classic grade action cannot open modern selector");
+        v.Call("FinishMenuHandler", {1,v.s.shown,5});
+        Check(v.s.replays==1 && v.s.replayMaps==std::vector<int>{98},
+            "the fixed profile retains the map ID for replay");
+    }
+    for (int invalid=0; invalid<3; ++invalid)
+    {
+        VM v;
+        v.s.active=invalid==0; v.s.maximum=0; v.s.pending=invalid==1;
+        if (invalid==2) v.s.map=0;
+        v.Call("CommandReplay",{0,AdminCfg,1});
+        Check(v.s.replayRequests==0,"partial zero-grade snapshots cannot be replayed");
+    }
     for (bool admin : {false, true})
     {
         VM v;

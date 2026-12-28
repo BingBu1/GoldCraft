@@ -802,6 +802,19 @@ void ConstrainHudStyle(bool nativeVitalsReady,bool nativeWeaponReady,bool native
     SetWeaponSelectionHudAvailable(weaponVisible);
     SetWeaponSelectionHudVisible(weaponVisible && selectionReady && preparedSelection!=0);}
 bool HudStyleWeaponVisible(){return weaponVisible;}
+hud_style::Rect HudStyleWeaponRegion()
+{
+    if (!weaponVisible) return {};
+    auto area = layout.card;
+    if (selectionReady && preparedSelection)
+    {
+        // The list grows upward. Reserve the column once instead of
+        // repositioning other panels as the selection changes.
+        area.height += area.y;
+        area.y = 0;
+    }
+    return area;
+}
 bool HudStyleMoneyVisible(){return moneyVisible;}
 hud_style::Money HudStyleMoneyState(){return money;}
 float HudStyleScale(){return layout.scale;}

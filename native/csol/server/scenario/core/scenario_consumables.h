@@ -62,7 +62,17 @@ struct Player
     std::uint64_t retryPhase{};
     int retriesRemaining{};
     CooldownModifiers cooldown;
+    bool classic{};
 };
+
+// Use the same exact quote at submission, settlement and SDK validation.
+// MP 101F64BD reads a double constant, Ver2 uses a single-precision one.
+inline float RecoveryAmount(const Player& player, Item item)
+{
+    if (item == Item::Recovery100) return player.maximumHealth - player.health;
+    if (item != Item::Recovery30) return 0;
+    return player.classic ? static_cast<float>(player.maximumHealth * 0.3) : player.maximumHealth * 0.3f;
+}
 
 struct Effect
 {
@@ -85,7 +95,7 @@ public:
     // stamp, phase, real recovery service / spawn location / retry owner.
     virtual bool Prepare(const Effect&) const = 0;
     // Called immediately after Claim, on the main thread. Use the existing
-    // ApplyRecovery path, actual player Spawn, or continuation lifecycle.
+    // mode-specific recovery path, actual player Spawn, or continuation lifecycle.
     // A pre-mutation refusal can return Declined. After a gameplay callback
     // has begun, an uncertain result remains pending for reconciliation.
     // Retry preserves the room except for the original subtype 3 restart.

@@ -21,6 +21,8 @@ struct Session {
     const ClientAPI& api;
     void* handle{};
     ClientState state{};
+    Socket game;
+    unsigned endpoint{};
     Session(const Library& lib,unsigned port,const fs::path& dir,const char* label):api(*lib.api) {
         Name name{};
         Check(Set(name,label),"probe name");
@@ -63,9 +65,14 @@ struct Session {
         Wait([](auto& s){return s.view.current.phase==Phase::Playing && s.proxyPort;},"room startup",170000);
     }
     void Query(const char* map) {
-        Socket game;
-        game.Bind(Loop(0));
-        game.Connect(Loop(state.proxyPort));
+        // The relay pins the first source address of this client. Reuse
+        // it when checking a surviving room after a different one closes.
+        if (!game || endpoint!=state.proxyPort) {
+            game=Socket{};
+            game.Bind(Loop(0));
+            game.Connect(Loop(state.proxyPort));
+            endpoint=state.proxyPort;
+        }
         // The dedicated -nomaster fixture has no Steam server browser.
         // Use ReHLDS SVC_Ping directly and compare the room ticket against
         // the worker's live report, also checked through its HTTP endpoint.
@@ -113,6 +120,69 @@ int wmain(int argc,wchar_t** argv) try {
     Request q;
     q.op=Op::Create;q.limit=10;q.grade=2;
     Set(q.title,"围栏训练队");
+    if (mode==L"mixed" || mode.starts_with(L"legacy-")) {
+        constexpr int tickets[]{16074,16075,16076,16079,16080,77,85,98,101,106,113};
+        MapMask expected{};
+        for (unsigned i=0;i<grades.size();++i)
+            if (std::find(std::begin(tickets),std::end(tickets),Maps[i].ticket)!=std::end(tickets))
+                expected|=MapMask{1}<<i;
+        Check(leader.state.view.classicMaps==expected && std::popcount(expected)==11,"classic catalog");
+        const auto check=[](const Session& peer,unsigned map,bool classic,unsigned grade) {
+            const auto& room=peer.state.view.current;
+            Check(room.map==map && room.classic==classic && room.grade==grade,"unexpected room rules");
+        };
+        if (mode.starts_with(L"legacy-")) {
+            q.grade=1;q.classic=1;
+            for (q.map=0;q.map<grades.size();++q.map)
+                if (std::to_wstring(Maps[q.map].ticket)==mode.substr(7)) break;
+            Check(Available(expected,q.map),"invalid classic test ticket");
+            leader.Action(q);
+            check(leader,q.map,true,1);
+            leader.Action(Op::Start);
+            leader.Play();
+            leader.Query(Maps[q.map].bsp);
+            check(leader,q.map,true,1);
+            leader.Action(Op::Leave);
+            std::puts("CLASSIC_OK");
+            return 0;
+        }
+        Session second(lib,port,dir,"经典队"),viewer(lib,port,dir,"访客");
+        second.Ready();viewer.Ready();
+        q.map=13;
+        leader.Action(q);
+        Set(q.title,"经典生存队");
+        second.Action(q);
+        q.op=Op::Change;q.classic=1;
+        second.Action(q,Result::Invalid);
+        check(second,13,false,2);
+        q.grade=1;
+        second.Action(q);
+        check(second,13,true,1);
+        q.classic=0;q.grade=3;
+        second.Action(q);
+        check(second,13,false,3);
+        q.classic=1;q.grade=1;
+        second.Action(q);
+        viewer.Wait([](auto& s){return s.view.count==2 && !s.view.list[0].classic &&
+            s.view.list[1].classic && s.view.list[1].map==13;},"mixed lobby");
+        leader.Action(Op::Start);
+        second.Action(Op::Start);
+        leader.Play();second.Play();
+        leader.Query("zs_trap");second.Query("zs_trap");
+        check(leader,13,false,2);
+        check(second,13,true,1);
+        Check(leader.state.proxyPort!=second.state.proxyPort,"shared proxy");
+        q.classic=0;q.grade=2;
+        second.Action(q,Result::Busy);
+        leader.Action(Op::Leave);
+        viewer.Wait([](auto& s){return s.view.count==1 && s.view.list[0].classic;},"remaining room");
+        second.Query("zs_trap");
+        check(second,13,true,1);
+        second.Action(Op::Leave);
+        viewer.Wait([](auto& s){return s.view.count==0;},"both closed");
+        std::puts("MIXED_OK");
+        return 0;
+    }
     if (mode==L"lobby-ui") {
         // Local UI exercise. The test directory coordinates teardown even if
         // the graphical client stops early. Neither session starts a match.

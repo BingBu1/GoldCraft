@@ -3,6 +3,8 @@
 #include "scenario_monster_rewards.h"
 #include "../../custom/damage_refund_account.h"
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace
@@ -29,7 +31,8 @@ std::shared_ptr<CCSOLMonsterHitRewards> CCSOLMonsterHitRewards::Create(
     error = {};
     if (!players) { error.message = "scenario monster rewards require player upgrades"; return {}; }
     auto rewards = std::make_shared<CCSOLMonsterHitRewards>();
-    if (!csol::scenario::ReadMonsterHitRewardSettings(difficulty, rewards->m_settings, error)) return {};
+    rewards->m_classic = difficulty.Classic();
+    if (!rewards->m_classic && !csol::scenario::ReadMonsterHitRewardSettings(difficulty, rewards->m_settings, error)) return {};
     rewards->m_players = std::move(players);
     rewards->m_refunds = std::move(refunds);
     return rewards;
@@ -50,6 +53,17 @@ struct MonsterHitDraw
     int roomOption{};
     const char* failure{};
 };
+bool DrawClassicHit(const csol::scenario::MonsterHitRewardSettings&, void* context,
+    std::int32_t&, std::int32_t& money)
+{
+    auto& draw = *static_cast<MonsterHitDraw*>(context);
+    if (!g_engfuncs.pfnRandomLong || !std::isfinite(draw.damage) || draw.damage < -2147483648.0f)
+    { draw.failure = "classic monster hit reward is unavailable"; return false; }
+    // 10108A04..10108A68: preserve the original lower/upper bound order
+    // even for fractional damage. The target's remaining HP is not a cap.
+    money = RANDOM_LONG(1, static_cast<int>(std::min(draw.damage, 500.0f)));
+    return true;
+}
 bool DrawMonsterHit(const csol::scenario::MonsterHitRewardSettings& settings, void* context,
     std::int32_t& experience, std::int32_t& money)
 {
@@ -94,6 +108,14 @@ CSOLMonsterRewardResult CCSOLMonsterHitRewards::Credit(CSOLMonsterSpawnCall& cal
 {
     MonsterHitActive active{&call, ownerValid, ownerContext};
     MonsterHitDraw draw{damage, moneyExtractor, roomOption};
+    if (m_classic)
+    {
+        if (!m_valid || !MonsterHitIsActive(&active)) return CSOLMonsterRewardResult::Cancelled;
+        if (call.Current()->Type()->skill < 1000) return CSOLMonsterRewardResult::Skipped;
+        const auto result = Award(&MonsterHitIsActive, &active, player, inflictor, &DrawClassicHit, &draw);
+        if (result == CSOLMonsterRewardResult::Failed && draw.failure) return Fail(draw.failure);
+        return result;
+    }
     csol::scenario::custom::RefundPair pair;
     bool refundable{};
     if (m_refunds && m_valid && MonsterHitIsActive(&active) && dynamic_cast<CBasePlayer*>(Live(player)))
@@ -115,6 +137,8 @@ CSOLMonsterRewardResult CCSOLMonsterHitRewards::CreditEntityHit(const EHANDLE& p
 {
     if (!draw || !ownerValid) return Fail("scenario entity hit reward requires a draw and an owner gate");
     EntityHitActive active{ownerValid, ownerContext};
+    if (m_classic) return m_valid && EntityHitIsActive(&active) ?
+        CSOLMonsterRewardResult::Skipped : CSOLMonsterRewardResult::Cancelled;
     const auto result = Award(&EntityHitIsActive, &active, player, inflictor, draw, drawContext);
     if (result == CSOLMonsterRewardResult::Failed && m_error.message.empty())
         return Fail("scenario entity hit reward draw failed");
@@ -133,9 +157,9 @@ CSOLMonsterRewardResult CCSOLMonsterHitRewards::Award(bool (*isActive)(const voi
     auto* source = Live(inflictor);
     // Original validity tests are not IsAlive: an in-flight projectile can
     // still credit its valid player owner after the owner has died.
-    if (!attacker || !source) return CSOLMonsterRewardResult::Skipped;
+    if (!attacker || (!m_classic && !source)) return CSOLMonsterRewardResult::Skipped;
     if (!gpGlobals || !gpGlobals->pStringBase) return Fail("scenario reward string table is unavailable");
-    if (FClassnameIs(source->pev, "grenade")) return CSOLMonsterRewardResult::Skipped;
+    if (!m_classic && FClassnameIs(source->pev, "grenade")) return CSOLMonsterRewardResult::Skipped;
     if (refundPair && !m_refunds->Remaining(*refundPair)) return Fail("scenario refund identity is unavailable");
 
     m_busy = true;
@@ -149,7 +173,7 @@ CSOLMonsterRewardResult CCSOLMonsterHitRewards::Award(bool (*isActive)(const voi
         if (!active() || !state->Current() || !active()) return false;
         const auto registered = m_players->Upgrades(player);
         return registered == state && state->Current() && active() &&
-            Live(player) && Live(inflictor);
+            Live(player) && (m_classic || Live(inflictor));
     };
     if (!current()) return CSOLMonsterRewardResult::Cancelled;
     // The draw (one RANDOM_FLOAT) precedes XP and money, as MP 11386C37 and
@@ -161,9 +185,12 @@ CSOLMonsterRewardResult CCSOLMonsterHitRewards::Award(bool (*isActive)(const voi
 
     // MP 11386C37..11386CA1: draw money first, award XP, then money. Unlike
     // wall rewards, this path does NOT invoke the addon money modifier v250.
-    const bool experienced = state->AddExperience(experience);
-    if (!current()) return CSOLMonsterRewardResult::Cancelled;
-    if (!experienced) return Fail("scenario monster hit experience consumer failed");
+    if (!m_classic)
+    {
+        const bool experienced = state->AddExperience(experience);
+        if (!current()) return CSOLMonsterRewardResult::Cancelled;
+        if (!experienced) return Fail("scenario monster hit experience consumer failed");
+    }
     attacker = dynamic_cast<CBasePlayer*>(Live(player));
     if (!attacker) return CSOLMonsterRewardResult::Cancelled;
     const auto balance = static_cast<std::int64_t>(attacker->m_iAccount) + money;

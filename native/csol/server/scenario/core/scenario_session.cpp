@@ -11,6 +11,8 @@
 #include "../../../scenario/monsters/scenario_monster_effects.hpp"
 #include "../../../scenario_part_effects.hpp"
 #include "scenario_drops.h"
+#include "../../../scenario/core/classic_maps.hpp"
+#include "../../../scenario/core/classic_upgrades.hpp"
 #include "../monsters/scenario_monster_resources.h"
 #include "../../../scenario/bosses/oberon_hint.hpp"
 #include "../bosses/scenario_oberon_resources.h"
@@ -76,9 +78,10 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     m_error = {};
     m_scope = scope;
     if (!m_map.BeginMap(profile, mapName)) return Fail(m_map.Error());
+    const bool classic = profile == csol::scenario::RulesProfile::Classic;
     // NextMapSession: settings edits and replay never repin this map's policy.
     const auto customSettings = CSOL_CustomSettings();
-    if (customSettings && customSettings->Enabled(csol::scenario::custom::Feature::DamageRefundCap))
+    if (!classic && customSettings && customSettings->Enabled(csol::scenario::custom::Feature::DamageRefundCap))
     {
         const auto limit = customSettings->Number(csol::scenario::custom::Setting::DamageRefundMaximumPerMonster);
         if (!limit || !std::isfinite(*limit) || *limit < 0 || *limit > 32000 || std::floor(*limit) != *limit)
@@ -93,17 +96,19 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     csol::scenario::ResourceError resourceError;
     // The original manager reads drops from the room value before the mode
     // captures its difficulty parameter table. Both use this same selection.
-    if (!m_dropItems.Load(difficulty, files, resourceError))
+    if (!m_dropItems.Load(difficulty, files, resourceError, classic))
         return Fail(std::move(resourceError));
     if (!m_map.EntityAccessAllowed()) return false;
-    if (!m_difficulty.BeginMap(mapName, difficulty, files, resourceError))
+    const auto* mapTables = m_map.Tables();
+    if (!mapTables) return Fail({"", {0, "scenario map tables are unavailable"}});
+    if (classic ? !m_difficulty.BeginClassic(*mapTables, difficulty, resourceError) :
+        !m_difficulty.BeginMap(mapName, difficulty, files, resourceError))
         return Fail(std::move(resourceError));
     if (!m_map.EntityAccessAllowed()) return false;
     // Row zero is the table header, not a selectable gameplay difficulty.
-    if (!difficulty || difficulty >= m_difficulty.Table()->source.records.size())
+    if (!difficulty || (!classic && difficulty >= m_difficulty.Table()->source.records.size()))
         return Fail({std::string(m_difficulty.SourcePath()), {0, "selected scenario difficulty row is unavailable"}});
-    const auto* mapTables = m_map.Tables();
-    if (!mapTables || !mapTables->mapId || !mapTables->difficultyLimit)
+    if (!mapTables->mapId || !mapTables->difficultyLimit)
         return Fail({"resource/maplist.csv", {0,
             "scenario map identity is ambiguous; select its maplist ID with -csol_scenario_map_id before the first map"}});
     if (difficulty > *mapTables->difficultyLimit)
@@ -151,7 +156,7 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     if (!m_equipmentResources.Snapshot()->weaponDropDifficulty || !mapTables->mapId)
         return Fail({"maps/ZBS.json", {0, "scenario monster disarm requires restrictWeaponDrop.default.Difficulty and a map ID"}});
     std::string championPath;
-    if (!csol::scenario::LoadChampions(mapName, files, m_champions, championPath, resourceError))
+    if (!classic && !csol::scenario::LoadChampions(mapName, files, m_champions, championPath, resourceError))
         return Fail(std::move(resourceError));
     if (!m_map.EntityAccessAllowed()) return false;
     if (!m_eliteSettings.Load(files, resourceError)) return Fail(std::move(resourceError));
@@ -163,7 +168,7 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     };
     const bool skillsLoaded = m_bossSkills.Load(mapName, files,
         [](const void* context) { return (*static_cast<const decltype(skillsCurrent)*>(context))(); },
-        &skillsCurrent, resourceError);
+        &skillsCurrent, resourceError, classic);
     if (!skillsCurrent()) return false;
     if (!skillsLoaded) return Fail(std::move(resourceError));
     if (!g_engfuncs.pfnPrecacheSound)
@@ -223,6 +228,11 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     hudPaths.emplace(csol::scenario_hud::MessagePath);
     hudPaths.emplace(csol::scenario_hud::LocalizationPath);
     hudPaths.emplace(csol::scenario_hud::FontPath);
+    if (classic)
+    {
+        hudPaths.emplace(csol::scenario::classic::HudBackground);
+        hudPaths.emplace(csol::scenario::classic::RecoveryTexture);
+    }
     for (const auto& image : csol::scenario_respawn_ui::Outcomes) hudPaths.emplace(image.path);
     for (const auto& image : csol::scenario_respawn_ui::RetryImages) hudPaths.emplace(image.path);
     hudPaths.emplace(csol::scenario_respawn_ui::ItemSprite);
@@ -275,6 +285,18 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     if (upgradeSoundSize <= 0)
         return Fail({upgradeSound, {0, "required scenario upgrade sound is missing or empty"}});
     PRECACHE_SOUND(csol::upgrades::SoundPath);
+    if (!m_map.EntityAccessAllowed()) return false;
+    if (classic)
+    {
+        for (const char* sound : {"sound/zombi/TD_Heal.wav", csol::scenario::classic::RecoverySound})
+        {
+            const int size = g_engfuncs.pfnGetFileSize(sound);
+            if (!m_map.EntityAccessAllowed() || m_map.EntityAccess() != access) return false;
+            if (size <= 0) return Fail({sound, {0, "classic item sound is missing"}});
+            PRECACHE_SOUND(sound + sizeof("sound/") - 1);
+            if (!m_map.EntityAccessAllowed() || m_map.EntityAccess() != access) return false;
+        }
+    }
     if (!m_map.EntityAccessAllowed() || m_map.EntityAccess() != access) return false;
     for (const auto& sound : dialogue.sounds)
     {
@@ -658,7 +680,7 @@ bool CCSOLScenarioSession::PreparePlayer(CBasePlayer& player, int classId, std::
     if (!state)
     {
         state = CCSOLScenarioPlayerUpgrades::Create(player, m_upgrades.Snapshot(), m_upgradeServices,
-            m_messages, m_experienceRatio, ++m_nextPlayerGeneration);
+            m_messages, m_experienceRatio, ++m_nextPlayerGeneration, m_difficulty.Classic());
         if (!state || !m_players->Bind(state)) return Fail({"", {0, "scenario player state could not be bound"}});
     }
     if (!state->Configure(classId, feature, elevenLevelLimit)) return Fail({"", state->Error()});
@@ -696,6 +718,7 @@ std::unique_ptr<CCSOLScenarioReplaySettings> CCSOLScenarioSession::PrepareReplay
     for (const std::size_t column : {4u, 6u, 7u, 9u, 12u, 15u, 19u})
     {
         float parameter{};
+        if (column == 6 && m_difficulty.Classic()) continue; // fixed clock in the original
         if (!candidate->difficulty.Parameter(15, column, parameter, error)) return {};
         if (column == 4 && !csol::scenario::consumables::Continuation::ValidLimit(parameter))
         {

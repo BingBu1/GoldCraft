@@ -99,6 +99,7 @@ bool CSOL_ReadChallengePhase(const std::shared_ptr<CCSOLScenarioRuntime>& runtim
     csol::scenario::custom::ChallengePhaseView& output);
 bool CSOL_ScenarioCanBuy();
 bool CSOL_ScenarioSupplyPurchase(const CBasePlayer* player);
+bool CSOL_ClassicPurchasesOpen();
 bool CSOL_ScenarioHoldsNightFlashlight(CBasePlayer& player);
 void CSOL_ScenarioSelectNightFlashlight(CBasePlayer& player);
 bool CSOL_ScenarioSelecting();

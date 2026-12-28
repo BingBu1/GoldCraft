@@ -137,6 +137,14 @@ int wmain(int argc,wchar_t**argv)
         auto count=accepted;auto oldForwards=forwards;
         Check(Send("MPToCL",Bytes({27,4,0,0,0,11,0}))==1&&accepted==count&&forwards==oldForwards,
             "bad short-coordinate packet rejected without corrupting state");
+        for(unsigned item:{0u,1u})
+        {
+            Check(Send("MPToCL",Bytes({27,4,item}))==73 && accepted==count && forwards==++oldForwards &&
+                state.Items()[0].count==11 && state.Items()[0].cooldownEnd==160 && sounds.empty(),
+                "classic recovery event reaches the upgrade receiver without changing inventory");
+        }
+        Check(Send("MPToCL",Bytes({27,4,2}))==1 && accepted==count && forwards==oldForwards,
+            "short recovery event rejects invalid item");
         Check(Send("MPToCL",Bytes({27,7,193,0}))==73,"existing dialogue opcode forwarded");
         Check(TryScenarioHealingSlot(5)&&sent.size()==1&&sent.back()=="useitem \"zbs3\"\n","slot5 requests original 30 percent item");
         Check(state.Items()[0].count==11&&state.Items()[0].cooldownEnd==160,"input does not predict count or cooldown");

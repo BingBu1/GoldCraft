@@ -83,7 +83,17 @@ cell AMX_NATIVE_CALL MenuProperty(AMX* amx,cell* p){auto& menu=context->menus.at
 cell AMX_NATIVE_CALL MenuInfo(AMX* amx,cell* p){auto& menu=context->menus.at(p[1]);Check(!menu.destroyed,"read item before menu destruction");if(p[2]<0||p[2]>=static_cast<int>(menu.items.size()))return 0;*Addr(amx,p[3])=0;Write(amx,p[4],menu.items[p[2]].second,p[5]);*Addr(amx,p[8])=-1;return 1;}
 cell AMX_NATIVE_CALL Info(AMX* amx,cell* p){auto& c=*context;if(!c.available)return 0;*Addr(amx,p[1])=c.active;*Addr(amx,p[2])=c.pending;*Addr(amx,p[3])=c.maximum;*Addr(amx,p[4])=c.map;return 1;}
 cell AMX_NATIVE_CALL Request(AMX*,cell* p){auto& c=*context;++c.requests;c.submissions.emplace_back(p[1],p[2]);if(!c.available||p[1]!=c.map||p[2]<1||p[2]>c.maximum)return 0;c.pending=p[2];++c.writes;return 1;}
-cell AMX_NATIVE_CALL Replay(AMX*,cell* p){auto& c=*context;++c.replayRequests;c.replayMaps.push_back(p[1]);if(!c.available||c.replayPending||p[1]!=c.map||c.pending<1||c.pending>c.maximum)return 0;c.replayPending=true;++c.replays;return 1;}
+cell AMX_NATIVE_CALL Replay(AMX*,cell* p)
+{
+    auto& c=*context;
+    ++c.replayRequests;
+    c.replayMaps.push_back(p[1]);
+    const bool fixed=c.map>0 && !c.active && !c.maximum && !c.pending;
+    if(!c.available || c.replayPending || p[1]!=c.map || (!fixed&&(c.pending<1||c.pending>c.maximum)))return 0;
+    c.replayPending=true;
+    ++c.replays;
+    return 1;
+}
 cell AMX_NATIVE_CALL MapVote(AMX*,cell* p){auto& c=*context;++c.voteRequests;c.voteMaps.push_back(p[1]);if(!c.available||c.votePending||c.replayPending||p[1]!=c.map)return 0;c.votePending=true;++c.votes;return 1;}
 const AMX_NATIVE_INFO natives[]{
     {"get_user_flags",Flags},{"is_dedicated_server",One},{"console_print",One},{"client_print",One},

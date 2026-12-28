@@ -21,6 +21,15 @@ void Hook(AccountChain* chain,CBasePlayer* player,int amount,RewardType type,boo
 }
 int main()
 {
+    for (int round=0;round<=50;++round)
+    {
+        clearedClassicRounds=static_cast<std::int16_t>(round);
+        scenarioMode=false;
+        Check(CSOL_AccountStartMoney(1350)==1350,"ordinary start money unchanged");
+        scenarioMode=true;
+        Check(CSOL_AccountStartMoney(1350)==(std::min)(7500+1000*round,32000),"classic starting balance by cleared stages");
+    }
+    clearedClassicRounds=0;
     g_ReGameHookchains.m_CBasePlayer_AddAccount.registerHook(Hook,128);
     for(bool directCall:{false,true})for(bool scenario:{false,true})for(Action a:{Action::Normal,Action::Cancel,Action::Change,Action::ReplaceRules,Action::Revoke,Action::Recreate,Action::Disconnect,Action::Kill,Action::Reenter,Action::PostRetire})
     {

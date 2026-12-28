@@ -6,6 +6,7 @@
 #include <cmath>
 
 using csol::scenario::UpgradeStat;
+namespace classic = csol::scenario::classic;
 
 namespace
 {
@@ -29,7 +30,7 @@ int Truncate(float value)
 std::shared_ptr<CCSOLScenarioPlayerUpgrades> CCSOLScenarioPlayerUpgrades::Create(CBasePlayer& player,
     std::shared_ptr<const csol::scenario::UpgradeTables> tables,
     std::shared_ptr<CCSOLScenarioUpgradeServices> services,
-    CCSOLScenarioMessages messages, float experienceRatio, std::uint64_t generation)
+    CCSOLScenarioMessages messages, float experienceRatio, std::uint64_t generation, bool classicMode)
 {
     if (!tables || !services || !generation || !std::isfinite(experienceRatio)) return {};
     auto state = std::make_shared<CCSOLScenarioPlayerUpgrades>();
@@ -41,6 +42,11 @@ std::shared_ptr<CCSOLScenarioPlayerUpgrades> CCSOLScenarioPlayerUpgrades::Create
     state->m_services = std::move(services);
     state->m_messages = messages;
     state->m_experienceRatio = experienceRatio;
+    if (classicMode)
+    {
+        state->m_classic.emplace();
+        state->SetClassicLevels({});
+    }
     return state->Current() ? state : nullptr;
 }
 
@@ -70,6 +76,40 @@ void CCSOLScenarioPlayerUpgrades::Invalidate()
     m_progress.Clear();
 }
 
+classic::Levels CCSOLScenarioPlayerUpgrades::ClassicLevels() const
+{
+    return {m_classic->attributes[0].level, m_classic->attributes[1].level};
+}
+
+void CCSOLScenarioPlayerUpgrades::SetClassicLevels(classic::Levels levels)
+{
+    // Project the two purchased counters into the existing carry-over
+    // record. The other attributes never gain levels or award experience.
+    auto& snapshot = *m_classic;
+    snapshot.attributes.fill({1, 1, 0});
+    snapshot.attributes[0] = {levels.health, classic::Limit, 0};
+    snapshot.attributes[1] = {levels.attack, classic::Limit, 0};
+    snapshot.level = levels.health + levels.attack - 1;
+    snapshot.cap = 2 * classic::Limit - 1;
+    m_wall->attackLevel = static_cast<std::uint8_t>(levels.attack);
+}
+
+bool CCSOLScenarioPlayerUpgrades::CanPurchase(classic::Stat stat, int balance) const
+{
+    return m_classic && !m_busy && m_classId >= 0 && Current() && ClassicLevels().Available(stat, balance);
+}
+
+bool CCSOLScenarioPlayerUpgrades::ApplyPurchase(classic::Stat stat)
+{
+    if (!m_classic || m_busy || m_classId < 0) return false;
+    auto* player = Player();
+    if (!player || !std::isfinite(player->pev->health) || player->pev->health <= 0) return false;
+    auto levels = ClassicLevels();
+    if (!levels.Upgrade(stat, player->pev->health, player->pev->max_health)) return false;
+    SetClassicLevels(levels);
+    return true;
+}
+
 bool CCSOLScenarioPlayerUpgrades::Configure(int classId, std::uint8_t feature, bool elevenLevelLimit)
 {
     auto keepAlive = shared_from_this();
@@ -79,6 +119,15 @@ bool CCSOLScenarioPlayerUpgrades::Configure(int classId, std::uint8_t feature, b
     m_classId = -1;
     const auto* type = m_tables->classes.Find(classId);
     if (!type) return Fail("scenario character upgrade class is unavailable");
+    if (m_classic)
+    {
+        // A respawn or character change keeps both purchased levels. The
+        // threefold hero factor belongs to a different original game mode.
+        m_classId = classId;
+        if (PublishCurrent()) return true;
+        m_classId = -1;
+        return Fail("classic upgrade HUD configuration failed");
+    }
     std::array<csol::scenario::UpgradeAttribute, 5> attributes;
     int experience = 0;
     const bool firstConfiguration = !m_progress.State();
@@ -118,9 +167,17 @@ bool CCSOLScenarioPlayerUpgrades::RestoreProgress(
     const std::array<csol::scenario::UpgradeAttribute, 5>& saved, int experience)
 {
     auto keepAlive = shared_from_this();
-    if (m_busy || !Current() || m_classId < 0 || !m_progress.State()) return false;
+    if (m_busy || !Current() || m_classId < 0 || !State()) return false;
     Busy busy(m_busy);
     m_error = {};
+    if (m_classic)
+    {
+        const classic::Levels levels{saved[0].level, saved[1].level};
+        if (!levels.Valid() || experience || saved[0].cap != classic::Limit || saved[1].cap != classic::Limit)
+            return Fail("invalid classic chapter levels");
+        SetClassicLevels(levels);
+        return ApplyHealth() && PublishCurrent();
+    }
     auto attributes = m_progress.State()->attributes;
     for (std::size_t i = 0; i < attributes.size(); ++i)
     {
@@ -145,8 +202,13 @@ bool CCSOLScenarioPlayerUpgrades::Publish()
 bool CCSOLScenarioPlayerUpgrades::PublishCurrent()
 {
     auto* player = Player();
-    const auto* state = m_progress.State();
+    const auto* state = State();
     if (!player || !state) return false;
+    if (m_classic)
+    {
+        const auto levels = ClassicLevels();
+        return m_messages.SendClassicLevels(player->edict(), levels.health, levels.attack) && Current();
+    }
     const int level = state->level + state->bonus;
     const bool sent = m_messages.SendUpgradeTotal(player->edict(), level, false);
     if (!Current() || !sent) return false;
@@ -169,7 +231,8 @@ bool CCSOLScenarioPlayerUpgrades::SendStat(UpgradeStat stat)
 bool CCSOLScenarioPlayerUpgrades::RefreshBonuses()
 {
     auto keepAlive = shared_from_this();
-    if (m_busy || !Current() || !m_progress.State()) return false;
+    if (m_busy || !Current() || !State()) return false;
+    if (m_classic) return true; // Publish() owns the full HUD snapshot on reset.
     Busy busy(m_busy);
     const int previous = m_progress.State()->bonus;
     if (!m_progress.RefreshBonuses(keepAlive, m_error)) return false;
@@ -181,7 +244,8 @@ bool CCSOLScenarioPlayerUpgrades::RefreshBonuses()
 bool CCSOLScenarioPlayerUpgrades::Update(float now, bool force)
 {
     auto keepAlive = shared_from_this();
-    if (m_busy || !Current() || !m_progress.State()) return false;
+    if (m_busy || !Current() || !State()) return false;
+    if (m_classic) return true; // Publish() owns the full HUD snapshot on reset.
     if (!std::isfinite(now)) return Fail("scenario upgrade HUD time is not finite");
     if (!force && !(now > m_nextUpdate)) return true;
     Busy busy(m_busy);
@@ -248,7 +312,8 @@ bool CCSOLScenarioPlayerUpgrades::ApplyJoinLevel(int maximumOtherEffectiveLevel,
     const csol::scenario::JoinLevelContext& context)
 {
     auto keepAlive = shared_from_this();
-    if (m_busy || !Current() || !m_progress.State() || m_classId < 0) return false;
+    if (m_busy || !Current() || !State() || m_classId < 0) return false;
+    if (m_classic) return true; // No catch-up allocation on entry.
     if (m_joinLevelConsumed) return true;
     Busy busy(m_busy);
     m_error = {};
@@ -266,6 +331,7 @@ bool CCSOLScenarioPlayerUpgrades::ModifyMoney(int& amount)
 {
     auto keepAlive = shared_from_this();
     if (!Current()) return false;
+    if (m_classic) return m_classId >= 0;
     std::optional<float> percent;
     const bool read = m_services->MoneyAddPercent(m_wall->player, percent);
     if (!Current()) return false;
@@ -293,7 +359,7 @@ bool CCSOLScenarioPlayerUpgrades::ApplyMovement(float weaponSpeed)
     if (!player) return false;
     player->pev->maxspeed = speed;
     float gravity = 1.0f;
-    const bool modified = m_services->ModifyJump(m_wall->player, gravity);
+    const bool modified = m_classic || m_services->ModifyJump(m_wall->player, gravity);
     if (!Current()) return false;
     if (!modified || !std::isfinite(gravity)) return Fail("scenario JUMP effect evaluation failed");
     player = Player();
@@ -311,7 +377,17 @@ bool CCSOLScenarioPlayerUpgrades::ReadBonus(UpgradeStat stat, std::int32_t& outp
 
 bool CCSOLScenarioPlayerUpgrades::StatValue(UpgradeStat stat, float& value) const
 {
-    return Current() && m_progress.StatValue(stat, value);
+    if (!Current()) return false;
+    if (!m_classic) return m_progress.StatValue(stat, value);
+    if (m_classId < 0) return false;
+    const auto levels = ClassicLevels();
+    switch (stat)
+    {
+    case UpgradeStat::Health: value = static_cast<float>(classic::MaxHealth(levels.health)); return true;
+    case UpgradeStat::Damage: value = static_cast<float>(classic::Attack(levels.attack)); return true;
+    case UpgradeStat::Speed: value = 0; return true;
+    default: return false; // Native armor and ammunition limits.
+    }
 }
 
 bool CCSOLScenarioPlayerUpgrades::ApplyHealth()
@@ -320,6 +396,11 @@ bool CCSOLScenarioPlayerUpgrades::ApplyHealth()
     if (!StatValue(UpgradeStat::Health, maximum) || maximum < 0) return false;
     auto* player = Player();
     if (!player) return false;
+    if (m_classic)
+    {
+        player->pev->max_health = maximum;
+        return true;
+    }
     const float base = maximum;
     if (!CSOL_ScenarioSkillMaximumHealth(*player, base, maximum) || !Current()) return false;
     if (maximum != base)
@@ -484,7 +565,9 @@ bool CCSOLScenarioPlayers::ApplyJoinLevel(const EHANDLE& player, float ratio,
 {
     const auto state = Upgrades(player);
     int maximum{};
-    if (!state || !MaximumOtherEffectiveLevel(player, maximum) || Upgrades(player) != state) return false;
+    if (!state) return false;
+    if (state->Classic()) return state->ConfiguredClass() >= 0;
+    if (!MaximumOtherEffectiveLevel(player, maximum) || Upgrades(player) != state) return false;
     return state->ApplyJoinLevel(maximum, ratio, context) && state->Current() && Upgrades(player) == state;
 }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "drop_items.hpp"
+#include "classic_maps.hpp"
 #include "map_resources.hpp"
 #include "../../config_codec.hpp"
 
@@ -213,10 +214,10 @@ bool DropItemResources::Clear()
     return true;
 }
 
-bool DropItemResources::Load(std::int32_t difficulty, ResourceFileApi files, ResourceError& error)
+bool DropItemResources::Load(std::int32_t difficulty, ResourceFileApi files, ResourceError& error, bool classic)
 {
     error = {};
-    constexpr const char* path = "maps/ZBS_DropItem.cso";
+    const char* path = classic ? ClassicDropPath : "maps/ZBS_DropItem.cso";
     if (loading_)
     {
         error = {path, {0, "scenario drop rules are already loading"}};
@@ -241,6 +242,11 @@ bool DropItemResources::Load(std::int32_t difficulty, ResourceFileApi files, Res
         int length = 0;
         std::unique_ptr<unsigned char, decltype(files.release)> bytes(
             files.load(path, &length), files.release);
+        if (classic && (!bytes || !length))
+        {
+            error = {path, {0, "missing classic drop table"}};
+            return false;
+        }
         if (!bytes)
         {
             error = {};

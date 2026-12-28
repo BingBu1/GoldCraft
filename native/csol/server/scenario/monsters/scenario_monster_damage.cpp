@@ -7,6 +7,7 @@
 #include "../../weapons/wpn_janus1.h"
 #include "goldcraft/scenario_guest_weapon.hpp"
 #include "../../../scenario/core/map_support.hpp"
+#include "../../../scenario/core/classic_damage.hpp"
 #include "scenario_monster_damage.h"
 #include "../core/scenario_incoming_damage.h"
 #include "scenario_zombie_bomb.h"
@@ -450,6 +451,7 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         return fail("ordinary damage requires mode15 rules, upgrades, equipment and weapons");
     if (!m_map.Tables() || !csol::scenario::HasMapGameplay(m_map.Tables()->mapName, m_map.Tables()->scenarioType))
         return fail("ordinary damage policy requires an implemented map and matching subtype");
+    const bool classicRules = m_map.Tables()->rulesProfile == csol::scenario::RulesProfile::Classic;
     if (!error.message.empty()) return FALSE;
     if (!std::isfinite(input)) return fail("ordinary damage input is not finite");
     EHANDLE source, actor;
@@ -498,47 +500,57 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
                     players->Upgrades(actor) == upgrades && current();
             };
             if (!samePlayer()) return fail("scenario attacker upgrade state is unavailable");
-            int capturedSource{};
-            if (!independentAction)
+            if (classicRules)
             {
-                capturedSource = CSOL_DamageWeaponId(call.Inflictor(), call.Player());
-                if (!samePlayer()) return FALSE;
-                const bool blocked = services->WeaponEffectsBlocked21F2(call);
-                if (!samePlayer()) return FALSE;
-                if (!step(weapons->ApplyItemMultiplier(call, capturedSource, blocked, stageError), "mode15 weapon damage rules failed") ||
-                    !samePlayer()) return FALSE;
+                // Original 10271150: use the purchased attack counter once,
+                // before hit-group, armor and reward calculation.
+                call.damage = csol::scenario::classic::Damage(call.damage, upgrades->WallState()->attackLevel);
+                if (!step(upgrades->Classic(), "classic attack state is unavailable")) return FALSE;
             }
-            // Map98 has neither the FrozenWrath nor the map219..275 gate.
-            // All its Classify17 creatures take modern stat1 here, including
-            // projectile hits. Do not gate this multiplier on direct damage.
-            float attack{};
-            if (!upgrades->StatValue(csol::scenario::UpgradeStat::Damage, attack))
-                return fail("scenario attack stat is unavailable");
-            if (!samePlayer()) return FALSE;
-            call.damage *= attack;
-            if (!step(true, "scenario attack multiplier failed")) return FALSE;
-            const bool skillBoss = current()->Type()->skill >= 1000;
-            if (!step(equipment->ModifyCreatureDamage(actor, skillBoss, call.damage),
-                    "scenario creature damage effect failed") || !samePlayer()) return FALSE;
-            if (skillBoss)
+            else
             {
-                const float experience = std::min(call.damage * 0.2f, 1500.0f);
-                const int amount = experience < -2147483648.0f ? std::numeric_limits<int>::min() :
-                    static_cast<int>(experience);
-                const bool awarded = upgrades->AddExperience(amount);
+                int capturedSource{};
+                if (!independentAction)
+                {
+                    capturedSource = CSOL_DamageWeaponId(call.Inflictor(), call.Player());
+                    if (!samePlayer()) return FALSE;
+                    const bool blocked = services->WeaponEffectsBlocked21F2(call);
+                    if (!samePlayer()) return FALSE;
+                    if (!step(weapons->ApplyItemMultiplier(call, capturedSource, blocked, stageError), "mode15 weapon damage rules failed") ||
+                        !samePlayer()) return FALSE;
+                }
+                // Map98 has neither the FrozenWrath nor the map219..275 gate.
+                // All its Classify17 creatures take modern stat1 here, including
+                // projectile hits. Do not gate this multiplier on direct damage.
+                float attack{};
+                if (!upgrades->StatValue(csol::scenario::UpgradeStat::Damage, attack))
+                    return fail("scenario attack stat is unavailable");
                 if (!samePlayer()) return FALSE;
-                if (!step(awarded, "scenario Boss hit experience failed")) return FALSE;
-            }
-            float ratio{};
-            const bool scaled = CSOL_ReadScenarioDamageScale(m_map, ratio);
-            if (!samePlayer()) return FALSE;
-            if (!step(scaled, "scenario player-count damage scale owner is unavailable")) return FALSE;
-            call.damage *= ratio;
-            if (!step(true, "scenario player-count damage scale failed")) return FALSE;
-            if (!independentAction)
-            {
-                if (!samePlayer() || !step(services->RulesAfterAttackDamage(call, capturedSource, stageError),
-                    "mode15 addon/statistics stage failed") || !samePlayer()) return FALSE;
+                call.damage *= attack;
+                if (!step(true, "scenario attack multiplier failed")) return FALSE;
+                const bool skillBoss = current()->Type()->skill >= 1000;
+                if (!step(equipment->ModifyCreatureDamage(actor, skillBoss, call.damage),
+                        "scenario creature damage effect failed") || !samePlayer()) return FALSE;
+                if (skillBoss)
+                {
+                    const float experience = std::min(call.damage * 0.2f, 1500.0f);
+                    const int amount = experience < -2147483648.0f ? std::numeric_limits<int>::min() :
+                        static_cast<int>(experience);
+                    const bool awarded = upgrades->AddExperience(amount);
+                    if (!samePlayer()) return FALSE;
+                    if (!step(awarded, "scenario Boss hit experience failed")) return FALSE;
+                }
+                float ratio{};
+                const bool scaled = CSOL_ReadScenarioDamageScale(m_map, ratio);
+                if (!samePlayer()) return FALSE;
+                if (!step(scaled, "scenario player-count damage scale owner is unavailable")) return FALSE;
+                call.damage *= ratio;
+                if (!step(true, "scenario player-count damage scale failed")) return FALSE;
+                if (!independentAction)
+                {
+                    if (!samePlayer() || !step(services->RulesAfterAttackDamage(call, capturedSource, stageError),
+                        "mode15 addon/statistics stage failed") || !samePlayer()) return FALSE;
+                }
             }
         }
         monster = current();
@@ -605,7 +617,7 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
             call.damage *= monster->HostState().damageScale;
         if (!step(true, "ordinary timed damage multiplier failed")) return FALSE;
 
-        if (!independentAction && call.Player())
+        if (!classicRules && !independentAction && call.Player())
         {
             const bool blocked21F2 = services->WeaponEffectsBlocked21F2(call);
             if (!current()) return FALSE;
@@ -637,7 +649,7 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         if (!current() || credited == CSOLMonsterRewardResult::Cancelled) return FALSE;
         if (credited == CSOLMonsterRewardResult::Failed)
             return fail(rewards->Error().message.c_str());
-        if (!step(services->AfterHitReward(call, stageError), "ordinary post-reward weapon effects failed")) return FALSE;
+        if (!classicRules && !step(services->AfterHitReward(call, stageError), "ordinary post-reward weapon effects failed")) return FALSE;
 
         // 1138707B..11387105. These overrides do not undo armor or rewards.
         monster = current();
@@ -1241,7 +1253,7 @@ bool CCSOLScenarioDamageServices::BeforeHitReward(CSOLMonsterDamageCall& call,
     // old callback, while the next hit resolves the replacement normally.
     account.rewards = session->HitRewards();
     if (!account.rewards) { error.message = "scenario hit reward owner is unavailable"; return false; }
-    if (!call.Player()) return true;
+    if (!call.Player() || session->Difficulty().Classic()) return true;
     const auto players = runtime->players;
     const auto weapons = session->Weapons();
     if (!players || !weapons) { error.message = "scenario pre-hit owners are unavailable"; return false; }
@@ -1346,12 +1358,12 @@ bool CCSOLScenarioDamageServices::AfterHealthDamage(CSOLMonsterDamageCall& call,
             const float damage = call.damage;
             const int cachedMap = *deaths->CachedMapId(), currentMap = *tables->mapId;
             const bool independentAction = call.Action() != CSOLMonsterActionKind::None;
-            if (!independentAction && (!step(players->FinishAddonDamage(call, runtime, error)) ||
+            if (!session->Difficulty().Classic() && !independentAction && (!step(players->FinishAddonDamage(call, runtime, error)) ||
                 !step(players->RecordMonsterHeadHit(call, hitgroup, runtime, error)))) return false;
             if (!step(players->RecordMonsterKillChain(call, runtime, cachedMap, currentMap, error))) return false;
             bool boss{};
             if (!csol::scenario::MonsterStatisticsBoss(call.Current()->Type(), cachedMap, currentMap, boss, error)) return false;
-            if (independentAction)
+            if (independentAction || session->Difficulty().Classic())
             {
                 if (!step(players->RecordMonsterDamage(call, runtime, boss, damage, error))) return false;
                 if (boss && !step(RecordBossParticipation(call, error))) return false;

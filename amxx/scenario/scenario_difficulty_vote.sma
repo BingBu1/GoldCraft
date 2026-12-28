@@ -55,7 +55,14 @@ public RequestVote(id)
     if (now < g_NextVote)
         client_print(id, print_chat, "[难度投票] %d 秒后可再次发起。", floatround(g_NextVote - now, floatround_ceil));
     else if (!BeginVote(now + VoteSeconds))
-        client_print(id, print_chat, "[难度投票] 当前地图的难度尚未就绪。");
+    {
+        new active, pending, maximum, mapId;
+        if (csol_scenario_difficulty_info(active, pending, maximum, mapId) &&
+            mapId > 0 && !active && !pending && !maximum)
+            client_print(id, print_chat, "[难度投票] 经典难度由地图决定，无法投票改档。");
+        else
+            client_print(id, print_chat, "[难度投票] 当前地图的难度尚未就绪。");
+    }
     return PLUGIN_HANDLED;
 }
 

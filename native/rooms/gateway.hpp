@@ -180,7 +180,8 @@ class Gateway {
                 unsigned scene=worker.scene.load();
                 if ((scene>>16)!=unsigned(Maps[info.map].ticket) || (scene&255)!=info.grade) {
                     for (unsigned i=0;i<std::size(Maps);++i) {
-                        if (unsigned(Maps[i].ticket)==(scene>>16) && (scene&255)>0 && (scene&255)<=s_.grades[i]) {
+                        if (unsigned(Maps[i].ticket)==(scene>>16) && WorkerStatus::Classic(scene)==bool(info.classic) &&
+                            ValidSelection(s_.grades,s_.classicMaps,i,Byte(scene),info.classic)) {
                             info.map=Byte(i);
                             info.grade=Byte(scene);
                             dirty_=true;
@@ -229,7 +230,7 @@ class Gateway {
     }
 public:
     Gateway(const Settings& s,Slots& workers,Socket& wire,SSL_CTX* ctx):
-        s_(s),workers_(workers),lobby_(s.grades,Byte(s.capacity)),wire_(wire),context_(ctx) {
+        s_(s),workers_(workers),lobby_(s.grades,Byte(s.capacity),s.classicMaps),wire_(wire),context_(ctx) {
         peers_.reserve(MaxMembers*MaxRooms+128);
         reads_.reserve(MaxMembers*MaxRooms+1);
         order_.reserve(MaxMembers*MaxRooms);

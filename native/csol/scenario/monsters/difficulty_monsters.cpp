@@ -49,6 +49,9 @@ bool ApplyMonsterDifficulty(MonsterTypeTable& types, const DifficultyResources& 
         error.message = "monster difficulty requires the loaded scenario parameter table";
         return false;
     }
+    // Classic tables are the authoritative original integer values. Do not
+    // round-trip them through the modern float32 multiplier path.
+    if (difficulty.Classic()) return true;
     struct Change { std::size_t row; std::int32_t health; std::int16_t speed; };
     std::vector<Change> changes;
     changes.reserve(types.byId.size());

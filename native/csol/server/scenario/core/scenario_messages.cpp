@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_messages.h"
+#include "../../../scenario/core/classic_upgrades.hpp"
 #include "../../../scenario/custom/horde_tips.hpp"
 #include "scenario_zombie_gibs.h"
 #include "../../damage_numbers.h"
@@ -351,6 +352,50 @@ bool CCSOLScenarioMessages::WriteMonsterExplosion(const float* origin, int effec
     WRITE_COORD(position.x);
     WRITE_COORD(position.y);
     WRITE_COORD(position.z + zOffset);
+    MESSAGE_END();
+    return true;
+}
+
+bool CCSOLScenarioMessages::SendClassicRecoverySound(edict_s* recipient) const
+{
+    if (g_scenarioMessageOpen || !m_messageId || !recipient || recipient->free ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte) return false;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ONE, m_messageId, nullptr, recipient);
+    WRITE_BYTE(15);
+    WRITE_BYTE(1);
+    MESSAGE_END();
+    return true;
+}
+
+bool CCSOLScenarioMessages::SendClassicRecovery(edict_s* recipient, bool full) const
+{
+    if (g_scenarioMessageOpen || !m_messageId || !recipient || recipient->free ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte) return false;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ONE, m_messageId, nullptr, recipient);
+    WRITE_BYTE(27);
+    WRITE_BYTE(4);
+    WRITE_BYTE(full ? 1 : 0);
+    MESSAGE_END();
+    return true;
+}
+
+bool CCSOLScenarioMessages::SendClassicLevels(edict_s* recipient, int health, int attack) const
+{
+    using namespace csol::scenario::classic;
+    if (g_scenarioMessageOpen || !m_messageId || !recipient || recipient->free ||
+        !Levels{health, attack}.Valid() || !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnMessageEnd ||
+        !g_engfuncs.pfnWriteByte || !g_engfuncs.pfnWriteShort) return false;
+    const int id = m_messageId;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ONE, id, nullptr, recipient);
+    WRITE_BYTE(27);
+    WRITE_BYTE(1);
+    WRITE_SHORT(MaxHealth(health));
+    WRITE_SHORT(AttackPercent(attack));
+    WRITE_BYTE(health);
+    WRITE_BYTE(attack);
     MESSAGE_END();
     return true;
 }

@@ -47,5 +47,6 @@ private:
     csol::scenario::WallRewardSettings m_settings;
     std::shared_ptr<CCSOLScenarioWallPlayers> m_players;
     csol::scenario::ConfigError m_error;
+    bool m_classic{};
     std::int8_t m_monsterLevel{1}; // Original manager constructor.
 };

@@ -218,6 +218,7 @@ bool DifficultyResources::Clear()
     table_.reset();
     path_.clear();
     difficulty_ = 0;
+    classic_ = false;
     state_ = DifficultyState::Empty;
     return true;
 }
@@ -226,7 +227,8 @@ bool DifficultyResources::PrepareSelection(std::uint16_t row,
     DifficultyResources& output, ConfigError& error) const
 {
     error = {};
-    if (state_ != DifficultyState::Ready || !table_ || !row || row >= table_->source.records.size() ||
+    if (state_ != DifficultyState::Ready || !row ||
+        (classic_ ? row != 1 : !table_ || row >= table_->source.records.size()) ||
         &output == this || output.state_ == DifficultyState::Loading)
     {
         error.message = "scenario difficulty selection requires an available gameplay row";
@@ -236,8 +238,24 @@ bool DifficultyResources::PrepareSelection(std::uint16_t row,
     candidate.table_ = table_;
     candidate.path_ = path_;
     candidate.difficulty_ = row;
+    candidate.classic_ = classic_;
     candidate.state_ = DifficultyState::Ready;
     output = std::move(candidate);
+    return true;
+}
+
+bool DifficultyResources::BeginClassic(const MapTables& map, std::uint16_t row, ResourceError& error)
+{
+    error = {};
+    if (!Clear() || row != 1 || map.rulesProfile != RulesProfile::Classic ||
+        map.difficultyLimit != 1 || map.rounds.rows.empty() || map.monsterTypes.rows.empty())
+    {
+        error.detail.message = "classic selection requires the original map tables";
+        return false;
+    }
+    classic_ = true;
+    difficulty_ = row;
+    state_ = DifficultyState::Ready;
     return true;
 }
 
@@ -249,13 +267,14 @@ bool DifficultyResources::BeginMap(std::string_view mapName, std::uint16_t diffi
         error = {{}, {0, "scenario difficulty is already loading"}};
         return false;
     }
+    classic_ = false;
     difficulty_ = difficulty;
     return Load(mapName, files, error);
 }
 
 bool DifficultyResources::Reload(std::string_view mapName, ResourceFileApi files, ResourceError& error)
 {
-    if (state_ == DifficultyState::Empty || state_ == DifficultyState::Loading)
+    if (classic_ || state_ == DifficultyState::Empty || state_ == DifficultyState::Loading)
     {
         error = {{}, {0, "scenario difficulty reload requires an initialized, idle owner"}};
         return false;
@@ -321,6 +340,19 @@ bool DifficultyResources::Parameter(int gameMode, std::size_t column,
     {
         output = 1.0f;
         return true;
+    }
+    if (classic_ && state_ == DifficultyState::Ready)
+    {
+        // The original map already supplies combat and wall values. Expose
+        // only the identities needed by the shared mode-15 consumers.
+        switch (column)
+        {
+        case 4: output = -1; return true; // no per-grade retry counter
+        case 7: case 9: case 10: case 11: case 12: case 13: case 14:
+        case 15: case 16: case 17: case 19: case 21: output = 1; return true;
+        case 8: case 18: case 20: output = 0; return true; // no XP or late-join catch-up
+        default: error.message = "no such classic difficulty parameter"; return false;
+        }
     }
     if (state_ != DifficultyState::Ready || !table_)
     {

@@ -9,8 +9,8 @@ std::optional<csol::balrog::PlayerConditions> CSOL_BalrogPlayerConditions()
     CSOLScenarioSdkScope scope;
     if (!scope.Scenario() || !scope.Current() || !gpGlobals) return {};
     auto runtime = CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
-    if (!runtime || runtime->Closing() || runtime->RuleProfile() !=
-        csol::scenario::RulesProfile::StandardVer2 || !scope.Current()) return {};
+    if (!runtime || runtime->Closing() || !runtime->RuleProfile() ||
+        csol::scenario::OriginalServiceMode(*runtime->RuleProfile()) != 15 || !scope.Current()) return {};
     // MP114BD5D0..114BD6B9 forces settings+21D for mode15; spawn114EF24C
     // copies it to player+192D. Spawn114EF687 resets +2EB0 to -1. The
     // evidenced event4 producer114DC306 is restricted to modes11/13, which

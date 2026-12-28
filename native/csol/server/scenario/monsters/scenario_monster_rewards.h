@@ -43,5 +43,5 @@ private:
     std::shared_ptr<CCSOLScenarioPlayers> m_players;
     std::shared_ptr<csol::scenario::custom::RefundCap> m_refunds;
     csol::scenario::ConfigError m_error;
-    bool m_valid{true}, m_busy{};
+    bool m_valid{true}, m_busy{}, m_classic{};
 };

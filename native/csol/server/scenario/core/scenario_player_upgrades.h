@@ -2,6 +2,7 @@
 #pragma once
 
 #include "scenario_messages.h"
+#include "../../../scenario/core/classic_upgrades.hpp"
 #include "scenario_wall_rewards.h"
 #include "../../../scenario/core/upgrade_progress.hpp"
 #include "../../../scenario/core/join_level.hpp"
@@ -38,7 +39,7 @@ public:
     static std::shared_ptr<CCSOLScenarioPlayerUpgrades> Create(CBasePlayer& player,
         std::shared_ptr<const csol::scenario::UpgradeTables> tables,
         std::shared_ptr<CCSOLScenarioUpgradeServices> services,
-        CCSOLScenarioMessages messages, float experienceRatio, std::uint64_t generation);
+        CCSOLScenarioMessages messages, float experienceRatio, std::uint64_t generation, bool classic = false);
     bool Configure(int classId, std::uint8_t feature, bool elevenLevelLimit);
     // Chapter carry-over (MP 108F7AF0): the configured character keeps its
     // class while the saved per-attribute level/cap and experience return.
@@ -51,6 +52,10 @@ public:
     // half-second intervals. force replays XP after an engine HUD reset.
     bool Update(float now, bool force = false);
     bool AddExperience(int amount);
+    bool Classic() const { return m_classic.has_value(); }
+    bool CanPurchase(csol::scenario::classic::Stat stat, int balance) const;
+    // The shop owns the native debit, refund and final HUD replay.
+    bool ApplyPurchase(csol::scenario::classic::Stat stat);
     // Consume an accepted initialization, even if its time/start gate skips
     // compensation. Ordinary respawns/class refreshes do not rearm this gate.
     // Explicit reentry/accepted reselection may rearm it, as MP player+1954.
@@ -64,10 +69,13 @@ public:
     bool StatValue(csol::scenario::UpgradeStat stat, float& value) const;
     std::shared_ptr<CSOLScenarioWallPlayer> WallState() const { return m_wall; }
     const csol::scenario::ConfigError& Error() const { return m_error; }
-    const csol::scenario::UpgradeProgressState* State() const { return m_progress.State(); }
+    const csol::scenario::UpgradeProgressState* State() const
+    {
+        return m_classic ? (m_classId >= 0 ? &*m_classic : nullptr) : m_progress.State();
+    }
     // A failed/reentrant reconfiguration must not count the previous class as
     // a valid record for the new character. Class zero is valid but uncounted.
-    int ConfiguredClass() const { return m_progress.State() ? m_classId : -1; }
+    int ConfiguredClass() const { return State() ? m_classId : -1; }
 
     bool Current() const override;
     bool ReadBonus(csol::scenario::UpgradeStat stat, std::int32_t& output) override;
@@ -76,6 +84,8 @@ public:
     bool ReachedEffectiveCap(const csol::scenario::UpgradeProgressState&) override;
     bool HealAfterUpgrade() override;
 private:
+    csol::scenario::classic::Levels ClassicLevels() const;
+    void SetClassicLevels(csol::scenario::classic::Levels levels);
     bool PublishCurrent();
     bool Fail(const char* reason);
     CBasePlayer* Player() const;
@@ -87,6 +97,7 @@ private:
     std::shared_ptr<CCSOLScenarioUpgradeServices> m_services;
     CCSOLScenarioMessages m_messages;
     csol::scenario::UpgradeProgress m_progress;
+    std::optional<csol::scenario::UpgradeProgressState> m_classic;
     csol::scenario::ConfigError m_error;
     float m_experienceRatio{};
     float m_nextUpdate{};

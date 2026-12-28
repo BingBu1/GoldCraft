@@ -154,8 +154,8 @@ bool Service::Eligible(const Player& player, Item item, bool receipt) const
     if (player.team != 2) return false;
     // A DB answer can arrive on the frame the free clock becomes due,
     // before Gate has run PlayerDeathThink. Never charge that free spawn.
-    float delay = 10.0f;
-    if (player.subtype != 5 && !player.fixedTenSecondRespawn &&
+    float delay = player.classic ? respawn::ClassicDelay : 10.0f;
+    if (!player.classic && player.subtype != 5 && !player.fixedTenSecondRespawn &&
         !AutomaticDelay(player.baseTotalLevel, player.difficultyColumn6, delay)) return false;
     if (!FiniteNonnegative(player.deathTime) || !FiniteNonnegative(player.deathTime + delay) ||
         player.now >= player.deathTime + delay) return false;
@@ -171,8 +171,7 @@ bool Service::MakeEffect(const Player& player, Item item, Effect& effect) const
     effect.item = item;
     effect.retryPhase = player.retryPhase;
     if (!ComputeCooldown(item, player.subtype, player.cooldown, effect.cooldown)) return false;
-    if (item == Item::Recovery30) effect.amount = player.maximumHealth * 0.3f;
-    else if (item == Item::Recovery100) effect.amount = player.maximumHealth - player.health;
+    effect.amount = RecoveryAmount(player, item);
     return FiniteNonnegative(effect.amount) && FiniteNonnegative(player.now + effect.cooldown.duration);
 }
 
@@ -249,8 +248,8 @@ void Service::DeathFrame(unsigned slot, unsigned buttons, bool automatic)
         }
         return;
     }
-    float delay = 10.0f;
-    if (player.subtype != 5 && !player.fixedTenSecondRespawn &&
+    float delay = player.classic ? respawn::ClassicDelay : 10.0f;
+    if (!player.classic && player.subtype != 5 && !player.fixedTenSecondRespawn &&
         !AutomaticDelay(player.baseTotalLevel, player.difficultyColumn6, delay)) return;
     const float deadline = player.deathTime + delay;
     if (!FiniteNonnegative(player.deathTime) || !FiniteNonnegative(deadline)) return;
@@ -512,7 +511,16 @@ void Service::Settle(Transaction& transaction, const persistence::Notice& notice
         if (Index(transaction.item) < 3)
             players_[current.stamp.owner.slot].until[Index(transaction.item)] =
                 effect.cooldown.duration ? player.now + effect.cooldown.duration : 0;
+        const bool shared = player.classic && Index(transaction.item) < 2;
+        if (shared)
+        {
+            auto& until = players_[current.stamp.owner.slot].until;
+            until[0] = until[1] = until[Index(transaction.item)];
+        }
         Publish(current, transaction.item, effect.cooldown.hudDuration);
+        if (shared && identities_.Current(current.stamp.owner))
+            Publish(current, transaction.item == Item::Recovery30 ? Item::Recovery100 : Item::Recovery30,
+                effect.cooldown.hudDuration);
     }
 }
 

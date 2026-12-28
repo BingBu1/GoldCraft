@@ -44,6 +44,9 @@ public:
     // float32 game elapsed time. A recipient is used for authoritative replay.
     bool SendRoundClock(int round, int total, float elapsed,
         edict_s* recipient = nullptr) const;
+    bool SendClassicLevels(edict_s* recipient, int health, int attack) const;
+    bool SendClassicRecoverySound(edict_s* recipient) const;
+    bool SendClassicRecovery(edict_s* recipient, bool full) const;
     bool SendWallUpgradeState(bool enabled, int level, edict_s* recipient = nullptr) const;
     bool SendWallUpgrader(int playerIndex) const;
     bool SendWallUpgradeDenied(edict_s* recipient) const;

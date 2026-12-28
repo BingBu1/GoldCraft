@@ -113,6 +113,27 @@ int main() {
     CHECK(picker.Apply(grades,map,grade) && !picker.active && map==BallotOrder[5] && grade==2);
     CHECK(!picker.Apply(grades,map,grade));
 
+    const MapMask installed=(1u<<11)|(1u<<12)|(1u<<13)|(1u<<1);
+    CHECK(ClassicTicket(0,installed)==13 && ClassicTicket(2,installed)==11);
+    CHECK(ClassicTicket(3,installed)==12 && ClassicTicket(1,installed)==1);
+    CHECK(ClassicTicket(1,0)==TicketCount);
+    CHECK(Family(0).Right()<=Family(1).x && Family(1).Right()==GameMode.Right());
+    picker.Open(11,installed);
+    CHECK(picker.scroll.count==4 && picker.scroll.Range()==0);
+    picker.scroll.Drag(Track.Bottom(),1);
+    for (int pos=0;pos<4;++pos) {
+        auto r=picker.scroll.Card(pos);
+        const auto id=picker.scroll.Hit(r.x,r.y);
+        CHECK(id==int(picker.scroll.order[pos]) && Available(installed,id));
+    }
+    picker.Move(1,grades);
+    CHECK(picker.candidate==12 && picker.scroll.offset==0);
+    picker.Select(0);
+    CHECK(!picker.Apply(grades,map,grade));
+    picker.Open(11);
+    CHECK(picker.scroll.count==TicketCount && picker.scroll.Range()==Scroll::Max);
+    picker.Cancel();
+
     constexpr std::wstring_view names[]{L"入门",L"普通",L"困难",L"噩梦",L"地狱",L"炼狱",L"炼狱Ⅰ"};
     for (unsigned n=1;n<=std::size(names);++n) CHECK(GradeName(n)==names[n-1]);
     for (unsigned n:{0u,8u,255u}) CHECK(std::wstring_view(GradeName(n))==L"—");

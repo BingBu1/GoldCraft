@@ -548,7 +548,7 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
     {
         const auto registry = runtime->session->Players();
         const int experience = int(std::min(dealt * .2f, 1500.f));
-        if (experience && registry && !registry->AddExperience(attacker, experience) && spawn.Current())
+        if (!runtime->session->Difficulty().Classic() && experience && registry && !registry->AddExperience(attacker, experience) && spawn.Current())
             ALERT(at_console, "[Special Infected] Hit experience could not be credited.\n");
     }
     if (!spawn.Current() || monster.pev->deadflag != DEAD_NO) return TRUE;

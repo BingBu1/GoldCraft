@@ -10,11 +10,11 @@ namespace csol::scenario
 // MP114349AB checks BonusWeapon/FrozenWrath/AbilityMode before the ordinary
 // 11434C23 -> 10820780 constructor. This profile selects that ordinary branch.
 // PlayRoomZBS (48), VoxelScenarioTX (53) and the three event rules are separate.
-enum class RulesProfile : std::uint8_t { StandardVer2 = 15 };
+enum class RulesProfile : std::uint8_t { StandardVer2 = 15, Classic = 0x8f };
 
 constexpr std::optional<int> OriginalServiceMode(RulesProfile profile)
 {
-    if (profile == RulesProfile::StandardVer2) return 15;
+    if (profile == RulesProfile::StandardVer2 || profile == RulesProfile::Classic) return 15;
     return {};
 }
 }

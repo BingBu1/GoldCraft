@@ -12,6 +12,7 @@
 #include "../../weapons/weapon_inventory.hpp"
 #include "../../../image_codec.hpp"
 #include "../../../scenario/core/scenario_localization.hpp"
+#include "../../../scenario/core/classic_upgrades.hpp"
 #include <cwchar>
 #include <ostream>
 #include <VGUI/ISurface.h>
@@ -383,6 +384,10 @@ int Receive(const char* name, int size, void* data)
     SynchronizeSession();
     if (data && size >= 0)
     {
+        // The classic receiver owns the short 27/4 event. Do not interpret
+        // it as a truncated quantity snapshot or repeat it on inventory sync.
+        if (size == 3 && scenario::classic::RecoveryEvent({static_cast<const std::uint8_t*>(data), 3}))
+            return previousMP ? previousMP(name, size, data) : 1;
         hud::Message message;
         const auto result = hud::DecodeMP({static_cast<const std::byte*>(data), std::size_t(size)}, message);
         if (result == hud::ParseResult::Malformed) { ++malformed; return 1; }

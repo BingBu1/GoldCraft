@@ -11,7 +11,8 @@ native bool:csol_admin_weapon_read(id, userid, generation, index, &weapon, title
 native bool:csol_admin_weapon_give(id, userid, generation, target, targetUserid, weapon);
 // Reads the current player's whole coin balance as a decimal string.
 native bool:csol_scenario_coin_balance(id, balance[], length);
-// Current map snapshot. requested=0 means an invalid pending request.
+// Modern: requested=0 means an invalid pending request. Classic: a valid
+// map ID with active=requested=maximum=0, replay and map voting only.
 // Unavailable returns false without changing output references.
 native bool:csol_scenario_difficulty_info(&active, &requested, &maximum, &mapId);
 // Trusted server plugin API. Check administrator permissions at submission.

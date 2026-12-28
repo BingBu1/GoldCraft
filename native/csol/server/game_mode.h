@@ -10,6 +10,8 @@ void CSOL_InitGameModes();
 // -1 means no valid prepared mode; callers must not silently choose a mode.
 int CSOL_LockedGameMode();
 bool CSOL_GameModeIsolationReady();
+// Locked once at process bootstrap, not a runtime difficulty cvar.
+bool CSOL_ClassicScenario();
 // zbs_rrr_set for first Chaos initialization and explicit replay. Reading this
 // never draws a random value; positive fractions retain original truncation.
 bool CSOL_RequestedChaosRoute(float& output);

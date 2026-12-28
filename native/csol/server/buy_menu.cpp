@@ -15,6 +15,8 @@
 #include "scenario/core/scenario_player_runtime.h"
 #include "scenario/core/scenario_inventory_capacity.h"
 #include "scenario/core/scenario_runtime.h"
+#include "scenario/core/scenario_session.h"
+#include "scenario/core/scenario_player_upgrades.h"
 #include "cdll_dll.h"
 #include "../scenario/custom/challenge_cycle.hpp"
 #include "../weapons/melee_identity.hpp"
@@ -33,12 +35,16 @@ void EXT_FUNC InternalCommand(edict_t*,const char*,const char*);
 namespace {
 using namespace csol::buy;
 namespace custom = csol::scenario::custom;
+namespace classic = csol::scenario::classic;
 struct Client {
     int userid{};
     EHANDLE player;
     std::uint64_t generation{};
     std::uint16_t request{};
     bool purchased{},busy{},delivering{},replaying{};
+    bool classicOffer{};
+    std::uint64_t offerRound{}, offerLife{}, offerSpawn{};
+    int offerSpawns{};
     // A grant can synchronously respawn the same edict through a hook. The
     // old scope must neither suppress the new life nor restore its state.
     bool internalGrant{};
@@ -657,7 +663,9 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
     const bool openWeapons = !Q_strcmp(command, "csol_weapon_shop");
     const bool refill = !Q_strcmp(command, "csol_ammo_refill");
     const bool light = !Q_strcmp(command, "csol_light");
-    if(!replay&&!retiredSupply&&!mystery&&!openWeapons&&!refill&&!light&&
+    const bool health = !Q_strcmp(command, "hup");
+    const bool upgrade = health || !Q_strcmp(command, "dmgup");
+    if(!replay&&!retiredSupply&&!mystery&&!openWeapons&&!refill&&!light&&!upgrade&&
         Q_strcmp(command,"csol_buy_menu")&&Q_strcmp(command,"csol_buy"))return false;
     CSOLScenarioSdkScope scope;
     if(!scope.Scenario())return !replay;
@@ -666,7 +674,9 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
     const int index=player->entindex();if(index<1||index>=int(clients.size()))return true;
     const bool catalog=!Q_strcmp(command,"csol_buy_menu");std::uint16_t request{},id{};
     const Item* lightOffer = nullptr;
-    if (light) {
+    if (upgrade) {
+        if (CMD_ARGC()!=2 || !Number(CMD_ARGV(1),request)) return true;
+    } else if (light) {
         if (CMD_ARGC() != 3 || !(lightOffer = Find(CMD_ARGV(1))) ||
             !guest::cof::light::Find(lightOffer->id) || !Number(CMD_ARGV(2), id, true)) return true;
     } else if(mystery || openWeapons) {
@@ -700,6 +710,37 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
         return sameBuyer() && player->IsAlive() && runtime->session &&
             runtime->session->Map().RoundGeneration() == round;
     };
+    if (upgrade)
+    {
+        if (!runtime->session->Difficulty().Classic() || !current()) return true;
+        const auto players = runtime->session->Players();
+        const auto levels = players ? players->Upgrades(handle) : nullptr;
+        if (!levels || !levels->Classic() || !current()) return true;
+        const auto stat = health ? classic::Stat::Health : classic::Stat::Attack;
+        const auto allowed = [&] {
+            return current() && CSOL_ClassicPurchasesOpen() && Eligible(player) && current() &&
+                player->CanPlayerBuy(false) && current() && runtime->session->Players() == players &&
+                players->Upgrades(handle) == levels && current();
+        };
+        if (state.request == request && state.classicOffer && !state.purchased)
+        {
+            // Consume before any callback. A repeated click cannot charge
+            // again, including after death, slot reuse or a round replay.
+            state.request = 0;
+            state.classicOffer = false;
+            if (state.offerRound == round && state.offerLife == generation && state.offerSpawn == nativeSpawn &&
+                state.offerSpawns == spawns && allowed() && levels->CanPurchase(stat, player->m_iAccount) && current())
+            {
+                Debit(*player, state, classic::Price, sameBuyer, [&] {
+                    return allowed() && levels->ApplyPurchase(stat);
+                });
+            }
+        }
+        // A HUD send is independent of the completed cash transaction.
+        if (current() && players->Upgrades(handle) == levels && current() && !levels->Publish() && current())
+            ALERT(at_warning, "[CSOL] Classic purchase state could not be published\n");
+        return true;
+    }
     if (!Eligible(player) || !current() ||
         (!mystery && !light && !refill && !player->CanPlayerBuy(false)) || !current()) {
         if (!replay && !mystery && !openWeapons && !light && !refill && current())
@@ -754,8 +795,19 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
     if(replay){Replay(*player,state,current);return true;}
     if(catalog){
         state.request=request;state.purchased=false;
+        state.classicOffer = runtime->session->Difficulty().Classic() && CSOL_ClassicPurchasesOpen();
+        state.offerRound = round;
+        state.offerLife = generation;
+        state.offerSpawn = nativeSpawn;
+        state.offerSpawns = spawns;
         player->m_iMenu=Menu_OFF;
-        Send({Kind::Begin,request,0,0,player->m_iAccount,Result::Available,2},player);
+        if (state.classicOffer)
+        {
+            const auto players = runtime->session->Players();
+            const auto levels = players ? players->Upgrades(handle) : nullptr;
+            if (!levels || !levels->Classic() || !levels->Publish() || !current()) return true;
+        }
+        Send({Kind::Begin,request,0,state.classicOffer ? classic::Price : 0,player->m_iAccount,Result::Available,2},player);
         for(const auto& item:Catalog()){
             if (!IsDirectPurchaseItem(item)) continue;
             if(!equipmentCatalog && guest::cof::light::Find(item.id))continue;

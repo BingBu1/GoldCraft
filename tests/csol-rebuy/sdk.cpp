@@ -137,10 +137,13 @@ struct Fixture {
  explicit Fixture(const std::filesystem::path& root, bool prepareGuest = false, bool nightShop = false,
   int appliedDifficulty = 1, bool machineguns = false, bool legendary = false,
   const std::string& navigation = {}, const std::string& progression = {},
-  Vector playerStart = Vector(0,0,0), bool withSoul = false)
+  Vector playerStart = Vector(0,0,0), bool withSoul = false,
+  void (*configureMap)(Engine&, const std::filesystem::path&) = nullptr,
+  void (*addMapEntities)(Engine&) = nullptr)
   : guestPurchase(prepareGuest) {
   Require(!active,"one actual rebuy SDK fixture per process");active=this;
   engine.files=oberon_chain::BaseResources();
+  if (configureMap) configureMap(engine,root);
   if (!navigation.empty()) engine.files.at("maps/zs_deadend.nav") = navigation;
   if (legendary)
   {
@@ -386,6 +389,7 @@ struct Fixture {
    if(auto* p=dynamic_cast<CCSOLScenarioTrigger*>(entity)){p->m_iId=id;ed->v.model=Engine::String("*1");}
    Require(engine.api.pfnSpawn(ed)==0,"actual map marker dispatch");ed->v.mins=Vector(-8,-8,-8);ed->v.maxs=Vector(8,8,8);
   }
+  if (addMapEntities) addMapEntities(engine);
   Require(CSOL_ActivateGameRules(),"actual full combat rules activation");
   auto* ed=engine.Reserve(1,"player");player=GetClassPtr<CCSPlayer>(reinterpret_cast<CBasePlayer*>(&ed->v));
   ed->v.flags=FL_CLIENT;ed->v.health=100;ed->v.deadflag=DEAD_NO;ed->v.takedamage=DAMAGE_YES;

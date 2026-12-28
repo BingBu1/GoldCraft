@@ -120,7 +120,7 @@ public:
     // Load maps/zbs_sk_<map>.cso through the game filesystem. The original
     // missing-file path leaves an empty table; it never reuses the old map.
     bool Load(std::string_view mapName, ResourceFileApi files,
-        Current current, const void* context, ResourceError& error);
+        Current current, const void* context, ResourceError& error, bool classic = false);
     bool Clear();
     std::shared_ptr<BossSkills> Snapshot() const { return skills_; }
 private:

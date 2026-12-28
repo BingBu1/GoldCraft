@@ -250,7 +250,7 @@ bool BossSkills::Interrupt(std::size_t row, float now, std::int16_t hostSequence
 }
 
 bool BossSkillResources::Load(std::string_view mapName, ResourceFileApi files,
-    Current current, const void* context, ResourceError& error)
+    Current current, const void* context, ResourceError& error, bool classic)
 {
     error = {};
     if (loading_) { error.detail.message = "boss skill resource loader is busy"; return false; }
@@ -262,7 +262,7 @@ bool BossSkillResources::Load(std::string_view mapName, ResourceFileApi files,
         { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
             (c >= '0' && c <= '9') || c == '_' || c == '-'; }))
     { error.detail.message = "invalid boss skill map name"; return false; }
-    const auto path = "maps/zbs_sk_" + name + ".cso";
+    const auto path = (classic ? "maps/classic/zbs_sk_" : "maps/zbs_sk_") + name + ".cso";
     if (!files.load || !files.release || !current)
     { error = {path, {0, "boss skill file API or session guard is unavailable"}}; return false; }
     if (!current(context)) return false;

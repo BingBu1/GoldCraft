@@ -83,7 +83,7 @@ bool CCSOLScenarioGameplay::BeginRound(std::size_t roundIndex, float now, float 
     if (!m_factory.Reset()) return Fail(m_factory.Error().message.c_str());
     if (replay && !m_session.CommitReplaySettings(*replay, now))
         return Fail("scenario replay settings could not be committed");
-    if (!m_factory.ScheduleChampions(m_session.Champions(), m_session.Difficulty().SelectedRow(),
+    if (!m_session.Difficulty().Classic() && !m_factory.ScheduleChampions(m_session.Champions(), m_session.Difficulty().SelectedRow(),
         m_session.ChallengeTimeOrigin()))
         return Fail(m_factory.Error().message.c_str());
     if (!m_occupancy.ResetGrid()) return Fail(m_occupancy.Error().c_str());

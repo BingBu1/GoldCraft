@@ -19,6 +19,8 @@ void ConstrainHudStyle(bool nativeVitalsReady, bool nativeWeaponReady, bool nati
 bool HudStyleVitalsVisible();
 hud_style::Vitals HudStyleVitalsState();
 bool HudStyleWeaponVisible();
+// Also reserve the list column while selecting a weapon.
+hud_style::Rect HudStyleWeaponRegion();
 bool HudStyleMoneyVisible();
 hud_style::Money HudStyleMoneyState();
 float HudStyleScale();

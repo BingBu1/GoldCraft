@@ -32,7 +32,9 @@ using namespace csol;
 using namespace csol::buy;
 using namespace csol::client;
 unsigned checks{},failures{},reads{},uploads{},deletes{},syncs{},clears{},activates{},deactivates{};
-unsigned nativeBuys{},nativeAutoBuys{},nativeDrops{};
+unsigned nativeBuys{},nativeAutoBuys{},nativeDrops{},healSounds{};
+std::optional<scenario::classic::Levels> classicTest;
+hud_style::Money testMoney;
 bool observePurchase{},dispatchVisible{};
 double time{};
 std::filesystem::path resources,resourceOverlay;
@@ -55,6 +57,7 @@ struct Surface final:vgui::HudTestSurface {
  struct Label {std::wstring text;std::array<int,4> color;int x,y;};
  std::vector<Label> labels;
  std::array<int,4> ink{};int textX{},textY{};bool recordLabels{};
+ void PlaySound(const char* path)override{if(std::string_view(path)=="zombi/TD_Heal.wav")++healSounds;}
  void DrawSetTextColor(int r,int g,int b,int a)override{ink={r,g,b,a};}
  void DrawSetTextPos(int x,int y)override{textX=x;textY=y;}
  void DrawPrintText(const wchar_t* text,int n)override{
@@ -277,8 +280,10 @@ void QuoteLifecycle()
   {19,PreviousPresentationResource,false,false}, {20,PreviousEquipmentPresentationResource,true,false},
   {21,PreviousArsenalPresentationResource,true,true}, {22,R13PresentationResource,false,false},
   {23,R13EquipmentPresentationResource,true,false}, {24,R13ArsenalPresentationResource,true,true},
-  {25,PresentationResource,false,false}, {26,EquipmentPresentationResource,true,false},
-  {27,ArsenalPresentationResource,true,true},
+  {25,R14PresentationResource,false,false}, {26,R14EquipmentPresentationResource,true,false},
+  {27,R14ArsenalPresentationResource,true,true},
+  {28,PresentationResource,false,false}, {29,EquipmentPresentationResource,true,false},
+  {30,ArsenalPresentationResource,true,true},
   {65535,LegacyPresentationResource,false,false}
  };
  for(auto [id,file,gear,arsenal]:choices){
@@ -399,7 +404,7 @@ void GradeRows()
          "key cap foreground is independent of the item grade");
   }
  };
- for(int revision:{16,17,18,22,23,24,25,26,27}){
+ for(int revision:{16,17,18,22,23,24,25,26,27,28,29,30}){
   if(legacyOnly && revision>=22)continue;
   Deliver(Kind::Capability,revision);Check(Load(),"grade test uses negotiated catalogue");
   Fresh();font=11;titleFont=12;tabFont=13;closeFont=14;Layout();
@@ -616,6 +621,66 @@ void HotPath(){
  std::cout<<"hotpath frame100 allocations="<<allocation_probe::calls<<" reads="<<reads-readBefore<<" uploads="<<uploads-uploadBefore<<'\n';
  const auto drawBefore=draws;resource_refresh_detail::readsAllowed=false;int x{},y{},w{},h{};VGUI2Extension_CallbackContext context{};context.IsPost=true;overlay.Paint(x,y,w,h,&context);resource_refresh_detail::readsAllowed=true;Check(draws==drawBefore,"refresh read gate blocks actual overlay painting");
 }
+void ClassicShopTests(){
+ Fresh();
+ font=11;titleFont=12;tabFont=13;closeFont=14;
+ Layout();
+ const auto quote=[](int cash){
+  Deliver(Kind::Begin,0,Result::Available,-1,cash,3000);
+  Check(!ClassicShop(),"a partial catalog cannot accept level clicks");
+  Deliver(Kind::End,0,Result::Available,-1,cash,0);
+ };
+ quote(7500);
+ Check(!ClassicShop(),"no upgrade controls without an authoritative level packet");
+ classicTest=scenario::classic::Levels{1,2};
+ UpdateClassicShop();
+ Check(ClassicShop() && balance==7500,"cash quote and classic levels activate together");
+ const auto hit=[](int i){
+  const auto r=PixelBounds(ClassicRow(i));return Hit(r.x+r.w/2,r.y+r.h/2);
+ };
+ Check(hit(0)==ClassicFirst && hit(1)==ClassicFirst+1,"each visible upgrade has its own hitbox");
+ Check(std::wstring_view(classicLines[0].value)==L"100  →  120 HP" &&
+       std::wstring_view(classicLines[1].value)==L"110%  →  120%","next health and attack amounts");
+ testMoney={2999,0,true};
+ UpdateClassicShop();
+ const auto sounds=healSounds;
+ Click(ClassicFirst);Click(ClassicFirst+1);
+ Check(balance==2999 && hit(0)==-1 && hit(1)==-1 && commands.empty() && visible && sounds==healSounds,
+       "insufficient money disables touch and dispatch without closing");
+ buyFixtureFocused=false;
+ testMoney.amount=3000;classicTest->health=41;
+ BuyMenuFrame();
+ Check(inputSuspended && balance==3000 && std::wstring_view(classicLines[0].value)==L"900 HP"
+       && visible && commands.empty(),"background levels and cash stay current without taking input");
+ buyFixtureFocused=true;
+ BuyMenuFrame();
+ Check(hit(0)==-1 && hit(1)==ClassicFirst+1,"health cap is separate from attack");
+ Paint();
+ const auto cold=std::pair{reads,uploads};
+ allocation_probe::calls=0;allocation_probe::active=true;
+ for(int i=0;i<100;++i){UpdateClassicShop();Paint();}
+ allocation_probe::active=false;
+ Check(!allocation_probe::calls && std::pair{reads,uploads}==cold,"classic warm frames need no allocations, file reads or uploads");
+ const auto attackButton=PixelBounds(ClassicRow(1));
+ inputCapture.x=attackButton.x+attackButton.w-15;
+ inputCapture.y=attackButton.y+attackButton.h/2;
+ inputCapture.left=true;BuyMenuFrame();
+ Check(visible && commands.empty(),"pressing a level button does not spend cash");
+ inputCapture.left=false;BuyMenuFrame();BuyMenuFrame();
+ Click(ClassicFirst+1);
+ Check(!visible && !ClassicShop() && commands.size()==1 && commands[0]=="dmgup 7\n" && healSounds==sounds+1,
+       "one attack dispatch and one sound close the shop even on a second click");
+ Fresh();
+ Check(!ClassicShop(),"ordinary quote rejects stale classic levels");
+ classicTest=scenario::classic::Levels{40,41};
+ quote(3000);
+ Check(hit(1)==-1 && hit(0)==ClassicFirst,"attack cap is separate from health");
+ Click(ClassicFirst);
+ Check(!visible && commands.size()==1 && commands[0]=="hup 7\n" && healSounds==sounds+2,
+       "health sends the current request and closes");
+ classicTest.reset();testMoney={};
+ Fresh();Check(!ClassicShop(),"modern room does not show upgrade controls");
+}
 void NativeControls(){
  using namespace buy_native;
  Host host;Gui gui(host);Keys keys;buy_native::Input nativeInput;Schemes nativeSchemes;Localize localize;vgui::SystemBoundary system;
@@ -829,6 +894,8 @@ void SearchFocus(){
 namespace csol::client {
 metahook_api_t* api{};cl_enginefunc_t engine{};cl_exportfuncs_t downstream{};ref_params_t view{};
 std::vector<std::byte> ReadResource(const char* path){++fixture::reads;std::ifstream in(fixture::ResourcePath(path),std::ios::binary);if(!in)throw std::runtime_error(std::string("missing fixture resource ")+path);std::vector<char> raw((std::istreambuf_iterator<char>(in)),{});std::vector<std::byte> bytes(raw.size());std::memcpy(bytes.data(),raw.data(),raw.size());return bytes;}
+std::optional<scenario::classic::Levels> ClassicUpgrades(){return fixture::classicTest;}
+hud_style::Money HudStyleMoneyState(){return fixture::testMoney;}
 void SynchronizeSession(){++fixture::syncs;}void ClearNativeWeaponSelection(){}
 const goldcraft::csol_resources::Api& ResourceRefreshApi(){static goldcraft::csol_resources::Api value{};return value;}
 bool ResourceFontIsTracked(void** owner){return owner==&privateFont;}
@@ -842,7 +909,7 @@ int main(int argc,char** argv){
   else fixture::resourceOverlay=argv[2];
  }
  fixture::Setup();
- try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::MeleeCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::NativeControls();fixture::SearchFocus();}
+ try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::MeleeCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::ClassicShopTests();fixture::NativeControls();fixture::SearchFocus();}
  catch(const std::exception& e){++fixture::failures;std::cerr<<"EXCEPTION "<<e.what()<<'\n';}
  csol::client::extension=nullptr;csol::client::ResetBuyMenu();std::cout<<"checks="<<fixture::checks<<" failures="<<fixture::failures<<'\n';return fixture::failures?1:0;
 }

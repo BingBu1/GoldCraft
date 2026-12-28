@@ -2,6 +2,7 @@
 #include "map_resources.hpp"
 #include "map_catalog.hpp"
 #include "classic_survival.hpp"
+#include "classic_maps.hpp"
 #include "../monsters/difficulty_monsters.hpp"
 
 #include <algorithm>
@@ -12,6 +13,11 @@ namespace csol::scenario
 {
 namespace
 {
+std::string TablePath(bool classic, const char* prefix, const std::string& stem)
+{
+    return std::string(classic ? "maps/classic/" : "maps/") + prefix + stem + ".cso";
+}
+
 bool MapNameValid(std::string_view name)
 {
     return !name.empty() && name.size() <= 63 &&
@@ -48,7 +54,7 @@ bool MapResources::LoadMapTriggerVolumes(ResourceFileApi files, TriggerVolumes& 
         error.detail.message = "MAP_TRG requires a scenario map session and file callbacks";
         return false;
     }
-    const std::string path = "maps/ZBS_MAP_TRG_" + mapName_ + ".cso";
+    const auto path = TablePath(rulesProfile_ == RulesProfile::Classic, "ZBS_MAP_TRG_", mapName_);
     int length = 0;
     std::unique_ptr<unsigned char, decltype(files.release)> bytes(files.load(path.c_str(), &length), files.release);
     ConfigError detail;
@@ -155,6 +161,8 @@ bool MapResources::BeginCatalogImpl(std::string_view mapName, ResourceFileApi fi
     scenarioType_ = scenarioType;
     mapId_ = catalog.UniqueMapId(mapName_);
     if (selectedMapId) mapId_ = *selectedMapId; // validated against this file above
+    if (rulesProfile_ == RulesProfile::Classic && mapId_ && *mapId_ >= 74 && *mapId_ <= 76)
+        mapId_ = *mapId_ + 16000; // Direct BSP changes use the long ticket.
     if (mapId_)
     {
         int limit{};
@@ -235,9 +243,16 @@ bool MapResources::Reload(ResourceFileApi files, ResourceError& error)
         error.detail.message = "survival ruleset does not match this BSP";
         return false;
     }
-    const std::string tableName = variant ? variant->tableName : mapName_;
+    const bool classic = rulesProfile_ == RulesProfile::Classic;
+    const auto* original = classic ? FindClassicMap(mapId_.value_or(0)) : nullptr;
+    if (classic && (!original || (!variant && mapName_ != original->stem)))
+    {
+        error.detail.message = "no classic rules for the selected map ticket";
+        return false;
+    }
+    const std::string tableName = original ? original->stem : variant ? variant->tableName : mapName_;
     candidate.mapId = variant ? std::optional<int>(variant->mapId) : mapId_;
-    candidate.difficultyLimit = difficultyLimit_;
+    candidate.difficultyLimit = classic ? std::optional<int>{1} : difficultyLimit_;
     candidate.rulesProfile = rulesProfile_;
     const auto readRounds = [profile = rulesProfile_](std::span<const std::byte> encoded,
         RoundTable& table, ConfigError& detail)
@@ -249,16 +264,21 @@ bool MapResources::Reload(ResourceFileApi files, ResourceError& error)
         if (!mode) { detail.message = "unsupported original scenario rules profile"; return false; }
         return ReadPositionalRoundResource(encoded, *mode, table, detail);
     };
-    if (!ReadFile("maps/zbs_wave_" + tableName + ".cso", files,
+    if (!ReadFile(TablePath(classic, "zbs_wave_", tableName), files,
         candidate.waves, ReadWaveResource, error) ||
-        !ReadFile("maps/zbs_" + tableName + ".cso", files,
+        !ReadFile(TablePath(classic, "zbs_", tableName), files,
         candidate.rounds, readRounds, error) ||
-        !ReadFile("maps/ZBS_ZT_" + tableName + ".cso", files,
+        !ReadFile(TablePath(classic, "ZBS_ZT_", tableName), files,
         candidate.monsterTypes, ReadMonsterTypeResource, error)) return false;
+    if (original && candidate.rounds.rows.size() != original->rounds)
+    {
+        error.detail.message = "classic round sequence does not match this map";
+        return false;
+    }
     if (scenarioType_ == 1 || scenarioType_ == 3 || scenarioType_ == 4 || scenarioType_ == 10)
     {
         candidate.triggerRules.emplace();
-        if (!ReadFile("maps/ZBS_TRG_" + mapName_ + ".cso", files,
+        if (!ReadFile(TablePath(classic, "ZBS_TRG_", mapName_), files,
             *candidate.triggerRules, ReadTriggerRuleResource, error)) return false;
     }
     if (scenarioType_ == 4)
@@ -266,7 +286,7 @@ bool MapResources::Reload(ResourceFileApi files, ResourceError& error)
         // MP1138B5D0/1138B5D7 loads TRG before RRR; 1138D2CF gates RRR
         // on subtype 4. The original file helper 1148E2F0 adds ".cso".
         candidate.chaosRoutes.emplace();
-        if (!ReadFile("maps/ZBS_RRR_" + mapName_ + ".cso", files,
+        if (!ReadFile(TablePath(classic, "ZBS_RRR_", mapName_), files,
             *candidate.chaosRoutes, ReadChaosRouteResource, error)) return false;
     }
     auto baseTypes = candidate.monsterTypes;
@@ -279,7 +299,7 @@ bool MapResources::Reload(ResourceFileApi files, ResourceError& error)
 bool MapResources::CheckDifficulty(const DifficultyResources& difficulty, ConfigError& error) const
 {
     error = {};
-    if (!tables_)
+    if (!tables_ || (tables_->rulesProfile == RulesProfile::Classic) != difficulty.Classic())
     {
         error.message = "monster difficulty requires loaded map types";
         return false;
@@ -291,7 +311,8 @@ bool MapResources::CheckDifficulty(const DifficultyResources& difficulty, Config
 bool MapResources::ApplyDifficulty(const DifficultyResources& difficulty, ConfigError& error)
 {
     error = {};
-    if (!tables_ || tables_->monsterTypes.rows.size() != baseMonsterTypes_.rows.size())
+    if (!tables_ || (tables_->rulesProfile == RulesProfile::Classic) != difficulty.Classic() ||
+        tables_->monsterTypes.rows.size() != baseMonsterTypes_.rows.size())
     {
         error.message = "monster difficulty requires the original map type records";
         return false;

@@ -79,7 +79,8 @@ DWORD Spawn(Handle& process,Shared& shared,Desktop& desktop,const Settings& s,co
     args+=L" -port "+std::to_wstring(s.gameBase+i)+L" -sport "+std::to_wstring(s.steamBase+i)+
         L" -maxplayers "+std::to_wstring((std::max)(2u,unsigned(room.limit)))+
         L" -csol_game_mode 2 -csol_scenario_map_id "+std::to_wstring(map.ticket)+
-        L" -bs_room_grade "+std::to_wstring(room.grade)+L" -bs_room_control "+
+        L" -bs_room_grade "+std::to_wstring(room.grade)+
+        (room.classic?L" -bs_room_classic":L"")+L" -bs_room_control "+
         std::to_wstring(std::uintptr_t(shared.mapping.value))+
         (s.localTest?L" +sv_lan 1":L" +sv_lan 0")+L" +map "+fs::path(map.bsp).wstring();
     if (Plain(game/"cstrike/goldcraft-runtime.cfg")) args+=L" +exec goldcraft-runtime.cfg";
@@ -155,7 +156,7 @@ void Manage(Worker& w,const Settings& s,Listing room) {
     Handle child;
     auto pid=Spawn(child,shared,desktop,s,room);
     const auto ticket=unsigned(Maps[room.map].ticket),port=s.gameBase+room.number-1;
-    std::printf("Slot %u pid %lu starting on 127.0.0.1:%u, ticket %u grade %u.\n",room.number,pid,port,ticket,room.grade);
+    std::printf("Slot %u pid %lu starting on 127.0.0.1:%u, ticket %u grade %u classic %u.\n",room.number,pid,port,ticket,room.grade,room.classic);
     Tick start=Now(),last=start,quit=0;
     unsigned pulse=0;
     bool published=false,failure=false;
@@ -164,7 +165,8 @@ void Manage(Worker& w,const Settings& s,Listing room) {
         auto live=shared.status->live.load();
         auto seen=shared.status->pulse.load();
         if (seen!=pulse) {pulse=seen;last=now;}
-        if (live==0xffffffffu || now-last>120000) failure=true;
+        if (live==0xffffffffu || now-last>120000 ||
+            (live && WorkerStatus::Classic(live)!=bool(room.classic))) failure=true;
         if (!published && live && live!=0xffffffffu && pulse>=2 && !w.stop && !failure) {
             bool matches=(live>>16)==ticket && (live&255)==room.grade;
             bool binding=OwnedPort(pid,port);

@@ -129,7 +129,7 @@ bool CCSOLMonsterDeathOwner::AwardKillMoney(CSOLMonsterDeathCall& call,
         attacker = dynamic_cast<CBasePlayer*>(player.Get<CBaseEntity>());
         const auto* victim = call.Current();
         if (!attacker || !victim) return false;
-        if (victim->Slot() < CCSOLMonsterPool::Capacity)
+        if (!state->Classic() && victim->Slot() < CCSOLMonsterPool::Capacity)
             money = CSOL_LimitZombieKillMoney(*victim->Type(), money, m_map.AppliedDifficulty().value_or(1));
         const auto balance = static_cast<std::int64_t>(attacker->m_iAccount) + money;
         if (balance < std::numeric_limits<int>::min() || balance > std::numeric_limits<int>::max())
@@ -161,8 +161,11 @@ bool CCSOLMonsterDeathOwner::ExecuteDeath(CCSOLScenarioMonster& monster,
     const CSOLMonsterDeathArguments& arguments)
 {
     if (!m_error.message.empty()) return false;
-    if (monster.Pool() != &m_pool || !m_map.Tables() ||
-        (m_map.Tables()->scenarioType != 0 && m_map.Tables()->scenarioType != 1) || m_mapId <= 0)
+    const auto* tables = m_map.Tables();
+    const bool chaos = tables && tables->scenarioType == 4 &&
+        tables->rulesProfile == csol::scenario::RulesProfile::Classic;
+    if (monster.Pool() != &m_pool || !tables ||
+        (tables->scenarioType != 0 && tables->scenarioType != 1 && !chaos) || m_mapId <= 0)
     {
         m_error.message = "scenario death owner requires the selected mode15/subtype0-or-1 map and pool";
         return false;

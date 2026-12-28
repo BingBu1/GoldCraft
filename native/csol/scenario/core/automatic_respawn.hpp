@@ -7,6 +7,8 @@
 
 namespace csol::scenario::respawn
 {
+inline constexpr float ClassicDelay = 60.0f; // MP 101F69C0
+
 inline bool TimedSubtype(int subtype)
 {
     switch (subtype)

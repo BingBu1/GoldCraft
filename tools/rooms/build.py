@@ -66,6 +66,8 @@ def build(args):
                  *RAPID.rglob('*.h')])
     if 'layout' in selected:
         files.add(ROOT/'native/csol/client/rooms/layout.hpp')
+    if 'host' in selected:
+        files.update(CORE / name for name in ('classic_maps.hpp', 'classic_upgrades.hpp', 'classic_survival.hpp', 'map_catalog.hpp'))
     for target in selected:
         files.update(targets[target][1])
     artwork = lobby_art(args) if 'link' in selected else None

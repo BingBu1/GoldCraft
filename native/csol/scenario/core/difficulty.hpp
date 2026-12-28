@@ -37,6 +37,9 @@ public:
     // Prepare a different room selection from the captured table. No file I/O
     // and no mutation of the active selection until the round owner commits it.
     bool PrepareSelection(std::uint16_t row, DifficultyResources& output, ConfigError& error) const;
+    // Classic has one map-defined selection and no ZBS_Difficulty override.
+    bool BeginClassic(const MapTables& map, std::uint16_t row, ResourceError& error);
+    bool Classic() const { return classic_; }
     bool BeginMap(std::string_view mapName, std::uint16_t difficulty,
         ResourceFileApi files, ResourceError& error);
     bool Reload(std::string_view mapName, ResourceFileApi files, ResourceError& error);
@@ -52,6 +55,7 @@ private:
     std::optional<DifficultyTable> table_;
     std::string path_;
     std::uint16_t difficulty_{};
+    bool classic_{};
     DifficultyState state_{DifficultyState::Empty};
 };
 }

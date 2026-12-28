@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_consumables_host.h"
+#include "../../../scenario/core/classic_damage.hpp"
 #include "scenario_player_runtime.h"
 #include "scenario_runtime.h"
 #include <cmath>
@@ -72,19 +73,20 @@ bool RecoveryReady(const Binding& binding, const Effect& effect)
 {
     const auto& value = binding.snapshot.value;
     auto* player = binding.handle.Get<CBasePlayer>();
-    if (!player || !binding.snapshot.runtime->recoveryNotice || value.terminating ||
+    if (!player || value.classic != binding.session->Difficulty().Classic() ||
+        (!value.classic && !binding.snapshot.runtime->recoveryNotice) || value.terminating ||
         !value.useItemsEnabled || player->pev->deadflag != DEAD_NO ||
         !std::isfinite(effect.amount) || effect.amount <= 0) return false;
     const float health = player->pev->health;
     float maximum = player->pev->max_health;
-    if (binding.state->profile.weaponEffectsBlocked21F2)
+    if (!value.classic && binding.state->profile.weaponEffectsBlocked21F2)
     {
         if (!binding.state->specialRecoveryMaximum) return false;
         maximum = *binding.state->specialRecoveryMaximum;
     }
     if (!std::isfinite(health) || !std::isfinite(maximum) || health <= 0 || maximum <= health ||
         value.health != health || value.maximumHealth != maximum) return false;
-    const float expected = effect.item == Item::Recovery30 ? maximum * 0.3f : maximum - health;
+    const float expected = RecoveryAmount(value, effect.item);
     return std::isfinite(expected) && effect.amount == expected;
 }
 
@@ -165,6 +167,19 @@ Applied SdkHost::Apply(const Effect& effect) noexcept
             return Applied::Indeterminate;
         if (effect.item == Item::Revival) return gateway_.ApplyRevival(effect);
         if (effect.item == Item::Retry) return gateway_.ApplyRetry(effect);
+        if (binding.snapshot.value.classic)
+        {
+            // 101F6360. This is a direct item write, independent of the
+            // modern character's healing bonuses and recovery block timer.
+            auto* vars = binding.snapshot.entity->pev;
+            const bool full = effect.item == Item::Recovery100;
+            vars->health = full ? vars->max_health : classic::Recovery30(vars->health, vars->max_health);
+            const auto messages = binding.session->Messages();
+            messages.SendClassicRecoverySound(binding.handle.Get());
+            if (binding.Current()) messages.SendClassicRecovery(binding.handle.Get(), full);
+            // An interrupted HUD update cannot undo a completed health write.
+            return Applied::Yes;
+        }
         CSOLPlayerRecoveryCall call(binding.snapshot.runtime, binding.handle,
             [](const void* context) { return static_cast<const Binding*>(context)->Current(); }, &binding);
         bool applied{};

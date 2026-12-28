@@ -53,7 +53,7 @@ bool ReadDropItemResource(std::span<const std::byte> encoded, std::int32_t diffi
 class DropItemResources
 {
 public:
-    bool Load(std::int32_t difficulty, ResourceFileApi files, ResourceError& error);
+    bool Load(std::int32_t difficulty, ResourceFileApi files, ResourceError& error, bool classic = false);
     bool PrepareSelection(std::int32_t difficulty, DropItemResources& output, ConfigError& error) const;
     bool Clear();
     const DropItemTable& Rules() const { return rules_; }

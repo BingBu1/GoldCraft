@@ -65,11 +65,12 @@ struct Room {
 class Lobby {
     Id nextRoom_{},nextPlayer_{};
     Grades grades_;
+    MapMask classicMaps_;
     Byte capacity_;
     std::array<Room,MaxRooms> rooms_{};
     bool Settings(const Request& q) const {
-        return q.limit>=1 && q.limit<=MaxMembers && q.map<grades_.size() &&
-            q.grade && q.grade<=grades_[q.map] && Valid(q.title) && Valid(q.password,true);
+        return q.limit>=1 && q.limit<=MaxMembers && ValidSelection(grades_,classicMaps_,q.map,q.grade,q.classic) &&
+            Valid(q.title) && Valid(q.password,true);
     }
     Result Apply(Member& m,const Request& q,Tick now) {
         if (q.op==Op::Close || q.op==Op::Leave) {
@@ -88,7 +89,7 @@ class Lobby {
                 if (r.info.phase!=Phase::Empty) continue;
                 do { ++nextRoom_; } while (!nextRoom_ || Find(nextRoom_));
                 r.info={nextRoom_,m.player.id,q.title,Byte(i+1),q.map,q.grade,q.limit,0,
-                        Byte(!Read(q.password).empty()),Phase::Waiting};
+                        Byte(!Read(q.password).empty()),Phase::Waiting,q.classic};
                 r.password=q.password;
                 r.since=now;
                 r.Add(m);
@@ -141,6 +142,7 @@ class Lobby {
             info.map=q.map;
             info.title=q.title;
             info.grade=q.grade;
+            info.classic=q.classic;
             info.limit=q.limit;
             if (q.unlock) {r.password={};info.locked=0;}
             else if (!Read(q.password).empty()) {r.password=q.password;info.locked=1;}
@@ -155,7 +157,8 @@ class Lobby {
         return Result::Ok;
     }
 public:
-    Lobby(Grades grades,Byte capacity):grades_(grades),capacity_(std::clamp<Byte>(capacity,1,MaxRooms)){}
+    Lobby(Grades grades,Byte capacity,MapMask classicMaps=0):
+        grades_(grades),classicMaps_(classicMaps),capacity_(std::clamp<Byte>(capacity,1,MaxRooms)){}
     std::span<Room> Rooms() { return {rooms_.data(),capacity_}; }
     Room* Find(Id id) {
         if (id) for (auto& r:Rooms()) if (r.info.id==id && r.Active()) return &r;
@@ -185,6 +188,7 @@ public:
         v.sequence=++m.sequence;
         v.self=m.player.id;
         v.grades=grades_;
+        v.classicMaps=classicMaps_;
         v.capacity=capacity_;
         if (auto* r=Find(m.room)) {
             v.current=r->info;

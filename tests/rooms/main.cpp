@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "identity.hpp"
+#include "worker_status.hpp"
 #include <cstdio>
 #include <vector>
 
@@ -9,7 +10,7 @@ int checks;
 int main() try {
     Winsock ws;
     Grades grades; grades.fill(6);
-    Lobby lobby(grades,2);
+    Lobby lobby(grades,2,1u<<1);
     Member host,guest,other,fourth;
     Request req;
     Set(req.name,"测试队员");
@@ -49,7 +50,25 @@ int main() try {
     req.password={};
     CHECK(act(host,Op::Change,first)==Result::Ok && Read(lobby.Find(first)->password)=="updated");
     CHECK(act(fourth,Op::Ready,first)==Result::Ok);
+    // The mode belongs to the waiting room, not the person or a global grade.
+    req.classic=1;
+    CHECK(act(host,Op::Change,first)==Result::Invalid && fourth.player.ready);
+    req.grade=1;req.map=0;
+    CHECK(act(host,Op::Change,first)==Result::Invalid && fourth.player.ready);
+    req.map=1;req.classic=2;
+    CHECK(act(host,Op::Change,first)==Result::Invalid && fourth.player.ready);
+    req.classic=1;
+    CHECK(act(fourth,Op::Change,first)==Result::Denied);
+    CHECK(act(host,Op::Change,first)==Result::Ok && !fourth.player.ready);
+    CHECK(lobby.Snapshot(fourth).current.classic==1 && !lobby.Snapshot(other).current.classic);
+    CHECK(act(host,Op::Start,first)==Result::NotReady);
+    CHECK(act(fourth,Op::Ready,first)==Result::Ok);
     CHECK(act(host,Op::Start,first)==Result::Ok);
+    req.classic=0;
+    CHECK(act(host,Op::Change,first)==Result::Busy && lobby.Snapshot(fourth).current.classic);
+    CHECK(WorkerStatus::Classic(WorkerStatus::Scene(16074,1,1,true)));
+    CHECK(!WorkerStatus::Classic(WorkerStatus::Scene(16074,1,7)));
+    CHECK((WorkerStatus::Scene(16074,1,1,true)>>16)==16074);
     CHECK(act(host,Op::Start,first)==Result::Busy);
     CHECK(act(host,Op::Transfer,first,fourth.player.id)==Result::Ok);
     CHECK(act(fourth,Op::Kick,first,host.player.id)==Result::Ok && host.result==Result::Kicked);
@@ -59,7 +78,17 @@ int main() try {
     auto n=Encode(v,packet);
     View decoded;
     CHECK(Decode({packet.data(),n},decoded) && decoded.count==2);
+    CHECK(decoded.list[0].classic==1 && !decoded.list[1].classic && decoded.classicMaps==(1u<<1));
     for (unsigned i=0;i<n;++i) CHECK(!Decode({packet.data(),i},decoded));
+    for (unsigned kind=0;kind<5;++kind) {
+        auto bad=v;
+        if (kind==0) bad.list[0].classic=2;
+        if (kind==1) bad.list[0].grade=2;
+        if (kind==2) bad.version=1;
+        if (kind==3) bad.classicMaps=0;
+        if (kind==4) bad.classicMaps|=1u<<30;
+        CHECK(Encode(bad,packet)==n && !Decode({packet.data(),n},decoded));
+    }
     CHECK(act(fourth,Op::Leave,first)==Result::Ok && !lobby.Find(first));
     CHECK(lobby.Rooms()[0].info.phase==Phase::Closing);
     CHECK(act(guest,Op::Join,first)==Result::Gone);

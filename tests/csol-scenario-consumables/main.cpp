@@ -222,6 +222,98 @@ void ContinuationTiming()
     Check(clock.InitializeBudget(0, true) && !clock.Begin(260, 1, true), "zero limit denies retry");
 }
 
+void ClassicMedicines()
+{
+    for (bool fullFirst : {false, true})
+    {
+        Fixture f;
+        f.Inventory();
+        auto& p = f.game.players[1];
+        p.classic = true;
+        p.health = 47.25f; p.maximumHealth = 180;
+        const auto* first = fullFirst ? "zbs10" : "zbs3";
+        const auto* second = fullFirst ? "zbs3" : "zbs10";
+        Check(f.service.Command(1, "useitem", first) == UseResult::Queued, "classic medicine queued");
+        const auto notice = f.Result(f.database.requests.back());
+        f.service.Receipt(notice);
+        f.service.Receipt(notice);
+        Check(f.game.effects.size() == 1 && p.health == (fullFirst ? 180.f : 101.25f),
+            "actual classic maximum and fractional health, one heal");
+        const auto n = f.game.hud.size();
+        Check(n >= 2 && f.game.hud[n-1].item != f.game.hud[n-2].item &&
+            f.game.hud[n-1].cooldown == 60 && f.game.hud[n-2].cooldown == 60 &&
+            f.game.hud[n-1].count == 10 && f.game.hud[n-2].count == 9,
+            "both timers update but only the consumed quantity changes");
+        f.service.Pump();
+        f.NextLife();
+        p.health = 47.25f; p.now = 120;
+        f.game.hud.clear();
+        Check(f.service.Replay(1) && f.game.hud.size() == 4 && f.game.hud[0].cooldown == 40 &&
+            f.game.hud[1].cooldown == 40 && f.game.effects.size() == 1, "replay retains both deadlines without healing");
+        p.now = 160;
+        Check(f.service.Command(1, "useitem", second) == UseResult::Rejected &&
+            f.service.Command(1, "useitem", first) == UseResult::Rejected && f.database.requests.size() == 5,
+            "classic shared deadline is strictly earlier than now");
+        p.now = 160.01f;
+        Check(f.service.Command(1, "useitem", second) == UseResult::Queued, "other medicine eligible after deadline");
+        f.service.Receipt(f.Result(f.database.requests.back()));
+        Check(f.game.effects.size() == 2 && p.health == (fullFirst ? 101.25f : 180.f), "other medicine heals");
+    }
+    Fixture modern;
+    modern.Inventory();
+    Check(modern.service.Command(1, "useitem", "zbs3") == UseResult::Queued, "modern recovery queued");
+    modern.service.Receipt(modern.Result(modern.database.requests.back()));
+    modern.service.Pump();
+    modern.game.players[1].now = 103;
+    Check(modern.service.Command(1, "useitem", "zbs10") == UseResult::Queued,
+        "modern medicine deadlines stay independent");
+}
+
+void ClassicRevival()
+{
+    for (int subtype : {0, 1, 4})
+    {
+        Fixture f; f.Inventory();
+        auto& p = f.game.players[1];
+        p.classic = true; p.subtype = subtype; p.deadflag = 2; p.health = 0;
+        p.deathTime = 100; p.now = 115;
+        p.baseTotalLevel = 0; p.difficultyColumn6 = std::numeric_limits<float>::quiet_NaN();
+        f.service.DeathFrame(1, 0);
+        if (subtype == 0)
+        {
+            p.now = 190; f.service.DeathFrame(1, ReloadButton);
+            Check(f.game.effects.empty() && f.game.clocks.empty() && f.game.unavailable == 1 &&
+                f.database.requests.size() == 4, "classic survival has no timed or paid revival");
+            continue;
+        }
+        Check(f.game.clocks.size() == 1 && f.game.clocks.back().seconds == 45, "classic pursuit waits sixty seconds");
+        p.now = 159.99f;
+        f.service.DeathFrame(1, ReloadButton, false);
+        Check(f.database.requests.size() == 5 && f.game.effects.empty(), "paid revival submitted before deadline");
+        p.now = 160;
+        f.service.Receipt(f.Result(f.database.requests.back()));
+        Check(f.game.effects.empty() && f.database.requests.back().operation == db::Operation::RefundDebit,
+            "free deadline refunds a late paid receipt");
+        f.service.DeathFrame(1, ReloadButton);
+        f.service.DeathFrame(1, ReloadButton);
+        Check(f.game.effects.size() == 1 && f.game.effects.back().automatic && p.deadflag == 0 &&
+            f.database.requests.size() == 6, "one free spawn at equality");
+    }
+    Fixture g; g.Inventory();
+    auto& q = g.game.players[1];
+    q.classic = true; q.deadflag = 2; q.health = 0; q.maximumHealth = 900;
+    g.service.DeathFrame(1, ReloadButton, false);
+    g.service.Receipt(g.Result(g.database.requests.back()));
+    g.service.Pump();
+    Check(q.health == 900 && g.game.hud.back().cooldown == 180, "paid revival restores purchased health");
+    q.deathTime = 250; q.deadflag = 2; q.health = 0; q.now = 279.99f;
+    g.service.DeathFrame(1, ReloadButton, false);
+    Check(g.database.requests.size() == 5, "paid cooldown blocks before the 180 second deadline");
+    q.now = 280;
+    g.service.DeathFrame(1, ReloadButton, false);
+    Check(g.database.requests.size() == 6, "paid revival becomes eligible at equality");
+}
+
 void HealingAndReplay()
 {
     Fixture f;
@@ -487,6 +579,7 @@ void CompensationAndQuantity()
 }
 int main()
 {
+    ClassicMedicines(); ClassicRevival();
     OriginalArithmetic(); ContinuationTiming(); HealingAndReplay(); RefundAfterLifecycle(); FailuresAndOrdering();
     RespawnAndRetry(); FailClosedAndReentrancy(); BoxAndDeadline(); CompensationAndQuantity(); GateOwnsAutomaticRespawn();
     std::printf("%d checks, %d failures\n", checks, failures);

@@ -22,7 +22,8 @@ from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ESP
 
 ROOT = Path(__file__).resolve().parent.parent
 CLIENT_SHA = 'b434b1c09b10b011be6c42e4154955da0c3ca46e95746988ebea1aa316a2a9f2'
-CONSUMERS = ('scenario_monster_rewards.cpp', 'scenario_death_owner.cpp', 'scenario_wall_rewards.cpp')
+CONSUMERS = ('scenario/monsters/scenario_monster_rewards.cpp', 'scenario/core/scenario_death_owner.cpp',
+             'scenario/core/scenario_wall_rewards.cpp')
 
 
 def digest(path):
@@ -71,6 +72,13 @@ int main(){
     Emit("scenario-initial",123,CSOL_AccountStartMoney(800),16000,0,RT_PLAYER_JOIN,1,-1,true);
     Emit("scenario-reset",28000,CSOL_AccountStartMoney(1000),16000,0,RT_PLAYER_RESET,2,-1,true);
     Emit("scenario-spec-join",28000,CSOL_AccountStartMoney(16000),16000,0,RT_PLAYER_SPEC_JOIN,1,-1,true);
+    clearedClassicRounds=1;
+    Emit("classic-join",1500,CSOL_AccountStartMoney(800),16000,0,RT_PLAYER_JOIN,1,-1,true);
+    clearedClassicRounds=2;
+    Emit("classic-spectator",1500,CSOL_AccountStartMoney(800),16000,0,RT_PLAYER_SPEC_JOIN,1,-1,true);
+    clearedClassicRounds=25;
+    Emit("classic-join-cap",100,CSOL_AccountStartMoney(800),16000,0,RT_PLAYER_SPEC_JOIN,1,-1,true);
+    clearedClassicRounds=0;
     Emit("scenario-above-native-cap",15900,500,16000,1,RT_NONE,1,0,true);
     Emit("scenario-partial-cap",31900,500,16000,1,RT_NONE,1,1,true);
     Emit("scenario-at-cap",32000,500,16000,1,RT_NONE,1,2,true);
@@ -168,6 +176,8 @@ def main():
         'join-no-message': (800, [], []), 'reset-no-delta': (800, [677], [0]),
         'scenario-initial': (7500, [], []), 'scenario-reset': (7500, [-20500, 0], [0, 0]),
         'scenario-spec-join': (7500, [-20500], [0]),
+        'classic-join': (8500, [], []), 'classic-spectator': (9500, [8000], [0]),
+        'classic-join-cap': (32000, [31900], [0]),
         'scenario-above-native-cap': (16400, [500], [1]),
         'scenario-partial-cap': (32000, [100], [1]), 'scenario-at-cap': (32000, [0], [0]),
         'scenario-purchase': (1500, [-6000], [1]), 'scenario-negative-clamped': (0, [-100], [1]),

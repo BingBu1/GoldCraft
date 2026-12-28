@@ -66,6 +66,7 @@
 #include "../../../scenario/core/continuation.hpp"
 #include "../../../scenario/core/map_catalog.hpp"
 #include "../../../scenario/core/classic_survival.hpp"
+#include "../../../scenario/core/classic_maps.hpp"
 #include "../../../scenario/core/player_defense.hpp"
 #include "interface.h"
 #include "../../../../include/goldcraft/csol_scenario_admin_api.hpp"
@@ -381,6 +382,15 @@ public:
         if (const auto* progress = upgrades ? upgrades->State() : nullptr)
             value.baseTotalLevel = progress->level;
         csol::scenario::ConfigError error;
+        if (session->Difficulty().Classic())
+        {
+            // 101F6360 / 101F69C0: fixed respawn deadline and a shared
+            // recovery deadline. No Ver2 level or addon modifies these.
+            value.classic = true;
+            value.cooldown.difficultyColumn7 = 1;
+            value.maximumHealth = player->pev->max_health;
+            return true;
+        }
         if (!session->Difficulty().Parameter(15, 6, value.difficultyColumn6, error) ||
             !session->Difficulty().Parameter(15, 7, value.cooldown.difficultyColumn7, error)) return false;
         // MP 107AA390: component12 level > 1 adds (level-1) * "<key>Add".
@@ -1686,6 +1696,12 @@ public:
                 player.AddAccount(CSOL_AccountStartMoney(int(startmoney.value)), RT_PLAYER_RESET, false);
                 if (!current() || handle.Get<CBaseEntity>() != &player) return;
             }
+            else if (session->Difficulty().Classic() && pending && displayRound > 0)
+            {
+                // MP 1010B3B0 tests deadflag before respawning players.
+                player.AddAccount(player.pev->deadflag == DEAD_NO ? 2000 : 1000, RT_NONE, true);
+                if (!current() || handle.Get<CBaseEntity>() != &player) return;
+            }
             if (!PreparePlayer(player) || !current() || handle.Get<CBaseEntity>() != &player) return;
             player.m_iNumSpawns = 0;
             player.m_bTeamChanged = false;
@@ -2097,7 +2113,8 @@ public:
         const auto* progress = upgrades ? upgrades->State() : nullptr;
         float difficulty{}, delay{};
         csol::scenario::ConfigError error;
-        if (!progress || !session->Difficulty().Parameter(15, 6, difficulty, error) ||
+        if (session->Difficulty().Classic()) delay = csol::scenario::respawn::ClassicDelay;
+        else if (!progress || !session->Difficulty().Parameter(15, 6, difficulty, error) ||
             !csol::scenario::respawn::Delay(progress->level, difficulty, delay))
         {
             if (current()) CSOL_RejectGameRules("Scenario automatic revival has no valid level/difficulty.");
@@ -2261,6 +2278,12 @@ public:
             (player.pev->flags & (FL_SPECTATOR | FL_FAKECLIENT | FL_DORMANT | FL_KILLME))) return;
         const auto environment = m_runtime->environment;
         if (environment) environment->SelectNightFlashlight(player);
+    }
+    bool ClassicPurchasesOpen() const
+    {
+        return Ready() && m_runtime->session->Difficulty().Classic() && IsGameStarted() &&
+            m_phase == Phase::Playing && !m_bRoundTerminating && !m_restarting &&
+            !m_completing && !m_applyingFinish && !m_replaySettings;
     }
     bool CanBuyThroughoutScenario() const
     {
@@ -2663,10 +2686,19 @@ private:
             std::string_view(reinterpret_cast<const char*>(bytes.get()), length), catalog, error))
             return false;
         csol::scenario::AppendHostEventMaps(catalog); // user-approved event-map identity
-        const auto mapId = selectedId ? selectedId : catalog.UniqueMapId(name);
+        auto mapId = selectedId ? selectedId : catalog.UniqueMapId(name);
         if (!mapId) return false;
+        if (m_runtime->session->Difficulty().Classic())
+        {
+            if (!selectedId && *mapId >= 74 && *mapId <= 76) *mapId += 16000;
+            const auto* original = csol::scenario::FindClassicMap(*mapId);
+            if (!original || !g_engfuncs.pfnGetFileSize || !csol::scenario::ClassicFilesPresent(*original,
+                [&](const char* file) { return current() && g_engfuncs.pfnGetFileSize(file) > 0; }) ||
+                !current()) return false;
+        }
         const auto* variant = csol::scenario::FindSurvivalMapVariant(*mapId);
-        if (variant && std::string_view(name) != variant->tableName) return false;
+        if (variant && std::string_view(name) != variant->tableName &&
+            (selectedId || std::string_view(name) != variant->bsp)) return false;
         const char* bsp = variant ? variant->bsp : name;
         const auto* row = catalog.Find(variant ? variant->mapId : *mapId);
         if (!row || row->fileName != bsp || !CCSOLScenarioGameplay::SupportsMap(bsp, row->scenarioType))
@@ -3435,7 +3467,8 @@ CGameRules* CSOL_CreateGameRules()
     {
         // Explicit host mode2 -> ordinary Ver2 selection, established by
         // MP11434C23. No catalog subtype or unprepared mode supplies this value.
-        auto* rules = new CCSOLScenarioRules(csol::scenario::RulesProfile::StandardVer2);
+        auto* rules = new CCSOLScenarioRules(CSOL_ClassicScenario() ?
+            csol::scenario::RulesProfile::Classic : csol::scenario::RulesProfile::StandardVer2);
         auto record = std::make_shared<CSOLScenarioRulesRecord>();
         record->rules = rules;
         record->runtime = rules->Runtime();
@@ -3481,6 +3514,23 @@ bool CSOL_ReadChallengePhase(const std::shared_ptr<CCSOLScenarioRuntime>& runtim
     if (!scope.Scenario() || !scope.Current() || !runtime || runtime->Closing()) return false;
     auto* rules = dynamic_cast<CCSOLScenarioRules*>(scope.Rules());
     return rules && rules->Runtime() == runtime && rules->ReadCustomTime(output);
+}
+
+std::int16_t CSOL_ClassicClearedRounds()
+{
+    const auto* rules = dynamic_cast<const CCSOLScenarioRules*>(g_pGameRules);
+    if (!rules) return 0;
+    const auto runtime = rules->Runtime();
+    // RoundClear increments CT wins even on routes where the physical room
+    // and visible stage differ. A retry only clears the opposing score.
+    return !runtime->Closing() && runtime->RuleProfile() == csol::scenario::RulesProfile::Classic
+        ? rules->m_iNumCTWins : 0;
+}
+
+bool CSOL_ClassicPurchasesOpen()
+{
+    const auto* rules = dynamic_cast<CCSOLScenarioRules*>(g_pGameRules);
+    return rules && rules->ClassicPurchasesOpen();
 }
 
 bool CSOL_ScenarioCanBuy()
@@ -4054,14 +4104,23 @@ public:
         const auto* tables = session->Map().Tables();
         const auto& difficulty = session->Difficulty();
         if (!tables || !tables->mapId || !tables->difficultyLimit ||
-            difficulty.State() != csol::scenario::DifficultyState::Ready || !difficulty.Table()) return false;
+            difficulty.State() != csol::scenario::DifficultyState::Ready) return false;
+        const int id = room ? session->Map().LoadedTicket().value_or(*tables->mapId) : *tables->mapId;
+        if (difficulty.Classic())
+        {
+            // The room protocol carries a separate mode bit. Pawn uses a
+            // zero-size grade range so map votes and replays still have an ID.
+            const int grade = room ? 1 : 0;
+            output = {id, grade, grade, grade};
+            return true;
+        }
+        if (!difficulty.Table()) return false;
         const int maximum = std::min(*tables->difficultyLimit,
             static_cast<int>(difficulty.Table()->source.records.size()) - 1);
         if (maximum < 1 || maximum > 7 || !difficulty.SelectedRow() || difficulty.SelectedRow() > maximum)
             return false;
         std::uint16_t requested{};
         if (!CSOL_RequestedScenarioDifficulty(requested) || requested > maximum) requested = 0;
-        const int id = room ? session->Map().LoadedTicket().value_or(*tables->mapId) : *tables->mapId;
         output = {id, difficulty.SelectedRow(), requested, maximum};
         return true;
     }

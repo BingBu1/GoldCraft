@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_wall_rewards.h"
+#include "../../../scenario/core/difficulty.hpp"
 #include "scenario_breakable_guard.h"
+#include "../../../scenario/core/classic_damage.hpp"
+#include <cmath>
 
 #include <bit>
 #include <limits>
@@ -26,6 +29,7 @@ std::shared_ptr<CCSOLScenarioWallRewards> CCSOLScenarioWallRewards::Create(
     auto rules = std::make_shared<CCSOLScenarioWallRewards>();
     if (!csol::scenario::ReadWallRewardSettings(rounds, difficulty, rules->m_settings, error)) return {};
     rules->m_players = std::move(players);
+    rules->m_classic = difficulty.Classic();
     return rules;
 }
 
@@ -43,13 +47,28 @@ bool CCSOLScenarioWallRewards::PlayerDamage(const EHANDLE& player, float input, 
     if (Generation() != generation || !CSOLBreakableScope::Current(nullptr)) return false;
     if (!state || !CurrentPlayer(state, state->generation, player))
         return Fail("scenario wall attacker has no authoritative upgrade state");
+    if (m_classic)
+    {
+        const auto damage = csol::scenario::classic::Damage(input, state->attackLevel, ratio);
+        if (!std::isfinite(damage)) return false;
+        output = damage;
+        return true;
+    }
     return csol::scenario::ResolvePlayerWallDamage(input, ratio, state->attackLevel,
         state->elevenLevelLimit, state->characterFeature, output);
 }
 
 bool CCSOLScenarioWallRewards::MonsterDamage(float input, float ratio, float& output)
 {
-    return m_error.message.empty() && csol::scenario::ResolveMonsterWallDamage(input, ratio, m_monsterLevel, output);
+    if (!m_error.message.empty()) return false;
+    if (m_classic)
+    {
+        const auto damage = csol::scenario::classic::MonsterWallDamage(input, ratio, m_monsterLevel);
+        if (!std::isfinite(damage)) return false;
+        output = damage;
+        return true;
+    }
+    return csol::scenario::ResolveMonsterWallDamage(input, ratio, m_monsterLevel, output);
 }
 
 bool CCSOLScenarioWallRewards::CreditPlayerDamage(const EHANDLE& player, float scaledDamage)
@@ -99,6 +118,7 @@ bool CCSOLScenarioWallRewards::CreditPlayerDamage(const EHANDLE& player, float s
         // then XP. Keep this order for reentrant account and upgrade hooks.
         state->accumulatedDamage = std::bit_cast<std::int16_t>(static_cast<std::uint16_t>(
             static_cast<int>(state->accumulatedDamage) - m_settings.threshold));
+        if (m_classic) continue;
         const bool awarded = m_players->AddExperience(player, experience);
         if (!current()) return false;
         if (!awarded) return Fail("scenario wall experience consumer failed");

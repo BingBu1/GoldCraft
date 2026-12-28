@@ -10,9 +10,11 @@ namespace csol::client { bool HudStyleLevelVisible(); }
 #include <map>
 #include <set>
 #include <source_location>
+#include <stdexcept>
 
 namespace fixture {
-unsigned checks{},failures{},forwards{},styleQueries{};
+unsigned checks{},failures{},forwards{},styleQueries{},medicineSounds{},classicReads{};
+csol::hud_style::Rect weaponBounds{};
 float hudTime=10,hudDraw=1;
 void Check(bool value,const char* text,std::source_location at=std::source_location::current())
 {++checks;if(!value){++failures;std::cerr<<"FAIL "<<at.line()<<' '<<text<<'\n';}}
@@ -45,6 +47,7 @@ struct Surface final:vgui::HudTestSurface
     void DrawSetColor(int r,int g,int b,int a)override{color={r,g,b,a};}
     void DrawTexturedPolygon(vgui::VGuiVertex* v,int n)override
     {Check(n==4,"level uses quad vertices");quads.push_back({current,v[0].GetX(),v[0].GetY(),v[2].GetX(),v[2].GetY(),v[0].GetU(),v[0].GetV(),v[2].GetU(),v[2].GetV(),color,false});}
+    void DrawTexturedRect(int x,int y,int r,int b)override{quads.push_back({current,x,y,r,b,0,0,1,1,color,false});}
     void DrawTexturedRectAdd(int x,int y,int r,int b)override{quads.push_back({current,x,y,r,b,0,0,1,1,color,true});}
     void DrawPrintText(const wchar_t* text,int n)override{texts.emplace_back(text,n);}
 } capture;
@@ -69,10 +72,15 @@ void Draw()
 CreateInterfaceFn Sys_GetFactory(HINTERFACEMODULE){return nullptr;}
 namespace csol::client {
 metahook_api_t* api{};cl_enginefunc_t engine{};
+void* RegisterResourceFont(void*&,const char*,const char*,std::span<const std::byte>,unsigned long*)
+{throw std::runtime_error("unexpected font registration");}
 void SynchronizeSession(){}
 bool HudStyleLevelVisible(){++fixture::styleQueries;return true;}
+hud_style::Rect HudStyleWeaponRegion(){return fixture::weaponBounds;}
 std::vector<std::byte> ReadResource(const char* path)
 {
+    if(!std::strcmp(path,scenario::classic::HudBackground)){++fixture::classicReads;return fixture::Tga(204,85);}
+    if(!std::strcmp(path,scenario::classic::RecoveryTexture)){++fixture::classicReads;return fixture::Tga(128,128);}
     for(const auto& resource:upgrades::Resources)
         if(std::strcmp(path,resource.path)==0)return fixture::Tga(resource.width,resource.height);
     throw std::runtime_error("unexpected level resource");
@@ -125,6 +133,54 @@ int main()
     hudDraw=0;Draw();Check(capture.quads.empty()&&sprites.empty(),"hud_draw0 still hides original level panel");hudDraw=1;
     ResetScenarioUpgrades();Draw();Check(capture.quads.empty()&&sprites.empty()&&ScenarioHudLevel()==-1,"new session does not retain previous level");
     ScenarioUpgradesVideoInit();Check(capture.live.empty(),"fallback textures also release completely");
+    previousMP=Previous;
+    const auto message=[](std::initializer_list<std::uint8_t> data) {
+        std::vector<std::uint8_t> packet(data);
+        return ReceiveLevels("MPToCL",int(packet.size()),packet.data());
+    };
+    engine.pfnPlaySoundByNameAtPitch=[](const char* name,float volume,int pitch) {
+        Check(!std::strcmp(name,"zombi/TD_Buff.wav") && volume==1 && pitch==100,"original item sound");
+        ++medicineSounds;
+    };
+    Check(message({15,1})==73 && !medicineSounds && !ClassicUpgrades(),"no classic audio in another mode");
+    Check(message({27,1,120,0,110,0,2,2})==73 && ClassicUpgrades() && ScenarioHudLevel()==0,
+        "start classic from authoritative packet");
+    Check(message({27,1,120,0,111,0,2,2})==1 && ClassicUpgrades()->attack==2,"reject inconsistent snapshot");
+    weaponBounds={1106,571,170,61};
+    ScenarioUpgradesFrame();Draw();
+    Check(capture.quads.size()==1 && capture.quads.front().texture==classicTexture &&
+        capture.quads.front().bottom+6<=weaponBounds.y && capture.texts.size()==5 &&
+        capture.texts[2]==L"Level 2" && capture.texts[4]==L"110%","classic panel clears the weapon card");
+    const auto resources=capture.live;
+    Check(classicReads==2 && recoveryTexture && classicTexture,"both classic textures acquired exactly once");
+    for(unsigned item=0;item<2;++item)
+    {
+        Check(message({15,1})==1 && medicineSounds==item+1,"one medicine sound per receipt");
+        Check(message({27,4,std::uint8_t(item)})==1,"short medicine action");
+        hudTime+=.25f;
+        Draw();
+        Check(capture.quads.size()==5,"four mirrored recovery quads and the level panel");
+        for(unsigned i=0;i<4 && i<capture.quads.size();++i)
+        {
+            const auto& q=capture.quads[i];
+            Check(q.texture==recoveryTexture && q.u0==(i&1) && q.v0==(i>>1) && q.u1==1-q.u0 && q.v1==1-q.v0 &&
+                q.color==(item ? std::array<int,4>{190,224,114,255} : std::array<int,4>{255,251,143,255}),
+                "correct full or partial medicine overlay");
+        }
+        hudTime+=.25f;
+        Check(message({27,4,std::uint8_t(item),0,0,112,66,10,0})==73,"inventory sync forwarded");
+        Draw();
+        Check(capture.quads.size()==1 && medicineSounds==item+1,"no replay or stale overlay at deadline");
+    }
+    Check(message({27,1,132,3,244,1,41,41})==73,"both levels max");
+    for(int i=0;i<100;++i){ScenarioUpgradesFrame();Draw();}
+    Check(classicReads==2 && capture.live==resources && capture.texts.size()==5 &&
+        capture.texts[2]==L"Level MAX" && capture.texts[3]==L"Level MAX" && capture.texts[4]==L"500%",
+        "steady state reuses both images and displays both caps");
+    SendLevel(7);
+    Check(!ClassicUpgrades() && ScenarioHudLevel()==7 && !recoveryEnd,"modern state replaces classic values");
+    ScenarioUpgradesVideoInit();
+    Check(capture.live.empty(),"both classic images released");
     privateFont=nullptr;surface=nullptr;
     std::cout<<"hud_style_level checks="<<checks<<" failures="<<failures<<'\n';return failures?1:0;
 }

@@ -31,6 +31,7 @@ struct Snapshot
     std::vector<int> weapons;       // [2..4] 44-byte records, id field only
     std::array<int, MAX_AMMO_SLOTS> ammo{}; // native save block
     std::vector<std::pair<std::string, int>> namedAmmo;
+    bool classic{};
     bool upgrades{};                // ZS record 108F6870
     std::array<csol::scenario::UpgradeAttribute, 5> attributes{};
     int experience{};               // record +92
@@ -103,6 +104,7 @@ void CSOL_ChapterCarryCapture(CCSOLScenarioRuntime& runtime)
             state && state->State())
         {
             snapshot.upgrades = true;
+            snapshot.classic = state->Classic();
             snapshot.attributes = state->State()->attributes;
             snapshot.experience = state->State()->experience;
         }
@@ -183,8 +185,16 @@ void CSOL_ChapterCarryRestore(CCSOLScenarioRuntime& runtime, CBasePlayer& player
     // 108F7AF0
     if (snapshot.upgrades && runtime.session)
         if (const auto players = runtime.session->Players())
-            if (const auto state = players->Upgrades(handle))
-                state->RestoreProgress(snapshot.attributes, snapshot.experience);
+            if (const auto state = players->Upgrades(handle); state && state->Classic() == snapshot.classic)
+            {
+                if (!state->RestoreProgress(snapshot.attributes, snapshot.experience))
+                {
+                    if (current()) ALERT(at_warning, "[CSOL] Scenario chapter could not restore player upgrades\n");
+                    return;
+                }
+                if (snapshot.classic && snapshot.dead && current())
+                    player.pev->health = player.pev->max_health;
+            }
     if (!current()) return;
     // Spawn tail: health = max(1, restored health).
     player.pev->health = std::fmax(1.0f, player.pev->health);

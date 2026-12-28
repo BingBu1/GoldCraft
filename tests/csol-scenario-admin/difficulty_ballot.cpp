@@ -157,6 +157,13 @@ struct Ballot
 
 void Exercise()
 {
+    {
+        Ballot v; v.h.active=0; v.h.maximum=0; v.h.pending=0;
+        v.h.players[1].userid=1; v.Start();
+        Check(!v.h.task && v.h.notice.find("经典难度") != std::string::npos &&
+            !v.h.requests && !v.h.replays && !v.h.players[1].deliveries,
+            "classic room rejects manual votes without starting or scheduling a ballot");
+    }
     { Ballot v(1); Check(!v.h.hook && v.h.command.empty() && *v.published == -1, "ordinary CS has no difficulty ballot"); }
     {
         Ballot v(2, "100130"); v.h.players[1].userid = 1; v.Start();

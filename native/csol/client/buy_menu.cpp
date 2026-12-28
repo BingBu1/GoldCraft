@@ -7,6 +7,8 @@
 #include "../menu_layout.hpp"
 #include "overlay_layers.hpp"
 #include "buy_menu.hpp"
+#include "hud_style.hpp"
+#include "scenario/core/scenario_upgrades.hpp"
 #include "command_chain.hpp"
 #include "weapons/weapon_inventory.hpp"
 #include "../buy_menu.hpp"
@@ -26,8 +28,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
 #include <ostream>
 #include <cwctype>
+#include <cwchar>
 #include <memory>
 #ifdef min
 #undef min
@@ -39,6 +43,7 @@
 namespace csol::client {
 namespace {
 using namespace csol::buy;
+namespace classic = csol::scenario::classic;
 vgui::ISurface* surface{};
 vgui::ISchemeManager* schemes{};
 vgui::IInput* input{};
@@ -61,6 +66,20 @@ bool arsenalCatalog{};
 const char* MenuResource(bool) { return negotiatedMenuResource; }
 bool capability{},equipmentCatalog{},loaded{},visible{},catalogReady{},swallowMouse{},restoreMouse{};
 bool inputSuspended{};
+bool classicOffer{};
+constexpr int ClassicFirst = 42;
+constexpr MenuRect ClassicRow(int row) { return {375, 230 + row * 33, 210, 30}; }
+constexpr classic::Stat ClassicStat(int row)
+{
+    return row ? classic::Stat::Attack : classic::Stat::Health;
+}
+struct ClassicLine
+{
+    wchar_t level[24]{}, value[32]{};
+    int displayed{};
+};
+std::array<ClassicLine,2> classicLines{};
+unsigned upgradeRequests{};
 MenuButtonInput leftInput,rightInput;
 int team=2;
 cvar_t* favoriteCvars[2]{};
@@ -130,7 +149,7 @@ void RestoreMouse()
 void Close(bool gameplay=true)
 {
     const bool hadMenu=visible;
-    visible=false;catalogReady=false;
+    visible=false;catalogReady=false;classicOffer=false;
     if(menuLayer)menuLayer->SetVisible(false);
     if(!hadMenu)return;
     hover=-1;swallowMouse=true;inputSuspended=false;leftInput.Reset();rightInput.Reset();
@@ -164,6 +183,7 @@ void Refresh()
 {
     if(++request==0)++request;
     submittedPurchases[request]=0;
+    classicOffer=false;
     offers.clear();priceText.clear();catalogReady=false;rowsCategory=-2;
     requestedAt=engine.GetClientTime();std::string command="csol_buy_menu "+std::to_string(request)+"\n";engine.pfnServerCmd(command.data());
 }
@@ -234,6 +254,46 @@ void Purchase(const Item& item)
     // stack. A later authority reply must not keep input/cursor ownership.
     Close();
 }
+bool ClassicShop()
+{
+    return visible && catalogReady && classicOffer && ClassicUpgrades().has_value();
+}
+void UpdateClassicShop()
+{
+    if (!ClassicShop()) return;
+    const auto levels = *ClassicUpgrades();
+    const auto wallet = HudStyleMoneyState();
+    if (wallet.known && wallet.amount >= 0 && wallet.amount != balance)
+    {
+        balance = wallet.amount;
+        balanceText = std::to_wstring(balance);
+    }
+    for (int i=0; i<2; ++i)
+    {
+        auto& line = classicLines[i];
+        const int level = levels.Get(ClassicStat(i));
+        if (line.displayed == level) continue;
+        line.displayed = level;
+        const auto value = i ? classic::AttackPercent : classic::MaxHealth;
+        std::swprintf(line.level,std::size(line.level),L"%ls  Lv.%d",i ? L"攻击力" : L"生命值",level);
+        if (level == classic::Limit)
+            std::swprintf(line.value,std::size(line.value),i ? L"%d%%" : L"%d HP",value(level));
+        else
+            std::swprintf(line.value,std::size(line.value),i ? L"%d%%  →  %d%%" : L"%d  →  %d HP",
+                value(level),value(level+1));
+    }
+}
+void BuyLevel(int row)
+{
+    if (!ClassicShop() || row < 0 || row >= 2 || !ClassicUpgrades()->Available(ClassicStat(row),balance)) return;
+    char command[32];
+    std::snprintf(command,sizeof(command),"%s %u\n",row ? "dmgup" : "hup",unsigned(request));
+    classicOffer = false;
+    ++upgradeRequests;
+    surface->PlaySound("zombi/TD_Heal.wav");
+    engine.pfnServerCmd(command);
+    Close();
+}
 void Select(int row)
 {
     if(row<0||row>=10)return;
@@ -302,7 +362,9 @@ int Receive(const char*,int size,void* data)
     }
     if(balance!=p.balance){balance=p.balance;balanceText=std::to_wstring(balance);}
     switch(p.kind){
-    case Kind::Begin:offers.clear();priceText.clear();catalogReady=false;rowsCategory=-2;break;
+    case Kind::Begin:
+        classicOffer = p.id==0 && p.price==classic::Price && p.result==Result::Available;
+        offers.clear();priceText.clear();catalogReady=false;rowsCategory=-2;break;
     case Kind::Item:
         if (const auto* item = Find(p.id); item && IsDirectPurchaseItem(*item))
         {
@@ -317,7 +379,7 @@ int Receive(const char*,int size,void* data)
             priceText[p.id] = L"$" + std::to_wstring(p.price);
         }
         break;
-    case Kind::End:catalogReady=true;rowsCategory=-2;status=L"";break;
+    case Kind::End:catalogReady=true;rowsCategory=-2;status=L"";UpdateClassicShop();break;
     default:break;
     }
     return 1;
@@ -487,6 +549,10 @@ void Layout()
 MenuRect CloseRect(){return {presentation.width-25,5,20,20};}
 int Hit(int x,int y)
 {
+    if (ClassicShop())
+        for (int i=0; i<2; ++i)
+            if (PixelBounds(ClassicRow(i)).Contains(x,y) && ClassicUpgrades()->Available(ClassicStat(i),balance))
+                return ClassicFirst+i;
     if(presentation.normalizedLayout){
         for(int i=0;i<10;++i)if(PixelBounds(presentation.slots[i]).Contains(x,y))return i;
         if(PixelBounds(presentation.previous).Contains(x,y))return 10;
@@ -517,6 +583,7 @@ void Click(int hit)
     else if(hit>=30&&hit<38){if(const auto* item=Find(favorites[hit-30]))Purchase(*item);}
     else if(hit==40){if(searchEntry){searchEntry->SetKeyBoardInputEnabled(true);searchEntry->RequestFocus();}}
     else if(hit==41)StartRebuy();
+    else if(hit==ClassicFirst||hit==ClassicFirst+1)BuyLevel(hit-ClassicFirst);
     else if((category>=0||!query.empty())&&(hit==10||hit==11)){const auto& rows=Rows();page=std::clamp(page+(hit==10?-1:1),0,std::max(0,(int(rows.size())-1)/9));}
 }
 void EditFavorite(int hit){
@@ -799,6 +866,24 @@ void PaintWeaponInfo()
         }
     }
 }
+void PaintClassicShop()
+{
+    if (!ClassicShop()) return;
+    const auto levels = *ClassicUpgrades();
+    for (int i=0; i<2; ++i)
+    {
+        const auto r = ClassicRow(i);
+        const auto& line = classicLines[i];
+        const int hit = ClassicFirst+i;
+        const bool capped = levels.Get(ClassicStat(i)) >= classic::Limit;
+        const bool enabled = levels.Available(ClassicStat(i),balance);
+        const bool armed = enabled && hover == hit;
+        Image(presentation.slotBackground[armed ? 1 : 0],r,armed ? 255 : 190);
+        Text(r.x+7,r.y+4,line.level,armed ? "brightcontroltext" : "basetext");
+        Text(r.x+7,r.y+16,line.value,NameColor{253,238,154,255});
+        Button({r.x+123,r.y+4,82,22},capped ? L"已满级" : enabled ? L"升级  $3000" : L"金钱不足",hit,enabled);
+    }
+}
 void Paint()
 {
     if(!visible||!loaded||!surface)return;Layout();if(!font||!titleFont)return;const auto root=surface->GetEmbeddedPanel();if(!root)return;surface->PushMakeCurrent(root,false);
@@ -844,6 +929,7 @@ void Paint()
     }
     left=savedLeft;top=savedTop;
     Text(375,202,presentation.normalizedLayout?std::wstring_view(favoriteDescription):L"右键点击武器可收藏，右键点击收藏可移除。","labeldimtext");
+    PaintClassicShop();
     const auto& account=presentation.account;surface->DrawSetColor(0,0,0,130);surface->DrawFilledRect(X(account.x),Y(account.y),X(account.x+account.w),Y(account.y+account.h));
     Text(account.x+2,account.y+4,L"当前金钱");int moneyWidth,moneyHeight;surface->GetTextSize(font,balanceText.c_str(),moneyWidth,moneyHeight);Text(account.x+account.w-4-int(moneyWidth/scale),account.y+4,balanceText,"brightcontroltext");
     Button(presentation.rebuy,L"重新购买（R）",41,true);
@@ -973,6 +1059,9 @@ void BuyMenuFrame()
     if(!visible)return;
     if(view.health<=0||view.spectator){Close();return;}
     const bool requestExpired=ExpireRequest();
+    // The shop is still drawn while unfocused. Synchronize the labels
+    // with the same wallet and levels used by Paint, without taking input.
+    UpdateClassicShop();
     if(!Focused()){SuspendInput();return;}
     if(inputSuspended){ResumeInput();return;}
     if(requestExpired)return;
@@ -1004,5 +1093,5 @@ bool PrepareBuyMenuItem(int id)
     return image != imageRefs.end() && image->second != 0;
 }
 void CloseBuyMenuForOverlay(){Close(false);restoreMouse=false;}
-void BuyMenuDiagnostics(std::ostream& out){out<<",\"buyMenu\":{\"capability\":"<<capability<<",\"visible\":"<<visible<<",\"inputSuspended\":"<<inputSuspended<<",\"loaded\":"<<loaded<<",\"team\":"<<team<<",\"category\":"<<category<<",\"search\":"<<bool(searchEntry)<<",\"offers\":"<<offers.size()<<",\"purchases\":"<<purchases<<",\"rejected\":"<<rejected<<",\"draws\":"<<draws<<",\"mouseRestores\":"<<restores<<'}';}
+void BuyMenuDiagnostics(std::ostream& out){out<<",\"buyMenu\":{\"capability\":"<<capability<<",\"visible\":"<<visible<<",\"inputSuspended\":"<<inputSuspended<<",\"loaded\":"<<loaded<<",\"team\":"<<team<<",\"category\":"<<category<<",\"search\":"<<bool(searchEntry)<<",\"offers\":"<<offers.size()<<",\"classicOffer\":"<<ClassicShop()<<",\"cash\":"<<balance<<",\"upgradeRequests\":"<<upgradeRequests<<",\"purchases\":"<<purchases<<",\"rejected\":"<<rejected<<",\"draws\":"<<draws<<",\"mouseRestores\":"<<restores<<'}';}
 }

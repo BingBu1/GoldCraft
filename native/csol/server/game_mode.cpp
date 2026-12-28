@@ -26,7 +26,7 @@ cvar_t nextScenarioMap{"csol_scenario_nextmap", "zs_deadend", FCVAR_SERVER};
 cvar_t scenarioMapId{"csol_scenario_map_id", "0", FCVAR_SERVER};
 // MP11DBA0F0 / 114A1003: original route override, sampled at initial setup.
 cvar_t chaosRoute{"zbs_rrr_set", "0", FCVAR_SERVER};
-bool registered{};
+bool registered{}, classicRoom{};
 
 void InitialScenarioMapId()
 {
@@ -108,10 +108,13 @@ void CSOL_InitGameModes()
         const bool valid = grade && grade[0] >= '1' && grade[0] <= '7' && !grade[1];
         CVAR_SET_STRING("csol_scenario_difficulty", valid ? grade : "invalid");
     }
+    char* unused{};
+    classicRoom = g_engfuncs.pfnEngCheckParm && ENG_CHECK_PARM("-bs_room_classic", &unused);
     InitialScenarioMapId();
     registered = true;
 }
 
+bool CSOL_ClassicScenario() { return registered && classicRoom; }
 int CSOL_LockedGameMode() { return modes.LockedMode(); }
 bool CSOL_GameModeIsolationReady() { return modes.PluginIsolationReady(); }
 
@@ -128,6 +131,7 @@ bool CSOL_RequestedChaosRoute(float& output)
 bool CSOL_RequestedScenarioDifficulty(std::uint16_t& output)
 {
     if (!registered || !requestedDifficulty.string) return false;
+    if (classicRoom) { output = 1; return true; }
     const std::string_view text(requestedDifficulty.string);
     unsigned int value{};
     const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -159,7 +163,7 @@ bool CSOL_RequestedScenarioShortFinalDelay(bool& output)
 
 bool CSOL_WriteScenarioDifficultyRequest(std::uint16_t difficulty)
 {
-    if (!registered || !difficulty || difficulty > 7 || !g_engfuncs.pfnCVarSetString) return false;
+    if (!registered || classicRoom || !difficulty || difficulty > 7 || !g_engfuncs.pfnCVarSetString) return false;
     char text[2]{static_cast<char>('0' + difficulty), '\0'};
     CVAR_SET_STRING("csol_scenario_difficulty", text);
     std::uint16_t actual{};

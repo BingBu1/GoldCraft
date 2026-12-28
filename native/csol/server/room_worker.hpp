@@ -58,7 +58,7 @@ public:
             if (e && !e->free && e->pvPrivateData && e->v.netname && !(e->v.flags&FL_FAKECLIENT)) ++humans;
         }
         status_->humans.store(humans);
-        status_->live.store(Shared::Scene(info.mapId,info.active,info.maximum));
+        status_->live.store(Shared::Scene(info.mapId,info.active,info.maximum,CSOL_ClassicScenario()));
         status_->pulse.fetch_add(1);
     }
     void Detach() {

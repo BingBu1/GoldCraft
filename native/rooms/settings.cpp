@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host.hpp"
+#include "../csol/scenario/core/classic_maps.hpp"
+#include "../csol/scenario/core/classic_upgrades.hpp"
 #include "../csol/scenario/core/map_catalog.hpp"
 #include "../csol/scenario/core/classic_survival.hpp"
 #include <rapidjson/document.h>
@@ -55,7 +57,7 @@ struct Config {
         return v.GetString();
     }
 };
-Grades Catalog(const fs::path& game) {
+Grades Catalog(const fs::path& game,MapMask& classicMaps) {
     using namespace csol::scenario;
     MapCatalog catalog;
     ConfigError error;
@@ -64,6 +66,21 @@ Grades Catalog(const fs::path& game) {
     Check(ReadMapCatalog(data,catalog,error),"invalid scenario map catalog");
     AppendHostEventMaps(catalog);
     Grades grades{};
+    classicMaps=0;
+    const auto asset=[&](const char* name,std::uintmax_t size) {
+        const auto path=game/name;
+        return Plain(path) && fs::is_regular_file(path) && fs::file_size(path)==size;
+    };
+    const bool classicReady=Directory(game/"maps"/"classic") && Directory(game/"sound"/"zombi") &&
+        Directory(game/"resource"/"csol"/"classic"/"v1") &&
+        asset(classic::HudBackground,69404) && asset(classic::RecoveryTexture,65580) &&
+        asset("sound/zombi/TD_Heal.wav",44981) && asset(classic::RecoverySound,36042);
+    auto installed=[&](const char* name) {
+        auto p=game/name;
+        if (!Plain(p) || !fs::is_regular_file(p)) return false;
+        auto size=fs::file_size(p);
+        return size && size<=8*1024*1024 && size%8==0;
+    };
     for (unsigned i=0;i<std::size(Maps);++i) {
         const auto& map=Maps[i];
         const auto* variant=FindSurvivalMapVariant(map.ticket);
@@ -74,6 +91,9 @@ Grades Catalog(const fs::path& game) {
         if (row && row->fileName==map.bsp && catalog.DifficultyLimit(id,limit,error) &&
             limit>0 && limit<=7 && Plain(file) && fs::is_regular_file(file) && fs::file_size(file))
             grades[i]=Byte(limit);
+        const auto* original=FindClassicMap(map.ticket);
+        if (classicReady && original && grades[i] && ClassicFilesPresent(*original,installed))
+            classicMaps|=MapMask{1}<<i;
     }
     Check(std::any_of(grades.begin(),grades.end(),[](Byte b){return b>0;}),"no installed scenario maps");
     return grades;
@@ -224,7 +244,7 @@ Settings Settings::Load(fs::path root,bool localTest) {
             fs::file_size(base/path),"missing server runtime or signed launcher manifest");
     CheckPublication(base/"launcher-public");
     if (s.publicUrl.empty()) std::puts("Warning: no httpPublicUrl. Set the public FastDL URL for tunnel clients.");
-    s.grades=Catalog(root/"cs"/"cstrike");
+    s.grades=Catalog(root/"cs"/"cstrike",s.classicMaps);
     CheckPorts(s);
     return s;
 }

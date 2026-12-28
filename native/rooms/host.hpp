@@ -16,6 +16,7 @@ struct Settings {
     unsigned port{},tcp{},capacity{2},gameBase{28100},steamBase{26900},httpBase{28200};
     bool localTest{};
     Grades grades{};
+    MapMask classicMaps{};
     fs::path Slot(unsigned i) const {
         return storage/(std::wstring(L"slot-")+(i<9?L"0":L"")+std::to_wstring(i+1));
     }
