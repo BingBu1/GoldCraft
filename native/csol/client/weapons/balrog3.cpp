@@ -65,6 +65,7 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* command,
     to->client.iuser3 = source.iuser3; to->client.fov = source.fov;
     std::copy_n(source.vuser4, 3, to->client.vuser4);
     to->playerstate.oldbuttons = command->buttons;
+    const PredictedMagazine magazine{to->client.vuser4[1], enchantPrediction.FreeReload(weapon.m_iId)};
     int animation = -1;
     bool fired{};
     float spread{};
@@ -74,7 +75,7 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* command,
     if (originalAccuracy) weapon.fuser1 = *originalAccuracy;
     const bool prediction = conditions && originalAccuracy && balrog::UnpackCount({weapon.fuser2, weapon.fuser3}) && (!engine.pfnGetCvarFloat || engine.pfnGetCvarFloat("cl_lw") != 0);
     const auto reload = [&] {
-        if (weapon.m_iClip >= gun::Clip || to->client.vuser4[1] <= 0) return;
+        if (weapon.m_iClip >= gun::Clip || !magazine.Available()) return;
         weapon.m_fInReload = 1;
         to->client.m_flNextAttack = MasteryReloadTime(weapon, balrog::Balrog3Base.reloadTime);
         weapon.m_flTimeWeaponIdle = to->client.m_flNextAttack + .5f;
@@ -90,9 +91,7 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* command,
     {
         if (weapon.m_fInReload)
         {
-            const int amount = std::max(0, std::min(gun::Clip - weapon.m_iClip, int(to->client.vuser4[1])));
-            weapon.m_iClip += amount;
-            to->client.vuser4[1] -= amount;
+            magazine.Load(weapon.m_iClip, gun::Clip);
             weapon.m_fInReload = 0;
         }
         const int buttons = command->buttons;
@@ -107,10 +106,10 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* command,
             spread = balrog::Balrog3PrimarySpread(balrog::Balrog3Base, state.bcs, weapon.fuser1,
                 conditions->deadline, conditions->forceStand, (source.flags & FL_ONGROUND) != 0);
             int ammunition = int(to->client.vuser4[1]);
-            const auto trigger = state.BeginTrigger(weapon.m_iClip, ammunition);
+            const auto trigger = state.BeginTrigger(weapon.m_iClip, magazine.free ? gun::Clip : ammunition);
             if (trigger.fire)
             {
-                state.Consume(weapon.m_iClip, ammunition);
+                if (!trigger.bcs || !magazine.free) state.Consume(weapon.m_iClip, ammunition);
                 to->client.vuser4[1] = float(ammunition);
                 weapon.fuser1 = trigger.accuracy;
                 weapon.m_iWeaponState |= 2;
@@ -128,7 +127,7 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* command,
                 weapon.m_iWeaponState &= ~2;
                 if (state.shots < 16) state.shots = std::bit_cast<std::int32_t>(std::uint32_t(state.shots) + 4u);
             }
-            if (!weapon.m_iClip && to->client.vuser4[1] > 0 && weapon.m_flNextPrimaryAttack < 0) reload();
+            if (!weapon.m_iClip && magazine.Available() && weapon.m_flNextPrimaryAttack < 0) reload();
             else
             {
                 // Client026173AB/B5 resets the count whenever Idle is called,

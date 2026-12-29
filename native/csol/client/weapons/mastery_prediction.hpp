@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../../scenario/custom/weapon_mastery.hpp"
+#include "enchant_prediction.hpp"
 #include <weaponinfo.h>
 #include <in_buttons.h>
 #include <algorithm>
@@ -24,12 +25,12 @@ inline unsigned MasteryTier(const weapon_data_t& data)
 
 inline float MasteryReloadTime(const weapon_data_t& data, float duration)
 {
-    return duration * masteryTiming.Reload(MasteryTier(data));
+    return duration * enchantPrediction.Reload(data.m_iId, masteryTiming.Reload(MasteryTier(data)));
 }
 
 inline float MasteryShotTime(const weapon_data_t& data, float duration)
 {
-    return duration * masteryTiming.Shot(MasteryTier(data));
+    return duration * enchantPrediction.Shot(data.m_iId, masteryTiming.Shot(MasteryTier(data)));
 }
 
 inline float ScalePredictedTimer(float timer, double elapsed, float scale, float minimum, float tail = 0)
@@ -63,10 +64,10 @@ void ApplyStockMasteryPrediction(const LocalState& from, LocalState& to, const U
     auto& current = to.weapondata[id];
     if (previous.m_iId != id) return;
     const auto tier = MasteryTier(previous);
-    if (!tier) return;
+    if (!tier && !enchantPrediction.Matches(id)) return;
 
     const auto elapsed = static_cast<double>(cmd.msec) / 1000.0;
-    const auto reload = masteryTiming.Reload(tier);
+    const auto reload = enchantPrediction.Reload(id, masteryTiming.Reload(tier));
     const auto scale = [&](float& timer, float factor, float floor, float tail = 0)
     {
         timer = ScalePredictedTimer(timer, elapsed, factor, floor, tail);
@@ -124,7 +125,7 @@ void ApplyStockMasteryPrediction(const LocalState& from, LocalState& to, const U
     const auto loaded = transferred
         ? std::max(0.0f, from.client.vuser4[1] - to.client.vuser4[1]) : 0.0f;
     if (previous.m_iClip + loaded <= current.m_iClip || current.m_iClip < 0) return;
-    const auto shot = masteryTiming.Shot(tier);
+    const auto shot = enchantPrediction.Shot(id, masteryTiming.Shot(tier));
     const float deadline = current.m_flNextPrimaryAttack;
     if (deadline == std::max(-1.0f, static_cast<float>(previous.m_flNextPrimaryAttack - elapsed))) return;
     scale(current.m_flNextPrimaryAttack, shot, -1.0f);

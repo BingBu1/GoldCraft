@@ -107,7 +107,8 @@
         "tests/extract_studio_outline.py",
         "src/resource_refresh.inc",
         "include/Interface/IMetaRendererOpaqueScene.h",
-        "include/Interface/IMetaRendererStudioStain.h"
+        "include/Interface/IMetaRendererStudioStain.h",
+        "include/Interface/IMetaRendererStudioEnchant.h"
       ]
     },
     "BulletPhysics": {

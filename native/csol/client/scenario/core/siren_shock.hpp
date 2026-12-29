@@ -8,6 +8,7 @@ namespace csol::client
 {
 void InitializeSirenShock();
 void ResetSirenShock();
+void ClearSirenShockImpact();
 void ReleaseSirenShockVideo();
 void PrepareSirenShockVideo();
 void PaintSirenShock();

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "mastery_prediction.hpp"
 #include "skull2.hpp"
 #include "weapon_module.hpp"
 #include "../shared_random.hpp"
@@ -284,22 +285,23 @@ bool PredictSkull2(local_state_t* from,local_state_t* to,usercmd_t* command,int 
     to->client.viewmodel=source.viewmodel;to->client.weaponanim=source.weaponanim;
     to->client.m_flNextAttack=source.m_flNextAttack;to->client.iuser3=source.iuser3;to->client.fov=source.fov;
     std::copy_n(source.vuser4,3,to->client.vuser4);to->playerstate.oldbuttons=command->buttons;
+    const PredictedMagazine magazine{to->client.vuser4[1], enchantPrediction.FreeReload(weapon.m_iId)};
     int animation=-1;bool fired=false,empty=false,dual=false,left=false;float spread=0,fireAge=0;
     const bool alive=source.health>0 && !source.deadflag;
     const bool predict=!engine.pfnGetCvarFloat || engine.pfnGetCvarFloat("cl_lw")!=0;
     const auto reload=[&]{
-        if(weapon.m_iClip>=skull2::MaxClip(weapon.m_iWeaponState) || to->client.vuser4[1]<=0)return;
+        if(weapon.m_iClip>=skull2::MaxClip(weapon.m_iWeaponState) || !magazine.Available())return;
         const auto& mode=skull2::ReloadParameters(weapon.m_iWeaponState);
-        weapon.m_fInReload=1;to->client.m_flNextAttack=mode.reloadTime;
-        weapon.m_flTimeWeaponIdle=mode.reloadTime+.5f;
+        weapon.m_fInReload=1;to->client.m_flNextAttack=MasteryReloadTime(weapon,mode.reloadTime);
+        weapon.m_flTimeWeaponIdle=to->client.m_flNextAttack+.5f;
         animation=skull2::ReloadSequence(weapon.m_iWeaponState);weapon.fuser1=mode.accuracyMaximum;
     };
     if(predict && alive && source.m_flNextAttack<=0)
     {
         if(weapon.m_fInReload)
         {
-            const int amount=std::min(skull2::MaxClip(weapon.m_iWeaponState)-weapon.m_iClip,int(to->client.vuser4[1]));
-            weapon.m_iClip+=amount;to->client.vuser4[1]-=amount;weapon.m_fInReload=0;
+            magazine.Load(weapon.m_iClip, skull2::MaxClip(weapon.m_iWeaponState));
+            weapon.m_fInReload=0;
             if((weapon.m_iClip&1)==0)weapon.m_iWeaponState|=skull2::Left;
             else weapon.m_iWeaponState&=~skull2::Left;
         }
@@ -331,7 +333,7 @@ bool PredictSkull2(local_state_t* from,local_state_t* to,usercmd_t* command,int 
                     if(dual)weapon.m_iWeaponState^=skull2::Left;
                     animation=skull2::ShootSequence(dual,left,weapon.m_iClip);
                     const auto& mode=skull2::Parameters(weapon.m_iWeaponState);
-                    weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=mode.interval;
+                    weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=MasteryShotTime(weapon,mode.interval);
                     weapon.m_flTimeWeaponIdle=mode.fireIdle;
                 }
                 else {empty=true;weapon.m_flNextPrimaryAttack=.2f;}
@@ -341,7 +343,7 @@ bool PredictSkull2(local_state_t* from,local_state_t* to,usercmd_t* command,int 
         else if(!(command->buttons&(IN_ATTACK|IN_ATTACK2)))
         {
             shots=0;if(runFunctions)emptySoundReady=true;
-            if(!weapon.m_iClip && to->client.vuser4[1]>0 && weapon.m_flNextPrimaryAttack<0)reload();
+            if(!weapon.m_iClip && magazine.Available() && weapon.m_flNextPrimaryAttack<0)reload();
             else if(weapon.m_iClip>0 && weapon.m_flTimeWeaponIdle<=0)
             {
                 animation=skull2::IdleSequence(weapon.m_iWeaponState,weapon.m_iClip);

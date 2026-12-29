@@ -97,13 +97,14 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,
     to->client.m_flNextAttack=source.m_flNextAttack;to->client.iuser3=source.iuser3;
     to->client.fov=source.fov;std::copy_n(source.vuser4,3,to->client.vuser4);
     to->playerstate.oldbuttons=cmd->buttons;
+    const PredictedMagazine magazine{to->client.vuser4[1], enchantPrediction.FreeReload(weapon.m_iId)};
     const bool alive=source.health>0&&!source.deadflag;
     const bool prediction=shots&&decay&&weapon.iuser1==saw::PredictionTag&&
         (!engine.pfnGetCvarFloat||engine.pfnGetCvarFloat("cl_lw")!=0);
     saw::Effects effect;
     bool recoil{};
     const auto reload=[&] {
-        const int ammunition=int(to->client.vuser4[1]);
+        const int ammunition=magazine.free ? saw::Clip : int(to->client.vuser4[1]);
         if(ammunition<=0||state.clip>=saw::Clip)return;
         weapon.m_fInReload=1;
         to->client.m_flNextAttack=MasteryReloadTime(weapon,saw::ReloadTime);
@@ -114,8 +115,8 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,
     };
     if(prediction&&alive&&source.m_flNextAttack<=0) {
         if(weapon.m_fInReload) {
-            const int added=std::max(0,std::min(saw::Clip-state.clip,int(to->client.vuser4[1])));
-            state.clip+=added;to->client.vuser4[1]-=added;weapon.m_fInReload=0;
+            magazine.Load(state.clip, saw::Clip);
+            weapon.m_fInReload=0;
         }
         const bool canShoot=(source.iuser3&1)&&!(source.iuser3&2);
         if((cmd->buttons&IN_ATTACK2)&&state.secondary<=0) {
@@ -136,7 +137,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,
             // wire fields already used by the other compiled gun modules.
             if(state.delayFire){state.delayFire=false;state.shots=std::min(state.shots,15);decrease=.4f;}
             if(state.shots>0&&decrease<0){decrease=.0225f;--state.shots;}
-            if(!state.clip&&to->client.vuser4[1]>0&&state.primary<0)reload();
+            if(!state.clip&&magazine.Available()&&state.primary<0)reload();
             else effect=saw::Idle(state,0);
         }
     }

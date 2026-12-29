@@ -4,6 +4,7 @@
 #include "../../../scenario/core/human_kick.hpp"
 #include "body_stains.hpp"
 #include "body_stain_atlas.hpp"
+#include "studio_pixel_transfer.hpp"
 #include "../../../scenario/custom/monster_stains.hpp"
 #include <IMetaRendererStudioStain.h>
 #include <algorithm>
@@ -50,41 +51,6 @@ void SetActive(bool active) noexcept
     renderer->SetQuery(active ? Query : nullptr);
     queryInstalled = active;
 }
-
-// Preparation borrows the renderer's decal textures. Preserve both of its
-// pixel transfer buffers and row layout while reading and uploading.
-constexpr std::array<GLenum, 6> PackFields{GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH,
-    GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS, GL_PACK_IMAGE_HEIGHT, GL_PACK_SKIP_IMAGES};
-constexpr std::array<GLenum, 6> UnpackFields{GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH,
-    GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_IMAGE_HEIGHT, GL_UNPACK_SKIP_IMAGES};
-
-class PixelTransfer
-{
-public:
-    PixelTransfer(GLenum target, GLenum binding, const std::array<GLenum, 6>& fields) noexcept :
-        target_(target), fields_(fields)
-    {
-        glGetIntegerv(binding, &buffer_);
-        glBindBuffer(target_, 0);
-        for (std::size_t i = 0; i < fields_.size(); ++i)
-        {
-            glGetIntegerv(fields_[i], &values_[i]);
-            glPixelStorei(fields_[i], i == 0 ? 1 : 0);
-        }
-    }
-
-    ~PixelTransfer()
-    {
-        for (std::size_t i = 0; i < fields_.size(); ++i) glPixelStorei(fields_[i], values_[i]);
-        glBindBuffer(target_, buffer_);
-    }
-
-private:
-    GLenum target_;
-    const std::array<GLenum, 6>& fields_;
-    std::array<GLint, 6> values_{};
-    GLint buffer_{};
-};
 
 bool PrepareTextures()
 {

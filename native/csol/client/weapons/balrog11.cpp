@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "mastery_prediction.hpp"
 #include "balrog11.hpp"
 #include "weapon_module.hpp"
 #include "../shared_random.hpp"
@@ -191,6 +192,7 @@ bool PredictBalrog11(local_state_t* from, local_state_t* to, usercmd_t* command,
     to->client.iuser3 = source.iuser3;
     std::copy_n(source.vuser4, 3, to->client.vuser4);
     to->playerstate.oldbuttons = command->buttons;
+    const PredictedMagazine magazine{to->client.vuser4[1], enchantPrediction.FreeReload(weapon.m_iId)};
     auto charge = balrog11::UnpackCharge(weapon.m_iWeaponState);
     int animation = -1;
     bool fired = false, secondary = false, empty = false;
@@ -200,25 +202,25 @@ bool PredictBalrog11(local_state_t* from, local_state_t* to, usercmd_t* command,
 
     const auto reload = [&]
     {
-        if (to->client.vuser4[1] <= 0 || weapon.m_iClip >= balrog11::Clip || weapon.m_flNextPrimaryAttack > 0) return;
+        if (!magazine.Available() || weapon.m_iClip >= balrog11::Clip || weapon.m_flNextPrimaryAttack > 0) return;
         if (!weapon.m_fInSpecialReload)
         {
             animation = balrog11::StartReload;
             weapon.m_fInSpecialReload = 1;
-            to->client.m_flNextAttack = balrog11::ReloadFirst;
-            weapon.m_flTimeWeaponIdle = weapon.m_flNextPrimaryAttack = weapon.m_flNextSecondaryAttack = balrog11::ReloadFirst;
+            to->client.m_flNextAttack = MasteryReloadTime(weapon, balrog11::ReloadFirst);
+            weapon.m_flTimeWeaponIdle = weapon.m_flNextPrimaryAttack = weapon.m_flNextSecondaryAttack = to->client.m_flNextAttack;
         }
         else if (weapon.m_fInSpecialReload == 1)
         {
             if (weapon.m_flTimeWeaponIdle > 0) return;
             animation = balrog11::Insert;
             weapon.m_fInSpecialReload = 2;
-            weapon.m_flNextReload = weapon.m_flTimeWeaponIdle = balrog11::ReloadInsert;
+            weapon.m_flNextReload = weapon.m_flTimeWeaponIdle = MasteryReloadTime(weapon, balrog11::ReloadInsert);
         }
         else
         {
             ++weapon.m_iClip;
-            --to->client.vuser4[1];
+            if (!magazine.free) --to->client.vuser4[1];
             weapon.m_fInSpecialReload = 1;
         }
     };
@@ -231,7 +233,7 @@ bool PredictBalrog11(local_state_t* from, local_state_t* to, usercmd_t* command,
             {
                 fired = secondary = true;
                 animation = balrog11::ShootFlame;
-                weapon.m_flNextPrimaryAttack = weapon.m_flNextSecondaryAttack = balrog11::SecondaryInterval;
+                weapon.m_flNextPrimaryAttack = weapon.m_flNextSecondaryAttack = MasteryShotTime(weapon, balrog11::SecondaryInterval);
                 weapon.m_flTimeWeaponIdle = weapon.m_iClip ? balrog11::FireIdle : balrog11::EmptyIdle;
                 weapon.m_fInSpecialReload = 0;
             }
@@ -251,7 +253,7 @@ bool PredictBalrog11(local_state_t* from, local_state_t* to, usercmd_t* command,
                 fired = true;
                 animation = balrog11::Shoot1 + (SharedSpread(seed + 4) >= 0 ? 1 : 0);
                 volume = charge.PrimaryFired() ? .2f : 1.f;
-                weapon.m_flNextPrimaryAttack = weapon.m_flNextSecondaryAttack = balrog11::Interval;
+                weapon.m_flNextPrimaryAttack = weapon.m_flNextSecondaryAttack = MasteryShotTime(weapon, balrog11::Interval);
                 weapon.m_flTimeWeaponIdle = weapon.m_iClip ? balrog11::FireIdle : balrog11::EmptyIdle;
                 weapon.m_fInSpecialReload = 0;
             }
@@ -263,13 +265,13 @@ bool PredictBalrog11(local_state_t* from, local_state_t* to, usercmd_t* command,
             if (runFunctions) emptySoundReady = true;
             if (weapon.m_flTimeWeaponIdle < 0)
             {
-                if ((!weapon.m_iClip || weapon.m_fInSpecialReload) && weapon.m_iClip < balrog11::Clip && to->client.vuser4[1] > 0)
+                if ((!weapon.m_iClip || weapon.m_fInSpecialReload) && weapon.m_iClip < balrog11::Clip && magazine.Available())
                     reload();
                 else if (weapon.m_fInSpecialReload)
                 {
                     animation = balrog11::AfterReload;
                     weapon.m_fInSpecialReload = 0;
-                    weapon.m_flTimeWeaponIdle = balrog11::ReloadFinish;
+                    weapon.m_flTimeWeaponIdle = MasteryReloadTime(weapon, balrog11::ReloadFinish);
                 }
                 else { animation = balrog11::Idle; weapon.m_flTimeWeaponIdle = balrog11::IdleTime; }
             }

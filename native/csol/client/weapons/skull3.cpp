@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "mastery_prediction.hpp"
 #include "skull3.hpp"
 #include "weapon_module.hpp"
 #include "weapon_inventory.hpp"
@@ -544,14 +545,15 @@ bool PredictSkull3(local_state_t* from,local_state_t* to,usercmd_t* command,int 
     to->client.viewmodel=source.viewmodel;to->client.weaponanim=source.weaponanim;
     to->client.m_flNextAttack=source.m_flNextAttack;to->client.iuser3=source.iuser3;to->client.fov=source.fov;
     std::copy_n(source.vuser4,3,to->client.vuser4);to->playerstate.oldbuttons=command->buttons;
+    const PredictedMagazine magazine{to->client.vuser4[1], enchantPrediction.FreeReload(weapon.m_iId)};
     int animation=-1;bool fired=false,left=false;float spread=0;
     const bool alive=source.health>0 && !source.deadflag;
     const bool predict=!engine.pfnGetCvarFloat || engine.pfnGetCvarFloat("cl_lw")!=0;
     const auto& mode=skull3::Parameters(dual);
     const auto reload=[&]{
-        if(weapon.m_iClip>=skull3::MaxClip(dual) || to->client.vuser4[1]<=0)return;
-        weapon.m_fInReload=1;to->client.m_flNextAttack=mode.reloadTime;
-        weapon.m_flTimeWeaponIdle=mode.reloadTime+.5f;animation=dual?14:1;
+        if(weapon.m_iClip>=skull3::MaxClip(dual) || !magazine.Available())return;
+        weapon.m_fInReload=1;to->client.m_flNextAttack=MasteryReloadTime(weapon,mode.reloadTime);
+        weapon.m_flTimeWeaponIdle=to->client.m_flNextAttack+.5f;animation=dual?14:1;
         weapon.fuser1=0;shots=0;
         // 0278C7B7 sets FOV10 before calling Secondary, whose only resulting
         // effects are FOV90 and its .3s secondary clock. There is no zoom sound.
@@ -561,8 +563,8 @@ bool PredictSkull3(local_state_t* from,local_state_t* to,usercmd_t* command,int 
     {
         if(weapon.m_fInReload)
         {
-            const int amount=std::max(0,std::min(skull3::MaxClip(dual)-weapon.m_iClip,int(to->client.vuser4[1])));
-            weapon.m_iClip+=amount;to->client.vuser4[1]-=amount;weapon.m_fInReload=0;
+            magazine.Load(weapon.m_iClip, skull3::MaxClip(dual));
+            weapon.m_fInReload=0;
         }
         const bool canShoot=(source.iuser3&1) && !(source.iuser3&2);
         // Original v2C4: A returns1, D returns0. ItemPostFrame 025D1B7B
@@ -585,7 +587,7 @@ bool PredictSkull3(local_state_t* from,local_state_t* to,usercmd_t* command,int 
                 // Bit1 initially set by an even-clip Deploy selects RIGHT.
                 left=dual && !(weapon.m_iWeaponState&skull3::Left);
                 if(dual)weapon.m_iWeaponState^=skull3::Left;
-                weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=mode.interval;
+                weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=MasteryShotTime(weapon,mode.interval);
                 weapon.m_flTimeWeaponIdle=skull3::FireIdle;
             }
             // Original predicted v288 is 025D1A20: returns0, no sound.
@@ -602,7 +604,7 @@ bool PredictSkull3(local_state_t* from,local_state_t* to,usercmd_t* command,int 
                 weapon.m_iWeaponState&=~skull3::DelayedFire;
                 if(shots<16)shots+=4;
             }
-            if(!weapon.m_iClip && to->client.vuser4[1]>0 && weapon.m_flNextPrimaryAttack<0)reload();
+            if(!weapon.m_iClip && magazine.Available() && weapon.m_flNextPrimaryAttack<0)reload();
             else if(weapon.m_flTimeWeaponIdle<=0 && (!dual || weapon.m_iClip>0))
             {animation=dual?(weapon.m_iClip==1?7:6):0;weapon.m_flTimeWeaponIdle=dual?60.f:20.f;}
         }

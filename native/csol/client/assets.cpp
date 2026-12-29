@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "assets.hpp"
 #include "../scenario/custom/body_stains.hpp"
+#include "scenario/core/enchant_glint.hpp"
 #include "../model_codec.hpp"
 #include "../parts.hpp"
 #include "../dependencies.hpp"
@@ -183,6 +184,8 @@ void Materials(Asset& asset)
         // CSO's ordinary guns also use the full 256x256 MaleOrg atlas. Keep
         // stock unprefixed hand.bmp out of this mapping (different UV layout).
         if(m.hand==4 && m.originalHeight!=252 && !(dimensions && m.width==256 && m.height==256))m.hand=-1;
+        m.enchantArm=m.hand>=0 || m.stainArm || glint::Arm(asset.name,original) || glint::Arm(asset.name,name);
+        m.enchantEffect=glint::Effect(original) || glint::Effect(name);
         asset.special|=m.hand>=0;
         const auto& path=source.Resource;
         if(!path.empty() && Exists(path.c_str())){

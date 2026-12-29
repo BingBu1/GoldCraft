@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "mastery_prediction.hpp"
 #include "m249ex.hpp"
 #include "penetrating_bullet_effects.hpp"
 #include "weapon_module.hpp"
@@ -227,6 +228,7 @@ bool PredictM249EX(local_state_t* from,local_state_t* to,usercmd_t* command,int 
     to->client.viewmodel=source.viewmodel;to->client.weaponanim=source.weaponanim;
     to->client.m_flNextAttack=source.m_flNextAttack;to->client.iuser3=source.iuser3;to->client.fov=source.fov;
     std::copy_n(source.vuser4,3,to->client.vuser4);to->playerstate.oldbuttons=command->buttons;
+    const PredictedMagazine magazine{to->client.vuser4[1], enchantPrediction.FreeReload(weapon.m_iId)};
     int animation=-1;bool fired=false,empty=false;
     float spread=0;bool zoomChanged=false;
     const bool alive=source.health>0 && !source.deadflag;
@@ -235,8 +237,8 @@ bool PredictM249EX(local_state_t* from,local_state_t* to,usercmd_t* command,int 
     {
         if(weapon.m_fInReload)
         {
-            const int amount=std::max(0,std::min(m249ex::Clip-weapon.m_iClip,int(to->client.vuser4[1])));
-            weapon.m_iClip+=amount;to->client.vuser4[1]-=amount;weapon.m_fInReload=0;
+            magazine.Load(weapon.m_iClip, m249ex::Clip);
+            weapon.m_fInReload=0;
         }
         const bool canShoot=(source.iuser3&1) && !(source.iuser3&2);
         if((command->buttons&IN_ATTACK2) && weapon.m_flNextSecondaryAttack<=0)
@@ -258,17 +260,17 @@ bool PredictM249EX(local_state_t* from,local_state_t* to,usercmd_t* command,int 
             {
                 --weapon.m_iClip;fired=true;animation=m249ex::Shoot1+(SharedSpread(seed+4)>=0?1:0);
                 weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=
-                    source.fov==m249ex::ZoomFov?m249ex::ZoomInterval:m249ex::Interval;
+                    MasteryShotTime(weapon,source.fov==m249ex::ZoomFov?m249ex::ZoomInterval:m249ex::Interval);
                 weapon.m_flTimeWeaponIdle=m249ex::FireIdle;
             }
             else {empty=true;weapon.m_flNextPrimaryAttack=m249ex::EmptyInterval;}
         }
         else if((command->buttons&IN_RELOAD) && !weapon.m_fInReload && weapon.m_flNextPrimaryAttack<0)
         {
-            if(weapon.m_iClip<m249ex::Clip && to->client.vuser4[1]>0)
+            if(weapon.m_iClip<m249ex::Clip && magazine.Available())
             {
-                weapon.m_fInReload=1;to->client.m_flNextAttack=m249ex::ReloadTime;
-                weapon.m_flTimeWeaponIdle=m249ex::ReloadTime+.5f;
+                weapon.m_fInReload=1;to->client.m_flNextAttack=MasteryReloadTime(weapon,m249ex::ReloadTime);
+                weapon.m_flTimeWeaponIdle=to->client.m_flNextAttack+.5f;
                 weapon.fuser1=m249ex::InitialAccuracy;shots=0;weapon.m_iWeaponState&=~1;animation=m249ex::Reload;to->client.fov=m249ex::NormalFov;
             }
         }
@@ -278,10 +280,10 @@ bool PredictM249EX(local_state_t* from,local_state_t* to,usercmd_t* command,int 
             if(weapon.m_iWeaponState&1){weapon.m_iWeaponState&=~1;shots=std::min(15,shots);weapon.fuser2=.4f;}
             if(shots>0 && weapon.fuser2<0)
             {weapon.fuser2=.0225f;--shots;}
-            if(!weapon.m_iClip && to->client.vuser4[1]>0 && weapon.m_flNextPrimaryAttack<0)
+            if(!weapon.m_iClip && magazine.Available() && weapon.m_flNextPrimaryAttack<0)
             {
-                weapon.m_fInReload=1;to->client.m_flNextAttack=m249ex::ReloadTime;
-                weapon.m_flTimeWeaponIdle=m249ex::ReloadTime+.5f;
+                weapon.m_fInReload=1;to->client.m_flNextAttack=MasteryReloadTime(weapon,m249ex::ReloadTime);
+                weapon.m_flTimeWeaponIdle=to->client.m_flNextAttack+.5f;
                 weapon.fuser1=m249ex::InitialAccuracy;shots=0;weapon.m_iWeaponState&=~1;animation=m249ex::Reload;to->client.fov=m249ex::NormalFov;
             }
             else if(weapon.m_flTimeWeaponIdle<=0){animation=m249ex::Idle;weapon.m_flTimeWeaponIdle=m249ex::IdleTime;}

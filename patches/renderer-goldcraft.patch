@@ -408,7 +408,7 @@ index 5f77827..08a7ddd 100644
  	float down = in_up_down_left_right.y;
  	float left = in_up_down_left_right.z;
 diff --git a/assets/svencoop/renderer/shader/studio_shader.frag.glsl b/assets/svencoop/renderer/shader/studio_shader.frag.glsl
-index 2fb67ac..b02bc5c 100644
+index 2fb67ac..8e76e19 100644
 --- a/assets/svencoop/renderer/shader/studio_shader.frag.glsl
 +++ b/assets/svencoop/renderer/shader/studio_shader.frag.glsl
 @@ -37,6 +37,8 @@ uniform vec4 r_hair_specular_noise2;
@@ -489,16 +489,26 @@ index 2fb67ac..b02bc5c 100644
  
  		#if defined(SPECULARTEXTURE_ENABLED) || defined(PACKED_SPECULARTEXTURE_ENABLED)
  
-@@ -875,6 +877,23 @@ void main(void)
+@@ -804,6 +806,7 @@ void main(void)
+ 
+ 	vec4 diffuseColor = SampleDiffuseTexture(v_texcoord);
+ 
++
+ 	#if defined(STUDIO_NF_MASKED)
+ 		if(diffuseColor.a < 0.5)
+ 			discard;
+@@ -875,6 +878,25 @@ void main(void)
  
  	#endif
  
++    float enchantCoverage = 1.0;
 +	if (r_surface_stain_uv.x != 0.0)
 +	{
 +		vec2 stainUV = v_texcoord * r_surface_stain_uv.xy + r_surface_stain_uv.zw;
 +		vec4 stain = texture(studioStainTex, stainUV);
 +		diffuseColor.rgb = mix(diffuseColor.rgb, stain.rgb * (0.78 + 0.28 * diffuseColor.rgb), stain.a);
 +		specularColor.rg *= 1.0 - 0.78 * stain.a;
++        enchantCoverage -= .35 * stain.a;
 +	}
 +
 +#if defined(GOLDCRAFT_STUDIO_CONTACT_STAIN)
@@ -513,9 +523,35 @@ index 2fb67ac..b02bc5c 100644
  	diffuseColor = ProcessDiffuseColor(diffuseColor);
  
  	vec3 vNormal = R_GenerateAdjustedNormal(vWorldPos, flNormalAdjustment);
-@@ -932,10 +951,16 @@ void main(void)
+@@ -925,21 +947,48 @@ void main(void)
+ 	//We should probably do this from cpu-side
+ 	//lightmapColor *= SceneUBO.r_lightmap_scale;
+ 
++#if defined(GOLDCRAFT_STUDIO_ENCHANT)
++    vec3 enchantGlow = vec3(0.);
++    if (gcEnchantParams.w > .001)
++        enchantGlow = ProcessOtherGammaColor3(enchantCoverage *
++            ComputeMinecraftEnchantGlint(v_texcoord, vWorldPos, vNormal, GetCameraViewPos(0)));
++#endif
++
+ 	#if defined(GBUFFER_ENABLED)
+ 
+ 		vec2 vOctNormal = UnitVectorToOctahedron(vNormal);
+ 
  		out_Diffuse = diffuseColor;
  		out_Lightmap = lightmapColor;
++#if defined(GOLDCRAFT_STUDIO_ENCHANT)
++        // DFinal multiplies these RGB16F targets after lighting. Preserve that
++        // product with the same emission, including channels with zero albedo.
++        if (gcEnchantParams.w > .001)
++        {
++            vec3 lit = BlendStudioEnchant(diffuseColor.rgb * lightmapColor.rgb, enchantGlow);
++            // Keep a small floor solely to bound division on black texels.
++            // Dynamic lights still see the material's original dark albedo.
++            out_Diffuse.rgb = max(diffuseColor.rgb * (1. - .35 * enchantGlow), .01 * enchantGlow);
++            out_Lightmap.rgb = lit / max(out_Diffuse.rgb, vec3(1e-6));
++        }
++#endif
  		out_WorldNorm = vec4(vOctNormal.x, vOctNormal.y, flDistanceToFragment, 0.0);
 +#if defined(STUDIO_NF_FULLBRIGHT) || defined(ADDITIVE_RENDER_MODE_ENABLED) || defined(ADDITIVE_BLEND_ENABLED) || defined(GLOW_SHELL_ENABLED)
 +        specularColor.b = 1.0;
@@ -524,12 +560,29 @@ index 2fb67ac..b02bc5c 100644
  
  	#else
  
+-		vec4 finalColor = CalcFog(
+-			ProcessLinearBlendShift(diffuseColor * lightmapColor), 
+-			flDistanceToFragment
+-			);
 +#if !defined(STUDIO_NF_FULLBRIGHT) && !defined(ADDITIVE_RENDER_MODE_ENABLED) && !defined(ADDITIVE_BLEND_ENABLED) && !defined(GLOW_SHELL_ENABLED)
 +        lightmapColor = ApplyStatusLighting(lightmapColor);
 +#endif
- 		vec4 finalColor = CalcFog(
- 			ProcessLinearBlendShift(diffuseColor * lightmapColor), 
- 			flDistanceToFragment
++        vec4 litColor = diffuseColor * lightmapColor;
++#if defined(GOLDCRAFT_STUDIO_ENCHANT)
++        if (gcEnchantParams.w > .001)
++            litColor.rgb = BlendStudioEnchant(litColor.rgb, enchantGlow);
++#endif
++        vec4 finalColor = CalcFog(ProcessLinearBlendShift(litColor), flDistanceToFragment);
+ 
+ 		GatherFragment(finalColor);
+ 
+@@ -948,4 +997,4 @@ void main(void)
+ 	#endif
+ 
+ #endif
+-}
+\ No newline at end of file
++}
 diff --git a/assets/svencoop/renderer/shader/studio_shader.geom.glsl b/assets/svencoop/renderer/shader/studio_shader.geom.glsl
 index 8c0f48c..cf4912a 100644
 --- a/assets/svencoop/renderer/shader/studio_shader.geom.glsl
@@ -3819,7 +3872,7 @@ index 1ef925c..a41d387 100644
  void                                    R_ShutdownSprite(void);
  void                                    R_LoadSpriteProgramStates(void);
 diff --git a/src/gl_studio.cpp b/src/gl_studio.cpp
-index fa85f25..27f9a21 100644
+index fa85f25..3b3c5ec 100644
 --- a/src/gl_studio.cpp
 +++ b/src/gl_studio.cpp
 @@ -1,5 +1,7 @@
@@ -3830,7 +3883,7 @@ index fa85f25..27f9a21 100644
  #include "triangleapi.h"
  #include "mathlib2.h"
  #include "CounterStrike.h"
-@@ -9,33 +11,92 @@
+@@ -9,33 +11,136 @@
  #include "MurmurHash2.h"
  #include <sstream>
  #include <algorithm>
@@ -3840,8 +3893,13 @@ index fa85f25..27f9a21 100644
 +#include "post_scene.h"
 +#include <IMetaRendererStudioOutline.h>
 +#include <IMetaRendererStudioStain.h>
++#include <IMetaRendererStudioEnchant.h>
 +
 +namespace {
++static_assert(MetaRendererStudioEnchantTextureUnit > STUDIO_BIND_TEXTURE_DEPTH &&
++    MetaRendererStudioEnchantTextureUnit != MetaRendererStudioStainTextureUnit);
++MetaRendererStudioEnchantQuery studioEnchantQuery{};
++int studioEnchantMap{};
 +MetaRendererStudioStainQuery studioStainQuery{};
 +goldcraft::studio_stain::Query studioContactQuery{};
 +int studioStainMap{}, studioContactMap{};
@@ -3852,6 +3910,50 @@ index fa85f25..27f9a21 100644
 +}
  
 -static GLuint g_hStudioUBO{};
+-
+-static std::vector<std::shared_ptr<CStudioModelRenderData>> g_StudioRenderDataCache;
++class CMetaRendererStudioEnchant final : public IMetaRendererStudioEnchant
++{
++public:
++    void SetQuery(MetaRendererStudioEnchantQuery query) noexcept override
++    {
++        studioEnchantQuery = query;
++        studioEnchantMap = CurrentDecalGeneration();
++    }
++    int MapGeneration() const noexcept override { return CurrentDecalGeneration(); }
++};
+ 
+-static std::unordered_map<int, CStudioSkinCache*> g_StudioSkinCache;
++class StudioEnchantBinding
++{
++public:
++    explicit StudioEnchantBinding(int location) noexcept : m_location(location) {}
++    StudioEnchantBinding(const StudioEnchantBinding&) = delete;
++    StudioEnchantBinding& operator=(const StudioEnchantBinding&) = delete;
+ 
+-static std::unordered_map<CStudioBoneCacheHandle, CStudioBoneCache*, CStudioBoneCacheHasher> g_StudioBoneCacheManager;
++    void Apply(const MetaRendererStudioEnchant& effect) noexcept
++    {
++        GL_BindTextureUnit(MetaRendererStudioEnchantTextureUnit, GL_TEXTURE_2D, effect.texture);
++        glUniform4fv(m_location, 5, effect.params[0]);
++        m_bound = true;
++    }
+ 
+-static std::unordered_map<program_state_t, studio_program_t> g_StudioProgramTable;
++    ~StudioEnchantBinding()
++    {
++        if (!m_bound) return;
++        glUniform4f(m_location, 0, 0, 0, 0);
++        GL_BindTextureUnit(MetaRendererStudioEnchantTextureUnit, GL_TEXTURE_2D, 0);
++    }
+ 
+-static CStudioBoneCache g_StudioBoneCaches[MAX_STUDIO_BONE_CACHES];
++private:
++    int  m_location;
++    bool m_bound{};
++};
+ 
+-static CStudioBoneCache* g_pStudioBoneFreeCaches{};
 +class CMetaRendererStudioStain final : public IMetaRendererStudioStain
 +{
 +public:
@@ -3861,10 +3963,10 @@ index fa85f25..27f9a21 100644
 +        studioStainMap = CurrentDecalGeneration();
 +    }
  
--static std::vector<std::shared_ptr<CStudioModelRenderData>> g_StudioRenderDataCache;
+-static std::shared_ptr<CStudioModelRenderData> g_CurrentRenderData{};
 +    int DecalGeneration() const noexcept override { return CurrentDecalGeneration(); }
  
--static std::unordered_map<int, CStudioSkinCache*> g_StudioSkinCache;
+-static cache_user_t model_texture_cache[MAX_KNOWN_MODELS_SVENGINE][MAX_SKINS];
 +    unsigned DecalTexture(const char* name) noexcept override
 +    {
 +        const auto* effects = gEngfuncs.pEfxAPI;
@@ -3884,28 +3986,30 @@ index fa85f25..27f9a21 100644
 +    }
 +};
  
--static std::unordered_map<CStudioBoneCacheHandle, CStudioBoneCache*, CStudioBoneCacheHasher> g_StudioBoneCacheManager;
+-class CEnginePlayerInfoStorage
 +class CMetaRendererStudioContactStain final : public IMetaRendererStudioContactStain
-+{
-+public:
+ {
+ public:
+-    struct player_info_s SavedPlayerInfo{};
+-    bool                 Filled{};
 +    void SetContactQuery(goldcraft::studio_stain::Query query) noexcept override
 +    {
 +        studioContactQuery = query;
 +        studioContactMap = CurrentDecalGeneration();
 +    }
-+};
+ };
 +}
++EXPOSE_SINGLE_INTERFACE(CMetaRendererStudioEnchant, IMetaRendererStudioEnchant,
++    METARENDERER_STUDIO_ENCHANT_INTERFACE_VERSION);
 +EXPOSE_SINGLE_INTERFACE(CMetaRendererStudioContactStain, IMetaRendererStudioContactStain,
 +    METARENDERER_STUDIO_CONTACT_STAIN_INTERFACE_VERSION);
 +EXPOSE_SINGLE_INTERFACE(CMetaRendererStudioStain, IMetaRendererStudioStain, METARENDERER_STUDIO_STAIN_INTERFACE_VERSION);
- 
--static std::unordered_map<program_state_t, studio_program_t> g_StudioProgramTable;
++
 +static bool g_StudioOutlineMask{}, g_StudioOutlineFailed{};
 +static uint32_t g_StudioOutlineColor{};
 +bool R_IsDrawingStudioOutline() { return g_StudioOutlineMask; }
 +static void R_ShutdownStudioOutline();
- 
--static CStudioBoneCache g_StudioBoneCaches[MAX_STUDIO_BONE_CACHES];
++
 +static GLuint g_hStudioUBO{};
 +static CStudioBonePaletteStorage<> g_StudioBonePalettes;
 +static cvar_t* r_studio_bone_palette_cache{};
@@ -3914,24 +4018,15 @@ index fa85f25..27f9a21 100644
 +static cvar_t* r_studio_shadow_plan{};
 +static StudioShadowPlanStats g_StudioShadowPlanStats{};
  
--static CStudioBoneCache* g_pStudioBoneFreeCaches{};
-+StudioShadowPlanStats R_StudioShadowPlanStats() { return g_StudioShadowPlanStats; }
- 
--static std::shared_ptr<CStudioModelRenderData> g_CurrentRenderData{};
-+static std::vector<std::shared_ptr<CStudioModelRenderData>> g_StudioRenderDataCache;
- 
--static cache_user_t model_texture_cache[MAX_KNOWN_MODELS_SVENGINE][MAX_SKINS];
-+static std::unordered_map<int, CStudioSkinCache*> g_StudioSkinCache;
- 
--class CEnginePlayerInfoStorage
--{
--public:
--    struct player_info_s SavedPlayerInfo{};
--    bool                 Filled{};
--};
-+static std::unordered_map<program_state_t, studio_program_t> g_StudioProgramTable;
- 
 -static CEnginePlayerInfoStorage g_PlayerInfoStorage[MAX_CLIENTS]{};
++StudioShadowPlanStats R_StudioShadowPlanStats() { return g_StudioShadowPlanStats; }
++
++static std::vector<std::shared_ptr<CStudioModelRenderData>> g_StudioRenderDataCache;
++
++static std::unordered_map<int, CStudioSkinCache*> g_StudioSkinCache;
++
++static std::unordered_map<program_state_t, studio_program_t> g_StudioProgramTable;
++
 +static std::shared_ptr<CStudioModelRenderData> g_CurrentRenderData{};
 +
 +// Cache_Alloc retains the cache_user_t address. deque preserves it on growth.
@@ -3939,7 +4034,7 @@ index fa85f25..27f9a21 100644
  
  //Engine private vars
  
-@@ -154,83 +215,6 @@ bool R_StudioHasHairFaceColorMix()
+@@ -154,83 +259,6 @@ bool R_StudioHasHairFaceColorMix()
      return r_draw_hashair && r_draw_hasface && !R_IsRenderingShadowView();
  }
  
@@ -4023,21 +4118,22 @@ index fa85f25..27f9a21 100644
  studiohdr_t* R_GetStudioTextureHeader(studiohdr_t* studiohdr, model_t* texturemod)
  {
      if (studiohdr->textureindex == 0 && texturemod)
-@@ -1388,7 +1372,8 @@ void R_UseStudioProgram(program_state_t state, studio_program_t* progOutput)
+@@ -1388,7 +1416,8 @@ void R_UseStudioProgram(program_state_t state, studio_program_t* progOutput)
          args.fsfile   = "renderer\\shader\\studio_shader.frag.glsl";
          args.vsdefine = def.c_str();
          args.gsdefine = def.c_str();
 -        args.fsdefine = def.c_str();
-+        const auto fragmentDef = def + goldcraft::studio_stain::Shader;
++        const auto fragmentDef = def + goldcraft::studio_stain::Shader + goldcraft::studio_enchant::Shader;
 +        args.fsdefine = fragmentDef.c_str();
  
          prog.program = GL_CompileShaderFileEx(&args);
  
-@@ -1419,10 +1404,14 @@ void R_UseStudioProgram(program_state_t state, studio_program_t* progOutput)
+@@ -1419,10 +1448,15 @@ void R_UseStudioProgram(program_state_t state, studio_program_t* progOutput)
              SHADER_UNIFORM(prog, r_hair_shadow_offset, "r_hair_shadow_offset");
              SHADER_UNIFORM(prog, r_outline_dark, "r_outline_dark");
              SHADER_UNIFORM(prog, r_uvscale, "r_uvscale");
 +            SHADER_UNIFORM(prog, r_surface_stain_uv, "r_surface_stain_uv");
++            SHADER_UNIFORM(prog, enchant_params, "gcEnchant[0]");
 +            SHADER_UNIFORM(prog, contact_stain_count, "gcContactCount");
 +            SHADER_UNIFORM(prog, contact_stains, "gcContactStains");
              SHADER_UNIFORM(prog, r_packed_stride, "r_packed_stride");
@@ -4048,7 +4144,7 @@ index fa85f25..27f9a21 100644
          }
  
          g_StudioProgramTable[state] = prog;
-@@ -1436,6 +1425,17 @@ void R_UseStudioProgram(program_state_t state, studio_program_t* progOutput)
+@@ -1436,6 +1470,17 @@ void R_UseStudioProgram(program_state_t state, studio_program_t* progOutput)
      {
          GL_UseProgram(prog.program);
  
@@ -4066,7 +4162,7 @@ index fa85f25..27f9a21 100644
          if (progOutput)
              *progOutput = prog;
      }
-@@ -1517,8 +1517,15 @@ void R_LoadStudioProgramStates(void)
+@@ -1517,8 +1562,15 @@ void R_LoadStudioProgramStates(void)
      });
  }
  
@@ -4082,7 +4178,7 @@ index fa85f25..27f9a21 100644
      g_StudioProgramTable.clear();
  
      R_StudioFlushAllSkins();
-@@ -1533,6 +1540,7 @@ void R_ShutdownStudio(void)
+@@ -1533,6 +1585,7 @@ void R_ShutdownStudio(void)
  
  void R_InitStudio(void)
  {
@@ -4090,7 +4186,7 @@ index fa85f25..27f9a21 100644
      g_hStudioUBO = GL_GenBuffer();
      GL_UploadDataToUBODynamicDraw(g_hStudioUBO, sizeof(studio_ubo_t), nullptr);
  
-@@ -1583,6 +1591,12 @@ void R_InitStudio(void)
+@@ -1583,6 +1636,12 @@ void R_InitStudio(void)
  
      //Cache bones to save CPU resources?
      r_studio_bone_caches = gEngfuncs.pfnRegisterVariable("r_studio_bone_caches", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
@@ -4103,7 +4199,7 @@ index fa85f25..27f9a21 100644
  
      r_studio_celshade_debug = gEngfuncs.pfnRegisterVariable("r_studio_celshade_debug", "0", FCVAR_CLIENTDLL);
  
-@@ -1888,11 +1902,15 @@ byte* R_StudioReloadSkin(model_t* pModel, int index, skin_t* pskin)
+@@ -1888,11 +1947,15 @@ byte* R_StudioReloadSkin(model_t* pModel, int index, skin_t* pskin)
      byte* pbase;
      int   size;
  
@@ -4120,7 +4216,7 @@ index fa85f25..27f9a21 100644
      pCache = &model_texture_cache[modelindex][index];
  
      if (Cache_Check(pCache))
-@@ -2139,11 +2157,25 @@ void R_StudioSetupSkinEx(const CStudioModelRenderData* pRenderData, studiohdr_t*
+@@ -2139,11 +2202,25 @@ void R_StudioSetupSkinEx(const CStudioModelRenderData* pRenderData, studiohdr_t*
      }
  }
  
@@ -4146,7 +4242,7 @@ index fa85f25..27f9a21 100644
  
      StudioUBO.r_origin[0] = r_origin[0];
      StudioUBO.r_origin[1] = r_origin[1];
-@@ -2310,8 +2342,6 @@ void R_StudioDrawRenderDataBegin(const std::shared_ptr<CStudioModelRenderData>&
+@@ -2310,8 +2387,6 @@ void R_StudioDrawRenderDataBegin(const std::shared_ptr<CStudioModelRenderData>&
          }
      }
  
@@ -4155,7 +4251,7 @@ index fa85f25..27f9a21 100644
      if (R_IsRenderingClippedLowerBody())
      {
          auto pbones = (mstudiobone_t*)((byte*)(*pstudiohdr) + (*pstudiohdr)->boneindex);
-@@ -2327,9 +2357,11 @@ void R_StudioDrawRenderDataBegin(const std::shared_ptr<CStudioModelRenderData>&
+@@ -2327,9 +2402,11 @@ void R_StudioDrawRenderDataBegin(const std::shared_ptr<CStudioModelRenderData>&
          }
      }
  
@@ -4170,7 +4266,7 @@ index fa85f25..27f9a21 100644
  
      GL_BindVAO(pRenderData->hVAO);
  }
-@@ -2387,6 +2419,164 @@ void R_StudioDrawMesh_AnalysisPass(
+@@ -2387,6 +2464,164 @@ void R_StudioDrawMesh_AnalysisPass(
      }
  }
  
@@ -4335,7 +4431,7 @@ index fa85f25..27f9a21 100644
  void R_StudioDrawMesh_DrawPass(
      CStudioModelRenderData*     pRenderData,
      CStudioModelRenderSubModel* pRenderSubmodel,
-@@ -2397,6 +2587,7 @@ void R_StudioDrawMesh_DrawPass(
+@@ -2397,6 +2632,7 @@ void R_StudioDrawMesh_DrawPass(
      short*                      pskinref,
      program_state_t             StudioProgramState)
  {
@@ -4343,7 +4439,7 @@ index fa85f25..27f9a21 100644
      if (!pRenderMesh->iIndiceCount)
          return;
  
-@@ -2544,6 +2735,12 @@ void R_StudioDrawMesh_DrawPass(
+@@ -2544,6 +2780,12 @@ void R_StudioDrawMesh_DrawPass(
          return;
      }
  
@@ -4356,7 +4452,7 @@ index fa85f25..27f9a21 100644
      if ((int)r_studio_legacy_dlight->value >= 2)
      {
          StudioProgramState |= STUDIO_LEGACY_DLIGHT_ENABLED;
-@@ -2779,24 +2976,7 @@ void R_StudioDrawMesh_DrawPass(
+@@ -2779,24 +3021,7 @@ void R_StudioDrawMesh_DrawPass(
      {
          if (r_draw_opaque)
          {
@@ -4382,7 +4478,7 @@ index fa85f25..27f9a21 100644
          }
          else
          {
-@@ -2878,10 +3058,7 @@ void R_StudioDrawMesh_DrawPass(
+@@ -2878,10 +3103,7 @@ void R_StudioDrawMesh_DrawPass(
      }
      else if (StudioProgramState & STUDIO_SHADOW_CASTER_ENABLED)
      {
@@ -4394,7 +4490,7 @@ index fa85f25..27f9a21 100644
      }
      else if (StudioProgramState & STUDIO_HAIR_SHADOW_ENABLED)
      {
-@@ -3104,64 +3281,50 @@ void R_StudioDrawMesh_DrawPass(
+@@ -3104,64 +3326,74 @@ void R_StudioDrawMesh_DrawPass(
          glUniform2f(prog.r_nearplaneclip, r_drawlowerbodyclipnear->value, r_drawlowerbodyclipfar->value);
      }
  
@@ -4420,18 +4516,6 @@ index fa85f25..27f9a21 100644
 -    {
 -        //Texture unit 6 = Stencil texture
 -        GL_BindTextureUnit(STUDIO_BIND_TEXTURE_STENCIL, GL_TEXTURE_2D, 0);
--    }
--
--    if (StudioProgramState & STUDIO_ANIMATED_TEXTURE_ENABLED)
--    {
--        //Texture unit 5 = Animated texture
--        GL_BindTextureUnit(STUDIO_BIND_TEXTURE_ANIMATED, GL_TEXTURE_2D_ARRAY, 0);
--    }
--
--    if (StudioProgramState & STUDIO_SPECULARTEXTURE_ENABLED)
--    {
--        //Texture unit 4 = Specular texture
--        GL_BindTextureUnit(STUDIO_BIND_TEXTURE_SPECULAR, GL_TEXTURE_2D, 0);
 +    constexpr auto stainExcluded = STUDIO_SHADOW_CASTER_ENABLED | STUDIO_GLOW_COLOR_ENABLED |
 +        STUDIO_GLOW_SHELL_ENABLED | STUDIO_OUTLINE_ENABLED | STUDIO_LINEAR_DEPTH_ENABLED |
 +        STUDIO_HAIR_SHADOW_ENABLED | STUDIO_HAIR_FACE_COLOR_MIX_ENABLED | STUDIO_NF_CHROME |
@@ -4453,14 +4537,14 @@ index fa85f25..27f9a21 100644
 +        }
      }
  
--    if (StudioProgramState & STUDIO_PARALLAXTEXTURE_ENABLED)
+-    if (StudioProgramState & STUDIO_ANIMATED_TEXTURE_ENABLED)
 +    unsigned contactCount{};
 +    if (studioContactQuery && studioContactMap == CurrentDecalGeneration() &&
 +        prog.contact_stain_count >= 0 && !(StudioProgramState & stainExcluded) &&
 +        r_fullbright->value < 2 && pbonetransform && *pstudiohdr)
      {
--        //Texture unit 3 = Parallax texture
--        GL_BindTextureUnit(STUDIO_BIND_TEXTURE_PARALLAX, GL_TEXTURE_2D, 0);
+-        //Texture unit 5 = Animated texture
+-        GL_BindTextureUnit(STUDIO_BIND_TEXTURE_ANIMATED, GL_TEXTURE_2D_ARRAY, 0);
 +        goldcraft::studio_stain::Contact contacts[goldcraft::studio_stain::MaxContacts];
 +        contactCount = studioContactQuery(*currententity, pRenderData->BodyModel, *pbonetransform,
 +            (*pstudiohdr)->numbones, contacts);
@@ -4471,16 +4555,50 @@ index fa85f25..27f9a21 100644
 +        }
      }
  
--    if (StudioProgramState & STUDIO_NORMALTEXTURE_ENABLED)
-+    R_StudioSubmitMesh(pRenderMesh, false);
+-    if (StudioProgramState & STUDIO_SPECULARTEXTURE_ENABLED)
+     {
+-        //Texture unit 4 = Specular texture
+-        GL_BindTextureUnit(STUDIO_BIND_TEXTURE_SPECULAR, GL_TEXTURE_2D, 0);
++        StudioEnchantBinding binding(prog.enchant_params);
++        constexpr auto excluded = stainExcluded | STUDIO_NF_ALPHA | STUDIO_NF_ADDITIVE |
++            STUDIO_ALPHA_BLEND_ENABLED | STUDIO_ADDITIVE_RENDER_MODE_ENABLED |
++            STUDIO_OIT_BLEND_ENABLED | STUDIO_CELSHADE_DEBUG_ENABLED;
++        if (studioEnchantQuery && studioEnchantMap == CurrentDecalGeneration() &&
++            prog.enchant_params >= 0 && !(StudioProgramState & excluded) &&
++            r_fullbright->value < 2 && *currententity &&
++            ((*currententity)->player || *currententity == gEngfuncs.GetViewModel()))
++        {
++            const int   material = pskinref[pmesh->skinref];
++            const auto& texture  = ptexture[material];
++            const float u        = Context.s * Context.scaleX * texture.width;
++            const float v        = Context.t * Context.scaleY * texture.height;
++            MetaRendererStudioEnchant effect{};
++            if (u > 0 && v > 0 && studioEnchantQuery(*currententity, pRenderData->BodyModel, material, texture.name, effect) &&
++                effect.texture && effect.params[0][3] > .001f)
++            {
++                effect.params[0][0] /= u;
++                effect.params[0][1] /= v;
++                binding.Apply(effect);
++            }
++        }
++        R_StudioSubmitMesh(pRenderMesh, false);
+     }
+-
+-    if (StudioProgramState & STUDIO_PARALLAXTEXTURE_ENABLED)
 +    if (contactCount) glUniform1i(prog.contact_stain_count, 0);
 +    if (stain.texture)
      {
--        //Texture unit 2 = Normal texture
--        GL_BindTextureUnit(STUDIO_BIND_TEXTURE_NORMAL, GL_TEXTURE_2D, 0);
+-        //Texture unit 3 = Parallax texture
+-        GL_BindTextureUnit(STUDIO_BIND_TEXTURE_PARALLAX, GL_TEXTURE_2D, 0);
 +        glUniform4f(prog.r_surface_stain_uv, 0, 0, 0, 0);
 +        GL_BindTextureUnit(MetaRendererStudioStainTextureUnit, GL_TEXTURE_2D, 0);
      }
+-
+-    if (StudioProgramState & STUDIO_NORMALTEXTURE_ENABLED)
+-    {
+-        //Texture unit 2 = Normal texture
+-        GL_BindTextureUnit(STUDIO_BIND_TEXTURE_NORMAL, GL_TEXTURE_2D, 0);
+-    }
 -
 -    GL_BindTextureUnit(STUDIO_BIND_TEXTURE_DIFFUSE, GL_TEXTURE_2D, 0);
 -
@@ -4496,24 +4614,24 @@ index fa85f25..27f9a21 100644
  }
  
  void R_StudioDrawMesh(
-@@ -3178,7 +3341,16 @@ void R_StudioDrawMesh(
+@@ -3178,7 +3410,16 @@ void R_StudioDrawMesh(
          StudioResolveTextureIndex(pskinref, ptexturehdr->numskinref, ptexturehdr->numtextures, pmesh->skinref) :
          -1;
      if (uskinref < 0 || ptexture[uskinref].width <= 0 || ptexture[uskinref].height <= 0)
 +    {
 +        if (g_StudioOutlineMask) g_StudioOutlineFailed = true;
-         return;
++        return;
 +    }
 +
 +    if (g_StudioOutlineMask)
 +    {
 +        R_StudioOutlineMesh(pRenderData, pRenderMesh, ptexturehdr, ptexture, uskinref);
-+        return;
+         return;
 +    }
  
      program_state_t StudioProgramState = (program_state_t)(ptexture[uskinref].flags & 0x00000000FFFFFFFFull);
  
-@@ -3259,6 +3431,173 @@ void R_StudioDrawMesh(
+@@ -3259,6 +3500,173 @@ void R_StudioDrawMesh(
      }
  }
  
@@ -4687,7 +4805,7 @@ index fa85f25..27f9a21 100644
  void R_StudioDrawSubmodel(
      CStudioModelRenderData*     pRenderData,
      CStudioModelRenderSubModel* VBOSubmodel,
-@@ -3266,11 +3605,19 @@ void R_StudioDrawSubmodel(
+@@ -3266,11 +3674,19 @@ void R_StudioDrawSubmodel(
      mstudiotexture_t*           ptexture,
      short*                      pskinref)
  {
@@ -4708,7 +4826,7 @@ index fa85f25..27f9a21 100644
      }
  }
  
-@@ -3317,12 +3664,14 @@ void R_GLStudioDrawPoints(void)
+@@ -3317,12 +3733,14 @@ void R_GLStudioDrawPoints(void)
      if (!pRenderData)
      {
          //Sys_Error("R_GLStudioDrawPoints: no available pRenderData for \"%s\"!", (*pstudiohdr)->name);
@@ -4723,7 +4841,7 @@ index fa85f25..27f9a21 100644
          return;
      }
  
-@@ -3364,11 +3713,13 @@ void studioapi_GL_SetRenderMode(int rendermode)
+@@ -3364,11 +3782,13 @@ void studioapi_GL_SetRenderMode(int rendermode)
  
  void studioapi_SetupRenderer(int rendermode)
  {
@@ -4737,7 +4855,7 @@ index fa85f25..27f9a21 100644
      glDepthMask(GL_TRUE);
      glDisable(GL_BLEND);
  }
-@@ -3377,7 +3728,10 @@ qboolean studioapi_StudioCheckBBox(void)
+@@ -3377,7 +3797,10 @@ qboolean studioapi_StudioCheckBBox(void)
  {
      if (!g_bIsSvenCoop)
      {
@@ -4749,7 +4867,7 @@ index fa85f25..27f9a21 100644
      }
  
      mplane_t plane;
-@@ -3546,6 +3900,12 @@ __forceinline void StudioRenderFinal_Template(CallType pfnRenderFinal, void* pth
+@@ -3546,6 +3969,12 @@ __forceinline void StudioRenderFinal_Template(CallType pfnRenderFinal, void* pth
  template <typename CallType>
  __forceinline void StudioRenderModel_Template(CallType pfnRenderModel, CallType pfnRenderFinal, void* pthis = nullptr, int dummy = 0)
  {
@@ -4762,7 +4880,7 @@ index fa85f25..27f9a21 100644
      if (R_IsRenderingShadowView())
      {
          pfnRenderModel(pthis, dummy);
-@@ -3861,15 +4221,6 @@ void __fastcall GameStudioRenderer_StudioRenderModel(void* pthis, int dummy)
+@@ -3861,15 +4290,6 @@ void __fastcall GameStudioRenderer_StudioRenderModel(void* pthis, int dummy)
      StudioRenderModel_Template(gPrivateFuncs.GameStudioRenderer_StudioRenderModel, GameStudioRenderer_StudioRenderFinal, pthis, dummy);
  }
  
@@ -4778,7 +4896,7 @@ index fa85f25..27f9a21 100644
  int R_GetStudioSequenceFlags(studiohdr_t* pstudiohdr, int sequence)
  {
      if (!pstudiohdr || sequence < 0 || sequence >= pstudiohdr->numseq)
-@@ -3880,161 +4231,10 @@ int R_GetStudioSequenceFlags(studiohdr_t* pstudiohdr, int sequence)
+@@ -3880,161 +4300,10 @@ int R_GetStudioSequenceFlags(studiohdr_t* pstudiohdr, int sequence)
      return pseqdesc->flags;
  }
  
@@ -4941,7 +5059,7 @@ index fa85f25..27f9a21 100644
      if (!(*pstudiohdr))
      {
          pfnSetupBones(pthis, dummy);
-@@ -4048,22 +4248,11 @@ __forceinline void StudioSetupBones_Template(CallType pfnSetupBones, void* pthis
+@@ -4048,22 +4317,11 @@ __forceinline void StudioSetupBones_Template(CallType pfnSetupBones, void* pthis
          return;
      }
  
@@ -4969,7 +5087,7 @@ index fa85f25..27f9a21 100644
  
      pfnSetupBones(pthis, dummy);
  }
-@@ -4071,6 +4260,7 @@ __forceinline void StudioSetupBones_Template(CallType pfnSetupBones, void* pthis
+@@ -4071,6 +4329,7 @@ __forceinline void StudioSetupBones_Template(CallType pfnSetupBones, void* pthis
  template <typename CallType>
  __forceinline void StudioSaveBones_Template(CallType pfnSaveBones, void* pthis = nullptr, int dummy = 0)
  {
@@ -4977,7 +5095,7 @@ index fa85f25..27f9a21 100644
      if (!(*pstudiohdr))
      {
          pfnSaveBones(pthis, dummy);
-@@ -4086,30 +4276,19 @@ __forceinline void StudioSaveBones_Template(CallType pfnSaveBones, void* pthis =
+@@ -4086,30 +4345,19 @@ __forceinline void StudioSaveBones_Template(CallType pfnSaveBones, void* pthis =
  
      pfnSaveBones(pthis, dummy);
  
@@ -5014,7 +5132,7 @@ index fa85f25..27f9a21 100644
          pfnMergeBones(pthis, dummy, pSubModel);
          return;
      }
-@@ -4117,27 +4296,23 @@ void __fastcall StudioMergeBones_Template(CallType pfnMergeBones, void* pthis, i
+@@ -4117,27 +4365,23 @@ void __fastcall StudioMergeBones_Template(CallType pfnMergeBones, void* pthis, i
      //Never cache bones for viewmodel !
      if (!r_studio_bone_caches->value || R_IsRenderingViewModel() || R_IsRenderingPreViewModel() || R_IsRenderingLowerBody())
      {
@@ -5052,7 +5170,7 @@ index fa85f25..27f9a21 100644
      pfnMergeBones(pthis, dummy, pSubModel);
  }
  
-@@ -4959,6 +5134,7 @@ std::shared_ptr<CStudioModelRenderData> R_CreateStudioRenderData(model_t* mod, s
+@@ -4959,6 +5203,7 @@ std::shared_ptr<CStudioModelRenderData> R_CreateStudioRenderData(model_t* mod, s
          gEngfuncs.Con_DPrintf("R_CreateStudioRenderData: Found modelindex[%d] modname[%s].\n", EngineGetModelIndex(mod), mod->name);
  
          //Always reload
@@ -5060,7 +5178,7 @@ index fa85f25..27f9a21 100644
          pRenderData->mStudioMaterials.clear();
  
          R_StudioLoadTextureModel(mod, studiohdr, pRenderData.get());
-@@ -5021,18 +5197,14 @@ std::shared_ptr<CStudioModelRenderData> R_CreateStudioRenderData(model_t* mod, s
+@@ -5021,18 +5266,14 @@ std::shared_ptr<CStudioModelRenderData> R_CreateStudioRenderData(model_t* mod, s
  
  void R_StudioStartFrame(void)
  {
@@ -5081,14 +5199,14 @@ index fa85f25..27f9a21 100644
  }
  
  void UpdatePlayerPitch(cl_entity_t* ent, float a2)
-@@ -5040,3 +5212,5 @@ void UpdatePlayerPitch(cl_entity_t* ent, float a2)
+@@ -5040,3 +5281,5 @@ void UpdatePlayerPitch(cl_entity_t* ent, float a2)
      //Sniber NMSL
      return;
  }
 +
 +#include "resource_refresh.inc"
 diff --git a/src/gl_studio.h b/src/gl_studio.h
-index eeb137d..373b0bc 100644
+index eeb137d..5170bd5 100644
 --- a/src/gl_studio.h
 +++ b/src/gl_studio.h
 @@ -9,9 +9,14 @@
@@ -5106,11 +5224,12 @@ index eeb137d..373b0bc 100644
  #    define STUDIO_DIFFUSE_TEXTURE  0
  #    define STUDIO_NORMAL_TEXTURE   1
  #    define STUDIO_PARALLAX_TEXTURE 2
-@@ -46,10 +51,14 @@ typedef struct studio_program_s
+@@ -46,10 +51,15 @@ typedef struct studio_program_s
      int r_hair_specular_smooth{-1};
      int r_hair_shadow_offset{-1};
      int r_uvscale{-1};
 +    int r_surface_stain_uv{-1};
++    int enchant_params{-1};
 +    int contact_stain_count{-1}, contact_stains{-1};
      int r_packed_stride{-1};
      int r_packed_index{-1};
@@ -5121,7 +5240,7 @@ index eeb137d..373b0bc 100644
  } studio_program_t;
  
  class studiovertexbase_t
-@@ -87,6 +96,53 @@ public:
+@@ -87,6 +97,53 @@ public:
      size_t nMeshOffset{0};
  };
  
@@ -5175,7 +5294,7 @@ index eeb137d..373b0bc 100644
  class CStudioModelRenderSubModel
  {
  public:
-@@ -96,6 +152,7 @@ public:
+@@ -96,6 +153,7 @@ public:
  
      size_t                              m_SubmodelOffset{};
      std::vector<CStudioModelRenderMesh> vMesh;
@@ -5183,7 +5302,7 @@ index eeb137d..373b0bc 100644
  };
  
  class CStudioModelRenderMaterial
-@@ -225,8 +282,8 @@ public:
+@@ -225,8 +283,8 @@ public:
              m_sequence == a.m_sequence &&
              m_gaitsequence == a.m_gaitsequence &&
              m_frame == a.m_frame &&
@@ -5194,7 +5313,7 @@ index eeb137d..373b0bc 100644
      }
  
      int    m_modelindex;
-@@ -242,18 +299,20 @@ class CStudioBoneCacheHasher
+@@ -242,18 +300,20 @@ class CStudioBoneCacheHasher
  public:
      std::size_t operator()(const CStudioBoneCacheHandle& key) const
      {
@@ -5227,7 +5346,7 @@ index eeb137d..373b0bc 100644
          return base;
      }
  };
-@@ -347,6 +406,7 @@ void     R_StudioFlushAllSkins();
+@@ -347,6 +407,7 @@ void     R_StudioFlushAllSkins();
  void     R_ShutdownStudio(void);
  void     R_InitStudio(void);
  void     R_StudioStartFrame(void);
@@ -5235,7 +5354,7 @@ index eeb137d..373b0bc 100644
  void     R_StudioEndFrame(void);
  void     R_SaveStudioProgramStates(void);
  void     R_LoadStudioProgramStates(void);
-@@ -356,20 +416,23 @@ model_t* R_StudioLoadTextureModel(model_t* mod);
+@@ -356,20 +417,23 @@ model_t* R_StudioLoadTextureModel(model_t* mod);
  
  void     studioapi_StudioDynamicLight(cl_entity_t* ent, alight_t* plight);
  qboolean studioapi_StudioCheckBBox(void);
@@ -11693,10 +11812,10 @@ index 0000000..1899bd1
 +}
 diff --git a/tests/studio_shadow_face_gl_tests.cpp b/tests/studio_shadow_face_gl_tests.cpp
 new file mode 100644
-index 0000000..9ad2d2c
+index 0000000..7f564c9
 --- /dev/null
 +++ b/tests/studio_shadow_face_gl_tests.cpp
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,632 @@
 +// Production Studio VS/GS/FS and common.h on real layered depth targets.
 +// The independent oracle draws each layer with the production VS/FS and no GS.
 +// Optional argv[1]/argv[2] supply the frozen pre-change GS/VS for an additional
@@ -11787,7 +11906,8 @@ index 0000000..9ad2d2c
 +    return shader;
 +}
 +
-+GLuint Program(const std::string& defines, const std::string* geometry, const std::string* vertex = nullptr)
++GLuint Program(const std::string& defines, const std::string* geometry, const std::string* vertex = nullptr,
++               const std::string* fragmentDefines = nullptr)
 +{
 +    // Frozen pre-palette VS fixtures keep their original math/UV behavior; only
 +    // adapt the uniform descriptor name to the current split binding ABI.
@@ -11798,7 +11918,7 @@ index 0000000..9ad2d2c
 +    const GLuint program = glCreateProgram();
 +    const std::array shaders{
 +        Stage(GL_VERTEX_SHADER, vertexSource, defines),
-+        Stage(GL_FRAGMENT_SHADER, Read("studio_shader.frag.glsl"), defines),
++        Stage(GL_FRAGMENT_SHADER, Read("studio_shader.frag.glsl"), fragmentDefines ? *fragmentDefines : defines),
 +        geometry ? Stage(GL_GEOMETRY_SHADER, *geometry, defines) : 0u};
 +    for (auto shader : shaders) if (shader) glAttachShader(program, shader);
 +    glLinkProgram(program);
@@ -12330,10 +12450,10 @@ index 0000000..9ad2d2c
 +}
 diff --git a/tests/studio_shadow_depth_gl_tests.cpp b/tests/studio_shadow_depth_gl_tests.cpp
 new file mode 100644
-index 0000000..6226e8e
+index 0000000..5a6a037
 --- /dev/null
 +++ b/tests/studio_shadow_depth_gl_tests.cpp
-@@ -0,0 +1,762 @@
+@@ -0,0 +1,765 @@
 +// Execute extracted production helpers on real layered depth/stencil targets.
 +// Reuse the existing production-shader/UBO/camera/readback fixture utilities.
 +// The legacy comparison runs the shared production state/submit/cleanup path;
@@ -12341,6 +12461,8 @@ index 0000000..6226e8e
 +#define main StudioFaceFixtureMainNotRun
 +#include "studio_shadow_face_gl_tests.cpp"
 +#undef main
++#include <IMetaRendererStudioStain.h>
++#include <IMetaRendererStudioEnchant.h>
 +#include <algorithm>
 +#include <climits>
 +#include <numeric>
@@ -12428,12 +12550,13 @@ index 0000000..6226e8e
 +    Check(std::string(args->vsfile) == "renderer\\shader\\studio_shader.vert.glsl" &&
 +          std::string(args->fsfile) == "renderer\\shader\\studio_shader.frag.glsl", "production Studio files selected");
 +    const std::string defines = args->vsdefine ? args->vsdefine : "";
-+    Check(defines == (args->fsdefine ? args->fsdefine : "") &&
-+          defines == (args->gsdefine ? args->gsdefine : ""), "same production definitions at all stages");
++    const std::string fragment = args->fsdefine ? args->fsdefine : "";
++    Check(fragment == defines + goldcraft::studio_stain::Shader + goldcraft::studio_enchant::Shader &&
++          defines == (args->gsdefine ? args->gsdefine : ""), "only FS adds the production stain and enchant functions");
 +    const auto geometry = Read("studio_shader.geom.glsl");
 +    if (args->gsfile)
 +        Check(std::string(args->gsfile) == "renderer\\shader\\studio_shader.geom.glsl", "production GS selected");
-+    return Program(defines, args->gsfile ? &geometry : nullptr);
++    return Program(defines, args->gsfile ? &geometry : nullptr, nullptr, &fragment);
 +}
 +
 +namespace
@@ -28155,4 +28278,103 @@ index 4fe45f9..2bdac7d 100644
      }
 -}
 \ No newline at end of file
++}
+diff --git a/include/Interface/IMetaRendererStudioEnchant.h b/include/Interface/IMetaRendererStudioEnchant.h
+new file mode 100644
+index 0000000..ac041fd
+--- /dev/null
++++ b/include/Interface/IMetaRendererStudioEnchant.h
+@@ -0,0 +1,93 @@
++#pragma once
++#include <interface.h>
++
++struct cl_entity_s;
++struct model_s;
++
++inline constexpr int MetaRendererStudioEnchantTextureUnit = 14;
++
++struct MetaRendererStudioEnchant
++{
++    unsigned texture;
++    // UV scale, time, intensity. Primary RGB and rim, secondary RGB and pulse.
++    // Layer velocities followed by warp, radial mix, contrast, pulse time.
++    float params[5][4];
++};
++
++using MetaRendererStudioEnchantQuery = bool (*)(
++    const cl_entity_s*, const model_s*, int, const char*, MetaRendererStudioEnchant&) noexcept;
++
++class IMetaRendererStudioEnchant : public IBaseInterface
++{
++public:
++    // One render-thread owner. Null disables all lookups. The provider owns
++    // the texture and detaches before the context or the client is retired.
++    virtual void SetQuery(MetaRendererStudioEnchantQuery query) noexcept = 0;
++    virtual int MapGeneration() const noexcept = 0;
++};
++
++#define METARENDERER_STUDIO_ENCHANT_INTERFACE_VERSION "MetaRendererStudioEnchant_API_001"
++
++namespace goldcraft::studio_enchant
++{
++// Both Studio backends concatenate this source only into the fragment stage.
++// The second field evaluates a filtered harmonic series in the opposite UV
++// frame. This leaves a single sampler read even for an awakened weapon.
++inline constexpr char Shader[] = R"glsl(
++#define GOLDCRAFT_STUDIO_ENCHANT 1
++#if __VERSION__ >= 420
++layout(binding = 14)
++#endif
++uniform sampler2D studioEnchantTex;
++uniform vec4 gcEnchant[5];
++#define gcEnchantParams gcEnchant[0]
++#define gcEnchantColorA gcEnchant[1]
++#define gcEnchantColorB gcEnchant[2]
++#define gcEnchantScroll gcEnchant[3]
++#define gcEnchantProfile gcEnchant[4]
++
++float EnchantCrossFibres(vec2 p)
++{
++    vec4 phase = p.x * vec4(1., 1., 3., 5.) + p.y * vec4(8., 17., 37., 67.);
++    vec4 keep = 1. - smoothstep(vec4(.15), vec4(.50), fwidth(phase));
++    return clamp(.405 + dot(keep * vec4(.245, .145, .095, .057),
++        sin(phase * 6.2831853 + vec4(0., 1.83, .66, 3.72))), 0., 1.);
++}
++
++vec3 ComputeMinecraftEnchantGlint(vec2 uv, vec3 worldPos, vec3 normal, vec3 eyePos)
++{
++    float intensity = gcEnchantParams.w;
++    if (intensity <= .001) return vec3(0.);
++    float t = gcEnchantParams.z;
++    vec2 p = uv * gcEnchantParams.xy;
++    if (gcEnchantProfile.x != 0.)
++        p.y += gcEnchantProfile.x * sin(p.x * 14. + t * 2.8);
++    if (gcEnchantProfile.y != 0.)
++    {
++        vec2 q = (uv - .5) * gcEnchantParams.xy;
++        p = mix(p, vec2(.25 * (q.x - q.y), length(q)), gcEnchantProfile.y);
++    }
++    vec2 uv1 = mat2(.9135, -.4067, .4067, .9135) * p + gcEnchantScroll.xy * t;
++    float g1 = texture(studioEnchantTex, uv1).r;
++    float glint = g1;
++    if (dot(gcEnchantScroll.zw, gcEnchantScroll.zw) > .0001)
++    {
++        vec2 uv2 = mat2(.8480, .5299, -.5299, .8480) * (p * 1.35) + gcEnchantScroll.zw * t;
++        float g2 = EnchantCrossFibres(uv2);
++        glint = clamp(g1 * g2 * 1.85 + .25 * max(g1, g2), 0., 1.);
++    }
++    glint = smoothstep(.18 + gcEnchantProfile.z, .92 - gcEnchantProfile.z, glint);
++    vec3 toEye = eyePos - worldPos;
++    float facing = abs(dot(normal, toEye)) * inversesqrt(max(1e-10, dot(normal, normal) * dot(toEye, toEye)));
++    float fresnel = pow(1. - clamp(facing, 0., 1.), 2.4);
++    float pulse = gcEnchantColorB.a > .01 ? .82 + .18 * sin(gcEnchantProfile.w * gcEnchantColorB.a) : 1.;
++    vec3 tint = mix(gcEnchantColorA.rgb, gcEnchantColorB.rgb, clamp(glint * .75 + fresnel * .45, 0., 1.));
++    return tint * ((glint * .72 + fresnel * gcEnchantColorA.a) * intensity * pulse);
++}
++
++vec3 BlendStudioEnchant(vec3 rgb, vec3 glow)
++{
++    return rgb + glow * max(vec3(0.), 1. - .35 * rgb);
++}
++)glsl";
 +}

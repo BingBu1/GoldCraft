@@ -5,8 +5,11 @@
 #include "../../weapons/weapon_hud_paths.hpp"
 #include "weapons.hpp"
 #include "weapon_module.hpp"
+#include "mastery_prediction.hpp"
+#include "mastery_reload_playback.hpp"
 #include "../../weapons/balrog1_clock.hpp"
 #include "../../weapons/balrog1_state.hpp"
+#include "../../weapons/balrog11.hpp"
 #include "../user_message_chain.hpp"
 #include "weapon_inventory.hpp"
 #include "../scenario/core/human_kick.hpp"
@@ -146,7 +149,82 @@ float playerSpeed{};
 bool nightVision{};
 int crosshairDraws{};
 pfnUserMsgHook oldFov{},oldNightVision{};
-pfnUserMsgHook oldWeaponList{}, oldCurWeapon{}, oldAmmo{}, oldHide{}, oldReset{};
+pfnUserMsgHook oldWeaponList{}, oldCurWeapon{}, oldAmmo{}, oldHide{}, oldReset{}, oldInitMastery{};
+const cvar_t* nativeWeaponPrediction{};
+const int* engineWeaponSequence{};
+const float* engineWeaponStart{};
+MasteryReloadPlayback reloadPlayback;
+
+void BeginReloadPlayback(int model, int sequence, float timeScale)
+{
+    // Both the stock animation API and svc_weaponanim reset the native clock
+    // before the renderer presents the new sequence.
+    if (!engineWeaponSequence || !engineWeaponStart || !model ||
+        *engineWeaponSequence != sequence || *engineWeaponStart != 0)
+        return;
+    reloadPlayback.Begin(model, sequence, timeScale);
+}
+
+int MasteryReloadAnimation(const char*, int size, void* bytes)
+{
+    using namespace scenario::custom;
+    if (!bytes || size != MasteryReloadMessageSize || (!masteryPolicyReceived && !enchantPrediction.weapon)) return 0;
+    const auto* p = static_cast<const unsigned char*>(bytes);
+    std::uint32_t scaleBits{};
+    for (unsigned i = 0; i < 4; ++i) scaleBits |= std::uint32_t(p[3 + i]) << (8 * i);
+    const float scale = std::bit_cast<float>(scaleBits);
+    if (!ValidMasteryTimeScale(scale)) return 0;
+    BeginReloadPlayback(p[0] | (int(p[1]) << 8), p[2], scale);
+    return 1;
+}
+
+struct PredictedReloadPlayback
+{
+    const local_state_t& from;
+    const local_state_t& to;
+    bool presents;
+    ~PredictedReloadPlayback()
+    {
+        const int id = from.client.m_iId;
+        if (!presents || (!masteryPolicyReceived && !enchantPrediction.Matches(id)) ||
+            (nativeWeaponPrediction && nativeWeaponPrediction->value == 0) ||
+            id != to.client.m_iId || from.client.viewmodel != to.client.viewmodel ||
+            from.client.deadflag || from.client.health <= 0) return;
+        const int slot = PredictionSlot(id, true);
+        if (slot < 0) return;
+        const auto& before = from.weapondata[slot];
+        const auto& after = to.weapondata[slot];
+        if (before.m_iId != id) return;
+        const bool magazine = !before.m_fInReload && after.m_fInReload;
+        const int oldStage = before.m_fInSpecialReload;
+        const int newStage = after.m_fInSpecialReload;
+        const bool shell = (oldStage == 0 && newStage == 1) || (oldStage == 1 && newStage == 2);
+        const bool finish = (id == balrog11::Id && oldStage && !newStage &&
+            to.client.weaponanim == balrog11::AfterReload) ||
+            StockShotgunReloadClosing(id, before, after, to.client.weaponanim);
+        if (magazine || shell || finish)
+            BeginReloadPlayback(to.client.viewmodel, to.client.weaponanim, MasteryReloadTime(before, 1.0f));
+    }
+};
+
+int MasteryPolicy(const char*, int size, void* bytes)
+{
+    if (size != scenario::custom::MasteryPolicySize || !bytes) return 0;
+    SynchronizeSession();
+    if (!nativeWeaponPrediction && engine.pfnGetCvarPointer)
+        nativeWeaponPrediction = engine.pfnGetCvarPointer("cl_lw");
+    masteryPolicyReceived = scenario::custom::DecodeMasteryTiming(
+        {static_cast<const std::byte*>(bytes), static_cast<std::size_t>(size)}, masteryTiming);
+    return masteryPolicyReceived ? 1 : 0;
+}
+
+int InitMastery(const char* name, int size, void* bytes)
+{
+    SynchronizeSession();
+    ResetMasteryPrediction();
+    reloadPlayback = {};
+    return oldInitMastery ? oldInitMastery(name, size, bytes) : 1;
+}
 decltype(engine.pfnSPR_Set) originalSet{};
 decltype(engine.pfnSPR_DrawAdditive) originalDraw{};
 decltype(engine.pfnFillRGBA) originalFill{};
@@ -741,6 +819,23 @@ void InitializeWeapons()
     }
     nativeAim.Init();
     at_attack::Install();
+    engine.pfnRegisterVariable(scenario::custom::MasteryPolicyKey, "1", FCVAR_USERINFO);
+    engine.Cvar_SetValue(scenario::custom::MasteryPolicyKey, 1);
+    engine.pfnHookUserMsg(scenario::custom::MasteryPolicyMessage, MasteryPolicy);
+    void* sequence{};
+    void* start{};
+    if (engine.GetViewModel &&
+        api->ResolveGameSymbol(api->GetEngineBase(), "cl_weaponsequence", MH_GAMESYMBOL_KIND_GLOBAL, &sequence) == MH_GAMESYMBOL_OK &&
+        api->ResolveGameSymbol(api->GetEngineBase(), "cl_weaponstarttime", MH_GAMESYMBOL_KIND_GLOBAL, &start) == MH_GAMESYMBOL_OK &&
+        sequence && start)
+    {
+        engineWeaponSequence = static_cast<const int*>(sequence);
+        engineWeaponStart = static_cast<const float*>(start);
+        engine.pfnRegisterVariable(scenario::custom::MasteryReloadKey, "1", FCVAR_USERINFO);
+        engine.Cvar_SetValue(scenario::custom::MasteryReloadKey, 1);
+        engine.pfnHookUserMsg(scenario::custom::MasteryReloadMessage, MasteryReloadAnimation);
+    }
+    InstallChainedUserMessage("InitHUD", InitMastery, oldInitMastery);
     oldWeaponList=api->HookUserMsg("WeaponList",WeaponList);
     oldCurWeapon=api->HookUserMsg("CurWeapon",CurWeapon);
     oldAmmo=api->HookUserMsg("AmmoX",Ammo);
@@ -760,12 +855,13 @@ void ResetWeapons(bool forgetRegistration)
     ResetWeaponInventory(forgetRegistration);
     ResetPickupHistory();
     ResetWeaponModules();
+    reloadPlayback = {};
     active=clip=reserve=hidden=0;predictedClip=predictedTotal=-1;nativeDeadHud=false;
     wideAmmo={};wideAmmoWeapon=wideAmmoIconWidth=0;
     nativeAmmo={};nativeAmmoWeapon=0;nativeVitalRuns={};
     adjustMoney=moneyAnchor=false;
     crosshairState={};fieldOfView=90;nightVision=false;playerFlags=0x200;playerSpeed=0;
-    if(forgetRegistration){registered=false;ammoType=-1;}
+    if(forgetRegistration){registered=false;ammoType=-1;ResetMasteryPrediction();}
     // Release the native HUD suppression owned by the departing extended gun.
     // Clearing only our fields leaves the stock slot commands hidden as well.
     ApplyNativeWeaponVisibility();
@@ -920,6 +1016,18 @@ int WeaponRedraw(float time,int intermission)
     return result;
 }
 
+float ViewmodelReloadRate(const cl_entity_t* entity)
+{
+    if (!reloadPlayback.Active() || !entity || entity != engine.GetViewModel()) return 1.0f;
+    if (view.health <= 0 || view.spectator || view.intermission)
+    {
+        reloadPlayback = {};
+        return 1.0f;
+    }
+    if (HumanKickActive()) return 1.0f;
+    return reloadPlayback.Rate(entity->curstate.modelindex, entity->curstate.sequence, entity->curstate.animtime);
+}
+
 int ActiveWeaponHudId(){return active;}
 hud_style::WeaponState CurrentWeaponHudState()
 {
@@ -980,6 +1088,18 @@ void WeaponDiagnostics(std::ostream& out)
 
 static void PredictWeapons(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctions,double time,unsigned int seed)
 {
+    struct CarryMasteryTiers
+    {
+        const local_state_t& source;
+        local_state_t& result;
+        ~CarryMasteryTiers()
+        {
+            if (!masteryPolicyReceived) return;
+            for (int slot = 1; slot < LegacyWeaponLimit; ++slot)
+                result.weapondata[slot].m_fReloadTime = source.weapondata[slot].m_fReloadTime;
+        }
+    } tiers{*from, *to};
+
     ++postRunCalls;
     sourceWeaponId=from->client.m_iId;
     playerFlags=from->client.flags;
@@ -989,6 +1109,7 @@ static void PredictWeapons(local_state_t* from,local_state_t* to,usercmd_t* cmd,
     // CS also reconciles animations when returning from an extended weapon.
     if(!WeaponPresentationAllowed(sourceWeaponId))runFunctions=0;
     if(!HumanKickWeaponPresentationAllowed(sourceWeaponId,from->client.viewmodel))runFunctions=0;
+    const PredictedReloadPlayback reload{*from, *to, runFunctions != 0};
     struct CompleteKickPresentation
     {
         int weapon, model; bool presented;
@@ -1015,7 +1136,13 @@ static void PredictWeapons(local_state_t* from,local_state_t* to,usercmd_t* cmd,
             return;
         }
         const auto sync=runFunctions?PendingWeaponAnimationSync(sourceWeaponId):0;
-        downstream.HUD_PostRunCmd(from,to,cmd,runFunctions,time,seed);
+        {
+            const bool predict = !nativeWeaponPrediction || nativeWeaponPrediction->value != 0;
+            const StockPactReload reserve(*from, *to, predict && !cmd->weaponselect);
+            downstream.HUD_PostRunCmd(from,to,cmd,runFunctions,time,seed);
+            if (predict && (masteryPolicyReceived || enchantPrediction.Matches(sourceWeaponId)))
+                ApplyStockMasteryPrediction(*from, *to, *cmd);
+        }
         if(sync)
         {
             // Stock's cached (animation, weapon) can already match this knife
@@ -1060,7 +1187,7 @@ static void PredictWeapons(local_state_t* from,local_state_t* to,usercmd_t* cmd,
         }
         const bool canShoot=(source.iuser3&1) && !(source.iuser3&2);
         if((cmd->buttons&IN_ATTACK2) && weapon.m_flNextSecondaryAttack<=0 && canShoot)
-        {animation=3;weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=1;weapon.m_flTimeWeaponIdle=1.1f;}
+        {animation=3;weapon.m_flNextPrimaryAttack=weapon.m_flNextSecondaryAttack=1.f;weapon.m_flTimeWeaponIdle=1.1f;}
         else if((cmd->buttons&IN_ATTACK) && weapon.m_flNextPrimaryAttack<=0 && canShoot)
         {
             if(weapon.m_iClip>0)

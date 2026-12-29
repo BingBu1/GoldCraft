@@ -493,7 +493,8 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* cmd, int run, do
         if (value.reloading) { value.clip = s::Clip; value.reloading = false; }
         if ((src.iuser3 & 1) && !(src.iuser3 & 2))
         {
-            const auto step = value.Input(cmd->buttons & IN_ATTACK, cmd->buttons & IN_ATTACK2, cmd->buttons & IN_RELOAD);
+            const auto step = value.Input(cmd->buttons & IN_ATTACK, cmd->buttons & IN_ATTACK2,
+                cmd->buttons & IN_RELOAD, s::Cycle * enchantPrediction.Shot(s::Id, 1.f));
             animation = step.animation;
             fired = step.action == s::Action::Shoot;
             if (step.action == s::Action::Reload)

@@ -201,7 +201,7 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* cmd, int runFunc
         const arm::Motion motion{(source.flags & FL_ONGROUND) != 0,(source.flags & FL_DUCKING) != 0,
             std::hypot(source.velocity[0],source.velocity[1])};
         action = arm::Simulate(*gun,weapon,to->client,buttons,motion,MasteryShotTime(weapon,gun->cycle),
-            MasteryReloadTime(weapon,gun->reload),3 + int(seed % 3));
+            MasteryReloadTime(weapon,gun->reload),3 + int(seed % 3), enchantPrediction.FreeReload(gun->id));
         if (action.animation >= 0) to->client.weaponanim = action.animation;
         arm::Advance(weapon,to->client.m_flNextAttack,cmd->msec);
     }

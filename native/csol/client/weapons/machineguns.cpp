@@ -300,6 +300,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
     to->client.fov = source.fov;
     std::copy_n(source.vuser4,3,to->client.vuser4);
     to->playerstate.oldbuttons = cmd->buttons;
+    const PredictedMagazine magazine{to->client.vuser4[1], enchantPrediction.FreeReload(weapon.m_iId)};
     const bool alive = source.health > 0 && !source.deadflag;
     const bool predict = localWeapons ? localWeapons->value != 0 :
         !engine.pfnGetCvarFloat || engine.pfnGetCvarFloat("cl_lw") != 0;
@@ -333,7 +334,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         const bool transferring = weapon.m_fInReload != 0;
         const auto beginReload = [&]()
         {
-            if (weapon.m_iClip >= mg::Clip || to->client.vuser4[1] <= 0) return false;
+            if (weapon.m_iClip >= mg::Clip || !magazine.Available()) return false;
             if (rotary && !mg::CanReload(sequence,weapon.fuser3 <= 0))
             {
                 if (mg::IsCoasting(sequence)) weapon.m_flNextPrimaryAttack = weapon.m_flNextSecondaryAttack = 1.f;
@@ -356,9 +357,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         if (rotary && !transferring && !attack && !reload) rotate(mg::Release(sequence,weapon.fuser3 <= 0));
         if (transferring)
         {
-            const int amount = std::max(0,std::min(mg::Clip - weapon.m_iClip,int(to->client.vuser4[1])));
-            weapon.m_iClip += amount;
-            to->client.vuser4[1] -= amount;
+            magazine.Load(weapon.m_iClip, mg::Clip);
             weapon.m_fInReload = 0;
         }
         if (attack && weapon.m_flNextPrimaryAttack <= 0)
@@ -409,7 +408,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
                 --weapon.m_fInZoom;
                 weapon.fuser2 = .0225f;
             }
-            if (weapon.m_iClip != 0 || to->client.vuser4[1] <= 0 || weapon.m_flNextPrimaryAttack >= 0)
+            if (weapon.m_iClip != 0 || !magazine.Available() || weapon.m_flNextPrimaryAttack >= 0)
             {
                 if (rotary) rotate(mg::Release(sequence,weapon.fuser3 <= 0));
                 else if (weapon.m_flTimeWeaponIdle <= 0)

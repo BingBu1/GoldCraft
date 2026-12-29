@@ -24,6 +24,7 @@ struct Material : MaterialPolicy
     int width{},height{},flags{},hand=-1,originalHeight{},sprite=-1,fade=-1;
     float environmentAdd{};
     unsigned stainArm{};
+    bool enchantArm{}, enchantEffect{};
     bool externalTexture{};
 };
 struct Vertex { float position[3],normal[3],uv[2]; int bone,normalBone; };

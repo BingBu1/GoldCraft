@@ -48,6 +48,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
     to->client.viewmodel=source.viewmodel;to->client.weaponanim=source.weaponanim;
     to->client.m_flNextAttack=source.m_flNextAttack;to->client.iuser3=source.iuser3;to->client.fov=source.fov;
     std::copy_n(source.vuser4,3,to->client.vuser4);to->playerstate.oldbuttons=cmd->buttons;
+    const PredictedMagazine magazine{to->client.vuser4[1], enchantPrediction.FreeReload(weapon.m_iId)};
     const bool alive=source.health>0&&!source.deadflag;
     const bool valid=commandEnd&&count&&accuracy&&lastFire&&conditions;
     const bool predict=valid&&(!engine.pfnGetCvarFloat||engine.pfnGetCvarFloat("cl_lw")!=0);
@@ -55,7 +56,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         (weapon.m_iWeaponState&2)!=0};
     int animation=-1;bool fired{},eventBcs{};float spread{};
     const auto reload=[&] {
-        if(weapon.m_iClip>=gun::Clip||to->client.vuser4[1]<=0)return;
+        if(weapon.m_iClip>=gun::Clip||!magazine.Available())return;
         weapon.m_fInReload=1;to->client.m_flNextAttack=MasteryReloadTime(weapon,balrog::Balrog1Base.reloadTime);
         weapon.m_flTimeWeaponIdle=to->client.m_flNextAttack+.5f;
         animation=state.bcs?8:4;state.bcs=false;state.accuracy=balrog::Balrog1Base.accuracyMax;
@@ -64,8 +65,8 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
     {
         if(weapon.m_fInReload)
         {
-            const int amount=std::max(0,std::min(gun::Clip-weapon.m_iClip,int(to->client.vuser4[1])));
-            weapon.m_iClip+=amount;to->client.vuser4[1]-=amount;weapon.m_fInReload=0;
+            magazine.Load(weapon.m_iClip, gun::Clip);
+            weapon.m_fInReload=0;
         }
         const int buttons=cmd->buttons;
         if((buttons&IN_ATTACK2)&&weapon.m_flNextSecondaryAttack<=0)
@@ -99,7 +100,7 @@ bool Predict(local_state_t* from,local_state_t* to,usercmd_t* cmd,int runFunctio
         {
             // Client025D2005, metadata flags0x413: v204 false, v200 true.
             state.shots=0;
-            if(!weapon.m_iClip&&to->client.vuser4[1]>0&&weapon.m_flNextPrimaryAttack<0)reload();
+            if(!weapon.m_iClip&&magazine.Available()&&weapon.m_flNextPrimaryAttack<0)reload();
             else if(weapon.m_flTimeWeaponIdle<=0&&weapon.m_iClip>0)
             {animation=state.bcs?1:0;weapon.m_flTimeWeaponIdle=1.6f;}
         }

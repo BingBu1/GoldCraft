@@ -16,6 +16,7 @@ int AtAttackKnifeHudId();
 int AtAttackFuel();
 void ClearAtAttackFuel();
 void WeaponDiagnostics(std::ostream& out);
+float ViewmodelReloadRate(const cl_entity_t* entity);
 int WeaponRedraw(float time, int intermission);
 int ActiveWeaponHudId();
 int WeaponFieldOfView();

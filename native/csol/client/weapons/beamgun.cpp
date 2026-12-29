@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "mastery_prediction.hpp"
 #include "beamgun.hpp"
 #include "weapon_module.hpp"
 #include "weapon_inventory.hpp"
@@ -429,6 +430,7 @@ bool PredictBeamgun(local_state_t* from, local_state_t* to, usercmd_t* cmd, int 
     to->client.m_flNextAttack = source.m_flNextAttack; to->client.iuser3 = source.iuser3;
     std::copy(std::begin(source.vuser4), std::end(source.vuser4), std::begin(to->client.vuser4));
     to->playerstate.oldbuttons = cmd->buttons;
+    const PredictedMagazine magazine{to->client.vuser4[1], enchantPrediction.FreeReload(data.m_iId)};
     bool animated = false;
     const auto apply = [&](const BeamAction& action) {
         if (action.animation >= 0)
@@ -449,8 +451,8 @@ bool PredictBeamgun(local_state_t* from, local_state_t* to, usercmd_t* cmd, int 
         const auto full = canShoot ? state.FullCharge(cmd->buttons) : BeamAction{};
         if (state.reloading)
         {
-            const int added = std::min(80 - state.clip, std::max(0, int(to->client.vuser4[1])));
-            state.clip += added; to->client.vuser4[1] -= added; state.reloading = false;
+            magazine.Load(state.clip, 80);
+            state.reloading = false;
         }
         if (canShoot)
         {
@@ -461,12 +463,21 @@ bool PredictBeamgun(local_state_t* from, local_state_t* to, usercmd_t* cmd, int 
                 if (state.dive != BeamDive::None)
                     apply(state.UpdateDive((source.flags & FL_ONGROUND) != 0, from->playerstate.movetype));
                 else if ((cmd->buttons & IN_ATTACK2) && state.nextSecondary <= 0) apply(state.Secondary());
-                else if ((cmd->buttons & IN_ATTACK) && state.nextPrimary <= 0) apply(state.Primary(true));
+                else if ((cmd->buttons & IN_ATTACK) && state.nextPrimary <= 0)
+                {
+                    const auto action = state.Primary(true);
+                    if (action.attack == BeamAttack::Primary || action.attack == BeamAttack::ChargedPrimary)
+                    {
+                        state.nextPrimary = MasteryShotTime(data, state.nextPrimary);
+                        state.nextSecondary = MasteryShotTime(data, state.nextSecondary);
+                    }
+                    apply(action);
+                }
                 else if (((cmd->buttons & IN_RELOAD) || (!state.clip && !(cmd->buttons & (IN_ATTACK|IN_ATTACK2)))) &&
-                    state.clip < 80 && to->client.vuser4[1] > 0 && state.nextPrimary < 0 && state.pending == BeamPending::None)
+                    state.clip < 80 && magazine.Available() && state.nextPrimary < 0 && state.pending == BeamPending::None)
                 {
                     const int animation = state.ReloadAnimation(); state.reloading = true;
-                    to->client.m_flNextAttack = 2.3f; apply(state.ReloadStarted(true));
+                    to->client.m_flNextAttack = MasteryReloadTime(data, 2.3f); apply(state.ReloadStarted(true));
                     to->client.weaponanim = animation;
                     animated = true;
                 }

@@ -76,6 +76,7 @@ template<int Family> struct Prediction
         to->client.iuser3 = source.iuser3; to->client.fov = source.fov;
         std::copy_n(source.vuser4, 3, to->client.vuser4);
         to->playerstate.oldbuttons = cmd->buttons;
+        const PredictedMagazine magazine{to->client.vuser4[1], enchantPrediction.FreeReload(weapon.m_iId)};
         const auto count = balrog::UnpackCount({weapon.fuser2, weapon.fuser3});
         const auto accuracy = balrog::UnpackAccuracy({weapon.m_flPumpTime, weapon.m_fNextAimBonus});
         const auto conditions = balrog::UnpackConditions(weapon.iuser1);
@@ -96,7 +97,7 @@ template<int Family> struct Prediction
             weapon.m_flNextSecondaryAttack = .3f;
         };
         const auto reload = [&] {
-            if (weapon.m_iClip >= Capacity || to->client.vuser4[1] <= 0) return;
+            if (weapon.m_iClip >= Capacity || !magazine.Available()) return;
             weapon.m_fInReload = 1;
             to->client.m_flNextAttack = MasteryReloadTime(weapon, properties.reloadTime);
             weapon.m_flTimeWeaponIdle = to->client.m_flNextAttack + .5f;
@@ -112,8 +113,8 @@ template<int Family> struct Prediction
         {
             if (weapon.m_fInReload)
             {
-                const int amount = std::max(0, std::min(Capacity - weapon.m_iClip, int(to->client.vuser4[1])));
-                weapon.m_iClip += amount; to->client.vuser4[1] -= amount; weapon.m_fInReload = 0;
+                magazine.Load(weapon.m_iClip, Capacity);
+                weapon.m_fInReload = 0;
             }
             const int buttons = cmd->buttons;
             if ((buttons & IN_ATTACK2) && weapon.m_flNextSecondaryAttack <= 0) zoom();
@@ -149,7 +150,7 @@ template<int Family> struct Prediction
                 // the idle animation timer is positive. Rifle count persists.
                 if (weapon.m_iWeaponState & 4)
                 { weapon.m_iWeaponState &= ~4; if (shots < 16) shots = std::bit_cast<std::int32_t>(std::uint32_t(shots) + 4u); }
-                if (!weapon.m_iClip && to->client.vuser4[1] > 0 && weapon.m_flNextPrimaryAttack < 0) reload();
+                if (!weapon.m_iClip && magazine.Available() && weapon.m_flNextPrimaryAttack < 0) reload();
                 else
                 {
                     if constexpr (Family == 7) weapon.m_iWeaponState &= ~2;

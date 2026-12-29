@@ -27,6 +27,7 @@
 #include "scenario/core/stamina_audio.hpp"
 #include "scenario/core/stamina_hud.hpp"
 #include "scenario/core/body_stains.hpp"
+#include "scenario/core/ammo_enchant.hpp"
 #include "scenario/core/loot_marker.hpp"
 #include "scenario/core/siren_wave.hpp"
 #include "scenario/bosses/boss_health.hpp"
@@ -72,6 +73,7 @@ void ResetSession()
     ResetChallengePhase();
     ResetChallengeEnvironment();
     ResetBodyStains();
+    ResetAmmoEnchant();
     ResetScenarioLootMarkers();
     ResetSirenWave();
     ResetMonsterStains();

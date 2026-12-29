@@ -110,8 +110,7 @@ int ResetHud(const char* name, int size, void* data)
 {
     // Also used by same-life HUD replays. Drop the presentation at this reliable
     // boundary without retiring an otherwise valid life.
-    boundary = engine.GetClientTime();
-    Stop();
+    ClearSirenShockImpact();
     return previousReset ? previousReset(name, size, data) : 1;
 }
 
@@ -181,6 +180,13 @@ void InitializeSirenShock()
     InstallChainedUserMessage("ResetHUD", ResetHud, previousReset);
     InstallChainedUserMessage("DeathMsg", Death, previousDeath);
     InstallChainedUserMessage("Spectator", Spectator, previousSpectator);
+}
+
+void ClearSirenShockImpact()
+{
+    // Preserve generation, life and last seed for replay filtering.
+    boundary = engine.GetClientTime();
+    Stop();
 }
 
 void ResetSirenShock()

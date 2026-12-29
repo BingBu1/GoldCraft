@@ -43,6 +43,8 @@ add_library(CSOLSupport SHARED client/plugin.cpp client/resources.cpp client/seq
     "${SDK}/HLSDK/common/interface.cpp")
 target_compile_features(CSOLSupport PRIVATE cxx_std_20)
 target_sources(CSOLSupport PRIVATE client/scenario/core/stamina_hud.cpp)
+target_sources(CSOLSupport PRIVATE client/scenario/core/enchant_preview_gl.cpp
+    client/scenario/core/enchant_stage.cpp client/scenario/core/enchant_stage_media.cpp)
 set_source_files_properties(client/scenario/core/stamina_hud.cpp client/scenario/core/siren_shock.cpp PROPERTIES INCLUDE_DIRECTORIES "${SDK}/VGUI;${SDK}/Interface/VGUI;${METAHOOK_ROOT}/Plugins/VGUI2Extension/include/Interface")
 target_sources(CSOLSupport PRIVATE client/weapons/guest_cof.cpp
     ../guest/cof/aim_fov.cpp ../guest/cof/presentation_protocol.cpp
@@ -62,7 +64,7 @@ target_sources(CSOLSupport PRIVATE client/weapons/guest_cof_crosshair.cpp
     client/weapons/guest_cof_hud.cpp client/weapons/guest_cof_prediction.cpp ../guest/cof/crosshair_protocol.cpp
     ../guest/cof/client/crosshair.cpp)
 target_sources(CSOLSupport PRIVATE client/model_crc.cpp)
-target_sources(CSOLSupport PRIVATE client/scenario/core/night_player_lights.cpp client/scenario/core/body_stains.cpp)
+target_sources(CSOLSupport PRIVATE client/scenario/core/night_player_lights.cpp client/scenario/core/body_stains.cpp client/scenario/core/ammo_enchant.cpp)
 target_sources(CSOLSupport PRIVATE client/scenario/core/particle_effects.cpp)
 target_sources(CSOLSupport PRIVATE client/resource_font_memory.cpp)
 option(CSOL_OPTIMIZE_HOST_CRC "Use equivalent IEEE CRC computation in the verified host" ON)
