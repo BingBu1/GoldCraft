@@ -138,8 +138,8 @@ void Worker::Run(std::stop_token stop){
                 bool outage=false;
                 if(requested || retryCheck){
                     const auto probe=store_->Check(stop);
-                    if(probe)lastOutcome_=*probe;
                     if(!probe || *probe==Outcome::Applied)coinDebit_=store_->SupportsCoinDebit();
+                    if(probe)lastOutcome_=*probe;
                     retryCheck=probe && *probe!=Outcome::Applied;
                     outage=retryCheck;
                     state_=WorkerState::Ready;

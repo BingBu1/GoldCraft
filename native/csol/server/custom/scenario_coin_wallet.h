@@ -16,7 +16,7 @@ struct ScenarioCoinWallet
         std::uint64_t mapGeneration{}, roundGeneration{}, token{};
         int price{};
     };
-    enum class Result { Pending, Applied, Insufficient, Unavailable, Stale, Busy, StorageFailure };
+    enum class Result { Pending, Applied, Insufficient, Unavailable, Stale, Busy, StorageFailure, DebitNotInstalled };
     using Grant = bool(*)(CBasePlayer&, const Intent&);
     using Done = void(*)(int slot, int userid, const Intent&, Result);
 

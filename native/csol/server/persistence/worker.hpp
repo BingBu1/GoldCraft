@@ -35,6 +35,10 @@ public:
     // The last verified schema remains the authority for durable reward
     // amounts during a temporary outage. Spending still requires a live DB.
     bool SupportsEnhancedPickup() const { return coinDebit_.load(); }
+    bool NeedsCoinDebitUpgrade() const {
+        const auto last = lastOutcome_.load();
+        return (last == Outcome::Applied || last == Outcome::Insufficient) && !coinDebit_.load();
+    }
     WorkerState State()const{return state_.load();}
     void RequestStop();
     Outcome LastOutcome() const { return lastOutcome_.load(); }

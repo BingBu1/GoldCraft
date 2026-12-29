@@ -369,7 +369,11 @@ ScenarioCoinWallet::Result ScenarioCoinWallet::Purchase(CBasePlayer& player,
     auto& orders = storage->pendingPurchase;
     const auto free = std::find_if(orders.begin(), orders.end(), [](const auto& order) { return !order.done; });
     if (free == orders.end()) return Result::Busy;
-    if (!storage->worker.SupportsCoinDebit()) return Result::Unavailable;
+    if (!storage->worker.SupportsCoinDebit())
+    {
+        // An authenticated credit can succeed on a pre-debit installation.
+        return storage->worker.NeedsCoinDebitUpgrade() ? Result::DebitNotInstalled : Result::Unavailable;
+    }
     const auto event = persistence::EventId::Generate();
     if (!event) return Result::Unavailable;
     const auto request = MakeRequest(*storage, *owner, persistence::Operation::DebitCoins, *event, intent.price);
@@ -456,6 +460,8 @@ void CoinStatus()
         state, static_cast<unsigned>(worker.Pending()),
         compatible ? "present" : "missing", worker.SupportsCoinDebit() ? "ready" : "unavailable");
     SERVER_PRINT(message);
+    if (worker.NeedsCoinDebitUpgrade())
+        SERVER_PRINT("[coins] Debit not installed. Upgrade the local ledger with the R15a updater. External DB: apply 002_coin_debit.sql after backup.\n");
     worker.CheckNow();
 #else
     SERVER_PRINT("[coins] unavailable: PostgreSQL was not compiled in\n");

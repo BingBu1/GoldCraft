@@ -107,6 +107,9 @@ class Cluster:
         self.control('start')
         path = self.sql("SELECT current_setting('data_directory')", database='postgres')
         assert Path(path).resolve() == self.data
+        self.create_roles()
+
+    def create_roles(self):
         secret = secrets.token_hex(32)
         create(self.temp/'game.conf', f'127.0.0.1:{self.port}:*:{GAME}:{secret}\n')
         self.sql(f"""

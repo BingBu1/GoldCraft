@@ -67,6 +67,61 @@ void PreviewFields(PGconn* db, const std::string& ledger)
         std::string_view(PQgetvalue(result.get(), 0, 0)) == "t", VerifyError);
 }
 
+constexpr char UnknownDebit[] =
+    "Unrecognized coin functions, event constraints or refund index. Preserve this ledger for operator review.";
+
+// Inspect the two entry points as the restricted login. An index name alone
+// can't distinguish partial upgrades from a ledger that actually accepts 5/6.
+bool DebitReady(PGconn* db)
+{
+    auto functions = Run(db, R"SQL(
+        SELECT proname, encode(sha256(convert_to(replace(prosrc,chr(13),''),'UTF8')),'hex')
+        FROM pg_proc p
+        WHERE p.oid IN (
+            to_regprocedure('goldcraft_inventory.apply(uuid,uuid,bigint,smallint,text,bigint,uuid)'),
+            to_regprocedure('goldcraft_inventory.scenario_apply(uuid,uuid,bigint,smallint,text,bigint,uuid)'))
+          AND p.proowner='bingsang_coins_owner'::regrole AND p.prosecdef
+          AND p.proconfig=ARRAY['search_path=pg_catalog'] AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+          AND has_function_privilege('bingsang_coins_game',p.oid,'EXECUTE')=(p.proname='scenario_apply')
+          AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                          WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+        ORDER BY proname COLLATE "C"
+    )SQL", PGRES_TUPLES_OK);
+    Require(PQntuples(functions.get()) == 2, UnknownDebit);
+    const std::string_view apply = PQgetvalue(functions.get(), 0, 1);
+    const std::string_view wrapper = PQgetvalue(functions.get(), 1, 1);
+    Require((apply == OldApply || apply == CurrentApply) &&
+        (wrapper == OldWrapper || wrapper == CurrentWrapper), UnknownDebit);
+
+    const auto checks = Scalar(db, R"SQL(
+        WITH rules AS (
+            SELECT conname, pg_get_expr(conbin,conrelid) AS expression
+            FROM pg_constraint WHERE conrelid='goldcraft_inventory.event'::regclass
+                AND contype='c' AND convalidated AND conenforced
+        )
+        SELECT CASE
+            WHEN op.expression='((operation >= 1) AND (operation <= 4))'
+             AND ref.expression='((operation = 4) = (reference IS NOT NULL))' THEN 'old'
+            WHEN op.expression='((operation >= 1) AND (operation <= 6))'
+             AND ref.expression=$rule$(((operation = ANY (ARRAY[4, 6])) = (reference IS NOT NULL)) AND ((operation <> ALL (ARRAY[5, 6])) OR (asset = ''::text)))$rule$ THEN 'current'
+            ELSE 'unknown' END
+        FROM rules op, rules ref WHERE op.conname='event_operation_check' AND ref.conname='event_check'
+    )SQL");
+    Require(checks == "old" || checks == "current", UnknownDebit);
+    const auto index = Scalar(db, R"SQL(
+        SELECT CASE WHEN to_regclass('goldcraft_inventory.one_coin_refund_per_debit') IS NULL THEN 'missing'
+            WHEN EXISTS (
+                SELECT FROM pg_index i WHERE i.indexrelid=to_regclass('goldcraft_inventory.one_coin_refund_per_debit')
+                  AND i.indrelid='goldcraft_inventory.event'::regclass
+                  AND i.indisunique AND i.indisvalid AND i.indisready AND i.indislive
+                  AND i.indnkeyatts=1 AND pg_get_indexdef(i.indexrelid,1,true)='reference'
+                  AND pg_get_expr(i.indpred,i.indrelid)=$rule$((operation = 6) AND (outcome = 'applied'::text))$rule$
+            ) THEN 'current' ELSE 'unknown' END
+    )SQL");
+    Require(index != "unknown", UnknownDebit);
+    return apply == CurrentApply && wrapper == CurrentWrapper && checks == "current" && index == "current";
+}
+
 bool Check(const fs::path& root, const fs::path& dir, bool detectLegacy = false, std::string* existingPort = nullptr)
 {
     const std::array resources{root / L"cs/cstrike", root / L"cs/cstrike_downloads", root / L"cs/launcher-public"};
@@ -105,15 +160,19 @@ bool Check(const fs::path& root, const fs::path& dir, bool detectLegacy = false,
         FROM pg_proc p WHERE p.oid=to_regprocedure('goldcraft_inventory.scenario_fields(uuid,text[],boolean)')
     )SQL") == "t", VerifyError);
     PreviewFields(login.get(), cfg.database.ledger.Text());
+    const bool ready = DebitReady(login.get());
     Run(login.get(), "COMMIT");
-    std::puts("PostgreSQL ledger verified. Restricted coin and scenario item access.");
+    if (detectLegacy && !ready) return false;
+    Require(ready, VerifyError);
+    std::puts("PostgreSQL ledger verified. Restricted coin debit, refund and scenario item access.");
     return true;
 }
 
-void Setup(const fs::path& root, std::string port, const std::string& user, bool fileLogin, bool remember)
+void Setup(const fs::path& root, std::string port, const std::string& user, bool fileLogin, bool remember, bool existingOnly)
 {
     const auto dest = root / CoinDirectory;
     const bool upgrading = Exists(dest);
+    Require(!existingOnly || upgrading, "Original coin folder missing. No new ledger was created.");
     const auto staging = root / L".bingsang-coins.installing";
     const auto stage = upgrading ? dest : staging;
     if (upgrading)
@@ -127,7 +186,7 @@ void Setup(const fs::path& root, std::string port, const std::string& user, bool
         }
         if (remember) port = existingPort;
         Require(port == existingPort, "Existing ledger uses a different port. No changes made.");
-        std::puts("Existing ledger detected. Enabling automatic field updates with the local PostgreSQL administrator.");
+        std::puts("Existing ledger detected. Upgrading coin payments with the local PostgreSQL administrator.");
     }
     Require(fs::path((stage / L"pgpass.conf").string()) == stage / L"pgpass.conf",
         "The server path is not representable for libpq on this system.");
@@ -238,12 +297,21 @@ void Setup(const fs::path& root, std::string port, const std::string& user, bool
             "REVOKE CREATE ON SCHEMA public FROM PUBLIC;");
         Run(ledger, CoinSchema);
         Run(ledger, CoinFields);
+        Run(ledger, CoinDebit);
+        Require(DebitReady(ledger), VerifyError);
         PreviewFields(ledger, Scalar(ledger, "SELECT goldcraft_inventory.scenario_ledger()"));
         Run(ledger, "COMMIT");
     }
-    else if (Scalar(ledger, MissingFields) == "t")
+    else
     {
-        // Only R13d needs a catalog upgrade. R13e/f keep all existing functions.
+        // This path also covers interrupted installs with a valid staging
+        // identity. Do not migrate while any room still uses this database.
+        Run(ledger, "BEGIN");
+        Require(Scalar(ledger, "SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()"
+            " AND pid<>pg_backend_pid() AND backend_type='client backend')") == "t",
+            "Stop all servers and other clients using this coin database before upgrading.");
+        Run(ledger, "SET LOCAL ROLE bingsang_coins_owner;"
+            "LOCK TABLE goldcraft_inventory.event IN ACCESS EXCLUSIVE MODE NOWAIT;");
         Require(Scalar(ledger, "SELECT pg_get_userbyid(nspowner) FROM pg_namespace"
             " WHERE nspname='goldcraft_inventory'") == "bingsang_coins_owner", RoleConflict);
         const auto idBefore = Scalar(ledger, "SELECT goldcraft_inventory.coin_ledger()");
@@ -256,14 +324,19 @@ void Setup(const fs::path& root, std::string port, const std::string& user, bool
             Require(LoadLocalCoins(stage, resources, old, reason) && old.database.ledger.Text() == idBefore &&
                 old.database.localPort == port, VerifyError);
         }
-        Run(ledger, "BEGIN; SET LOCAL ROLE bingsang_coins_owner;");
         if (Scalar(ledger, "SELECT to_regprocedure('goldcraft_inventory.scenario_ledger()') IS NULL") == "t")
+        {
+            Require(Scalar(ledger, "SELECT to_regprocedure('goldcraft_inventory.scenario_apply("
+                "uuid,uuid,bigint,smallint,text,bigint,uuid)') IS NULL") == "t", UnknownDebit);
             Run(ledger, CoinSchema);
-        Run(ledger, CoinFields);
+        }
+        if (Scalar(ledger, MissingFields) == "t") Run(ledger, CoinFields);
+        if (!DebitReady(ledger)) Run(ledger, CoinDebit);
+        Require(DebitReady(ledger), VerifyError);
         Require(Scalar(ledger, "SELECT goldcraft_inventory.scenario_ledger()") == idBefore, VerifyError);
         PreviewFields(ledger, idBefore);
         Run(ledger, "COMMIT");
-        std::puts("Upgraded ledger. Existing balances and private files retained.");
+        std::puts("Coin debit and refund enabled. Ledger ID, balances, inventory and history retained.");
     }
     const auto ledgerId = Scalar(ledger, "SELECT ledger FROM goldcraft_inventory.schema_version WHERE singleton AND version=1");
     Require(EventId::Parse(ledgerId).has_value(), "The database has no valid ledger identity.");
@@ -304,14 +377,14 @@ int wmain(int argc, wchar_t** argv)
             // login, a changed ledger or an unexpected privilege grant.
             if (!Check(root, root / csol::persistence::CoinDirectory, true))
             {
-                std::fputs("Existing ledger needs the one-time Install-Coins.cmd upgrade. "
+                std::fputs("Existing ledger needs a one-time coin payment upgrade. "
                     "Keep the original database and .bingsang-coins folder.\n", stderr);
                 return 2;
             }
         }
         else
         {
-            Require(mode == L"--init" && (argc == 5 || argc == 6), "Invalid setup arguments.");
+            Require((mode == L"--init" || mode == L"--upgrade") && (argc == 5 || argc == 6), "Invalid setup arguments.");
             const auto port = fs::path(argv[3]).string(), user = fs::path(argv[4]).string();
             Require(!port.empty() && port.size() <= 5 && port[0] != '0' && port.find_first_not_of("0123456789") == port.npos &&
                 std::stoi(port) <= 65535, "Invalid local port.");
@@ -321,7 +394,7 @@ int wmain(int argc, wchar_t** argv)
             const bool passfile = option == L"--admin-passfile";
             const bool remember = option == L"--remember-admin";
             Require(argc == 5 || passfile || remember, "Invalid setup option.");
-            Setup(root, port, user, passfile, remember);
+            Setup(root, port, user, passfile, remember, mode == L"--upgrade");
         }
         return 0;
     }

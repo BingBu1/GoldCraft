@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from schema import BASE, FIELDS, generate
+from schema import BASE, DEBIT, FIELDS, generate
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -37,7 +37,7 @@ def main():
     sources = [HERE / 'setup.cpp'] + [STORE / (n + '.cpp') for n in ('types', 'config', 'runtime_config', 'postgres')]
     libraries = [prefix / 'lib' / (n + '.lib') for n in ('libpq', 'pgcommon', 'pgport', 'libssl', 'libcrypto')]
     inputs = [cc, ld, HERE / 'files.hpp', HERE / 'local_admin.hpp', HERE / 'schema.py', Path(__file__), *sources, *libraries,
-              *sorted(STORE.glob('*.hpp')), *(STORE / 'sql' / name for name in (*BASE, FIELDS)),
+              *sorted(STORE.glob('*.hpp')), *(STORE / 'sql' / name for name in (*BASE, FIELDS, DEBIT)),
               prefix / 'include/libpq-fe.h', prefix / 'include/postgres_ext.h', rapid / 'rapidjson/document.h']
     identities = {str(p): digest(p) for p in inputs}
     out.mkdir()
@@ -69,7 +69,7 @@ def main():
     if (any(digest(Path(p)) != value for p, value in identities.items()) or
             any(part not in image for part in (b'CREATE SCHEMA IF NOT EXISTS goldcraft_inventory',
                                                b'goldcraft_inventory.scenario_apply', b'goldcraft_inventory.scenario_ledger',
-                                               b'goldcraft_inventory.scenario_fields', b'asInvoker')) or
+                                               b'goldcraft_inventory.scenario_fields', b'one_coin_refund_per_debit', b'asInvoker')) or
             any(part in image.lower() for part in (b'libpq.dll', b'libcrypto-3.dll', b'libssl-3.dll'))):
         raise ValueError('Inputs changed or the embedded schema, application manifest or static linkage is incorrect')
     report = dict(success=True, inputs=identities, sha256=digest(exe), bytes=len(image),

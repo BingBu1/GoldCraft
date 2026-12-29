@@ -463,6 +463,7 @@ void Completed(Player& record, CBasePlayer& player, const PendingPurchase& purch
             case Result::Insufficient: Notify(player, "[附魔] 战利品金币不足。"); break;
             case Result::Busy: Notify(player, "[附魔] 上笔订单处理中，请稍候。"); break;
             case Result::StorageFailure: Notify(player, "[附魔] 账本写入失败，请联系服主核对。"); break;
+            case Result::DebitNotInstalled: Notify(player, "[附魔] 服务器尚未开通金币扣款，请联系服主升级账本。本次未扣费。"); break;
             case Result::Unavailable: Notify(player, "[附魔] 金币服务暂不可用，请稍后重试。"); break;
             default: Notify(player, "[附魔] 订单已失效，若已扣款将原路退回。"); break;
         }

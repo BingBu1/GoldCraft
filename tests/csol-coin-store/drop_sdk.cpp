@@ -215,7 +215,7 @@ void WalletScenario(Engine& e, std::string_view mode, std::int64_t expected)
         }
         if (mode == "wallet-legacy")
         {
-            StartOrder(f, 40, Payment::Unavailable);
+            StartOrder(f, 40, Payment::DebitNotInstalled);
             auto receipt = loot::Credit(*f.player, f.session->Map().EntityAccess(),
                 loot::MaxPickupCoins, loot::PickupSource::Personal, 1);
             Require(bool(receipt), "legacy reward still accepted");
