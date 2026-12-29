@@ -57,6 +57,39 @@ if($OpenRooms -and ($NoRestart -or $Restore -or $Plan)){throw 'Invalid automatic
     return src
 
 
+def payment_upgrade(src, setup):
+    """Retain the issued R14 installer and extend its existing stop and rollback transaction."""
+    src = once(src, '[switch]$OpenRooms)', '[switch]$OpenRooms,[switch]$UpgradeCoins)')
+    marker = ". (Join-Path $PSScriptRoot 'OpenLobby.ps1')"
+    src = once(src, marker, marker + "\n. (Join-Path $PSScriptRoot 'CoinUpgrade.ps1')")
+    src = once(src, f"    if((Hash $coinSetup) -cne '{setup}')",
+               f"    $coinSetupPin='{setup}'\n    if((Hash $coinSetup) -cne $coinSetupPin)")
+    marker = '    if($Plan){\n        [ordered]@{release=$manifest.release;'
+    src = once(src, marker, '    $coinUpgrade=Test-CoinUpgrade\n' + marker)
+    src = once(src, 'coinFolderPresent=$coinInstalled}', 'coinFolderPresent=$coinInstalled;coinUpgradeRequired=$coinUpgrade}')
+    # Existing ledgers are never passed to the create path. An upgrade is
+    # authorized before shutdown and performed after the second file check.
+    start = src.index('    }elseif($EnableCoins){\n')
+    stop = src.index('    }elseif($env:GOLDCRAFT_CSO_PERSISTENCE_ROOT){', start)
+    original = src[start:stop]
+    create_part = original.split('    }elseif($coinInstalled){\n')[0]
+    create_part = once(create_part, "        if($coinInstalled){Write-Host '正在核对原账本。已开通的账本不会请求管理员密码。'}\n", '')
+    create_part = once(create_part, """        & $coinSetup @coinArgs
+        if($LASTEXITCODE -ne 0){throw 'Coin setup failed before any server stop or file replacement. Keep existing database and private files.'}""",
+                       "        Invoke-CoinSetup -Options $coinArgs")
+    src = once(src, original, """    }elseif($coinInstalled){
+        if(!$coinUpgrade){Write-Host '永久金币、道具、附魔扣款和退款已核验。'}
+""" + create_part)
+    src = once(src, "Existing external database configuration retained. No new database created.",
+               '已保留外置账本。若未开通扣款，请由管理员在停服备份后执行 002_coin_debit.sql。')
+    src = once(src, "    if(!$rows.Count -and (!$journal -or $journal.status -ne 'prepared')){",
+               "    if(!$coinUpgrade -and !$coinNew -and !$rows.Count -and (!$journal -or $journal.status -ne 'prepared')){")
+    src = once(src, "    if(!$rows.Count){$roomInstalled=$true;", "    if(!$rows.Count){Invoke-CoinUpgrade;$roomInstalled=$true;")
+    src = once(src, "        $journal.status='installed';Json $journalPath $journal",
+               "        Invoke-CoinUpgrade\n        $journal.status='installed';Json $journalPath $journal")
+    return src
+
+
 def create(server, setup, output, *, upgrade=None):
     setup = setup.absolute()
     if setup.resolve() != setup or not setup.is_relative_to(ROOT/'build'):
@@ -115,7 +148,13 @@ def assemble(server, setup, output, setup_sha, upgrade):
     if link not in pins or link != 'cs/launcher-public/blobs/'+pins[link]+'/RoomLink.dll':
         raise ValueError('Missing room library')
     files['CoinSetup.exe'] = setup.read_bytes()
-    files['Update-Server.ps1'] = utf(integrate(src, setup_sha))
+    src = integrate(src, setup_sha)
+    if extra and extra.get('coinUpgrade'):
+        if not extra.get('resourceClient') or b'one_coin_refund_per_debit' not in files['CoinSetup.exe']:
+            raise ValueError('Expected the matching resource client and debit-aware operator tool')
+        src = payment_upgrade(src, setup_sha)
+        files['CoinUpgrade.ps1'] = utf((HERE/'CoinUpgrade.ps1').read_text('utf-8-sig'))
+    files['Update-Server.ps1'] = utf(src)
     files['OpenLobby.ps1'] = utf((HERE/'OpenLobby.ps1').read_text('utf-8-sig'))
     # Only the updater, its required files and license texts travel in the EXE.
     for name, data in files.items():
@@ -136,6 +175,8 @@ def assemble(server, setup, output, setup_sha, upgrade):
                     link=pins[link], room=pins['RoomHost.exe'], version=manifest['release'].split('-', 1)[1])
     if extra is not None:
         metadata['ui'] = extra['ui']
+        if extra.get('coinUpgrade'):
+            metadata['resourceClient'] = extra['resourceClient']
         if 'launcher' in extra:
             metadata['launcher'] = extra['launcher']
         elif manifest.get('launcherPolicy') == 'preserve':

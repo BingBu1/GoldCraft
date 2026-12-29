@@ -165,6 +165,11 @@ namespace BingSang
                     Check(Hash(data) == first, "启动器分块下载校验失败。");
                 Console.WriteLine("玩家启动器    " + doc["version"]);
             }
+            if (release.ContainsKey("resourceClient"))
+            {
+                using (var data = new MemoryStream(Get(endpoint, "blobs/" + release["resourceClient"] + "/GoldCraft.dll", 16777216)))
+                    Check(Hash(data) == release["resourceClient"], "客户端资源校验组件下载失败。");
+            }
             if (release.ContainsKey("ui"))
             {
                 using (var data = new MemoryStream(Get(endpoint, "blobs/" + release["ui"] + "/CSOLSupport.dll", 16777216)))
@@ -232,7 +237,7 @@ namespace BingSang
         {
             string root = null, port = "5432", admin = "postgres";
             bool plan = false, restore = false, only = false, leaveStopped = false;
-            bool mapCoins = false, pgOptions = false;
+            bool mapCoins = false, pgOptions = false, upgradeCoins = false, passfile = false;
             for (int i = 0; i < args.Length; ++i)
             {
                 switch (args[i])
@@ -241,11 +246,13 @@ namespace BingSang
                     case "--pg-port": pgOptions = true; port = args[++i]; break;
                     case "--pg-user": pgOptions = true; admin = args[++i]; break;
                     case "--map-coins": mapCoins = true; break;
+                    case "--upgrade-coins": upgradeCoins = true; break;
+                    case "--pg-admin-passfile": pgOptions = passfile = true; break;
                     case "--plan": plan = true; break;
                     case "--restore": restore = true; break;
                     case "--update-only": only = true; break;
                     case "--no-restart": leaveStopped = true; break;
-                    default: throw new ArgumentException("参数无效。支持 --root、--plan、--restore、--update-only、--no-restart、--pg-port 和 --pg-user。");
+                    default: throw new ArgumentException("参数无效。支持 --root、--plan、--restore、--update-only、--no-restart、--map-coins、--upgrade-coins、--pg-port、--pg-user 和 --pg-admin-passfile。");
                 }
             }
             Check(!restore || (!plan && !only), "还原不能与检查或更新同时进行。");
@@ -253,8 +260,14 @@ namespace BingSang
                 Regex.IsMatch(admin, @"\A[A-Za-z0-9_][A-Za-z0-9_-]{0,62}\z"), "数据库端口或管理员名称无效。");
             using (var reader = new StreamReader(Self.GetManifestResourceStream("release")))
                 release = Json.Deserialize<Dictionary<string, string>>(reader.ReadToEnd());
-            Check(!mapCoins || (release["version"] == "R15" && !restore && !pgOptions),
-                "--map-coins 仅适用于 R15 更新或预检，不能与还原或数据库参数同用。");
+            bool supportsUpgrade = release.ContainsKey("resourceClient");
+            bool external = !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOLDCRAFT_CSO_PERSISTENCE_ROOT"));
+            Check(!mapCoins || ((release["version"] == "R15" || supportsUpgrade) && !restore && !pgOptions),
+                "--map-coins 仅适用于支持地图金币的更新或预检，不能与还原或数据库参数同用。");
+            Check(!(upgradeCoins || passfile) || (supportsUpgrade && !mapCoins && !external && !restore && !plan),
+                "升级授权仅用于本机永久金币库，不能与地图金币、外置库、预检或还原同用。");
+            Check(!passfile || !String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PGPASSFILE")),
+                "指定 --pg-admin-passfile 时必须通过 PGPASSFILE 提供本机管理员专用文件。");
             root = ChooseRoot(root);
             bool start = !plan && !restore && !only && !leaveStopped;
             Console.WriteLine("冰桑大灾变    " + release["version"] + "    " + (plan ? "仅检查" : restore ? "还原游戏文件" : start ? "更新并开启房间" : "更新服务端"));
@@ -266,8 +279,10 @@ namespace BingSang
             if (start) flags += " -OpenRooms";
             if (leaveStopped) flags += " -NoRestart";
             if (mapCoins) flags += " -MapCoins";
-            else if (!restore && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOLDCRAFT_CSO_PERSISTENCE_ROOT")))
+            else if (!restore && !external)
                 flags += " -EnableCoins -CoinPort " + port + " -CoinAdmin " + admin;
+            if (upgradeCoins) flags += " -UpgradeCoins";
+            if (passfile) flags += " -CoinAdminPassfile";
             if (mapCoins) Console.WriteLine("已选择地图金币，换图清零。已有永久账本时将中止更新。");
             else if (start) Console.WriteLine("自动核验账本。需要切换时正常关闭原单服，房间大厅和更新下载一起启动。");
             using (var files = new Package())

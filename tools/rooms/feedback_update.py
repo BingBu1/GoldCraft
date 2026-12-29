@@ -427,7 +427,7 @@ def fastdl(args, build, original, rows, label, *, media=(), delta=False):
         put(build / ('FastDL-' + base + '-to-' + label + '.csv'), out.getvalue().encode('utf-8-sig'))
 
 
-def installer(files, manifest, cab, mp, release=R14B):
+def installer(files, manifest, cab, mp, release=R14B, *, map_coins=False):
     source = files['Update-Server.ps1'].decode('utf-8-sig').replace('\r\n', '\n')
     old = json.loads(files['update-manifest.json'])
     prior_mp, = [row['sha256'] for row in old['files'] if row['path'] == MP]
@@ -450,7 +450,7 @@ def installer(files, manifest, cab, mp, release=R14B):
     source = once(source, 'Restore-Files $target $state $journal', 'Restore-Release $target $state $journal', 3)
     source = once(source, '    finally{Close-CompactPayload}',
                   '    finally{if($appLock){$appLock.Dispose()};Close-CompactPayload}')
-    if release is R15:
+    if release is R15 or map_coins:
         # Opt in per invocation. Never suppress or replace an existing local
         # or external ledger. Check the actual target after package preflight.
         source = once(source, '[switch]$EnableCoins,', '[switch]$MapCoins,[switch]$EnableCoins,')
