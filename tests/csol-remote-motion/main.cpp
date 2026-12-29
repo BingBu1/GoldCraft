@@ -162,6 +162,96 @@ int main()
         previous = out[0];
     }
     Check(residual < raw*.25, "packet clock variation suppressed across history wrap");
+    // A high-refresh observer renders several frames per server snapshot.
+    // Simulate 24 Hz packets, including one missed update per second.
+    for (const bool player : {false, true})
+    {
+        for (const float delay : {.01f, .1f})
+        {
+            motion.Stop();
+            int unavailable = 0, stalled = 0, jumped = 0;
+            int packet = 0;
+            float lastX = 0;
+            for (int i = 0; i < 1650; ++i)
+            {
+                const double t = i / 165.;
+                const int received = i * 24 / 165;
+                if (received % 24 != 19) packet = received;
+                const float stamp = float(40 + packet / 24.);
+                // Periodically repeat one client time while wall time advances.
+                const double now = 40 + (i - (i % 7 == 3)) / 165.;
+                motion.Begin(5, now, t, delay);
+                const float x = 165 * (stamp - 40);
+                const bool ok = motion.Sample(player ? 2 : 47, 9, packet + 1, stamp,
+                    {x,0,0}, out, player ? host.data() : nullptr);
+                if (i > 165)
+                {
+                    if (!ok) ++unavailable;
+                    else if (out[0] - lastX < .5f) ++stalled;
+                    else if (out[0] - lastX > 1.5f || out[0] > x) ++jumped;
+                }
+                lastX = ok ? out[0] : x;
+            }
+            if (unavailable || stalled || jumped)
+                std::printf("165 Hz player=%d delay=%.3f missed=%d stalled=%d jumped=%d\n",
+                    player, delay, unavailable, stalled, jumped);
+            Check(!unavailable && !stalled && !jumped, "165 Hz continuous motion between packets");
+        }
+    }
+    Check(Motion::GaitFrame(36.25f,37) < Motion::GaitFrame(36.75f,37) &&
+          Motion::GaitFrame(36.75f,37) < 36, "last gait interval keeps advancing");
+    Check(Motion::GaitFrame(0,37)==0 && Motion::GaitFrame(16.5f,33)==16, "full gait cycle");
+    Check(Motion::GaitFrame(4,1)==4 && Motion::GaitFrame(-1,37)==-1, "invalid gait left to host");
+
+    motion.Stop();
+    Begin(1);
+    Check(!motion.Sample(47,9,1,1,{0,0,0},out,host.data(),false), "STEP pose warmup");
+    Begin(1.125);
+    Check(motion.Sample(47,9,2,1.125f,{12,0,0},out,host.data(),false), "STEP pose prepared");
+    auto* cycle = motion.Prepared(47,host.data(),false,9,2,1.125f);
+    Check(cycle && !motion.Prepared(47,out.data(),false,9,2,1.125f) &&
+          !motion.Prepared(47,host.data(),true,9,2,1.125f) && !motion.Prepared(47,host.data(),false,9,3,1.125f) &&
+          !motion.Prepared(47,host.data(),false,8,2,1.125f) && !motion.Prepared(47,host.data(),false,9,2,1.25f),
+          "pose belongs to submitted actor and snapshot");
+    if (!cycle) return 1;
+    Check(motion.StepFrame(*cycle,140,37,60,35.9f)==35.9f, "first pose follows native clock");
+    Begin(1.125 + 1./165);
+    Check(!motion.Prepared(47,host.data(),false,9,2,1.125f), "stale pose submission expires");
+    Check(motion.Sample(47,9,2,1.125f,{12,0,0},out,host.data(),false), "same STEP message resubmitted");
+    const float phase = motion.StepFrame(*cycle,140,37,60,35.8f);
+    Check(phase > .1f && phase < .4f, "loop advances across wrap despite backward clock correction");
+    Check(motion.StepFrame(*cycle,140,37,60,35.8f)==phase &&
+          motion.StepFrame(*cycle,140,37,60,20)==20, "same pass stable, old blend distinct");
+    Begin(1.125 + 2./165);
+    Check(motion.StepFrame(*cycle,139,65,90,12)==12, "sequence switch reanchors");
+    Begin(1.125 + 3./165);
+    Check(motion.StepFrame(*cycle,139,65,0,12)==12, "zero playback stays paused");
+    Begin(1.125 + 4./165);
+    Check(motion.StepFrame(*cycle,139,65,90,16)==16, "missed pose reanchors");
+    motion.Forget(47);
+    Check(!motion.Prepared(47,host.data(),false,9,2,1.125f), "hidden actor releases pose");
+    motion.Stop();
+    host = {32,0,0};
+    Begin(2);
+    Check(!motion.Sample(47,9,1,2,{16,0,0},out,host.data(),false), "new STEP uses first visible position");
+    host = {4,0,0};
+    Begin(2.0625);
+    Check(motion.Sample(47,9,2,2.0625f,{4,0,0},out,host.data(),false) && out[0]==24,
+          "STEP enters from its first visible position");
+    Begin(2.125);
+    Check(motion.Sample(47,9,2,2.0625f,{4,0,0},out,host.data(),false) && out[0]==16,
+          "lead-in joins first packet exactly");
+    Begin(2.20);
+    Check(motion.Sample(47,9,2,2.0625f,{4,0,0},out,host.data(),false) && out[0]==4,
+          "brief underrun holds exact newest position");
+    Begin(2.35);
+    Check(!motion.Sample(47,9,2,2.0625f,{4,0,0},out,host.data(),false), "prolonged outage releases pose");
+    motion.Forget(47);
+    host = {190,0,0};
+    Begin(2.40);
+    motion.Sample(47,9,3,2.4f,{0,0,0},out,host.data(),false);
+    Begin(2.45);
+    Check(!motion.Sample(47,9,3,2.4f,{0,0,0},out,host.data(),false), "no lead-in across teleport");
     std::printf("remote motion %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

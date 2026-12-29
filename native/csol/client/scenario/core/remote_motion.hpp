@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -13,8 +14,8 @@ class RemoteMotion
 public:
     using Point = std::array<float, 3>;
 
-    // Once per scene frame. Absorb timestamp jitter over the existing
-    // interpolation window, without adding a second interpolation delay.
+    // The client clock is corrected on packet arrival. A repeated timestamp
+    // or a sub-frame correction must not freeze or rewind the display clock.
     void Begin(unsigned session, double now, double wall, float delay)
     {
         ++frame_;
@@ -23,24 +24,25 @@ public:
         if (!session || !std::isfinite(now) || !std::isfinite(wall) ||
             !(delay > 0 && delay <= .2f)) { Stop(); return; }
         const double elapsed = wall - wall_;
-        if (session != session_ || now < time_ || now - time_ > 2 * delay ||
-            elapsed <= 0 || elapsed > 2 * delay || delay != delay_)
+        const double window = std::max(delay, DefaultWindow);
+        if (session != session_ || now < time_ - elapsed || now - time_ > 2 * window ||
+            elapsed <= 0 || elapsed > 2 * window || delay != delay_)
         {
             ++frame_; // Do not join samples from different clocks.
             smooth_ = now;
         }
-        else if (now > time_)
+        else
         {
             smooth_ += elapsed;
             const double drift = now - smooth_;
-            if (elapsed >= delay || std::abs(drift) >= delay) smooth_ = now;
-            else smooth_ += drift * (elapsed / delay);
+            if (elapsed >= window || std::abs(drift) >= window) smooth_ = now;
+            else smooth_ += elapsed * std::clamp(drift / window, -.125, .125);
         }
         time_ = now;
         wall_ = wall;
         session_ = session;
         delay_ = delay;
-        target_ = smooth_ - delay;
+        elapsed_ = float(elapsed);
     }
 
     void Stop() { session_ = 0; }
@@ -70,7 +72,7 @@ public:
     }
 
     bool Sample(unsigned id, int model, int message, float stamp, const Point& origin, Point& out,
-                const float* playerPosition = nullptr)
+                const float* position = nullptr, bool player = true)
     {
         if (!Active() || !id || id >= slots_.size()) return false;
         if (id <= drawing_.size()) players_ &= ~(1u << (id - 1));
@@ -94,22 +96,47 @@ public:
             track->id = id;
             track->count = 0;
         }
-        auto* walk = playerPosition && id <= walks_.size() ? &walks_[id - 1] : nullptr;
-        if (track->count && (track->walking != bool(walk) || track->model != model || frame_ - track->frame > 1 ||
-            message < track->message)) track->count = 0;
+        auto* walk = player && position && id <= walks_.size() ? &walks_[id - 1] : nullptr;
+        if (track->count && (track->walking != bool(walk) || track->model != model ||
+            track->position != position || frame_ - track->frame > 1 || message < track->message)) track->count = 0;
+        const bool presenting = track->count && track->presented;
+        track->position = position;
+        track->presented = false;
         track->walking = bool(walk);
+        const bool firstThisFrame = track->frame != frame_;
         track->frame = frame_;
         track->model = model;
         track->message = message;
         if (track->count)
         {
             const auto& last = track->samples[track->head];
-            if (stamp < last.time || stamp - last.time > 2 * delay_ ||
+            if (stamp < last.time || stamp - last.time > 2 * std::max(delay_, DefaultWindow) ||
                 (stamp == last.time && last.origin != origin) || Teleported(last.origin, origin))
                 track->count = 0;
         }
         if (!track->count || stamp > track->samples[track->head].time)
         {
+            if (!track->count)
+            {
+                track->cycle = {};
+                track->interval = 0;
+                track->delay = std::max(delay_, DefaultWindow);
+                // A newly visible STEP may have a different native origin on
+                // every packet before we have a bracket. Use just its first
+                // visible origin as a lead-in, outside the network history.
+                track->entered = smooth_;
+                track->entry = position && !walk ? Point{position[0], position[1], position[2]} : origin;
+            }
+            else if (delay_ < DefaultWindow)
+            {
+                const float interval = stamp - track->samples[track->head].time;
+                if (track->count == 1)
+                {
+                    track->interval = interval;
+                    track->delay = Buffer(interval);
+                }
+                else track->interval += (interval - track->interval) * .125f;
+            }
             if (walk)
             {
                 const auto head = track->head;
@@ -122,21 +149,32 @@ public:
             track->samples[track->head] = {stamp, origin};
             if (track->count < Capacity) ++track->count;
         }
-        // Only a pair of received positions can replace the host's origin.
-        if (target_ > stamp)
+        // Approach a changing packet cadence gradually, once per frame even
+        // when the same entity is submitted by several render passes.
+        if (firstThisFrame && track->count >= 2 && delay_ < DefaultWindow)
+        {
+            const float limit = elapsed_ * .125f;
+            track->delay += std::clamp(Buffer(track->interval) - track->delay, -limit, limit);
+        }
+        double target = smooth_ - track->delay;
+        if (target > stamp)
         {
             if (walk) walk->used = true;
-            return false;
+            // A late packet must not switch a moving model back to native
+            // STEP interpolation. Hold the newest received point, never
+            // extrapolate, and retire the override on a prolonged outage.
+            if (!presenting || !position || target - stamp > track->delay) return false;
+            target = stamp;
         }
         auto newer = track->head;
         for (unsigned i = 1; i < track->count; ++i)
         {
             const auto older = (newer - 1) & Mask;
             const auto& a = track->samples[older];
-            if (a.time <= target_)
+            if (a.time <= target)
             {
                 const auto& b = track->samples[newer];
-                const float f = float((target_ - a.time) / (b.time - a.time));
+                const float f = float((target - a.time) / (b.time - a.time));
                 const auto& from = walk ? walk->draw[older] : a.origin;
                 const auto& to = walk ? walk->draw[newer] : b.origin;
                 for (unsigned axis = 0; axis < 3; ++axis)
@@ -144,23 +182,93 @@ public:
                 if (walk)
                 {
                     if (newer == track->head && f > 0) walk->used = true;
-                    drawing_[id - 1] = {playerPosition, model, message, stamp,
-                        {playerPosition[0], playerPosition[1], playerPosition[2]}, out};
+                    drawing_[id - 1] = {position, model, message, stamp,
+                        {position[0], position[1], position[2]}, out};
                     players_ |= 1u << (id - 1);
                 }
+                track->presented = true;
                 return true;
             }
             newer = older;
         }
-        return false;
+        const auto& first = track->samples[newer];
+        const double age = smooth_ - track->entered;
+        if (walk || !position || age <= 0 || target >= first.time ||
+            Teleported(track->entry, first.origin)) return false;
+        const float fraction = float(age / (age + first.time - target));
+        for (unsigned axis = 0; axis < 3; ++axis)
+            out[axis] = track->entry[axis] + fraction * (first.origin[axis] - track->entry[axis]);
+        return true;
+    }
+
+    // Studio can draw the same entity repeatedly, including a previous-pose
+    // blend. Bind only the submitted entity and its exact current snapshot.
+    struct Cycle
+    {
+        unsigned frame{};
+        int sequence{}, frames{};
+        float native{}, phase{};
+    };
+
+    Cycle* Prepared(unsigned id, const float* actor, bool player, int model, int message, float stamp)
+    {
+        if (!Active() || !actor || !id || id >= slots_.size()) return nullptr;
+        auto& track = tracks_[slots_[id]];
+        if (track.id != id || track.frame != frame_ || !track.count || !track.presented || track.position != actor ||
+            track.walking != player || track.model != model || track.message != message ||
+            track.samples[track.head].time != stamp) return nullptr;
+        return &track.cycle;
+    }
+
+    // Player gait is distance-driven and wraps at numframes. The last
+    // key duplicates the first, so Studio only samples numframes-1 intervals.
+    static float GaitFrame(float raw, int frames)
+    {
+        return frames > 1 && raw >= 0 && raw < frames ? raw * ((frames - 1.f) / frames) : raw;
+    }
+
+    float StepFrame(Cycle& cycle, int sequence, int frames, float rate, float raw) const
+    {
+        const float span = frames - 1.f;
+        if (frames <= 1 || !(raw >= 0 && raw <= span) || !(rate > 0 && std::isfinite(rate)))
+            return raw;
+        const bool same = cycle.sequence == sequence && cycle.frames == frames;
+        if (same && cycle.frame == frame_)
+            return raw == cycle.native ? cycle.phase : raw;
+
+        float phase = raw;
+        const float step = rate * elapsed_;
+        if (same && frame_ - cycle.frame == 1 && step > 0 && step < span * .5f)
+        {
+            // Follow the native loop over the shorter arc. Packet time is
+            // quantized, so correct phase over a window, never in one frame.
+            phase = cycle.phase + step;
+            if (phase >= span) phase -= span;
+            float error = raw - phase;
+            if (error > span * .5f) error -= span;
+            if (error < -span * .5f) error += span;
+            const float limit = step * .25f;
+            phase += std::clamp(error * (elapsed_ / DefaultWindow), -limit, limit);
+            if (phase < 0) phase += span;
+            if (phase >= span) phase -= span;
+        }
+        cycle = {frame_, sequence, frames, raw, phase};
+        return phase;
     }
 
 private:
+    // Cover one missing update and half a packet of jitter without changing
+    // ex_interp. Do not grow a short setting beyond the normal 100 ms window.
+    static constexpr float DefaultWindow = .1f;
+    float Buffer(float interval) const
+    {
+        return std::clamp(2.5f * interval, delay_, DefaultWindow);
+    }
     // Match ReHLDS SV_UnlagCheckTeleport and the 64-entry client history.
     static bool Teleported(const Point& a, const Point& b)
     {
         for (unsigned axis = 0; axis < 3; ++axis)
-            if (std::abs(b[axis] - a[axis]) > 128.f) return true;
+            if (!(std::abs(b[axis] - a[axis]) <= 128.f)) return true;
         return false;
     }
     static constexpr unsigned Capacity = 64, Mask = Capacity - 1;
@@ -178,8 +286,13 @@ private:
     {
         unsigned id, frame, head, count;
         int model, message;
+        float interval, delay;
+        const float* position;
+        double entered;
+        Point entry;
+        Cycle cycle;
         std::array<Snapshot, Capacity> samples;
-        bool walking;
+        bool walking, presented;
     };
     // Commands arrive in batches. Two consecutive server updates can
     // represent one and then two movement commands at constant input.
@@ -215,7 +328,10 @@ private:
     std::array<Track, 1024> tracks_{};
     unsigned session_{}, frame_{}, probes_{};
     std::uint16_t next_{};
-    double time_{}, wall_{}, smooth_{}, target_{};
-    float delay_{};
+    double time_{}, wall_{}, smooth_{};
+    float delay_{}, elapsed_{};
 };
+
+// Valid only between scene submission and the next HUD_Frame.
+inline RemoteMotion* renderMotion{};
 }

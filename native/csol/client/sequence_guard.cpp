@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sequence_guard.hpp"
 #include "studio_pose_host.hpp"
+#include "studio_event_context.hpp"
+#include "scenario/core/remote_motion.hpp"
+#include <string_view>
 #include <cstdlib>
 #include <cstring>
 
@@ -54,6 +57,11 @@ struct SamplingScope
     float saved{};
     cl_entity_t* transition{};
     float sequenceTime{};
+    RemoteMotion::Cycle* cycle{};
+    const mstudioseqdesc_t* locomotion{};
+    int sequence{};
+    float rate{};
+    bool gait{};
     static thread_local SamplingScope* current;
     SamplingScope(model_t* value,studiohdr_t* header,bool setupBones=false):previous(current),model(value)
     {
@@ -68,7 +76,33 @@ struct SamplingScope
             if(setupBones && hasUnsupported)CheckTransition(header);
             if(cache){saved=cache->value;cache->value=0;}
         }
+        if (setupBones && renderMotion) PrepareLocomotion(header);
         current=this;
+    }
+    void PrepareLocomotion(studiohdr_t* header)
+    {
+        const auto* entity = studio.GetCurrentEntity ? studio.GetCurrentEntity() : nullptr;
+        if (!entity || entity->model != model) return;
+        const auto& state = entity->curstate;
+        gait = entity->player != 0;
+        cycle = renderMotion->Prepared(entity->index, &entity->origin[0], gait, state.modelindex,
+            state.messagenum, state.msg_time);
+        if (!cycle) return;
+
+        // Match only the current leg track. Attacks, merge bones, events and
+        // the latched previous sequence retain the native sampling time.
+        sequence = gait ? state.gaitsequence : state.sequence;
+        const auto* desc = StudioSequence(header, sequence);
+        if (!desc || !(desc->flags & STUDIO_LOOPING) || desc->numevents || desc->numframes <= 1) return;
+        const std::string_view name(desc->label, strnlen(desc->label, sizeof(desc->label)));
+        if (gait)
+        {
+            if (name != "walk" && name != "run") return;
+        }
+        else if (name != "zbs_walk" && name != "zbs_run" &&
+                 name != "zbs_aim_grenade_walk" && name != "zbs_aim_grenade_run") return;
+        rate = desc->fps * state.framerate;
+        locomotion = desc;
     }
     void CheckTransition(studiohdr_t* header)
     {
@@ -106,12 +140,18 @@ SequenceOwnerCheck Selected(model_t* model,studiohdr_t* header,mstudioseqdesc_t*
     if(result!=SequenceOwnerCheck::Ordinary && result!=SequenceOwnerCheck::Ready)Fatal(model,"animation selection",result);
     return result;
 }
-StudioSample CheckRotations(studiohdr_t* header,mstudioseqdesc_t* descriptor,mstudioanim_t* animation,float frame)
+StudioSample CheckRotations(studiohdr_t* header,mstudioseqdesc_t* descriptor,mstudioanim_t* animation,float& frame)
 {
     auto* scope=SamplingScope::current;
     if(!scope)Fatal(nullptr,"sampler outside setup",SequenceOwnerCheck::MissingOwner);
     SequenceSample sample;
-    if(Selected(scope->model,header,descriptor,sample)==SequenceOwnerCheck::Ordinary)return {};
+    const auto selection = Selected(scope->model, header, descriptor, sample);
+    if (scope->locomotion && scope->locomotion == descriptor && renderMotion)
+    {
+        frame = scope->gait ? RemoteMotion::GaitFrame(frame, descriptor->numframes) :
+            renderMotion->StepFrame(*scope->cycle, scope->sequence, descriptor->numframes, scope->rate, frame);
+    }
+    if (selection == SequenceOwnerCheck::Ordinary) return {};
     float integer{},fraction{};
     if(!ClientSequenceFrame(frame,sample.selection.frames,integer,fraction))
         Fatal(scope->model,"nonfinite frame",SequenceOwnerCheck::InvalidFrame);

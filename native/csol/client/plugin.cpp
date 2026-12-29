@@ -404,6 +404,7 @@ static void Init()
     remoteDelay=engine.pfnGetCvarPointer("ex_interp");
     remoteMotion.Stop();
     newMotionFrame=true;
+    renderMotion = nullptr;
     roomsui::InitCommands();
     engine.pfnAddCommand("csol_info",Report);
     engine.pfnAddCommand("csol_scenario_hud_info",ScenarioHudInfo);
@@ -542,6 +543,7 @@ static void HudShutdown()
 static void Frame(double time)
 {
     newMotionFrame=true;
+    renderMotion = nullptr;
     SynchronizeFrameSession();
     PrepareScenarioRadar();
     BodyStainsFrame();
@@ -657,6 +659,7 @@ static void PresentRemoteMotion(int type, cl_entity_t& entity, bool visible)
             const auto wall = std::chrono::steady_clock::now().time_since_epoch();
             remoteMotion.Begin(session, engine.GetClientTime(), std::chrono::duration<double>(wall).count(),
                 remoteDelay->value);
+            if (remoteMotion.Active()) renderMotion = &remoteMotion;
         }
     }
     if (!remoteMotion.Active() || entity.index <= 0) return;
@@ -672,7 +675,7 @@ static void PresentRemoteMotion(int type, cl_entity_t& entity, bool visible)
     }
     RemoteMotion::Point point;
     if (remoteMotion.Sample(entity.index, s.modelindex, s.messagenum, s.msg_time,
-            {s.origin[0], s.origin[1], s.origin[2]}, point, human ? &entity.origin[0] : nullptr))
+            {s.origin[0], s.origin[1], s.origin[2]}, point, &entity.origin[0], human))
         for (unsigned i = 0; i < 3; ++i) entity.origin[i] = point[i];
 }
 static int AddEntity(int type,cl_entity_t* entity,const char* name)
