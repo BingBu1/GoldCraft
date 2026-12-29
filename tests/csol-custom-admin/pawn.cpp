@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Reuse the established AMX host/menu primitives; execute the actual freshly
 // compiled .sma. Settings/file/auth providers remain controlled native edges.
+#include "../../native/csol/scenario/custom/ammo_enchant.hpp"
 #define main legacy_scenario_admin_fixture_main
 #include "../csol-scenario-admin/pawn.cpp"
 #undef main
@@ -14,8 +15,26 @@
 namespace custom_menu_test
 {
 struct Field { std::string key, comment; int type; float value, minimum, maximum; int nextMap{}, available{1}; };
+
+using Snapshot = std::array<cell, 23>; // CsolEnchantState
+using AdminWatch = std::array<cell, 3>;
+enum StateCell
+{
+    Enabled, Glint, Paying, Configured, Awakening, Revision, Tickets, Packs,
+    FirstPrice, SecondPrice, ThirdPrice, RerollPrice, Rerolls, Offer1, Offer2, Offer3,
+    PackId, UpgradePrice, Id, Level, Branch, Xp, XpNeed
+};
+using Order = std::array<cell, 8>;
+using DebugOrder = std::array<cell, 6>;
 struct State : Context
 {
+    bool enchantAvailable{}, deferOrder{}, denyPreview{};
+    int requestedFrames{}, balanceReads{};
+    std::function<void()> onPreview;
+    AdminWatch watch{};
+    std::array<Snapshot, 2> hands{};
+    std::vector<Order> orders;
+    std::vector<DebugOrder> debugOrders;
     int ballotState{-1};
     int userid{71}, revision{5}, status{2}, busy{}, edits{}, editIndex{-1}, expectedUserid{}, expectedRevision{};
     bool settingsAvailable{true}, immediateSaved{};
@@ -99,6 +118,7 @@ cell AMX_NATIVE_CALL Command(AMX* amx,cell* p){state->commands.push_back(Read(am
 cell AMX_NATIVE_CALL ConsoleNotice(AMX* amx,cell* p)
 {
     auto text=Read(amx,p[2]);int argument=3;
+    if(text=="%d  %s") ++argument;
     for(auto at=text.find("%s");at!=text.npos&&argument<=p[0]/cell(sizeof(cell));at=text.find("%s",at))
     {const auto value=Read(amx,p[argument++]);text.replace(at,2,value);at+=value.size();}
     state->consoleLines.push_back(std::move(text));return 1;
@@ -111,6 +131,56 @@ cell AMX_NATIVE_CALL Create(AMX* amx, cell* params)
     state->menuRegistrationTitles.emplace(handle, state->menus.at(handle).title);
     return handle;
 }
+bool CompleteUtf8(std::string_view text);
+cell AMX_NATIVE_CALL Blank(AMX*,cell* p)
+{
+    auto& menu = state->menus.at(p[1]);
+    Check(!menu.destroyed && !menu.perPage && menu.items.size()==8 &&
+        menu.items.back().second=="adminback", "reserve only the ninth admin key");
+    menu.items.emplace_back("","");
+    return 1;
+}
+// The pinned AMXX newmenus.cpp reserves two navigation keys on paged
+// menus. MEXIT_FORCE without pagination places Exit directly after the rows.
+int ExitKey(const Menu& menu)
+{
+    if (menu.perPage>0) return menu.perPage+3;
+    return menu.exitMode==2 && menu.items.size()<10 ? int(menu.items.size())+1 : 0;
+}
+cell AMX_NATIVE_CALL EnchantDisplay(AMX* amx,cell* p)
+{
+    auto& menu = state->menus.at(p[2]);
+    if (menu.handler=="EnchantMenuHandler")
+    {
+        const bool grants = menu.items.size()==25 && menu.items.back().second=="manage";
+        const bool gallery = menu.items.size()==28 && menu.items.back().second=="home";
+        const bool paged = grants || gallery;
+        Check(p[3]>=0 && p[3]<(paged?4:1), "show only an existing page");
+        Check(ExitKey(menu)==10 && state->menuNames.at(p[2]).at(4)=="关闭",
+            "0 closes every enchant page");
+        Check(menu.perPage==7 ? (paged || menu.items.size()<=7) :
+            (menu.items.size()==9 && menu.items.back().first.empty() &&
+             menu.items[7].second=="adminback"), "all actions fit without unintended paging");
+        // Each formatted line (including colors, page counters and newline)
+        // must fit AMXX's 255-byte buffer before menu transport starts.
+        Check(menu.title.size()+(paged?10:6)<255 && CompleteUtf8(menu.title),
+            "complete Chinese enchant title fits the AMXX formatter");
+        const std::size_t items = menu.perPage ? menu.perPage : menu.items.size();
+        for (std::size_t first=0; first<menu.items.size(); first+=items)
+        {
+            std::size_t bytes = menu.title.size()+(paged?10:6)+1+15+(paged?36:0);
+            if (menu.perPage && first+items>menu.items.size()) bytes+=first+items-menu.items.size();
+            for (std::size_t i=first; i<std::min(first+items,menu.items.size()); ++i)
+            {
+                const auto& name=menu.items[i].first;
+                Check(name.size()+8<255 && CompleteUtf8(name), "complete Chinese enchant row fits");
+                bytes+=name.empty()?1:name.size()+8;
+            }
+            Check(bytes<=511, "enchant page fits conservative AMXX transport including padded exit");
+        }
+    }
+    return MenuDisplay(amx,p);
+}
 cell AMX_NATIVE_CALL Property(AMX* amx,cell* p)
 {
     if(p[2]>=2&&p[2]<=4)state->menuNames[p[1]][p[2]]=Read(amx,p[3]);
@@ -119,6 +189,7 @@ cell AMX_NATIVE_CALL Property(AMX* amx,cell* p)
 }
 cell AMX_NATIVE_CALL CoinBalance(AMX* amx, cell* params)
 {
+    ++state->balanceReads;
     if (state->coinBalance.empty()) return 0;
     Write(amx, params[2], state->coinBalance, params[3]);
     return 1;
@@ -128,7 +199,18 @@ cell AMX_NATIVE_CALL EngineCommand(AMX* amx,cell* p)
     state->engineCommands.push_back({p[1],Read(amx,p[2]),Read(amx,p[3]),Read(amx,p[4]),
         state->menus.at(state->shown).destroyed});return 1;
 }
-cell AMX_NATIVE_CALL Task(AMX* amx,cell* p){state->tasks[p[3]]=Read(amx,p[2]);return 1;}
+cell AMX_NATIVE_CALL Task(AMX* amx,cell* p)
+{
+    const auto name = Read(amx,p[2]);
+    if (name == "PollEnchantSave")
+    {
+        Check(p[3]==27501 && p[5]==3 && Read(amx,p[6])=="b" && std::bit_cast<float>(p[1])==.25f &&
+            !state->tasks.contains(p[3]), "one independent refresh timer per pending admin page");
+        if (p[5]==3) std::copy_n(Addr(amx,p[4]),3,state->watch.begin());
+    }
+    state->tasks[p[3]]=name;
+    return 1;
+}
 cell AMX_NATIVE_CALL RemoveTask(AMX*,cell* p){return static_cast<cell>(state->tasks.erase(p[1]));}
 cell AMX_NATIVE_CALL Float(AMX*,cell* p){return std::bit_cast<cell>(static_cast<float>(p[1]));}
 cell AMX_NATIVE_CALL FloatRound(AMX*,cell* p){return static_cast<cell>(std::lround(std::bit_cast<float>(p[1])));}
@@ -186,12 +268,58 @@ cell AMX_NATIVE_CALL Edit(AMX*,cell* p)
     if(state->immediateSaved){state->Finish(true);return 2;}
     return 1;
 }
+
+cell AMX_NATIVE_CALL EnchantRead(AMX* amx, cell* p)
+{
+    if (!state->enchantAvailable || p[1] != 1 || p[2] != state->userid || p[3] < 1 || p[3] > 2) return 0;
+    const auto& data = state->hands[p[3]-1];
+    std::copy(data.begin(), data.end(), Addr(amx, p[4]));
+    return 1;
+}
+cell AMX_NATIVE_CALL EnchantLabel(AMX* amx, cell* p)
+{
+    namespace catalog = csol::scenario::enchant;
+    const char* name = p[2] ? catalog::Branch(p[1], p[2]) : catalog::Name(p[1]);
+    if (!*name || std::strlen(name) > std::size_t(p[4])) return 0;
+    Write(amx, p[3], name, p[4]);
+    return 1;
+}
+cell AMX_NATIVE_CALL EnchantAction(AMX*, cell* p)
+{
+    Check(p[0] == sizeof(Order), "complete request includes captured hand, quote and currency");
+    auto& order = state->orders.emplace_back();
+    std::copy_n(p+1, order.size(), order.begin());
+    auto& data = state->hands.at(p[3]-1);
+    if (data[Revision] != p[4] || data[Paying]) return 0;
+    if (p[5]==7)
+    {
+        if (state->onPreview) state->onPreview();
+        return data[Enabled] && !state->denyPreview;
+    }
+    if (state->deferOrder) data[Paying] = 1;
+    return 1;
+}
+cell AMX_NATIVE_CALL EnchantDebug(AMX*, cell* p)
+{
+    Check(p[0] == sizeof(DebugOrder), "complete admin request");
+    auto& order = state->debugOrders.emplace_back();
+    std::copy_n(p+1, order.size(), order.begin());
+    return 1;
+}
+cell AMX_NATIVE_CALL EnchantFrame(AMX* amx, cell* p)
+{
+    Check(Read(amx,p[1]) == "OpenEnchantPopup" && p[2] == 1, "deferred popup keeps player slot");
+    return ++state->requestedFrames;
+}
 const AMX_NATIVE_INFO overrides[]{
+    {"csol_enchant_read",EnchantRead},{"csol_enchant_label",EnchantLabel},{"csol_enchant_action",EnchantAction},
+    {"csol_enchant_debug",EnchantDebug},{"menu_makecallback",One},{"RequestFrame",EnchantFrame},
     {"get_xvar_id",BallotStateId},{"get_xvar_num",BallotState},{"is_plugin_loaded",Absent},
     {"amxclient_cmd",EngineCommand},
     {"get_user_userid",Userid},{"client_print",Notice},{"console_print",ConsoleNotice},{"min",Minimum},{"clamp",Clamp},
     {"get_cvar_pointer",CustomCvarPointer},{"get_pcvar_float",CvarFloat},
     {"menu_create",Create},{"csol_scenario_coin_balance",CoinBalance},
+    {"menu_addblank2",Blank},{"menu_display",EnchantDisplay},
     {"menu_setprop",Property},{"client_cmd",Command},{"engclient_cmd",EngineCommand},{"formatex",Format},
     {"set_task",Task},{"remove_task",RemoveTask},{"float",Float},{"floatround",FloatRound},{"str_to_float",FloatString},
     {"floatcmp",FloatCmp},{"floatadd",FloatAdd},{"floatsub",FloatSub},{"floatmul",FloatMul},{"floatdiv",FloatDiv},
@@ -225,16 +353,480 @@ struct VM
         cell result{};const int error=amx_Exec(&amx,&result,index);
         if(error)throw std::runtime_error(std::string(name)+" AMX error "+std::to_string(error));return result;
     }
+
+    void EnableEnchant()
+    {
+        s.enchantAvailable = true;
+        s.lootCoinsEnabled = 1;
+        s.coinBalance = "9000000000000000";
+        for (auto& data : s.hands)
+            data = {1,1,0,1,0,9,0,7,35,40,50,18,0,0,0,0,0,55,0,0,0,0,60};
+    }
+    const Menu& Current() const { return s.menus.at(s.shown); }
+    int Item(std::string_view key) const
+    {
+        const auto& items = Current().items;
+        for (std::size_t i=0; i<items.size(); ++i)
+            if (items[i].second == key) return int(i);
+        return -1;
+    }
+    void Click(std::string_view key)
+    {
+        const int item = Item(key);
+        if (item < 0 || Current().destroyed)
+            throw std::runtime_error(std::string("missing item ") + std::string(key) + " on " + Current().title);
+        Call(Current().handler.c_str(), {1,s.shown,item});
+    }
+    void Enchant() { Call("CommandChooseTeam",{1}); Click("e"); }
+    void Debug(std::vector<std::string> args) { s.args=std::move(args); Call("CommandEnchantDebug",{1}); }
     int Management(){s.args={"amx_scenario_menu"};Call("CommandMenu",{1,AdminCfg,1});return s.shown;}
     int Settings(){int menu=Management();Call("FinishMenuHandler",{1,menu,8});return s.shown;}
     void Choose(int index){int menu=Settings();Call("CustomSettingsHandler",{1,menu,index});}
     void Prompt(int index){Choose(index);const int menu=s.shown;Call("CustomEntryHandler",{1,menu,0});}
     void Input(std::string value){s.args={"csol_custom_value",std::move(value)};Call("CommandCustomValue",{1});}
     void Poll(){Call("PollCustomSave",{27401});}
+    void Refresh(AdminWatch owner)
+    {
+        cell data{}, *values{};
+        if (amx_Allot(&amx,3,&data,&values)) throw std::runtime_error("AMX watch allocation");
+        std::copy(owner.begin(),owner.end(),values);
+        Call("PollEnchantSave",{data,27501});
+        amx_Release(&amx,data);
+    }
     bool NoticeContains(std::string_view text)const{return std::any_of(s.notices.begin(),s.notices.end(),[&](const auto& notice){return notice.find(text)!=notice.npos;});}
 };
+
+void EnchantSaveCases()
+{
+    for (bool success : {false,true}) for (bool system : {false,true})
+    {
+        VM v; v.EnableEnchant(); v.s.deferOrder=true;
+        v.Management(); v.Click("enchant"); v.Click(system ? "enable" : "glint");
+        const int waiting=v.s.shown;
+        const auto owner=v.s.watch;
+        Check(v.s.tasks.contains(27501) && owner==AdminWatch{71,waiting,1} && v.Item("enable")==-1 &&
+            v.Item("glint")==-1 && v.Current().title.find("正在处理")!=std::string::npos,
+            "queued admin save shows the pending snapshot and disables both switches");
+        v.Refresh(owner);
+        Check(v.s.shown==waiting && v.s.tasks.size()==1, "polling a busy save does not redraw");
+        auto& data=v.s.hands[0];
+        data[Paying]=0;
+        if (success) { data[system ? Enabled : Glint]=0; ++data[Revision]; }
+        v.Refresh(owner);
+        Check(v.s.shown!=waiting && v.s.menus.at(waiting).destroyed && v.s.tasks.empty() &&
+            v.Item("enable")==0 && v.Item("glint")==1 && v.Current().title.find("正在处理")==std::string::npos &&
+            v.Current().items[system ? 0 : 1].first.find(success ? "已关闭" : "已开启")!=std::string::npos,
+            "refresh the authoritative values after success or unchanged-revision failure");
+        const int done=v.s.shown;
+        v.Refresh(owner);
+        Check(v.s.shown==done && v.s.orders.size()==1 && v.s.notices.empty(),
+            "a late completion cannot repeat the order, message or redraw");
+    }
+    for (int variant=0;variant<12;++variant)
+    {
+        VM v; v.EnableEnchant(); v.s.ballotState=0; v.Call("plugin_cfg");
+        v.s.hands[0][Paying]=1; v.Management(); v.Click("enchant");
+        const auto owner=v.s.watch;
+        Check(v.s.tasks.contains(27501), "opening a page during a pending save also watches it");
+        switch (variant)
+        {
+            case 0: v.Call("EnchantMenuHandler",{1,v.s.shown,-3}); break;
+            case 1: v.Click("adminback"); break;
+            case 2: v.Call("CommandChooseTeam",{1}); break;
+            case 3: v.Call("client_disconnected",{1}); break;
+            case 4: v.s.flags=0; break;
+            case 5: ++v.s.userid; break;
+            case 6: v.s.connected=false; break;
+            case 7: v.s.ballotState=1; break;
+            case 8: v.s.shown=-1; break;
+            case 9: v.s.menuPage=1; break;
+            case 10: v.s.mode=1; break;
+            case 11: v.s.menus[999]={}; v.s.shown=999; break;
+        }
+        if (variant<4) Check(v.s.tasks.empty(), "cancel the watcher before a delayed completion");
+        const int visible=v.s.shown;
+        v.s.hands[0][Paying]=0; v.Refresh(owner);
+        Check(v.s.shown==visible && v.s.tasks.empty() && v.s.orders.empty(),
+            "dismissal, changed page, authorization, slot, mode, vote and unrelated menu are respected");
+    }
+    {
+        VM v; v.EnableEnchant(); v.s.hands[0][Paying]=v.s.hands[1][Paying]=1;
+        v.Management(); v.Click("enchant");
+        const auto stale=v.s.watch;
+        v.Click("adminswitch");
+        const int menu=v.s.shown;
+        v.s.hands[1][Paying]=0; v.Refresh(stale);
+        Check(v.s.shown==menu && v.s.watch==AdminWatch{71,menu,2} && v.s.tasks.contains(27501),
+            "late task cannot replace or cancel the newly selected hand");
+        v.Refresh(v.s.watch);
+        Check(v.s.shown!=menu && v.Item("glint")==1 && v.s.tasks.empty() &&
+            v.Current().items[2].first.find("副武器槽")!=std::string::npos, "refresh retains the selected test hand");
+    }
+    for (int variant=0; variant<3; ++variant)
+    {
+        VM v; v.EnableEnchant(); v.s.hands[0][Paying]=1; v.Management(); v.Click("enchant");
+        const int menu=v.s.shown;
+        v.s.onDestroy=[&] {
+            if (variant==0) v.s.flags=0;
+            if (variant==1) ++v.s.userid;
+            if (variant==2) {v.s.menus[999]={}; v.s.shown=999;}
+        };
+        v.s.hands[0][Paying]=0; v.Refresh(v.s.watch); v.s.onDestroy={};
+        Check(v.s.shown==(variant==2 ? 999 : menu) && v.s.tasks.empty() && v.s.menus.at(menu).destroyed,
+            "a synchronous destroy callback cannot transfer an admin page or overwrite another menu");
+    }
+}
+
+void EnchantExitCases()
+{
+    for (const bool admin : {false,true}) for (int hand : {1,2}) for (bool escape : {false,true})
+    {
+        VM v; v.EnableEnchant(); if (!admin) v.s.flags=0;
+        auto& d=v.s.hands[hand-1];
+        d[PackId]=2; d[Offer1]=4; d[Offer2]=5; d[Offer3]=6; d[Rerolls]=2;
+        v.Enchant();
+        const int first=v.s.shown;
+        const auto rows=v.Current().items;
+        const auto title=v.Current().title;
+        Check(ExitKey(v.Current())==10 && v.Item("reroll")==3 && v.Item("home")==4,
+            "paid offers keep their actions and close on key 0");
+        if (escape) v.s.shown=-1; // client cancelselect may hide a menu without a server callback
+        else v.Call("EnchantMenuHandler",{1,first,-3});
+        v.Enchant();
+        Check(v.s.menus.at(first).destroyed && v.Current().items==rows && v.Current().title==title &&
+            v.s.orders.empty(), "0 and local Escape reopen the same hand, candidates and reroll count");
+        v.Call("EnchantMenuHandler",{1,first,0});
+        v.Click("s2");
+        Check(v.s.orders==std::vector<Order>{{1,71,hand,9,2,5,0,0}},
+            "only a new, deliberate choice consumes the retained offer");
+    }
+    {
+        VM v; v.EnableEnchant(); v.Management(); v.Click("enchant");
+        Check(v.Item("adminback")==7 && v.Current().items[8].first.empty(),
+            "admin still returns with 8 and remains unpaged");
+        v.Click("give");
+        const auto& names=v.s.menuNames.at(v.s.shown);
+        Check(v.Current().perPage==7 && names.at(2)=="上一页" && names.at(3)=="下一页" &&
+            v.Item("g8")==7 && v.Item("g24")==23, "grant pages retain 8/9 and all weapon choices");
+    }
+}
+void PreviewCases()
+{
+    namespace catalog = csol::scenario::enchant;
+    constexpr cell revision=cell(0xabcdef01u);
+    constexpr const char* playback[]{"","visual","sound","both"};
+    for (int hand : {1,2})
+    {
+        VM v; v.EnableEnchant(); v.s.flags=0; v.s.coinBalance="0"; v.s.deferOrder=true;
+        auto& data=v.s.hands[hand-1]; data[Revision]=revision; data[Packs]=0; data[Tickets]=2;
+        const auto before=v.s.hands;
+        v.Enchant(); if (hand==2) v.Click("switch");
+        Check(v.Item("player")==5 && v.Item("gallery")==6 && v.Item("draw")==-1,
+            "preview needs no active pack or coins and preserves the player return key");
+        const int reads=v.s.balanceReads;
+        v.Click("gallery");
+        const auto& names=v.s.menuNames.at(v.s.shown);
+        Check(v.Current().items.size()==28 && names.at(2)=="上一页" && names.at(3)=="下一页",
+            "four pages of six bullets use AMXX pagination");
+        for (int id=1;id<=catalog::Count;++id)
+        {
+            const int page=(id-1)/6, item=id-1+page;
+            Check(v.Current().items[item].first.find(catalog::Name(id))!=std::string::npos &&
+                v.Current().items[page*7+6].second=="home", "each page maps the displayed IDs and returns on key 7");
+            const auto sent=v.s.orders.size();
+            v.Call("EnchantMenuHandler",{1,v.s.shown,item});
+            Check(v.Current().title.find(catalog::Name(id))!=std::string::npos &&
+                v.Current().title.find('\n')!=std::string::npos && v.s.orders.size()==sent &&
+                v.Item("visual")==0 && v.Item("sound")==1 && v.Item("both")==2 &&
+                v.Item("prev")==3 && v.Item("next")==4 && v.Item("back")==5,
+                "short preview card starts silent with all three modes and navigation");
+            for (int mode=1;mode<=3;++mode)
+            {
+                const int prior=v.s.shown;
+                v.Click(playback[mode]);
+                v.Call("EnchantMenuHandler",{1,prior,mode-1});
+                Check(v.s.orders.size()==sent+mode && v.s.orders.back()==Order{1,71,hand,revision,7,id+32*mode,0,0} &&
+                    v.s.hands==before && v.s.balanceReads==reads && v.s.debugOrders.empty(),
+                    "one exact free preview, no wallet read, slot mutation, grant or duplicate");
+            }
+            v.Click("back");
+            Check(v.s.menuPage==page && v.Current().items[item].second=="preview",
+                "card back restores the matching gallery page");
+        }
+        v.Call("EnchantMenuHandler",{1,v.s.shown,27});
+        Check(v.Item("gallery")==6 && v.s.orders.size()==72 && v.s.hands==before,
+            "gallery back restores operating hand after 72 independent mode checks");
+    }
+    for (int hand : {1,2}) for (int mode=1;mode<=3;++mode)
+    {
+        VM v; v.EnableEnchant(); auto& d=v.s.hands[hand-1];
+        d[Id]=17; d[Level]=3; d[PackId]=2; d[Offer1]=22; d[Offer2]=4; d[Offer3]=17;
+        d[Rerolls]=5; d[Awakening]=1; d[Tickets]=1; d[Revision]=revision;
+        const auto before=v.s.hands;
+        v.Enchant(); v.Click("home"); v.Click("draw");
+        const auto rows=v.Current().items;
+        const auto title=v.Current().title;
+        Check(v.Item("s1")==0 && v.Item("s3")==2 && v.Item("reroll")==3 && v.Item("home")==4 &&
+            v.Item("preview")==5, "candidate preview is appended after all previous actions");
+        v.Click("preview"); v.Click(playback[mode]);
+        const int card=v.s.shown;
+        v.Call("csol_enchant_popup",{1,71,hand}); v.Call("OpenEnchantPopup",{1});
+        Check(v.s.shown==card, "duplicate server popup does not close an open candidate preview");
+        v.Click("prev"); v.Click("next"); v.Click("next");
+        const Order first{1,71,hand,revision,7,22+32*mode,0,0};
+        Check(v.s.orders==std::vector<Order>{first,{1,71,hand,revision,7,17+32*mode,0,0},
+            first,{1,71,hand,revision,7,4+32*mode,0,0}} && v.s.hands==before &&
+            v.Current().title.find(catalog::Name(4))!=std::string::npos,
+            "step and wrap within the original three candidates, preserving the selected mode");
+        v.Click("back");
+        Check(v.Current().items==rows && v.Current().title==title,
+            "candidate names, order and rerolls are identical after preview");
+        v.Click("preview"); v.Call("EnchantMenuHandler",{1,v.s.shown,-3}); v.Enchant();
+        Check(v.Current().items==rows && v.Current().title==title && v.s.orders.size()==4,
+            "0 while previewing returns to the retained paid choice on next M, even with free awakening");
+        v.Click("s2");
+        Check(v.s.orders.size()==5 && v.s.orders.back()==Order{1,71,hand,revision,2,4,0,0},
+            "only an explicit candidate selection can submit a choice");
+    }
+
+    for (int hand : {1,2})
+    {
+        VM v; v.EnableEnchant(); auto& d=v.s.hands[hand-1];
+        d[Id]=24; d[Level]=4; d[Branch]=2;
+        v.Enchant(); if (hand==1) v.Click("switch");
+        const auto operating=v.Current().title;
+        v.Click(hand==1?"main":"side");
+        const auto details=v.Current().title;
+        Check(v.Item("other")==0 && v.Item("home")==1 && v.Item("preview")==2,
+            "equipped detail adds key 3 without moving keys 1 and 2");
+        v.Click("preview"); v.Click("next"); v.Click("sound"); v.Click("prev");
+        Check(v.s.orders==std::vector<Order>{{1,71,hand,9,7,97,0,0},{1,71,hand,9,7,65,0,0},
+            {1,71,hand,9,7,88,0,0}}, "full catalog wraps in both directions and uses combined playback by default");
+        v.Click("back");
+        Check(v.Current().title==details, "return to the original equipped branch after browsing");
+        v.Click("other");
+        Check(v.Item("preview")==-1,"unenchanted hand does not offer an invalid preview");
+        v.Click("home");
+        Check(v.Current().title==operating,"browsing the other hand never changes the operating slot");
+    }
+    for (int variant=0;variant<12;++variant)
+    {
+        VM v; v.EnableEnchant(); v.s.ballotState=0; v.Call("plugin_cfg");
+        v.Enchant(); v.Click("gallery"); v.Click("preview");
+        const int original=v.s.shown;
+        switch (variant)
+        {
+            case 0: ++v.s.userid; break;
+            case 1: v.s.connected=false; break;
+            case 2: v.s.mode=1; break;
+            case 3: v.s.ballotState=1; break;
+            case 4: v.Call("client_disconnected",{1}); break;
+            case 5: v.s.onDestroy=[&] { ++v.s.userid; }; break;
+            case 6: v.s.onDestroy=[&] { v.s.menus[999]={}; v.s.shown=999; }; break;
+            case 7: v.s.onPreview=[&] { ++v.s.userid; }; break;
+            case 8: v.s.onPreview=[&] { v.s.menus[999]={}; v.s.shown=999; }; break;
+            case 9: ++v.s.hands[0][Revision]; break;
+            case 10: v.s.denyPreview=true; break;
+            case 11: v.s.hands[0][Paying]=1; break;
+        }
+        v.Call("EnchantMenuHandler",{1,original,0});
+        v.s.onDestroy={}; v.s.onPreview={};
+        Check(v.s.menus.at(original).destroyed && v.s.orders.size()==std::size_t(variant>=7) &&
+            (v.s.orders.empty() || v.s.orders.front()==Order{1,71,1,9,7,33,0,0}),
+            "reject changed owners and never automatically resubmit an old preview");
+        if (variant==9)
+            Check(v.Current().items.size()==28, "stale revision refreshes the catalog without replay");
+        else if (variant==10)
+            Check(v.Item("visual")==0 && v.Current().title.find("暂未播放")!=std::string::npos,
+                "a rejected preview shows retry feedback without claiming playback");
+        else
+            Check(v.s.shown==(variant==6 || variant==8 ? 999 : original),
+                "preview cannot overwrite another menu, changed owner, active vote or pending payment");
+    }
+}
+void EnchantCases()
+{
+    PreviewCases();
+    EnchantExitCases();
+    EnchantSaveCases();
+    namespace catalog = csol::scenario::enchant;
+    {
+        VM v; v.EnableEnchant(); v.s.flags=0; v.Call("CommandChooseTeam",{1});
+        Check(v.Item("e")==1 && v.Item("2")==-1 &&
+            v.Current().items[1].first.find(v.s.coinBalance)!=std::string::npos,
+            "ordinary M menu puts enchant below purchases and preserves long coin balance");
+        v.Click("e"); v.Click("switch"); v.Click("main"); v.Click("home");
+        Check(v.Current().title.find("副武器槽")!=std::string::npos, "viewing details does not change operating hand");
+        v.Click("draw"); v.s.hands[1][Revision]++; v.s.hands[1][SecondPrice]=80; v.Click("p2");
+        Check(v.s.orders==std::vector<Order>{{1,71,2,9,0,2,40,0}}, "never substitute a new hand, revision or price");
+    }
+    {
+        VM v; v.EnableEnchant();
+        v.s.hands[0][Enabled]=0; v.Call("CommandChooseTeam",{1});
+        Check(v.Item("e")==-1,"disabled feature hidden from purchase menu");
+        v.Management(); v.Click("enchant"); v.Click("enable");
+        Check(v.s.orders==std::vector<Order>{{1,71,1,9,5,1,0,0}},"admin can enable disabled feature");
+        v.Click("glint");
+        Check(v.s.orders.back()==Order{1,71,1,9,6,0,0,0},"independent admin glint switch");
+        v.s.flags=0; v.Click("enable");
+        Check(v.s.orders.size()==2,"admin revocation after opening menu prevents settings edits");
+    }
+    for (const bool pending : {false,true})
+    {
+        VM v; v.EnableEnchant();
+        if (pending) v.s.hands[0][Paying]=1;
+        else v.s.coinBalance.clear();
+        v.Call("CommandChooseTeam",{1});
+        Check(v.Current().items[1].second=="-" && v.Current().items[1].first.find(pending?"正在结算":"余额同步中")!=std::string::npos,
+            "wallet pending and loading states are visible but disabled");
+        v.Click("-");
+        Check(v.s.orders.empty() && v.Current().destroyed, "disabled callback cannot place an order");
+    }
+    {
+        VM v; v.EnableEnchant(); v.s.hands[0][Packs]=5; v.s.hands[0][Tickets]=2; v.s.coinBalance="35";
+        v.Enchant(); v.Click("draw");
+        Check(v.Item("p1")==0 && v.Item("p2")==-1 && v.Item("p3")==-1, "exact price accepted, shortages and disabled packs blocked");
+        v.Click("payment");
+        Check(v.Item("p2")==-1 && v.Item("p3")==2, "ticket covers shortage but not disabled packs");
+        v.Click("p3");
+        Check(v.s.orders==std::vector<Order>{{1,71,1,9,0,3,0,1}},"ticket draw has zero coin price");
+    }
+    {
+        VM v; v.EnableEnchant(); auto& d=v.s.hands[1];
+        d[PackId]=1; d[Offer1]=1; d[Offer2]=3; d[Offer3]=2; d[RerollPrice]=0;
+        v.Enchant(); auto offers=v.Current().items;
+        Check(offers.size()==6 && v.Item("preview")==5 && v.Item("reroll")==-1 && v.Current().title.find("副武器槽")!=std::string::npos,
+            "restore pending opposite hand choice and forbid paid reroll of exhausted pack");
+        v.Call("EnchantMenuHandler",{1,v.s.shown,-3}); v.Enchant();
+        Check(v.s.orders.empty() && v.Current().items==offers, "Escape and reopen keeps all original offers without a purchase");
+        d[Offer2]=8; ++d[Revision]; v.Click("s2");
+        Check(v.s.orders==std::vector<Order>{{1,71,2,9,2,3,0,0}},"selection submits original offered ID for stale revision refusal");
+        d[RerollPrice]=19; d[Tickets]=1; v.Enchant();
+        Check(v.Item("payment")==-1,"reroll cannot consume a core ticket");
+        v.Click("reroll");
+        Check(v.s.orders.back()==Order{1,71,2,10,1,0,19,0},"reroll uses its own coin quote");
+    }
+    {
+        VM v; v.EnableEnchant(); v.s.deferOrder=true; v.Enchant(); v.Click("draw");
+        const int old=v.s.shown; v.Click("p1"); v.Call("EnchantMenuHandler",{1,old,0});
+        Check(v.s.orders.size()==1 && v.Current().destroyed,"pending submission ignores duplicate clicks");
+        auto& d=v.s.hands[0]; d[Paying]=0; d[PackId]=2; d[Offer1]=4; d[Offer2]=5; d[Offer3]=6;
+        v.Call("csol_enchant_popup",{1,71,1}); v.Call("csol_enchant_popup",{1,71,1});
+        Check(v.s.requestedFrames==1 && v.s.shown==old,"coalesce duplicate events until next frame");
+        v.Call("OpenEnchantPopup",{1});
+        Check(v.Item("s1")==0 && v.Item("s3")==2,"applied debit reopens server candidates");
+        const int opened=v.s.shown;
+        v.Call("csol_enchant_popup",{1,71,1}); v.Call("OpenEnchantPopup",{1});
+        Check(v.s.shown==opened,"same pending state does not recreate an already visible selection");
+    }
+    for (int variant=0;variant<6;++variant)
+    {
+        VM v; v.EnableEnchant(); v.s.ballotState=0; v.Call("plugin_cfg");
+        auto& d=v.s.hands[1]; d[Id]=3; d[Level]=3; d[Awakening]=1;
+        v.Call("csol_enchant_popup",{1,71,2});
+        if (variant==0) ++v.s.userid;
+        if (variant==1) v.s.connected=false;
+        if (variant==2) v.s.ballotState=1;
+        if (variant==3) v.Call("client_disconnected",{1});
+        if (variant==4) v.Call("CommandChooseTeam",{1});
+        if (variant==5) d[Awakening]=0;
+        const int old=v.s.shown;
+        v.Call("OpenEnchantPopup",{1});
+        Check(v.s.shown==old,"popup revalidates owner, connection, vote, pending choice and other menus");
+    }
+    for (int variant=0;variant<6;++variant)
+    {
+        VM v;v.EnableEnchant();v.Enchant();v.Click("draw");const int old=v.s.shown;
+        if (variant==0) ++v.s.userid;
+        if (variant==1) v.s.connected=false;
+        if (variant==2) v.s.mode=1;
+        if (variant==3) v.Call("client_disconnected",{1});
+        if (variant==4) v.Enchant();
+        if (variant==5) v.s.onDestroy=[&] { ++v.s.userid; };
+        const int current=v.s.shown;
+        v.Call("EnchantMenuHandler",{1,old,2}); v.s.onDestroy={};
+        Check(v.s.orders.empty() && v.s.shown==current, "stale callbacks cannot purchase for a reused slot or overwrite a new page");
+    }
+
+    {
+        VM v; v.EnableEnchant(); auto& d=v.s.hands[0];
+        d[Id]=5; d[Level]=3; d[Awakening]=1; v.s.deferOrder=true;
+        v.Enchant(); v.Click("home"); v.Click("draw"); v.Click("p1");
+        d[Paying]=0; d[PackId]=1; d[Offer1]=1; d[Offer2]=2; d[Offer3]=3; ++d[Revision];
+        v.Call("csol_enchant_popup",{1,71,1}); v.Call("OpenEnchantPopup",{1});
+        Check(v.Item("s1")==0,"newly paid offers get focus even if a free core choice already exists");
+        v.Call("EnchantMenuHandler",{1,v.s.shown,-3}); v.Enchant();
+        Check(v.Item("s2")==1,"reopening resumes the most recent of two simultaneous choices");
+        v.Click("home"); v.Click("upgrade");
+        v.Call("EnchantMenuHandler",{1,v.s.shown,-3}); v.Enchant();
+        Check(v.Item("A")==0 && v.s.orders.size()==1,"switch to free branches without discarding offers or buying again");
+    }
+    {
+        VM v; v.EnableEnchant(); auto& d=v.s.hands[0];
+        d[Id]=7; d[Level]=3; d[PackId]=1; d[Offer1]=1; d[Offer2]=2; d[Offer3]=3; v.Enchant();
+        d[Awakening]=1; ++d[Revision];
+        v.Call("csol_enchant_popup",{1,71,1}); v.Call("OpenEnchantPopup",{1});
+        Check(v.Item("A")==0 && v.Item("payment")==-1,"newly collected core opens its choice over existing offers");
+        v.Click("home"); v.Click("draw");
+        Check(v.Item("s1")==0 && v.s.orders.empty(),"the prior offers are still free to resume");
+    }
+    for (int level : {1,2})
+    {
+        VM v; v.EnableEnchant(); auto& d=v.s.hands[0]; d[Id]=1; d[Level]=level; d[Xp]=36; d[Tickets]=1;
+        v.Enchant(); v.Click("upgrade");
+        Check(v.Current().title.find("36/60")!=std::string::npos && v.Current().items[0].first.find("55")!=std::string::npos,
+            "upgrade compares earned XP and current coin price");
+        if (level==2) v.Click("payment");
+        v.Click("level");
+        Check(v.s.orders==std::vector<Order>{{1,71,1,9,3,0,level==1?55:0,level==2}}, "coin upgrade and ticket upgrade remain distinct");
+    }
+    for (int id=1;id<=catalog::Count;++id)
+    {
+        VM v; v.EnableEnchant(); auto& d=v.s.hands[0]; d[Id]=id; d[Level]=3; d[Tickets]=1;
+        v.Enchant(); v.Click("upgrade"); const auto& menu=v.Current();
+        Check(menu.title.find(catalog::Name(id))!=std::string::npos && v.Item("A")==0 && v.Item("B")==1,
+            "every catalog entry renders two awakening options for level 3");
+        std::size_t bytes=menu.title.size()+24;
+        for (const auto& item:menu.items) bytes+=item.first.size()+12;
+        Check(bytes<512 && menu.items[0].first.find(catalog::Branch(id,1))!=std::string::npos &&
+            menu.items[1].first.find(catalog::Branch(id,2))!=std::string::npos,
+            "full UTF-8 branch comparison fits menu budget");
+        if (id%2) v.Click("payment");
+        v.Click(id%2?"B":"A");
+        Check(v.s.orders==std::vector<Order>{{1,71,1,9,4,id%2?2:1,id%2?0:55,id%2}}, "submitted branch and explicit payment method match selection");
+        d[Level]=4; d[Branch]=id%2+1; v.Enchant();
+        Check(v.Item("upgrade")==-1, "awakened item cannot be upgraded again");
+        v.Click("main");
+        Check(v.Current().title.find(catalog::Branch(id,d[Branch]))!=std::string::npos &&
+              v.Current().title.find("Lv.MAX")!=std::string::npos,"detail shows equipped branch and max level");
+        d[Branch]=3-d[Branch]; v.Enchant(); v.Click("main");
+        Check(v.Current().title.find(catalog::Branch(id,d[Branch]))!=std::string::npos,
+            "both complete Chinese detail variants are displayed");
+    }
+    {
+        VM v; v.EnableEnchant(); auto& d=v.s.hands[1]; d[Id]=23; d[Level]=3; d[Awakening]=1; d[Tickets]=2;
+        v.s.coinBalance="0"; v.Call("csol_enchant_popup",{1,71,2}); v.Call("OpenEnchantPopup",{1});
+        Check(v.Item("A")==0 && v.Item("payment")==-1,"a free awakening cannot consume a ticket");
+        v.Call("EnchantMenuHandler",{1,v.s.shown,-3}); v.Enchant(); v.Click("B");
+        Check(v.s.orders==std::vector<Order>{{1,71,2,9,4,2,0,0}},"core entitlement survives close without charging either currency");
+    }
+    {
+        VM v; v.EnableEnchant(); v.Management(); v.Click("enchant"); v.Click("adminswitch"); v.Click("give");
+        Check(v.Current().items.size()==25 && v.Current().perPage==7, "all 24 admin grants and a return row are paged");
+        v.Click("g24"); v.Debug({"amx_enchant_give","1","16","4","2"});
+        v.Debug({"amx_enchant_level","2"}); v.Debug({"amx_enchant_core"});
+        Check(v.s.debugOrders==std::vector<DebugOrder>{{1,71,2,24,1,0},{1,71,1,16,4,2},{1,71,2,0,0,0},{1,71,0,0,0,0}},
+            "menu, give, level and core commands target the requesting administrator only");
+        for (auto bad : {"01","1;quit","-2","0","25","999999999999999999999"}) v.Debug({"amx_enchant_give","1",bad});
+        v.Debug({"amx_enchant_give","2","23","4"}); v.Debug({"amx_enchant_give","1","23","3","2"});
+        v.Debug({"amx_enchant_level","3"}); v.Debug({"amx_enchant_core","1"});
+        v.s.flags=0; v.Debug({"amx_enchant_give","1","2"}); v.Debug({"amx_enchant_core"});
+        Check(v.s.debugOrders.size()==4,"reject malformed, out-of-range and unprivileged commands");
+    }
+}
 void RootCases()
 {
+    EnchantCases();
     {
         VM v;
         v.s.active=0; v.s.maximum=0; v.s.pending=0; v.s.ballotState=0;

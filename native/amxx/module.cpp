@@ -3,12 +3,14 @@
 #define EXT_FUNC
 #include <interface.h>
 #include <charconv>
+#include <cstring>
 #include "goldcraft/server_api.hpp"
 #include "goldcraft/csol_weapon_api.hpp"
 #include "goldcraft/csol_weapon_admin_api.hpp"
 #include "goldcraft/csol_game_mode_api.hpp"
 #include "goldcraft/csol_scenario_admin_api.hpp"
 #include "goldcraft/csol_gameplay_settings_api.hpp"
+#include "goldcraft/csol_enchant_api.hpp"
 #include "effect_adapter.hpp"
 
 namespace {
@@ -167,6 +169,112 @@ cell AMX_NATIVE_CALL WeaponAdminGive(AMX*, cell* p)
         !WeaponAdministrator(p[1], p[2]) || !MF_IsPlayerIngame(p[4])) return 0;
     return weaponAdmin->Give(static_cast<std::uint32_t>(p[3]), p[4], p[5], p[6]);
 }
+csol::IEnchantMenu* enchantMenu{};
+int enchantForward = -1;
+
+bool ResolveEnchantMenu()
+{
+    if (enchantMenu) return true;
+    const auto module = GetModuleHandleA("mp.dll");
+    const auto factory = module ? reinterpret_cast<CreateInterfaceFn>(GetProcAddress(module, "CreateInterface")) : nullptr;
+    enchantMenu = factory ? static_cast<csol::IEnchantMenu*>(factory(csol::EnchantMenuVersion, nullptr)) : nullptr;
+    return enchantMenu != nullptr;
+}
+
+bool EnchantActor(int slot, int userid, bool admin)
+{
+    constexpr int adminCfg = 1 << 7;
+    const auto authorized = [=] {
+        return MF_IsPlayerIngame(slot) && (!admin || (MF_GetPlayerFlags(slot) & adminCfg));
+    };
+    return slot >= 1 && slot <= 32 && userid > 0 && authorized() && ResolveEnchantMenu() &&
+        enchantMenu->UserId(slot) == userid && authorized();
+}
+
+cell AMX_NATIVE_CALL EnchantRead(AMX* amx, cell* p)
+{
+    if (!p || p[0] != 4 * sizeof(cell) || (p[3] != 1 && p[3] != 2) || !EnchantActor(p[1], p[2], false)) return 0;
+    csol::scenario::enchant::MenuState state;
+    if (!enchantMenu->Read(p[1], p[2], p[3], state)) return 0;
+    const cell snapshot[]{
+        state.enabled, state.glint, state.pending, state.configured, state.awakening, static_cast<cell>(state.revision),
+        state.tickets, state.enabledPacks, state.price[0], state.price[1], state.price[2], state.rerollPrice,
+        state.rerollCount, state.offered[0], state.offered[1], state.offered[2], state.pack, state.upgradePrice,
+        state.id, state.level, state.branch, state.xp, state.xpNeed
+    };
+    static_assert(sizeof(snapshot) == 23 * sizeof(cell)); // CsolEnchantState
+    auto* out = MF_GetAmxAddr(amx, p[4]);
+    if (!out) return 0;
+    for (const auto value : snapshot) *out++ = value;
+    return 1;
+}
+
+cell AMX_NATIVE_CALL EnchantLabel(AMX* amx, cell* p)
+{
+    if (!p || p[0] != 4 * sizeof(cell) || p[1] < 1 || p[1] > 24 || p[2] < 0 || p[2] > 2 ||
+        p[4] < 1 || p[4] > 127 || !ResolveEnchantMenu()) return 0;
+    const auto* label = enchantMenu->Label(p[1], p[2]);
+    if (!label || !*label || std::strlen(label) > static_cast<std::size_t>(p[4])) return 0;
+    MF_SetAmxString(amx, p[3], label, p[4]);
+    return 1;
+}
+
+cell AMX_NATIVE_CALL EnchantAction(AMX*, cell* p)
+{
+    using Order = csol::scenario::enchant::MenuOrder;
+    using Action = Order::Action;
+    if (!p || p[0] != 8 * sizeof(cell) || (p[3] != 1 && p[3] != 2) || p[7] < 0 ||
+        (p[8] != 0 && p[8] != 1) || (p[8] && p[7])) return 0;
+    const Order order{static_cast<std::uint32_t>(p[4]), p[3], static_cast<Action>(p[5]), p[6], p[7], p[8] != 0};
+    bool admin{};
+    switch (order.action)
+    {
+    case Action::Enable:
+    case Action::Glint:
+        if (order.price || order.ticket || (order.value != 0 && order.value != 1)) return 0;
+        admin = true;
+        break;
+    case Action::Roll:
+        if (order.value < 1 || order.value > 3) return 0;
+        break;
+    case Action::Reroll:
+        if (order.value || order.ticket) return 0;
+        break;
+    case Action::Preview:
+        if (!order.ValidPreview()) return 0;
+        break;
+    case Action::Select:
+        if (order.value < 1 || order.value > 24 || order.ticket || order.price) return 0;
+        break;
+    case Action::Upgrade:
+        if (order.value) return 0;
+        break;
+    case Action::Awaken:
+        if (order.value != 1 && order.value != 2) return 0;
+        break;
+    default: return 0;
+    }
+    return EnchantActor(p[1], p[2], admin) && enchantMenu->Submit(p[1], p[2], order);
+}
+
+cell AMX_NATIVE_CALL EnchantDebug(AMX*, cell* p)
+{
+    if (!p || p[0] != 6 * sizeof(cell) || p[3] < 0 || p[3] > 2 || p[4] < 0 || p[4] > 24) return 0;
+    if (!p[4])
+    {
+        if (p[5] || p[6]) return 0;
+    }
+    else if (!p[3] || p[5] < 1 || p[5] > 4 || (p[5] == 4 ? p[6] != 1 && p[6] != 2 : p[6] != 0)) return 0;
+    return EnchantActor(p[1], p[2], true) && enchantMenu->Debug(p[1], p[2], p[3], p[4], p[5], p[6]);
+}
+
+void EnchantPopup(int slot, int userid, int hand)
+{
+    if (enchantForward >= 0 && slot >= 1 && slot <= 32 && userid > 0 && (hand == 1 || hand == 2) &&
+        MF_IsPlayerIngame(slot))
+        MF_ExecuteForward(enchantForward, slot, userid, hand);
+}
+
 cell AMX_NATIVE_CALL ScenarioDifficultyInfo(AMX* amx,cell* p){
     if(!p || p[0]!=4*sizeof(cell) || !ResolveScenarioAdmin())return 0;
     csol::ScenarioDifficultyInfo info;
@@ -243,6 +351,10 @@ const AMX_NATIVE_INFO natives[]={
     {"csol_admin_weapon_catalog", WeaponAdminCatalog},
     {"csol_admin_weapon_read", WeaponAdminRead},
     {"csol_admin_weapon_give", WeaponAdminGive},
+    {"csol_enchant_read", EnchantRead},
+    {"csol_enchant_label", EnchantLabel},
+    {"csol_enchant_action", EnchantAction},
+    {"csol_enchant_debug", EnchantDebug},
     {"csol_custom_api_version",CustomVersion},
     {"csol_custom_info",CustomInfo},
     {"csol_custom_read",CustomRead},
@@ -268,6 +380,11 @@ void OnAmxxAttach(){MF_AddNatives(natives);goldcraft::amxx_effects::OnAttach();}
 void OnPluginsLoaded(){
     if(ResolveGameModes())gameModes->BeginMap();
     goldcraft::amxx_effects::OnPluginsLoaded();
+    if (ResolveEnchantMenu())
+    {
+        enchantForward = MF_RegisterForward("csol_enchant_popup", ET_IGNORE, FP_CELL, FP_CELL, FP_CELL, FP_DONE);
+        if (enchantForward >= 0) enchantMenu->SetListener(EnchantPopup);
+    }
     if(!Resolve()){MF_Log("GoldCraft ReGameDLL server API unavailable");return;}
     changed_forward=MF_RegisterForward("goldcraft_form_changed",ET_IGNORE,FP_CELL,FP_CELL,FP_CELL,FP_DONE);
     server->SetFormListener(FormChanged);
@@ -278,6 +395,9 @@ void OnPluginsLoaded(){
     }
 }
 void OnPluginsUnloading(){
+    enchantForward = -1;
+    if (enchantMenu) enchantMenu->SetListener(nullptr);
+    enchantMenu = nullptr;
     if(weapons)weapons->SetZombieMode(false);
     goldcraft::amxx_effects::OnPluginsUnloading();if(server)server->SetFormListener(nullptr);
     if(gameplay){gameplay->SetFormGuard(nullptr);gameplay->SetPlayerAttackListener(nullptr);}

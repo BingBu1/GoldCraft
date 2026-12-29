@@ -233,10 +233,118 @@ new const g_CustomNames[][] = {
 
 new g_BallotState = -1;
 
+// Display only. The game DLL owns XP, coins, tickets and every pending choice.
+enum
+{
+    EnchantNone, EnchantEntry, EnchantHome, EnchantPacks, EnchantOffers,
+    EnchantUpgrade, EnchantBranches, EnchantDetails, EnchantAdmin, EnchantGive,
+    EnchantGallery, EnchantPreview
+};
+// A preview cursor refers to the displayed hand snapshot, never to a new roll.
+new g_PreviewFrom[33], g_PreviewIndex[33], g_PreviewMode[33];
+new const g_PreviewModes[][] = { "", "特效", "音效", "合播" };
+const GALLERY_ROWS = 6;
+// Keep the operating slot when browsing details or testing the other hand.
+new g_EnchantSelected[33], g_EnchantHand[33], g_EnchantPage[33];
+new g_EnchantData[33][CsolEnchantState];
+// A hand can have both an unpaid core choice and a paid set of offers.
+new g_EnchantChoice[33][2];
+new bool:g_EnchantTicket[33];
+new g_EnchantPopupUserid[33], g_EnchantPopupHand[33];
+const TASK_ENCHANT_SAVE = 27500;
+enum _:EnchantWatch { WatchUserid, WatchMenu, WatchHand };
+new g_EnchantDisabled = -1;
+new const g_EnchantHands[][] = { "", "主武器槽", "副武器槽" };
+new const g_EnchantPacks[][] = { "", "元素控场包", "军火改造包", "黑市禁忌包" };
+new const g_EnchantLevels[][] = { "", "Lv.1", "Lv.2", "Lv.3", "Lv.MAX" };
+// Short mechanics, without hardcoding server-adjustable prices or proc numbers.
+new const g_EnchantEffects[][] = {
+    "",
+    "向附近敌人弹射连锁闪电",
+    "叠加寒霜，冻住普通僵尸",
+    "叠加腐蚀，提高全队伤害",
+    "小范围爆炸，对红墙增伤",
+    "生成黑洞，聚拢普通僵尸",
+    "爆头击杀直接补充弹匣",
+    "命中回体，击杀回血回甲",
+    "消耗生命换取高伤和补弹",
+    "点燃敌人，持续造成灼伤",
+    "击杀留下减速伤敌的毒池",
+    "白金闪爆，定住普通僵尸",
+    "击杀可获得更多局内现金",
+    "命中队友时为其恢复生命",
+    "标记强敌，提高全队伤害",
+    "强力击退普通僵尸",
+    "命中敌人或墙壁后弹向敌人",
+    "贯穿敌人，越穿伤害越高",
+    "向目标身后散射破片",
+    "直接处决残血普通僵尸",
+    "弹匣余量低时伤害提高",
+    "连续命中同一目标加速增伤",
+    "停火充能，蓄满发射贯穿光束",
+    "附魔伤害随机浮动，偶发核爆",
+    "给敌人装上定时炸弹"
+};
+new const g_EnchantA[][] = {
+    "",
+    "爆头触发电弧时追加落雷",
+    "冻结时再冻住一名附近敌人",
+    "满层后按生命比例持续腐蚀",
+    "爆炸后再引爆两枚破片",
+    "坍缩时处决圈内残血普通怪",
+    "爆头击杀后下一发穿透暴击",
+    "击杀缩短踢击冷却，强化近战",
+    "抵御致命伤并狂暴，吞食除外",
+    "燃烧的敌人死亡时留下火域",
+    "相邻毒池扩散，伤害更高",
+    "照亮特感和首领，追加光伤",
+    "局内现金越多，附魔伤害越高",
+    "连续治疗同一队友后释放治疗雾",
+    "击杀标记目标为附近队友补弹回体",
+    "换弹完成后用气浪击退前方敌人",
+    "每次跳弹都提高下一击伤害",
+    "弹道残留热束，灼伤经过的敌人",
+    "破片修正弹道，瞄准后排要害",
+    "处决后补充弹匣，加快换弹",
+    "最后一发引发范围震爆",
+    "叠满后有机会不消耗子弹",
+    "光束沿途留下灼烧区域",
+    "附魔伤害保底提高至一倍",
+    "炸弹可传给附近幸存的普通怪"
+};
+new const g_EnchantB[][] = {
+    "",
+    "使强敌感电易伤，可打断警笛头",
+    "对受寒目标提高暴击和爆头伤害",
+    "目标死亡时扩散部分腐蚀层数",
+    "爆炸对障碍物、特感和首领增伤",
+    "按吸入数量为附近队友回体补弹",
+    "高专注有机会免耗弹，爆头补雷",
+    "将溢出的治疗转为临时护甲",
+    "自损生命时向近处敌人发射血刺",
+    "爆头引爆目标剩余的灼烧伤害",
+    "池内死亡引发毒爆，持续伤敌",
+    "为队友清除减速与耳鸣并回体",
+    "累计击杀后掉落全队可领的赏金袋",
+    "将溢出的治疗转为队友临时护甲",
+    "目标死亡后自动标记附近强敌",
+    "轰飞的僵尸撞飞沿途其他僵尸",
+    "跳弹命中时按爆头结算",
+    "贯穿特感和首领时无视护甲减伤",
+    "破片令敌人持续流血",
+    "处决使周围普通僵尸减速",
+    "打空弹匣后大幅加快换弹",
+    "叠满后附加穿甲和灼烧伤害",
+    "连杀或命中特感返还部分充能",
+    "核爆附加范围冲击波",
+    "爆炸对特感和首领造成双倍伤害"
+};
+
+
 public plugin_init()
 {
     for (new id; id < sizeof g_Menu; id++) g_Menu[id] = -1;
-    register_plugin(PLUGIN_NAME, "0.7.1", "GoldCraft contributors");
+    register_plugin(PLUGIN_NAME, "0.8.0", "GoldCraft contributors");
     register_clcmd("chooseteam", "CommandChooseTeam", -1, "", 0);
     register_concmd("amx_scenario_menu", "CommandMenu", ADMIN_CFG, "打开大灾变管理", 0);
     register_concmd("amx_scenario_difficulty", "CommandDifficulty", ADMIN_CFG, "[1..7] 设置下次重玩难度", 0);
@@ -245,6 +353,9 @@ public plugin_init()
     register_concmd("amx_scenario_finish", "CommandFinish", ADMIN_CFG, "<0=留图游玩|1=换图|2=同图重玩|3=投票换图>", 0);
     register_concmd("amx_scenario_nextmap", "CommandNextMap", ADMIN_CFG, "<地图名> 设置通关后的目标地图", 0);
     register_clcmd("amx_scenario_give", "CommandGiveWeapon", ADMIN_CFG, "给予玩家 CSOL 或 CoF 武器", 0);
+    register_clcmd("amx_enchant_give", "CommandEnchantDebug", ADMIN_CFG, "<槽位> <附魔编号> [等级] [觉醒分支]", 0);
+    register_clcmd("amx_enchant_level", "CommandEnchantDebug", ADMIN_CFG, "<槽位> 提升附魔等级", 0);
+    register_clcmd("amx_enchant_core", "CommandEnchantDebug", ADMIN_CFG, "脚下生成觉醒晶核", 0);
     register_clcmd("csol_custom_value", "CommandCustomValue", -1, "", 0);
     g_FinishAction = get_cvar_pointer("csol_scenario_finish_action");
     g_NextMap = get_cvar_pointer("csol_scenario_nextmap");
@@ -260,12 +371,20 @@ public plugin_init()
         set_fail_state("服务端缺少大灾变管理接口，请更新配套 mp.dll 和 GoldCraft AMXX 模块");
 }
 
+RetireEnchantPage(id)
+{
+    if (g_EnchantPage[id] == EnchantAdmin && g_EnchantData[id][EPending])
+        remove_task(TASK_ENCHANT_SAVE + id);
+    g_EnchantPage[id] = EnchantNone;
+}
+
 CloseFinishMenu(id)
 {
     ClearCustomInput(id);
     new menu = g_Menu[id];
     g_ShowingSettings[id] = false;
     g_Menu[id] = -1;
+    RetireEnchantPage(id);
     // Destroy may synchronously cancel a displayed menu. Drop ownership first
     // so that its handler cannot destroy this same menu a second time.
     if (menu != -1) menu_destroy(menu);
@@ -273,6 +392,9 @@ CloseFinishMenu(id)
 
 public client_disconnected(id)
 {
+    g_EnchantChoice[id][0] = g_EnchantChoice[id][1] = EnchantNone;
+    g_EnchantSelected[id] = g_EnchantHand[id] = g_EnchantPopupUserid[id] = 0;
+    g_PreviewFrom[id] = g_PreviewIndex[id] = g_PreviewMode[id] = 0;
     ClearCustomInput(id);
     ClearCustomPending(id);
     CloseFinishMenu(id);
@@ -331,9 +453,10 @@ ShowPlayerMenu(id)
     // Keep the original menu ID and 0-to-close layout. The second title line
     // coincides with the stock account row on the scenario HUD.
     menu_setprop(menu, MPROP_TITLE, "大灾变    玩家功能^n");
+    new balance[24];
     if (g_LootCoinsEnabled && get_pcvar_float(g_LootCoinsEnabled) == 1.0)
     {
-        new balance[24], title[64];
+        new title[64];
         if (csol_scenario_coin_balance(id, balance, charsmax(balance)))
         {
             formatex(title, charsmax(title), "大灾变    战利品金币  %s^n", balance);
@@ -345,6 +468,7 @@ ShowPlayerMenu(id)
     g_Menu[id] = menu;
     g_MenuUserid[id] = get_user_userid(id);
     menu_additem(menu, "购买系统", "0");
+    EnchantEntryItem(id, menu, balance);
     if (Administrator(id)) menu_additem(menu, "管理员菜单", "2");
     if (g_BallotState >= 0 && get_xvar_num(g_BallotState) == 0 && !ClassicDifficulty())
         menu_additem(menu, "发起难度投票", "v");
@@ -367,6 +491,7 @@ public PlayerMenuHandler(id, menu, item)
     }
     if (equal(value, "v")) amxclient_cmd(id, DIFFICULTY_BALLOT_COMMAND);
     else if (equal(value, "0")) ShowPurchaseMenu(id);
+    else if (equal(value, "e")) ShowEnchant(id, g_EnchantSelected[id], EnchantEntry);
     return PLUGIN_HANDLED;
 }
 
@@ -661,6 +786,9 @@ ShowFinishMenu(id)
     if (is_plugin_loaded("Scenario Creature Placement") != -1)
         menu_additem(menu, "模型生成测试");
     menu_additem(menu, "给予武器（CSOL / CoF）", "weapon_give");
+    new enchant[CsolEnchantState];
+    if (csol_enchant_read(id, g_MenuUserid[id], 1, enchant))
+        menu_additem(menu, "弹药附魔管理", "enchant");
     menu_setprop(menu, MPROP_PERPAGE, 7);
     menu_setprop(menu, MPROP_NEXTNAME, "下一页");
     menu_setprop(menu, MPROP_BACKNAME, "上一页");
@@ -680,6 +808,11 @@ public FinishMenuHandler(id, menu, item)
     // command check or let a disconnected client/other mode submit a change.
     if (item < 0 || !Administrator(id, userid))
         return PLUGIN_HANDLED;
+    if (equal(action, "enchant"))
+    {
+        ShowEnchant(id, g_EnchantSelected[id], EnchantAdmin);
+        return PLUGIN_HANDLED;
+    }
     if (equal(action, "weapon_give"))
     {
         ShowGiveTargetMenu(id);
@@ -1286,4 +1419,668 @@ public PollCustomSave(task)
         (g_BallotState < 0 || !get_xvar_num(g_BallotState)) &&
         player_menu_info(id, oldMenu, displayedMenu, page) && displayedMenu == g_Menu[id])
         ShowCustomSettings(id, page);
+}
+
+// All disabled rows carry a non-dispatchable command, even for a synthetic
+// menu callback. A single cached callback supplies the client's grey key mask.
+public EnchantDisabled(id, menu, item)
+{
+    return ITEM_DISABLED;
+}
+
+EnchantItem(menu, const text[], const key[], bool:enabled = true)
+{
+    if (enabled)
+    {
+        menu_additem(menu, text, key);
+        return;
+    }
+    if (g_EnchantDisabled < 0) g_EnchantDisabled = menu_makecallback("EnchantDisabled");
+    menu_additem(menu, text, "-", 0, g_EnchantDisabled);
+}
+
+bool:EnchantUser(id, userid)
+{
+    return userid > 0 && ScenarioJoined(id) && get_user_userid(id) == userid &&
+        (g_BallotState < 0 || get_xvar_num(g_BallotState) <= 0);
+}
+
+EnchantEntryItem(id, menu, const balance[])
+{
+    new data[CsolEnchantState];
+    if (!csol_enchant_read(id, g_MenuUserid[id], 1, data) || !data[EEnabled]) return;
+    new label[96];
+    if (data[EPending]) copy(label, charsmax(label), "弹药附魔    正在结算");
+    else if (!balance[0]) copy(label, charsmax(label), "弹药附魔    余额同步中");
+    else formatex(label, charsmax(label), "弹药附魔    余额 %s 金币", balance);
+    EnchantItem(menu, label, "e", !data[EPending] && balance[0] != 0);
+}
+
+// Keep the wallet's decimal string intact, including balances above INT_MAX.
+bool:CanPay(const balance[], price)
+{
+    if (!balance[0] || balance[0] == '-' || price < 0) return false;
+    new digits[12];
+    num_to_str(price, digits, charsmax(digits));
+    new size = strlen(balance);
+    if (size != strlen(digits)) return size > strlen(digits);
+    for (new i = 0; i < size; i++)
+        if (balance[i] != digits[i]) return balance[i] > digits[i];
+    return true;
+}
+
+EnchantSummary(const data[CsolEnchantState], output[], length)
+{
+    new name[48], branch[48];
+    if (!data[EId] || !csol_enchant_label(data[EId], 0, name, charsmax(name)))
+        copy(output, length, "尚未附魔");
+    else if (data[EBranch] && csol_enchant_label(data[EId], data[EBranch], branch, charsmax(branch)))
+        formatex(output, length, "%s  Lv.MAX  %s  XP 已满", name, branch);
+    else if (data[EAwakening] && data[EXpNeed] > 0)
+        formatex(output, length, "%s  %s  XP %d/%d  可免费觉醒", name, g_EnchantLevels[data[ELevel]], data[EXp], data[EXpNeed]);
+    else if (data[EAwakening])
+        formatex(output, length, "%s  %s  可免费觉醒", name, g_EnchantLevels[data[ELevel]]);
+    else
+        formatex(output, length, "%s  %s  XP %d/%d", name, g_EnchantLevels[data[ELevel]], data[EXp], data[EXpNeed]);
+}
+
+EnchantTitle(menu, hand, const subject[], const balance[], tickets)
+{
+    new title[160];
+    if (balance[0])
+        formatex(title, charsmax(title), "%s    %s^n余额 %s 金币    晶核突破券 %d", g_EnchantHands[hand], subject, balance, tickets);
+    else
+        formatex(title, charsmax(title), "%s    %s^n余额同步中    晶核突破券 %d", g_EnchantHands[hand], subject, tickets);
+    menu_setprop(menu, MPROP_TITLE, title);
+}
+
+BuildEnchantHome(menu, hand, const data[CsolEnchantState], const balance[])
+{
+    new label[140], summary[100];
+    EnchantTitle(menu, hand, "弹药附魔", balance, data[ETickets]);
+    EnchantSummary(data, summary, charsmax(summary));
+    formatex(label, charsmax(label), "切换槽位    %s", summary);
+    menu_additem(menu, label, "switch");
+
+    if (data[EOffer1]) menu_additem(menu, "继续三选一    已保留上次候选", "draw");
+    else EnchantItem(menu, data[EId] ? "更换附魔" : "抽取附魔", "draw", data[EEnabledPacks] != 0);
+
+    if (data[EAwakening]) copy(label, charsmax(label), "选择觉醒分支    免费");
+    else if (data[ELevel] == 4) copy(label, charsmax(label), "已觉醒");
+    else if (data[ELevel] == 3) formatex(label, charsmax(label), "觉醒    %d 金币", data[EUpgradePrice]);
+    else if (data[EId]) formatex(label, charsmax(label), "升级至 %s    %d 金币", g_EnchantLevels[data[ELevel]+1], data[EUpgradePrice]);
+    else copy(label, charsmax(label), "请先抽取附魔");
+    EnchantItem(menu, label, "upgrade", data[EId] != 0 && (data[ELevel] < 4 || data[EAwakening] != 0));
+    menu_additem(menu, "主武器槽详情", "main");
+    menu_additem(menu, "副武器槽详情", "side");
+    menu_additem(menu, "返回玩家菜单", "player");
+    menu_additem(menu, "预览图鉴    24 种弹药", "gallery");
+}
+
+BuildEnchantDetails(menu, hand, const data[CsolEnchantState])
+{
+    new summary[100], title[390], label[48];
+    EnchantSummary(data, summary, charsmax(summary));
+    new enchant = data[EId], branch = data[EBranch];
+    if (!enchant)
+        formatex(title, charsmax(title), "%s    尚未附魔^n同槽换枪可继承附魔和等级", g_EnchantHands[hand]);
+    else if (branch)
+        formatex(title, charsmax(title), "%s    附魔详情^n%s^n%s^n%s", g_EnchantHands[hand], summary,
+            g_EnchantEffects[enchant], branch == 1 ? g_EnchantA[enchant] : g_EnchantB[enchant]);
+    else
+        formatex(title, charsmax(title), "%s    附魔详情^n%s^n%s", g_EnchantHands[hand], summary, g_EnchantEffects[enchant]);
+    if (enchant) add(title, charsmax(title), "^n附加伤害取决于附魔等级和目标血量");
+    menu_setprop(menu, MPROP_TITLE, title);
+    formatex(label, charsmax(label), "查看%s", g_EnchantHands[3-hand]);
+    menu_additem(menu, label, "other");
+}
+
+EnchantPayment(menu, bool:ticket)
+{
+    menu_additem(menu, ticket ? "改用战利品金币" : "改用 1 张晶核突破券", "payment");
+}
+
+BuildEnchantPacks(menu, hand, const data[CsolEnchantState], const balance[], bool:ticket)
+{
+    EnchantTitle(menu, hand, "选择定向包", balance, data[ETickets]);
+    new label[112], key[4];
+    for (new i = 0; i < 3; i++)
+    {
+        new price = data[CsolEnchantState:(_:EPrice1+i)];
+        new bool:enabled = (data[EEnabledPacks] & (1 << i)) != 0;
+        new bool:payable = ticket || CanPay(balance, price);
+        if (!enabled) formatex(label, charsmax(label), "%s    暂未开放", g_EnchantPacks[i+1]);
+        else if (ticket) formatex(label, charsmax(label), "%s    使用 1 张突破券", g_EnchantPacks[i+1]);
+        else formatex(label, charsmax(label), "%s    %d 金币%s", g_EnchantPacks[i+1], price, payable ? "" : "（余额不足）");
+        formatex(key, charsmax(key), "p%d", i+1);
+        EnchantItem(menu, label, key, enabled && payable);
+    }
+    if (data[ETickets] > 0) EnchantPayment(menu, ticket);
+}
+
+BuildEnchantOffers(menu, hand, const data[CsolEnchantState], const balance[])
+{
+    new title[180], name[48], label[160], key[4];
+    formatex(title, charsmax(title), "%s    %s    三选一^n余额 %s 金币    已重随 %d 次^n关闭后保留本次候选",
+        g_EnchantHands[hand], g_EnchantPacks[data[EPack]], balance[0] ? balance : "同步中", data[ERerolls]);
+    menu_setprop(menu, MPROP_TITLE, title);
+    for (new i = 0; i < 3; i++)
+    {
+        new enchant = data[CsolEnchantState:(_:EOffer1+i)];
+        if (!csol_enchant_label(enchant, 0, name, charsmax(name))) continue;
+        formatex(label, charsmax(label), "%s    %s", name, g_EnchantEffects[enchant]);
+        formatex(key, charsmax(key), "s%d", i+1);
+        menu_additem(menu, label, key);
+    }
+    new price = data[ERerollPrice];
+    new bool:payable = price > 0 && CanPay(balance, price);
+    if (price <= 0) copy(label, charsmax(label), "已列出本包所有附魔");
+    else formatex(label, charsmax(label), "重随    %d 金币%s", price, payable ? "" : "（余额不足）");
+    EnchantItem(menu, label, "reroll", payable);
+}
+
+BuildEnchantUpgrade(menu, hand, const data[CsolEnchantState], const balance[], bool:ticket)
+{
+    new summary[112], title[298], payment[72], label[168], branch[48];
+    new price = data[EUpgradePrice], enchant = data[EId];
+    new bool:payable = data[EAwakening] != 0 || ticket || CanPay(balance, price);
+    if (data[EAwakening]) copy(payment, charsmax(payment), "免费觉醒");
+    else if (ticket) copy(payment, charsmax(payment), "使用 1 张晶核突破券");
+    else formatex(payment, charsmax(payment), "%d 金币%s", price, payable ? "" : "（余额不足）");
+    EnchantSummary(data, summary, charsmax(summary));
+    if (data[ELevel] >= 3)
+    {
+        formatex(title, charsmax(title), "%s    选择觉醒分支^n%s^n%s", g_EnchantHands[hand], summary, payment);
+        for (new i = 1; i <= 2; i++)
+        {
+            if (!csol_enchant_label(enchant, i, branch, charsmax(branch))) continue;
+            formatex(label, charsmax(label), "%s  %s    %s", i == 1 ? "A" : "B", branch,
+                i == 1 ? g_EnchantA[enchant] : g_EnchantB[enchant]);
+            EnchantItem(menu, label, i == 1 ? "A" : "B", payable);
+        }
+    }
+    else
+    {
+        formatex(title, charsmax(title), "%s    槽位升级^n%s^n按当前经验计价    余额 %s 金币", g_EnchantHands[hand], summary,
+            balance[0] ? balance : "同步中");
+        formatex(label, charsmax(label), "升至 %s    %s", g_EnchantLevels[data[ELevel]+1], payment);
+        EnchantItem(menu, label, "level", payable);
+    }
+    menu_setprop(menu, MPROP_TITLE, title);
+    if (!data[EAwakening] && data[ETickets] > 0) EnchantPayment(menu, ticket);
+}
+
+BuildEnchantAdmin(menu, hand, const data[CsolEnchantState])
+{
+    new label[96];
+    menu_setprop(menu, MPROP_TITLE, data[EPending] ? "附魔管理    正在处理" :
+        (data[EConfigured] ? "附魔管理    开关永久保存" : "附魔管理    设置暂不可用"));
+    new bool:editable = data[EConfigured] && !data[EPending];
+    EnchantItem(menu, data[EEnabled] ? "弹药附魔    已开启" : "弹药附魔    已关闭", "enable", editable);
+    EnchantItem(menu, data[EGlint] ? "武器流光    已开启" : "武器流光    已关闭", "glint", editable);
+    formatex(label, charsmax(label), "切换测试槽位    %s", g_EnchantHands[hand]);
+    menu_additem(menu, label, "adminswitch");
+    new bool:canTest = data[EEnabled] && !data[EPending];
+    EnchantItem(menu, "测试    赋予指定附魔", "give", canTest);
+    EnchantItem(menu, "测试    当前槽位升阶", "promote", canTest && data[EId] && data[ELevel] < 4);
+    EnchantItem(menu, "测试    脚下生成觉醒晶核", "core", canTest);
+    menu_additem(menu, "测试命令说明", "help");
+    menu_additem(menu, "返回管理员菜单", "adminback");
+}
+
+BuildEnchantGive(menu, hand)
+{
+    new label[100], name[48], key[6];
+    formatex(label, charsmax(label), "%s    赋予 Lv.1 测试附魔", g_EnchantHands[hand]);
+    menu_setprop(menu, MPROP_TITLE, label);
+    for (new i = 1; i < sizeof g_EnchantEffects; i++)
+    {
+        if (!csol_enchant_label(i, 0, name, charsmax(name))) continue;
+        formatex(label, charsmax(label), "%s    编号 %d", name, i);
+        formatex(key, charsmax(key), "g%d", i);
+        menu_additem(menu, label, key);
+    }
+    menu_additem(menu, "返回附魔管理", "manage");
+    menu_setprop(menu, MPROP_NEXTNAME, "下一页");
+    menu_setprop(menu, MPROP_BACKNAME, "上一页");
+}
+
+bool:EnchantRead(id, userid, hand, data[CsolEnchantState])
+{
+    if (!csol_enchant_read(id, userid, hand, data) ||
+        !(0 <= data[EId] < sizeof g_EnchantEffects) || !(0 <= data[ELevel] < sizeof g_EnchantLevels) ||
+        !(0 <= data[EBranch] <= 2) || !(0 <= data[EPack] < sizeof g_EnchantPacks)) return false;
+    if (data[EOffer1])
+    {
+        if (!data[EPack]) return false;
+        for (new i = 0; i < 3; i++)
+            if (!(1 <= data[CsolEnchantState:(_:EOffer1+i)] < sizeof g_EnchantEffects)) return false;
+    }
+    return true;
+}
+
+EnchantChoicePage(id, hand, const data[CsolEnchantState])
+{
+    if (data[EAwakening] && (!data[EOffer1] || g_EnchantChoice[id][hand-1] != EnchantOffers))
+        return EnchantBranches;
+    return data[EOffer1] ? EnchantOffers : EnchantHome;
+}
+
+bool:EnchantAdminVisible(id, menu)
+{
+    new legacy, current, page;
+    return player_menu_info(id, legacy, current, page) && current == menu && !page;
+}
+
+// Save success and failure both clear EPending. Only MP knows the receipt;
+// a failed write can retain the previous revision and both switch values.
+public PollEnchantSave(const owner[EnchantWatch], task)
+{
+    new id = task - TASK_ENCHANT_SAVE;
+    if (id < 1 || id > 32 || g_Menu[id] != owner[WatchMenu] || g_MenuUserid[id] != owner[WatchUserid] ||
+        g_EnchantPage[id] != EnchantAdmin || g_EnchantHand[id] != owner[WatchHand] || !g_EnchantData[id][EPending]) return;
+    if (!EnchantUser(id, owner[WatchUserid]) || !Administrator(id, owner[WatchUserid]) ||
+        !EnchantAdminVisible(id, owner[WatchMenu]))
+    {
+        remove_task(task);
+        return;
+    }
+    ShowEnchant(id, owner[WatchHand], EnchantAdmin, false, owner[WatchMenu]);
+}
+
+BuildEnchantGallery(menu)
+{
+    menu_setprop(menu, MPROP_TITLE, "预览图鉴    免费试播");
+    new name[48], label[72];
+    // Keep the same six IDs and a return key on every AMXX page.
+    for (new i = 1; i < sizeof g_EnchantEffects; i++)
+    {
+        if (csol_enchant_label(i, 0, name, charsmax(name)))
+        {
+            formatex(label, charsmax(label), "%02d    %s", i, name);
+            menu_additem(menu, label, "preview");
+        }
+        else EnchantItem(menu, "暂不可用", "-", false);
+        if (!(i % GALLERY_ROWS)) menu_additem(menu, "返回弹药附魔", "home");
+    }
+    menu_setprop(menu, MPROP_NEXTNAME, "下一页");
+    menu_setprop(menu, MPROP_BACKNAME, "上一页");
+}
+
+BeginEnchantPage(id, userid, hand, page, const data[CsolEnchantState], bool:ticket = false)
+{
+    // A fixed registration title avoids allocating new menu IDs for prices,
+    // levels and candidates. Snapshot only this handle's displayed quotation.
+    new menu = menu_create("大灾变^n弹药附魔", "EnchantMenuHandler");
+    g_Menu[id] = menu;
+    g_MenuUserid[id] = userid;
+    g_EnchantHand[id] = hand;
+    g_EnchantData[id] = data;
+    g_EnchantPage[id] = page;
+    g_EnchantTicket[id] = ticket;
+    return menu;
+}
+
+EnchantKeys(menu, page)
+{
+    // A single seven-row AMXX page reserves keys 8/9 and puts Exit on 0.
+    // All eight admin actions stay on one page. With pagination disabled,
+    // MEXIT_FORCE follows the final item, so reserve key 9 as a blank.
+    menu_setprop(menu, MPROP_PERPAGE, page == EnchantAdmin ? 0 : 7);
+    if (page == EnchantAdmin) menu_addblank2(menu);
+    menu_setprop(menu, MPROP_EXIT, MEXIT_FORCE);
+    menu_setprop(menu, MPROP_EXITNAME, "关闭");
+}
+
+ShowEnchant(id, hand, page, bool:ticket = false, refreshMenu = -1, galleryPage = 0)
+{
+    if (!ScenarioJoined(id)) return;
+    new userid = get_user_userid(id), data[CsolEnchantState];
+    if (!EnchantUser(id, userid)) return;
+    if (hand != 1 && hand != 2) hand = 1;
+    if (!EnchantRead(id, userid, hand, data)) return;
+    new bool:admin = page == EnchantAdmin || page == EnchantGive;
+    if (admin && !Administrator(id, userid)) return;
+    if (refreshMenu != -1 && (data[EPending] || g_Menu[id] != refreshMenu || g_MenuUserid[id] != userid ||
+        g_EnchantPage[id] != EnchantAdmin || g_EnchantHand[id] != hand || !EnchantAdminVisible(id, refreshMenu))) return;
+    if ((!data[EEnabled] || data[EPending]) && page != EnchantAdmin)
+    {
+        if (data[EPending]) client_print(id, print_chat, "[附魔] 正在处理，请稍候。");
+        return;
+    }
+
+    if (page == EnchantEntry)
+    {
+        // Restore the retained choice after Escape, death or a chapter change.
+        if (!data[EAwakening] && !data[EOffer1])
+        {
+            new other[CsolEnchantState];
+            if (EnchantRead(id, userid, 3-hand, other) && (other[EAwakening] || other[EOffer1]))
+            {
+                data = other;
+                hand = 3-hand;
+            }
+        }
+        page = EnchantChoicePage(id, hand, data);
+    }
+    if (page == EnchantPacks && data[EOffer1]) page = EnchantOffers;
+    if (page == EnchantOffers && !data[EOffer1]) page = EnchantHome;
+    if (page == EnchantUpgrade || page == EnchantBranches)
+    {
+        if (!data[EId] || (data[ELevel] == 4 && !data[EAwakening])) page = EnchantHome;
+        else page = data[ELevel] >= 3 ? EnchantBranches : EnchantUpgrade;
+    }
+    if (data[EAwakening] && page == EnchantBranches) ticket = false;
+    if (data[ETickets] < 1) ticket = false;
+
+    new balance[24];
+    new bool:operating = !admin && page != EnchantDetails && page != EnchantGallery;
+    if (operating) csol_scenario_coin_balance(id, balance, charsmax(balance));
+    if (!EnchantUser(id, userid)) return;
+    CloseFinishMenu(id);
+    if (!EnchantUser(id, userid) || g_Menu[id] != -1 || (admin && !Administrator(id, userid))) return;
+    if (refreshMenu != -1)
+    {
+        new legacy, current, oldPage;
+        if (player_menu_info(id, legacy, current, oldPage)) return;
+    }
+
+    new menu = BeginEnchantPage(id, userid, hand, page, data, ticket);
+    if (operating) g_EnchantSelected[id] = hand;
+    // Only remember which choice to resume while both actually exist.
+    // A subsequent new core should still bring up its free branches first.
+    if (!data[EAwakening] || !data[EOffer1]) g_EnchantChoice[id][hand-1] = EnchantNone;
+    else if (page == EnchantOffers || page == EnchantBranches) g_EnchantChoice[id][hand-1] = page;
+
+    switch (page)
+    {
+        case EnchantHome: BuildEnchantHome(menu, hand, data, balance);
+        case EnchantPacks: BuildEnchantPacks(menu, hand, data, balance, ticket);
+        case EnchantOffers: BuildEnchantOffers(menu, hand, data, balance);
+        case EnchantUpgrade, EnchantBranches: BuildEnchantUpgrade(menu, hand, data, balance, ticket);
+        case EnchantDetails: BuildEnchantDetails(menu, hand, data);
+        case EnchantAdmin: BuildEnchantAdmin(menu, hand, data);
+        case EnchantGive: BuildEnchantGive(menu, hand);
+        case EnchantGallery: BuildEnchantGallery(menu);
+    }
+    if (!admin && page != EnchantHome && page != EnchantGallery)
+        menu_additem(menu, "返回弹药附魔", "home");
+    // Append these after Back to preserve the selection and reroll keys.
+    if (page == EnchantOffers) menu_additem(menu, "预览本次候选", "preview");
+    if (page == EnchantDetails && data[EId]) menu_additem(menu, "预览此弹药", "preview");
+    EnchantKeys(menu, page);
+    if (page == EnchantAdmin && data[EPending])
+    {
+        // One task for this visible snapshot. Close, back, slot switch and
+        // disconnect all retire it before destroying the old menu.
+        new owner[EnchantWatch];
+        owner[WatchUserid] = userid;
+        owner[WatchMenu] = menu;
+        owner[WatchHand] = hand;
+        set_task(0.25, "PollEnchantSave", TASK_ENCHANT_SAVE + id, owner, sizeof owner, "b");
+    }
+    menu_display(id, menu, page == EnchantGallery ? galleryPage : 0);
+}
+
+// Only an explicit playback or step sends an action. Opening the card must
+// stay silent so visual-only playback never starts with an unwanted sound.
+ShowEnchantPreview(id, userid, hand, const data[CsolEnchantState], from, index, mode = 0)
+{
+    new bool:offers = from == EnchantOffers;
+    new count = offers ? 3 : sizeof g_EnchantEffects - 1;
+    if (!(1 <= index <= count) || !(0 <= mode <= 3)) return;
+    new enchant = index;
+    if (offers) enchant = data[CsolEnchantState:(_:EOffer1+index-1)];
+    if (!(1 <= enchant < sizeof g_EnchantEffects)) return;
+    new name[48], title[164], label[48], legacy, current, oldPage;
+    if (!csol_enchant_label(enchant, 0, name, charsmax(name)) || !EnchantUser(id, userid) ||
+        g_Menu[id] != -1 || player_menu_info(id, legacy, current, oldPage)) return;
+    new bool:retry = false;
+    if (mode)
+    {
+        retry = !csol_enchant_action(id, userid, hand, data[ERevision], ENCHANT_PREVIEW,
+            enchant + 32 * mode, 0, false);
+        if (!EnchantUser(id, userid) || g_Menu[id] != -1 || player_menu_info(id, legacy, current, oldPage)) return;
+        if (retry)
+        {
+            new fresh[CsolEnchantState];
+            if (!EnchantRead(id, userid, hand, fresh) || !fresh[EEnabled] || fresh[EPending] ||
+                !EnchantUser(id, userid) || g_Menu[id] != -1) return;
+            // Never retry a different quote automatically or replace an offer.
+            if (fresh[ERevision] != data[ERevision])
+            {
+                ShowEnchant(id, hand, from, false, -1, (index-1) / GALLERY_ROWS);
+                return;
+            }
+        }
+    }
+    else mode = 3;
+
+    new menu = BeginEnchantPage(id, userid, hand, EnchantPreview, data);
+    g_PreviewFrom[id] = from;
+    g_PreviewIndex[id] = index;
+    g_PreviewMode[id] = mode;
+    // Keep the left-side controls short, leaving the center of the view clear.
+    formatex(title, charsmax(title), "%s  %d/%d    %s^n%s%s", offers ? "候选" : "预览",
+        index, count, name, g_EnchantEffects[enchant], retry ? "^n暂未播放，请稍后重试" : "");
+    menu_setprop(menu, MPROP_TITLE, title);
+    menu_additem(menu, "只看特效", "visual");
+    menu_additem(menu, "只听音效", "sound");
+    menu_additem(menu, "特效与音效合播", "both");
+    formatex(label, charsmax(label), "上一种    %s", g_PreviewModes[mode]);
+    menu_additem(menu, label, "prev");
+    formatex(label, charsmax(label), "下一种    %s", g_PreviewModes[mode]);
+    menu_additem(menu, label, "next");
+    menu_additem(menu, offers ? "返回三选一" : (from == EnchantDetails ? "返回详情" : "返回图鉴"), "back");
+    EnchantKeys(menu, EnchantPreview);
+    menu_display(id, menu);
+}
+
+public csol_enchant_popup(id, userid, hand)
+{
+    if (!EnchantUser(id, userid) || (hand != 1 && hand != 2)) return;
+    if (!g_EnchantPopupUserid[id]) RequestFrame("OpenEnchantPopup", id);
+    g_EnchantPopupUserid[id] = userid;
+    g_EnchantPopupHand[id] = hand;
+}
+
+public OpenEnchantPopup(id)
+{
+    if (id < 1 || id > 32) return;
+    new userid = g_EnchantPopupUserid[id], hand = g_EnchantPopupHand[id];
+    g_EnchantPopupUserid[id] = 0;
+    if (!EnchantUser(id, userid)) return;
+    new data[CsolEnchantState];
+    if (!EnchantRead(id, userid, hand, data) || !data[EEnabled] || data[EPending] ||
+        (!data[EAwakening] && !data[EOffer1])) return;
+    new page = EnchantChoicePage(id, hand, data);
+    new oldMenu, current, oldPage;
+    if (player_menu_info(id, oldMenu, current, oldPage))
+    {
+        if (current != g_Menu[id] || !g_EnchantPage[id] || g_EnchantPage[id] == EnchantAdmin || g_EnchantPage[id] == EnchantGive)
+        {
+            client_print(id, print_chat, "[附魔] 已保留进度，按 M 打开弹药附魔。");
+            return;
+        }
+        // A synchronous grant may already have displayed the exact choice.
+        if (g_MenuUserid[id] == userid && g_EnchantHand[id] == hand &&
+            (g_EnchantPage[id] == page || (g_EnchantPage[id] == EnchantPreview && g_PreviewFrom[id] == page)) &&
+            g_EnchantData[id][ERevision] == data[ERevision] && g_EnchantData[id][EAwakening] == data[EAwakening] &&
+            g_EnchantData[id][EId] == data[EId] && g_EnchantData[id][EOffer1] == data[EOffer1] &&
+            g_EnchantData[id][EOffer2] == data[EOffer2] && g_EnchantData[id][EOffer3] == data[EOffer3]) return;
+    }
+    ShowEnchant(id, hand, page);
+}
+
+EnchantDebugHelp(id)
+{
+    console_print(id, "amx_enchant_give <槽位> <附魔编号> [等级] [觉醒分支]");
+    console_print(id, "槽位 1 主  2 副，等级 1 至 4。仅 4 级须指定分支 1 或 2。");
+    console_print(id, "amx_enchant_level <槽位>  升阶");
+    console_print(id, "amx_enchant_core  在脚下生成测试晶核");
+    new label[48];
+    for (new i = 1; i < sizeof g_EnchantEffects; i++)
+        if (csol_enchant_label(i, 0, label, charsmax(label))) console_print(id, "%d  %s", i, label);
+    client_print(id, print_chat, "[附魔] 控制台已列出测试命令与附魔编号。");
+}
+
+EnchantDebugNumber(arg, maximum)
+{
+    new text[8];
+    read_argv(arg, text, charsmax(text));
+    new length = strlen(text);
+    if (length < 1 || length > 2 || text[0] == '0') return -1;
+    for (new i = 0; i < length; i++)
+        if (text[i] < '0' || text[i] > '9') return -1;
+    new value = str_to_num(text);
+    return value <= maximum ? value : -1;
+}
+
+RunEnchantDebug(id, userid, hand, enchant, level, branch)
+{
+    if (!Administrator(id, userid)) return;
+    if (csol_enchant_debug(id, userid, hand, enchant, level, branch))
+        log_amx("附魔测试 userid=%d hand=%d id=%d level=%d branch=%d", userid, hand, enchant, level, branch);
+    else if (Administrator(id, userid))
+        client_print(id, print_chat, "[附魔] 操作未执行，请检查存活状态、附魔开关和槽位。");
+}
+
+public CommandEnchantDebug(id)
+{
+    if (!Administrator(id)) return PLUGIN_HANDLED;
+    new userid = get_user_userid(id), command[32], argc = read_argc();
+    read_argv(0, command, charsmax(command));
+    if (equal(command, "amx_enchant_core") && argc == 1)
+        RunEnchantDebug(id, userid, 0, 0, 0, 0);
+    else if (equal(command, "amx_enchant_level") && argc == 2)
+    {
+        new hand = EnchantDebugNumber(1, 2);
+        if (hand > 0) RunEnchantDebug(id, userid, hand, 0, 0, 0);
+        else EnchantDebugHelp(id);
+    }
+    else if (equal(command, "amx_enchant_give") && 3 <= argc <= 5)
+    {
+        new hand = EnchantDebugNumber(1, 2), enchant = EnchantDebugNumber(2, sizeof g_EnchantEffects-1);
+        new level = argc >= 4 ? EnchantDebugNumber(3, 4) : 1;
+        new branch = argc == 5 ? EnchantDebugNumber(4, 2) : 0;
+        if (hand > 0 && enchant > 0 && level > 0 && (level == 4 ? branch > 0 : branch == 0))
+            RunEnchantDebug(id, userid, hand, enchant, level, branch);
+        else EnchantDebugHelp(id);
+    }
+    else EnchantDebugHelp(id);
+    return PLUGIN_HANDLED;
+}
+
+SubmitEnchant(id, userid, hand, revision, action, value, price, bool:ticket)
+{
+    if (!EnchantUser(id, userid)) return;
+    new bool:admin = action == ENCHANT_ENABLE || action == ENCHANT_GLINT;
+    if (admin && !Administrator(id, userid)) return;
+    new bool:accepted = csol_enchant_action(id, userid, hand, revision, action, value, price, ticket);
+    if (!EnchantUser(id, userid) || g_Menu[id] != -1) return;
+    if (admin)
+    {
+        if (!Administrator(id, userid)) return;
+        if (accepted) log_amx("附魔设置请求 userid=%d action=%d value=%d", userid, action, value);
+        else client_print(id, print_chat, "[附魔] 设置已变化或正在保存，请重试。");
+        ShowEnchant(id, hand, EnchantAdmin);
+        return;
+    }
+    if (accepted && (action == ENCHANT_ROLL || action == ENCHANT_REROLL) && g_EnchantData[id][EAwakening])
+        g_EnchantChoice[id][hand-1] = EnchantOffers;
+    new data[CsolEnchantState];
+    if (!EnchantRead(id, userid, hand, data) || !data[EEnabled] || data[EPending]) return;
+    // A delayed debit reopens from the authoritative grant event.
+    ShowEnchant(id, hand, EnchantChoicePage(id, hand, data));
+}
+
+public EnchantMenuHandler(id, menu, item)
+{
+    if (id < 1 || id > 32 || g_Menu[id] != menu || !g_EnchantPage[id]) return PLUGIN_HANDLED;
+    new userid = g_MenuUserid[id], hand = g_EnchantHand[id], page = g_EnchantPage[id];
+    new data[CsolEnchantState], key[20], bool:ticket = g_EnchantTicket[id];
+    data = g_EnchantData[id];
+    new bool:hasItem = item >= 0 && menu_item_getinfo(menu, item, _, key, charsmax(key));
+    g_Menu[id] = -1;
+    RetireEnchantPage(id);
+    menu_destroy(menu);
+    if (!hasItem || !key[0] || key[0] == '-' || g_Menu[id] != -1 || !EnchantUser(id, userid))
+        return PLUGIN_HANDLED;
+
+    if (page == EnchantAdmin || page == EnchantGive)
+    {
+        if (!Administrator(id, userid)) return PLUGIN_HANDLED;
+        if (equal(key, "enable") || equal(key, "glint"))
+        {
+            new bool:system = equal(key, "enable") != 0;
+            SubmitEnchant(id, userid, hand, data[ERevision], system ? ENCHANT_ENABLE : ENCHANT_GLINT,
+                system ? !data[EEnabled] : !data[EGlint], 0, false);
+        }
+        else if (equal(key, "adminswitch")) ShowEnchant(id, 3-hand, EnchantAdmin);
+        else if (equal(key, "manage")) ShowEnchant(id, hand, EnchantAdmin);
+        else if (equal(key, "adminback")) ShowFinishMenu(id);
+        else if (equal(key, "help")) EnchantDebugHelp(id);
+        else if (equal(key, "give")) ShowEnchant(id, hand, EnchantGive);
+        else if (equal(key, "promote")) RunEnchantDebug(id, userid, hand, 0, 0, 0);
+        else if (equal(key, "core")) RunEnchantDebug(id, userid, 0, 0, 0, 0);
+        else if (page == EnchantGive && key[0] == 'g') RunEnchantDebug(id, userid, hand, str_to_num(key[1]), 1, 0);
+        return PLUGIN_HANDLED;
+    }
+
+    if (page == EnchantPreview)
+    {
+        new from = g_PreviewFrom[id], index = g_PreviewIndex[id], mode = g_PreviewMode[id];
+        new count = from == EnchantOffers ? 3 : sizeof g_EnchantEffects - 1;
+        if (equal(key, "back"))
+        {
+            ShowEnchant(id, hand, from, false, -1, (index-1) / GALLERY_ROWS);
+            return PLUGIN_HANDLED;
+        }
+        if (equal(key, "visual")) mode = 1;
+        else if (equal(key, "sound")) mode = 2;
+        else if (equal(key, "both")) mode = 3;
+        else if (equal(key, "prev")) index = index == 1 ? count : index - 1;
+        else if (equal(key, "next")) index = index == count ? 1 : index + 1;
+        else return PLUGIN_HANDLED;
+        ShowEnchantPreview(id, userid, hand, data, from, index, mode);
+        return PLUGIN_HANDLED;
+    }
+
+    if (page == EnchantHome && equal(key, "gallery")) ShowEnchant(id, hand, EnchantGallery);
+    else if (equal(key, "preview"))
+    {
+        if (page == EnchantGallery)
+            ShowEnchantPreview(id, userid, hand, data, page, item - item / (GALLERY_ROWS+1) + 1);
+        else if (page == EnchantOffers) ShowEnchantPreview(id, userid, hand, data, page, 1);
+        else if (page == EnchantDetails) ShowEnchantPreview(id, userid, hand, data, page, data[EId]);
+    }
+    else if (equal(key, "player")) ShowPlayerMenu(id);
+    else if (equal(key, "home")) ShowEnchant(id, g_EnchantSelected[id], EnchantHome);
+    else if (equal(key, "switch")) ShowEnchant(id, 3-hand, EnchantHome);
+    else if (equal(key, "draw")) ShowEnchant(id, hand, EnchantPacks);
+    else if (equal(key, "upgrade")) ShowEnchant(id, hand, EnchantUpgrade);
+    else if (equal(key, "main")) ShowEnchant(id, 1, EnchantDetails);
+    else if (equal(key, "side")) ShowEnchant(id, 2, EnchantDetails);
+    else if (equal(key, "other")) ShowEnchant(id, 3-hand, EnchantDetails);
+    else if (equal(key, "payment")) ShowEnchant(id, hand, page, !ticket);
+    else if (page == EnchantPacks && key[0] == 'p' && '1' <= key[1] <= '3')
+    {
+        new pack = key[1] - '0';
+        SubmitEnchant(id, userid, hand, data[ERevision], ENCHANT_ROLL, pack,
+            ticket ? 0 : data[CsolEnchantState:(_:EPrice1+pack-1)], ticket);
+    }
+    else if (page == EnchantOffers && key[0] == 's' && '1' <= key[1] <= '3')
+    {
+        new index = key[1] - '1';
+        SubmitEnchant(id, userid, hand, data[ERevision], ENCHANT_SELECT,
+            data[CsolEnchantState:(_:EOffer1+index)], 0, false);
+    }
+    else if (page == EnchantOffers && equal(key, "reroll"))
+        SubmitEnchant(id, userid, hand, data[ERevision], ENCHANT_REROLL, 0, data[ERerollPrice], false);
+    else if (page == EnchantUpgrade && equal(key, "level"))
+        SubmitEnchant(id, userid, hand, data[ERevision], ENCHANT_UPGRADE, 0, ticket ? 0 : data[EUpgradePrice], ticket);
+    else if (page == EnchantBranches && (equal(key, "A") || equal(key, "B")))
+        SubmitEnchant(id, userid, hand, data[ERevision], ENCHANT_AWAKEN, key[0] == 'A' ? 1 : 2,
+            (ticket || data[EAwakening]) ? 0 : data[EUpgradePrice], ticket);
+    return PLUGIN_HANDLED;
 }

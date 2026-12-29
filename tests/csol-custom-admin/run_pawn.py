@@ -32,6 +32,7 @@ linker=compiler.with_name('lld-link.exe')
 plugin=args.plugin.resolve()
 assert plugin.is_relative_to(root/'build')
 paths=[root/'amxx/scenario/goldcraft_scenario_admin.sma',root/'amxx/scenario/include/csol_scenario_admin.inc',
+       root/'native/csol/scenario/custom/ammo_enchant.hpp',
        root/'tests/csol-custom-admin/pawn.cpp',root/'tests/csol-scenario-admin/pawn.cpp',compiler,linker,Path(__file__),plugin,environment]
 if args.group in ('layout','suite'):paths.append(args.catalog.resolve(strict=True))
 include=root/'external/amxmodx/compiler/amxxpc'

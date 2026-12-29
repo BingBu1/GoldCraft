@@ -51,3 +51,27 @@ native bool:csol_custom_read(index, key[], keyLength, comment[], commentLength,
 // The module rechecks current ADMIN_CFG and exact userid. Queued is not saved;
 // poll info and the matching revision/value before reporting durable success.
 native csol_custom_edit(id, expectedUserid, revision, index, Float:value);
+
+// One owner and one 1-based hand per quotation. ERevision is an opaque 32-bit
+// snapshot returned verbatim. The server alone authorizes the payment/grant.
+enum CsolEnchantState
+{
+    EEnabled, EGlint, EPending, EConfigured, EAwakening, ERevision,
+    ETickets, EEnabledPacks, EPrice1, EPrice2, EPrice3, ERerollPrice, ERerolls,
+    EOffer1, EOffer2, EOffer3, EPack, EUpgradePrice,
+    EId, ELevel, EBranch, EXp, EXpNeed
+};
+enum
+{
+    ENCHANT_ROLL = 0, ENCHANT_REROLL, ENCHANT_SELECT, ENCHANT_UPGRADE,
+    ENCHANT_AWAKEN, ENCHANT_ENABLE, ENCHANT_GLINT,
+    // Free preview, never a grant. value = id (1..24) + 32 * mode (1 visual, 2 sound, 3 both).
+    ENCHANT_PREVIEW = 7
+};
+native bool:csol_enchant_read(id, userid, hand, data[CsolEnchantState]);
+native bool:csol_enchant_label(enchant, branch, label[], length);
+native bool:csol_enchant_action(id, userid, hand, revision, action, value, price, bool:ticket = false);
+// Current ADMIN_CFG actor only. All zeroes spawn a core, hand alone promotes,
+// hand + enchant + level + branch sets a test enchant on the actor.
+native bool:csol_enchant_debug(id, userid, hand, enchant, level, branch);
+forward csol_enchant_popup(id, userid, hand);

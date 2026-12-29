@@ -3,6 +3,7 @@
 #define EXT_FUNC
 #include <interface.h>
 #include "goldcraft/csol_gameplay_settings_api.hpp"
+#include "goldcraft/csol_enchant_api.hpp"
 #include <cmath>
 #include <cstring>
 
@@ -10,7 +11,7 @@ namespace
 {
 bool available{}, statusAvailable{true};
 int userid{71};
-int counters[9]{};
+int counters[22]{};
 double lastValue{};
 void (*onUserid)(){};
 class Provider final : public csol::IGameplaySettingsService
@@ -58,10 +59,46 @@ public:
         return csol::GameplayEditResult::Queued;
     }
 } provider;
+
+class EnchantProvider final : public csol::IEnchantMenu
+{
+    using Snapshot = csol::scenario::enchant::MenuState;
+    using Order = csol::scenario::enchant::MenuOrder;
+public:
+    csol::EnchantPopupListener popup{};
+    int UserId(int player) const override { return provider.UserId(player); }
+    bool Read(int slot, int captured, int hand, Snapshot& out) override
+    {
+        ++counters[9];
+        if (slot != 1 || captured != userid || hand != 2) return false;
+        out = {true,false,true,true,false,0xabcdef01u,2,5,{31,42,53},18,4,{6,16,18},2,74,24,2,0,14,60};
+        return true;
+    }
+    bool Submit(int slot, int captured, const Order& order) override
+    {
+        ++counters[10];
+        counters[11]=order.hand; counters[12]=int(order.action); counters[13]=order.value;
+        counters[14]=order.price; counters[15]=order.ticket; counters[16]=int(order.revision);
+        return slot==1 && captured==userid && order.revision==0xabcdef01u;
+    }
+    bool Debug(int slot, int captured, int hand, int id, int level, int branch) override
+    {
+        ++counters[17];
+        counters[18]=hand; counters[19]=id; counters[20]=level; counters[21]=branch;
+        return slot==1 && captured==userid;
+    }
+    const char* Label(int id, int branch) const override
+    {
+        return id==24 && branch==2 ? "定向破甲弹" : "";
+    }
+    void SetListener(csol::EnchantPopupListener listener) override { popup=listener; }
+} enchant;
+
 }
 extern "C" __declspec(dllexport) IBaseInterface* CreateInterface(const char* name, int*)
 {
     ++counters[4];
+    if (available && name && !std::strcmp(name, csol::EnchantMenuVersion)) return &enchant;
     return available && name && !std::strcmp(name, csol::GameplaySettingsServiceVersion) ? &provider : nullptr;
 }
 extern "C" __declspec(dllexport) void SetAvailable(int value) { available = value != 0; }
@@ -69,5 +106,11 @@ extern "C" __declspec(dllexport) void SetStatusAvailable(int value) { statusAvai
 extern "C" __declspec(dllexport) void SetUserId(int value) { userid = value; }
 extern "C" __declspec(dllexport) void SetUserIdCallback(void (*callback)()) { onUserid = callback; }
 extern "C" __declspec(dllexport) void ResetCounters() { for (auto& count : counters) count = 0; }
-extern "C" __declspec(dllexport) int Counter(int index) { return index >= 0 && index < 9 ? counters[index] : -1; }
+extern "C" __declspec(dllexport) int Counter(int index) { return index >= 0 && index < 22 ? counters[index] : -1; }
+extern "C" __declspec(dllexport) int FirePopup(int slot, int expected, int hand)
+{
+    if (!enchant.popup) return 0;
+    enchant.popup(slot, expected, hand);
+    return 1;
+}
 extern "C" __declspec(dllexport) double LastValue() { return lastValue; }
