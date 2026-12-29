@@ -1,4 +1,4 @@
-"""Seal paired releases through R14e and game-only R14f from a verified predecessor."""
+"""Seal paired releases through R14e and game-only R14f/R15 from a verified predecessor."""
 import argparse
 import csv
 from dataclasses import dataclass
@@ -8,6 +8,8 @@ import io
 import json
 from pathlib import Path
 import re
+import struct
+import zlib
 
 import managed
 import oneclick
@@ -19,6 +21,10 @@ APP_TOOL = ROOT / 'tools/client-launcher/publish_app.py'
 spec = importlib.util.spec_from_file_location('publish_app', APP_TOOL)
 app_tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(app_tool)
+FASTDL_TOOL = ROOT / 'tools/fastdl/common.py'
+spec = importlib.util.spec_from_file_location('fastdl_common', FASTDL_TOOL)
+fastdl_common = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fastdl_common)
 
 VOTE = 'cs/cstrike/addons/amxmodx/plugins/scenario_difficulty_vote.amxx'
 ADMIN = 'cs/cstrike/addons/amxmodx/plugins/goldcraft_scenario_admin.amxx'
@@ -87,7 +93,19 @@ R14F = Release('20261228-R14f', 2026122807, '2026.12.28.7',
                    MP: '09661fe8fc51d650f680bd41a2f319adf2692f7d197fbec2b7881c68718780c0',
                    managed.UI: 'ca7a83d6eb7a551f490e73e360b67d2630135cb1e2d17d4eb4f7ff36130b7291',
                })
-RELEASES = (R14B, R14C, R14D, R14E, R14F)
+# R14f cumulative contains 21 active client blobs and no launcher blocks.
+# The native AMXX module was last shipped by R5 and omitted from later manifests.
+MODULE = 'cs/cstrike/addons/amxmodx/modules/goldcraft_amxx.dll'
+R5_MODULE = '86670a3a1f3280adc15c5dcdf2c94face56a8f906329db8fa0f2013845a1eac0'
+R14F_SETUP = '8714ad01e9c39db2ea6f601642aa4e62bd66fd5ca21191546e217d321454ec05'
+R14F_RENDERER = '240d4fe4ae27c2649f33c5128c8563645979fa2ee71a997aca6994138d9337e3'
+# The issued R14f-H15 patch changed only mp.dll and kept the R14f channel.
+R14F_H15_MP = '5b642dc2c8a7d1749c010b8522e9d64edba4299ff00410f5603b91b09de5a6b7'
+R15 = Release('20261229-R15', 2026122901, '2026.12.29.1',
+              '261729d6c25a201076917fed7ce87e582aa1efd4902622a1a2d6374205ff582f',
+              R14F.sequence, R14F.game_files + 1,
+              {k: R14F.accepted[k] for k in (VOTE, FLASH, 'RoomHost.exe', managed.LINK)})
+RELEASES = (R14B, R14C, R14D, R14E, R14F, R15)
 
 # Four assets go to players. The map tables stay on the server.
 CLASSIC_MEDIA = ('resource/csol/classic/v1/directitem.tga', 'resource/csol/classic/v1/level.tga',
@@ -133,7 +151,98 @@ def classic_products(args, ui, server, old):
     return {**binaries, **classic_assets(args.classic_root)}, link
 
 
-def game(args, doc, public, release):
+def check_media(files):
+    check(isinstance(files, dict) and 0 < len(files) < fastdl_common.MAX_FILES, 'Missing R15 media inventory')
+    sounds = {f'cs/cstrike/sound/goldcraft/ench/e{i:02}.wav' for i in range(1, 29)}
+    kinds = {'sound': '.wav', 'sprites': '.spr', 'models': '.mdl'}
+    found = set()
+    for path, info in files.items():
+        match = re.fullmatch(r'cs/cstrike/(sound|sprites|models)/goldcraft/ench/[a-z0-9_-]+\.[a-z]+', path)
+        check(match and path.endswith(kinds[match[1]]), 'Unexpected enchantment asset path')
+        fastdl_common.resource_name(path.removeprefix('cs/cstrike/'))
+        fastdl_common.size_hash(info)
+        check(set(info) == {'bytes', 'sha256'}, 'Unexpected media metadata')
+        found.add(match[1])
+    check(found == kinds.keys() and sounds == {p for p in files if p.endswith('.wav')},
+          'Expected e01-e28 and both sprite and Studio effects')
+
+
+def enchant_media(path):
+    check(path and path.is_relative_to(ROOT / 'build') and fastdl_common.plain(path) == path
+          and path.is_file() and 0 < path.stat().st_size <= fastdl_common.MANIFEST_LIMIT,
+          'Supply the reviewed R15 media inventory with --r15-media')
+    raw = path.read_bytes()
+    doc = json.loads(raw)
+    check(doc.get('verified') is True and isinstance(doc.get('items'), list), 'Unverified media inventory')
+    files, sources = {}, {}
+    for item in doc['items']:
+        name = 'cs/cstrike/' + item['file']
+        check(name not in files, 'Duplicate enchantment asset')
+        files[name] = {key: item[key] for key in ('bytes', 'sha256')}
+        sources[name] = item['source']
+    check_media(files)
+    for name, rel in sources.items():
+        check(isinstance(rel, str) and re.fullmatch(r'build/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*', rel),
+              'Invalid relative media source')
+        src = fastdl_common.child(ROOT / 'build', rel.removeprefix('build/'))
+        check(src == ROOT / rel and src.is_file() and src.suffix == Path(name).suffix
+              and src.stat().st_size == files[name]['bytes'] and digest(src) == files[name]['sha256'],
+              'R15 media differs from inventory: ' + name)
+        sources[name] = src
+    return managed.sha(raw), files, sources
+
+
+def r15_pins(path, source):
+    check(path and path.resolve() == path and path.is_relative_to(ROOT) and path.is_file(),
+          'Supply the reviewed build hashes with --r15-pins')
+    raw = path.read_bytes()
+    pins = json.loads(raw)
+    names = ('mp', 'admin', 'module', 'ui', 'renderer', 'shader')
+    check(isinstance(pins, dict) and pins.get('verified') is True and pins.get('source') == source
+          and re.fullmatch('[0-9a-f]{40}', source) and all(isinstance(pins.get(k), str)
+          and re.fullmatch('[0-9a-f]{64}', pins[k]) for k in names) and len({pins[k] for k in names}) == 6,
+          'Expected six distinct, verified R15 hashes for this source revision')
+    check(isinstance(pins.get('media'), str) and re.fullmatch('[0-9a-f]{64}', pins['media']),
+          'Expected a reviewed R15 media digest')
+    check_media(pins.get('mediaFiles'))
+    return pins, managed.sha(raw)
+
+
+def enchant_server(server, admin, module, pins):
+    for key, file in [('mp', server), ('admin', admin), ('module', module)]:
+        check(file and file.resolve() == file and file.is_relative_to(ROOT / 'build') and file.is_file()
+              and 0 < file.stat().st_size < 16*1024**2 and digest(file) == pins[key], 'Wrong R15 artifact: ' + key)
+    for dll in (module, server):
+        managed.image(dll)
+        check(b'CSOLEnchantMenu001\0' in dll.read_bytes(), 'Server or bridge is missing the enchantment menu ABI')
+    # This release uses the single 32-bit AMXX 0x0300 section. Check the
+    # actual Pawn native table against the bridge before assembling a CAB.
+    raw = admin.read_bytes()
+    check(len(raw) > 24 and raw[:8] == b'XXMA\x00\x03\x01\x04', 'Expected a 32-bit scenario admin plugin')
+    size, length, _, offset = struct.unpack_from('<4I', raw, 8)
+    check(offset == 24 and offset + size == len(raw) and 0 < length < 16*1024**2, 'Bad scenario admin section')
+    stream = zlib.decompressobj()
+    body = stream.decompress(raw[offset:], length + 1)
+    check(stream.eof and not stream.unused_data and len(body) == length, 'Bad scenario admin image')
+    bridge = module.read_bytes()
+    for name in (b'csol_enchant_read\0', b'csol_enchant_label\0', b'csol_enchant_action\0', b'csol_enchant_popup\0'):
+        check(name in body and name in bridge, 'Missing menu native or popup forward')
+
+
+def install_history(release, path, before, delta):
+    if release is R15 and path == MODULE:
+        return [R5_MODULE]
+    if not before:
+        return []
+    history = {before['sha256']}
+    if not delta:
+        history.update(before['priorSha256'])
+    if release is R15 and path == MP:
+        history.add(R14F_H15_MP)
+    return sorted(history)
+
+
+def game(args, doc, public, release, *, pins=None):
     rows = {row['path']: row for row in doc['files']}
     baseline = {row['path']: row for row in doc['requiredBaseline']}
     if release is R14B:
@@ -152,7 +261,26 @@ def game(args, doc, public, release):
     ui = product(args.client_receipt, 'CSOLSupport.dll')
     server = product(args.server_receipt, 'mp.dll')
     replacements = {managed.UI: ui}
-    if release is R14F:
+    resources = old['resources']
+    media = {}
+    if release is R15:
+        if pins is None:
+            pins, _ = r15_pins(getattr(args, 'r15_pins', None), args.source)
+        check(all(getattr(args, name, None) is None for name in ('classic_root', 'player', 'channel'))
+              and all(getattr(args, name, None) is not None for name in ('admin', 'module', 'renderer', 'shader')),
+              'R15 requires --admin, --module, --renderer, --shader and no launcher or classic inputs')
+        check(rows[ADMIN]['sha256'] == R14F.accepted[ADMIN] and rows[MANIFEST]['sha256'] == managed.R14F_GAME
+              and MODULE not in rows and MODULE not in baseline and doc.get('launcherPolicy') == 'preserve'
+              and 'launcherSha256' not in doc and 'deltaBase' not in doc, 'Expected the R14f cumulative release')
+        enchant_server(server, args.admin, args.module, pins)
+        managed.check_studio_clients(ui, args.renderer, pins)
+        resources = managed.studio_resources(resources, args.shader, pins['shader'])
+        media_sha, media, assets = enchant_media(getattr(args, 'r15_media', None))
+        check(media_sha == pins['media'] and media == pins['mediaFiles'] and not media.keys() & (rows.keys() | baseline.keys()),
+              'R15 media changed or overlaps the base')
+        products = {MP: server, ADMIN: args.admin, MODULE: args.module, **assets}
+        replacements[managed.RENDERER] = args.renderer
+    elif release is R14F:
         check(all(getattr(args, name, None) is None for name in ('admin', 'classic_root', 'player', 'channel')),
               'Game-only release does not take launcher or classic inputs')
         check(digest(ui) == R14F.accepted[managed.UI] and digest(server) == R14F.accepted[MP] and
@@ -182,36 +310,49 @@ def game(args, doc, public, release):
             check([x['sha256'] for x in old['files'] if x['path'] == managed.UI] == [R14C.accepted[managed.UI]],
                   'Expected the issued R14c client')
             products = {}
-    new = managed.verify(args.signed.read_bytes(), public)
+    signed = args.signed.read_bytes()
+    new = managed.verify(signed, public)
     changed = {name: dict(path=name, **managed.image(path)) for name, path in replacements.items()}
+    if release is R15:
+        check(changed[managed.UI]['sha256'] == pins['ui'] and changed[managed.RENDERER]['sha256'] == pins['renderer']
+              and pins['ui'] != R14F.accepted[managed.UI] and pins['renderer'] != R14F_RENDERER,
+              'Unexpected R15 client inputs')
     expected = [changed.get(x['path'], x) for x in old['files']]
     names = {x['path'] for x in expected}
     check(len(names) == len(expected) and changed.keys() <= names, 'Missing or duplicate signed component')
     check(old['sequence'] == doc['managedSequence'] == release.base_sequence and len(expected) == 21 and
           len(old['resources']) == 266 and len(old['plugins']) == 12 and old['bundleId'] == doc['bundleId'] and
-          new == dict(old, files=expected, version=release.version, sequence=release.sequence),
+          new == dict(old, files=expected, resources=resources, version=release.version, sequence=release.sequence),
           'Unexpected change in signed game release')
     products[MANIFEST] = args.signed
     for name, path in replacements.items():
         products['cs/launcher-public/' + managed.blob(changed[name])] = path
+    if release is R15:
+        required = {MP: pins['mp'], ADMIN: pins['admin'], MODULE: pins['module'], MANIFEST: managed.sha(signed)}
+        required.update((p, r['sha256']) for p, r in media.items())
     for path, src in products.items():
-        before = rows.get(path)
-        prior = sorted(set(before['priorSha256'] + [before['sha256']])) if before else []
-        if before and getattr(args, 'delta', False):
-            prior = [before['sha256']]
+        prior = install_history(release, path, rows.get(path), getattr(args, 'delta', False))
         sha = digest(src)
+        if release is R15:
+            check(sha == required.get(path, Path(path).parent.name), 'R15 product changed: ' + path)
         check(sha not in prior and path not in baseline, 'Unexpected baseline or replacement')
         rows[path] = dict(path=path, bytes=src.stat().st_size, sha256=sha, priorSha256=prior)
         sources[sha] = src
-    count = release.game_files
-    if release is R14F:
+    count = release.game_files + len(media)
+    if release in (R14F, R15):
         active = {'cs/launcher-public/' + managed.blob(r) for r in expected}
         retired = {p for p in rows if p.startswith('cs/launcher-public/blobs/') and p not in active}
-        check(len(retired) == R14F_RETIRED and
-              all(p.endswith(('/CSOLSupport.dll', '/RoomLink.dll')) for p in retired),
-              'Unexpected historical client components')
+        if release is R15:
+            check(retired == {'cs/launcher-public/' + managed.blob({'path': name, 'sha256': sha})
+                              for name, sha in [(managed.UI, R14F.accepted[managed.UI]),
+                                                (managed.RENDERER, R14F_RENDERER)]},
+                  'Only the R14f UI and renderer may be retired')
+        else:
+            check(len(retired) == R14F_RETIRED and
+                  all(p.endswith(('/CSOLSupport.dll', '/RoomLink.dll')) for p in retired),
+                  'Unexpected historical client components')
         if getattr(args, 'delta', False):
-            # The small patch validates the full original R14e install.
+            # The small patch validates the complete prior cumulative install.
             count += len(retired)
         else:
             for p in retired:
@@ -255,7 +396,7 @@ def launcher(args, build, doc, public):
     return app, envelope
 
 
-def fastdl(args, build, original, rows, label):
+def fastdl(args, build, original, rows, label, *, media=(), delta=False):
     table = list(csv.reader(io.StringIO(original.decode('utf-8-sig'))))
     check(len(table) == 254, 'Expected original R14 FastDL list')
     table[0][-1] = label + ' SHA-256'
@@ -264,17 +405,23 @@ def fastdl(args, build, original, rows, label):
     flash = [FLASH.removeprefix('cs/cstrike/'), FLASH, str(rows[FLASH]['bytes']), rows[FLASH]['sha256']]
     combined = table[1:] + supplied + [flash]
     counts = [('R12', 326), ('R14', 73), ('R14a', 1)]
-    if label in (R14E.label, R14F.label):
+    if label in (R14E.label, R14F.label, R15.label):
         for rel in CLASSIC_MEDIA:
             name = 'cs/cstrike/' + rel
             combined.append([rel, name, str(rows[name]['bytes']), rows[name]['sha256']])
         counts = [(base, count + len(CLASSIC_MEDIA)) for base, count in counts]
         counts.append(('R14d', len(CLASSIC_MEDIA)))
+    if label == R15.label:
+        check_media(media)
+        for name in sorted(media):
+            combined.append([name.removeprefix('cs/cstrike/'), name, str(media[name]['bytes']), media[name]['sha256']])
+        counts = [(base, n + len(media)) for base, n in counts]
+        counts.append((R14F.label, len(media)))
     check(len({line[1].casefold() for line in combined}) == counts[0][1], 'Duplicate FastDL path')
     for rel, path, size, sha in combined:
         check('cs/cstrike/' + rel == path and not path.endswith(('.dll', '.amxx', '.exe')) and
               rows[path]['sha256'] == sha and str(rows[path]['bytes']) == size, 'Invalid FastDL entry')
-    for base, count in counts:
+    for base, count in (counts[-1:] if delta else counts):
         out = io.StringIO(newline='')
         csv.writer(out, lineterminator='\r\n').writerows([table[0], *combined[-count:]])
         put(build / ('FastDL-' + base + '-to-' + label + '.csv'), out.getvalue().encode('utf-8-sig'))
@@ -303,6 +450,26 @@ def installer(files, manifest, cab, mp, release=R14B):
     source = once(source, 'Restore-Files $target $state $journal', 'Restore-Release $target $state $journal', 3)
     source = once(source, '    finally{Close-CompactPayload}',
                   '    finally{if($appLock){$appLock.Dispose()};Close-CompactPayload}')
+    if release is R15:
+        # Opt in per invocation. Never suppress or replace an existing local
+        # or external ledger. Check the actual target after package preflight.
+        source = once(source, '[switch]$EnableCoins,', '[switch]$MapCoins,[switch]$EnableCoins,')
+        prompt = "    if (!$PSBoundParameters.ContainsKey('TargetDirectory')) {"
+        source = once(source, prompt, """    if($MapCoins -and ($Restore -or $EnableCoins -or $CoinAdminPassfile -or
+        $PSBoundParameters.ContainsKey('CoinPort') -or $PSBoundParameters.ContainsKey('CoinAdmin') -or
+        !$PSBoundParameters.ContainsKey('TargetDirectory'))){throw 'Map coins require an explicit target and no restore or database options.'}
+""" + prompt)
+        marker = '    $coinInstalled=Test-Path -LiteralPath $coinDirectory -PathType Container'
+        source = once(source, marker, marker + """
+    if($MapCoins -and ($env:GOLDCRAFT_CSO_PERSISTENCE_ROOT -or $coinInstalled -or
+        (Test-Path -LiteralPath $coinDirectory) -or (Test-Path -LiteralPath (Under $target '.bingsang-coins.installing')))){
+        throw '检测到永久账本配置或未完成的安装。已保留原服和账本，请移除 --map-coins 后按原方式更新。'
+    }""")
+        source = once(source, 'coinsRequested=[bool]$EnableCoins;', 'coinsRequested=[bool]$EnableCoins;mapCoins=[bool]$MapCoins;')
+        source = once(source, '    if(!$EnableCoins -and !$coinInstalled', '    if(!$MapCoins -and !$EnableCoins -and !$coinInstalled')
+        source = once(source, '    if($EnableCoins){', """    if($MapCoins){
+        Write-Host '本次使用地图金币，换图清零。以后使用本程序开服时请继续带 --map-coins。'
+    }elseif($EnableCoins){""")
     return utf(source)
 
 
@@ -310,19 +477,38 @@ def seal(args, files, build):
     helper = HERE / 'LauncherChannel.ps1'
     tools = {str(p.relative_to(ROOT)): digest(p) for p in (
         Path(__file__), helper, Path(managed.__file__), HERE / 'soul_update.py', APP_TOOL,
-        ROOT / 'tools/client-launcher/managed_release.py', Path(oneclick.__file__), HERE / 'package.py')}
+        ROOT / 'tools/client-launcher/managed_release.py', Path(oneclick.__file__), HERE / 'package.py', FASTDL_TOOL)}
     check(re.fullmatch('[0-9a-f]{40}', args.source), 'Missing reviewed source revision')
     previous = args.base / 'update-manifest.json'
     check(previous.resolve() == previous, 'Unexpected manifest path')
     pin = digest(previous)
     release = next((r for r in RELEASES if r.previous == pin), None)
-    check(release is not None, 'Expected an issued R14a through R14e manifest')
+    check(release is not None, 'Expected an issued R14a through R14f cumulative manifest')
     doc = read(previous)
     public = managed.public_key(files['release-public-key.xml'])
-    rows, sources, changes, link = game(args, doc, public, release)
+    pins = None
+    accepted = release.accepted
+    if release is R15:
+        pins, pin_sha = r15_pins(getattr(args, 'r15_pins', None), args.source)
+        accepted = {**accepted, managed.UI: pins['ui'], ADMIN: pins['admin']}
+        for key, name in [('flash', FLASH), ('vote', VOTE), ('host', 'RoomHost.exe')]:
+            path = getattr(args, key, None)
+            check(path is None or digest(path) == accepted[name], 'Unexpected change to ' + key)
+    else:
+        check(not any(getattr(args, k, None) for k in ('r15_pins', 'r15_media', 'module', 'renderer', 'shader')),
+              'Studio inputs require the issued R14f cumulative release')
+    rows, sources, changes, link = game(args, doc, public, release, pins=pins)
+    media = pins['mediaFiles'] if release is R15 else {}
     delta = getattr(args, 'delta', False)
-    check(not delta or release is R14F, 'Only R14e to R14f supports the small game patch')
-    if release is R14F:
+    check(not delta or release in (R14F, R15), 'Expected a supported game-only patch')
+    if release is R15:
+        blobs = ['cs/launcher-public/' + managed.blob({'path': name, 'sha256': pins[key]})
+                 for name, key in [(managed.UI, 'ui'), (managed.RENDERER, 'renderer')]]
+        check(changes == sorted([MP, ADMIN, MODULE, MANIFEST, *blobs, *media]) and link == accepted[managed.LINK]
+              and 'launcherSha256' not in doc and doc['launcherPolicy'] == 'preserve',
+              'Unexpected changes outside the enchantment release')
+        app = envelope = None
+    elif release is R14F:
         new_ui = 'cs/launcher-public/' + managed.blob({'path': managed.UI, 'sha256': release.accepted[managed.UI]})
         check(changes == sorted([MP, MANIFEST, new_ui]) and link == R14E.accepted[managed.LINK],
               'R14f must change only the server, client and signed game manifest')
@@ -345,17 +531,17 @@ def seal(args, files, build):
               'Expected the verified .10 player')
     check(digest(args.fastdl) == 'd2651eea3f87fa4823d114d436bc9b594029c76f73ee9ba8a5e9bffea32cc861',
           'Unexpected FastDL base')
+    if not delta or media:
+        fastdl(args, build, files['FastDL-R12-to-R14.csv'], rows, release.label, media=media, delta=delta)
     if delta:
-        # The R14e base is pinned above. Require byte-for-byte identity of
-        # every omitted resource before stopping an existing managed server.
-        doc['deltaBase'] = R14E.name
-        doc['requiredBaseline'].extend(dict(r, baselineRelease=R14E.name)
+        # Require byte-for-byte identity of every omitted resource before
+        # stopping an existing managed server.
+        doc['deltaBase'] = R14F.name if release is R15 else R14E.name
+        doc['requiredBaseline'].extend(dict(r, baselineRelease=doc['deltaBase'])
                                        for r in doc['files'] if r['path'] not in changes)
         rows = {p: rows[p] for p in changes}
         doc['files'] = list(rows.values())
         sources = {r['sha256']: sources[r['sha256']] for r in rows.values()}
-    else:
-        fastdl(args, build, files['FastDL-R12-to-R14.csv'], rows, release.label)
     manifest = (json.dumps(doc, ensure_ascii=False, indent=2) + '\n').encode()
     print('Packing', len(rows), 'game files and', len(app['parts']) if app else 0, 'launcher blocks', flush=True)
     work = folder(build / 'payload')
@@ -373,38 +559,58 @@ def seal(args, files, build):
     files.update(payload)
     result = dict(verified=True, release=release.name, previous=oneclick.SERVER, previousManifest=release.previous,
                   source=args.source, sequence=release.sequence, files=len(rows), unique=len(sources),
-                  baseline=len(doc['requiredBaseline']), ui=release.accepted[managed.UI], link=link,
-                  fastdl=len(CLASSIC_MEDIA) if release is R14E else int(release is R14B),
+                  baseline=len(doc['requiredBaseline']), ui=accepted[managed.UI], link=link,
+                  fastdl=len(CLASSIC_MEDIA) if release is R14E else len(media) + int(release is R14B),
                   server=rows[MP]['sha256'], vote=release.accepted[VOTE], host=release.accepted['RoomHost.exe'],
                   parts=len(app['parts']) if app else 0,
                   sealed={name: managed.sha(data) for name, data in payload.items()}, changes=changes, tools=tools)
     if app:
         result.update(launcher=app['version'], player=app['sha256'])
     if delta:
-        result.update(deltaBase=R14E.name)
-    if release in (R14E, R14F):
-        result.update(admin=release.accepted[ADMIN], classic=CLASSIC_SHA, roomProtocol=2)
+        result.update(deltaBase=doc['deltaBase'])
+    if release in (R14E, R14F, R15):
+        result.update(admin=accepted[ADMIN], classic=CLASSIC_SHA, roomProtocol=2)
+    if release is R15:
+        check(digest(args.r15_pins) == pin_sha and digest(args.shader) == pins['shader']
+              and enchant_media(args.r15_media)[:2] == (pins['media'], media),
+              'Approved R15 inputs changed during packaging')
+        result.update(module=pins['module'], renderer=pins['renderer'], shader=pins['shader'], pins=pin_sha, media=pins['media'])
     put(build / 'sealed.json', (json.dumps(result, indent=2) + '\n').encode())
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ('server', 'base', 'signed', 'server-receipt', 'client-receipt', 'flash', 'vote',
-                 'host', 'fastdl', 'setup', 'output'):
+    for flag in ('server', 'base', 'signed', 'server-receipt', 'client-receipt', 'fastdl', 'setup', 'output'):
         parser.add_argument('--' + flag, type=lambda x: Path(x).absolute(), required=True)
-    for flag in ('player', 'channel'):
+    for flag in ('player', 'channel', 'flash', 'vote', 'host', 'module', 'renderer', 'shader'):
         parser.add_argument('--' + flag, type=lambda x: Path(x).absolute())
-    parser.add_argument('--delta', action='store_true', help='Only include files changed from R14e')
+    parser.add_argument('--r15-pins', type=lambda x: Path(x).absolute(),
+                        help='Verified JSON with source, component hashes, media digest and mediaFiles inventory')
+    parser.add_argument('--r15-media', type=lambda x: Path(x).absolute(),
+                        help='Reviewed media JSON with file, workspace-relative source, bytes and sha256 for each item')
+    parser.add_argument('--delta', action='store_true', help='Include only changes from the pinned predecessor')
     parser.add_argument('--source', required=True)
-    parser.add_argument('--admin', type=lambda x: Path(x).absolute(), help='R14e scenario admin .amxx')
+    parser.add_argument('--admin', type=lambda x: Path(x).absolute(), help='R14e or R15 scenario admin .amxx')
     parser.add_argument('--classic-root', type=lambda x: Path(x).absolute(),
                         help='R14e cstrike output of Prepare-CSOLClassicDifficulty.py')
     args = parser.parse_args()
     for path in vars(args).values():
         if isinstance(path, Path):
             check(path.resolve() == path and path.is_relative_to(ROOT), 'Expected isolated workspace paths')
-    oneclick.create(args.server, args.setup, args.output, upgrade=lambda files, build: seal(args, files, build))
+    def upgrade(files, build):
+        return seal(args, files, build)
+
+    previous = args.base / 'update-manifest.json'
+    check(previous.resolve() == previous, 'Invalid baseline path')
+    if digest(previous) == R15.previous:
+        # Reuse the already issued setup binary. The ledger migration is
+        # delivered to the DBA separately, outside the game installer.
+        r15_pins(args.r15_pins, args.source)
+        oneclick.assemble(args.server, args.setup, args.output, R14F_SETUP, upgrade)
+    else:
+        check(args.flash and args.vote and args.host, 'Earlier releases require --flash, --vote and --host')
+        oneclick.create(args.server, args.setup, args.output, upgrade=upgrade)
 
 
 if __name__ == '__main__':

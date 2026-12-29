@@ -1,6 +1,11 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261229-r15.md",
+    "tools/enchant/generate_enchant_debris.py",
+    "tools/enchant/generate_enchant_sprites.py",
+    "tools/enchant/measure_enchant.py",
+    "tools/enchant/synth_enchant.py",
     "tests/csol-enchant-players/README.md",
     "tests/csol-player-frost/sdk_edges.inc",
     "tests/csol-player-frost/sdk_tests.inc",

@@ -232,13 +232,15 @@ namespace BingSang
         {
             string root = null, port = "5432", admin = "postgres";
             bool plan = false, restore = false, only = false, leaveStopped = false;
+            bool mapCoins = false, pgOptions = false;
             for (int i = 0; i < args.Length; ++i)
             {
                 switch (args[i])
                 {
                     case "--root": root = args[++i]; break;
-                    case "--pg-port": port = args[++i]; break;
-                    case "--pg-user": admin = args[++i]; break;
+                    case "--pg-port": pgOptions = true; port = args[++i]; break;
+                    case "--pg-user": pgOptions = true; admin = args[++i]; break;
+                    case "--map-coins": mapCoins = true; break;
                     case "--plan": plan = true; break;
                     case "--restore": restore = true; break;
                     case "--update-only": only = true; break;
@@ -251,6 +253,8 @@ namespace BingSang
                 Regex.IsMatch(admin, @"\A[A-Za-z0-9_][A-Za-z0-9_-]{0,62}\z"), "数据库端口或管理员名称无效。");
             using (var reader = new StreamReader(Self.GetManifestResourceStream("release")))
                 release = Json.Deserialize<Dictionary<string, string>>(reader.ReadToEnd());
+            Check(!mapCoins || (release["version"] == "R15" && !restore && !pgOptions),
+                "--map-coins 仅适用于 R15 更新或预检，不能与还原或数据库参数同用。");
             root = ChooseRoot(root);
             bool start = !plan && !restore && !only && !leaveStopped;
             Console.WriteLine("冰桑大灾变    " + release["version"] + "    " + (plan ? "仅检查" : restore ? "还原游戏文件" : start ? "更新并开启房间" : "更新服务端"));
@@ -261,9 +265,11 @@ namespace BingSang
             if (restore) flags += " -Restore";
             if (start) flags += " -OpenRooms";
             if (leaveStopped) flags += " -NoRestart";
-            if (!restore && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOLDCRAFT_CSO_PERSISTENCE_ROOT")))
+            if (mapCoins) flags += " -MapCoins";
+            else if (!restore && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOLDCRAFT_CSO_PERSISTENCE_ROOT")))
                 flags += " -EnableCoins -CoinPort " + port + " -CoinAdmin " + admin;
-            if (start) Console.WriteLine("自动核验账本。需要切换时正常关闭原单服，房间大厅和更新下载一起启动。");
+            if (mapCoins) Console.WriteLine("已选择地图金币，换图清零。已有永久账本时将中止更新。");
+            else if (start) Console.WriteLine("自动核验账本。需要切换时正常关闭原单服，房间大厅和更新下载一起启动。");
             using (var files = new Package())
             {
                 files.Unpack();
@@ -291,7 +297,8 @@ namespace BingSang
                 VerifyOnline(endpoint, root);
                 Console.WriteLine("Lobby ready.    房间大厅和启动器更新均已就绪。");
                 Console.WriteLine("大厅在后台运行，关闭本窗口不会停服。请保留穿透，不要再开 Start.cmd。");
-                Console.WriteLine("以后只需再双击本程序开服。正常关服用服根的 Stop-Rooms.cmd。");
+                if (mapCoins) Console.WriteLine("以后请用 Start-Rooms.cmd 开服，或继续带 --map-coins 运行本程序。关服用 Stop-Rooms.cmd。");
+                else Console.WriteLine("以后只需再双击本程序开服。正常关服用服根的 Stop-Rooms.cmd。");
             }
             return 0;
         }
