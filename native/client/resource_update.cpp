@@ -32,6 +32,7 @@ constexpr std::size_t InFlight = 32;
 using CatalogBytes = std::vector<std::uint8_t>;
 using CatalogView = std::shared_ptr<const CatalogBytes>;
 using ResourceIndex = std::map<std::string, std::size_t>;
+enum class Probe : std::uint8_t { preliminary, finalOnly, inherited, cached };
 constexpr std::array<std::uint8_t, 4> CatalogHeader{'G','C','I',2};
 // Previous overlay flag, name length, name, size and full digest. Never persist a path.
 constexpr std::size_t RecordOverhead = 2 + 4 + resource_sync::Digest{}.size();
@@ -80,7 +81,7 @@ public:
     // Merge once. A missing previous overlay means a reconnect can benefit
     // from checking the old overrides before the complete final VFS pass.
     bool Plan(const CatalogView& view, const ResourceIndex& index, const resource_overlay::Paths& bindings,
-              std::vector<std::uint8_t>& deferred) {
+              std::vector<Probe>& deferred) {
         CatalogView previous;
         bool committed;
         { std::lock_guard lock(mutex_); previous = current_; committed = committed_; }
@@ -104,9 +105,11 @@ public:
                 if (std::ranges::equal(candidate.subspan(1), required.subspan(1))) {
                     ++matches;
                     if (!bindings.contains(name)) {
-                        if (candidate.front()) missingBinding = true;
-                        else deferred[i] = 1;
-                    }
+                        if (candidate.front()) {
+                            missingBinding = true;
+                            deferred[i] = Probe::cached;
+                        } else deferred[i] = Probe::finalOnly;
+                    } else if (committed && candidate.front()) deferred[i] = Probe::inherited;
                 }
                 break;
             }
@@ -163,12 +166,13 @@ public:
         resource_sync::Digest digest{};
         std::uint32_t size{};
         std::uint64_t bytes{};
-        bool success{}, reused{}, leased{};
+        bool success{}, reused{}, leased{}, compactOnly{};
         Profile profile;
         std::atomic<bool> cancelled{}, done{};
     };
     HashPool() {
-        for (unsigned i = 0; i < 4; ++i) threads_.emplace_back([this](std::stop_token stop) { Run(stop); });
+        const auto workers = std::clamp(std::thread::hardware_concurrency() / 2, 4u, 8u);
+        for (unsigned i = 0; i < workers; ++i) threads_.emplace_back([this](std::stop_token stop) { Run(stop); });
     }
     ~HashPool() {
         for (auto& thread : threads_) thread.request_stop();
@@ -189,13 +193,15 @@ public:
         identities_.push_back(job); ready_.notify_one(); return job;
     }
     // Bounded by the manifest: at most one per resource of the live session.
-    // A cache object costs milliseconds; an identity about 0.1 ms. Workers
+    // A cache object can cost milliseconds; an identity about 0.1 ms. Workers
     // take identities first so a burst of wrong files cannot stall the VFS pass.
     std::shared_ptr<Job> SubmitCache(const resource_cache::Cache& cache, const std::string& name,
                                      const resource_sync::Entry& expected,
-                                     std::unique_ptr<resource_cache::PendingSource> underlying) {
+                                     std::unique_ptr<resource_cache::PendingSource> underlying,
+                                     bool compactOnly = false) {
         auto job = std::make_shared<Job>();
         job->pending = std::move(underlying);
+        job->compactOnly = compactOnly;
         job->cache = &cache; job->name = name; job->expected = expected; job->size = expected.size;
         std::lock_guard lock(mutex_);
         objects_.push_back(job); ready_.notify_one(); return job;
@@ -216,7 +222,7 @@ public:
     }
     std::uint64_t Completions() { std::lock_guard lock(mutex_); return completions_; }
     // Sleeps the paused admission thread inside its slice instead of
-    // returning to the next host frame while four workers sit idle.
+    // returning to the next host frame while workers sit idle.
     bool Wait(std::uint64_t seen, Clock::time_point deadline) {
         std::unique_lock lock(mutex_);
         return finished_.wait_until(lock, deadline, [&] { return completions_ != seen; });
@@ -239,6 +245,16 @@ private:
                 job.success = false;
                 return false;
             };
+            // A previous binding is a hint, never a file path or proof. Rebuild
+            // the compact name from this manifest and verify the complete body
+            // before staging. A miss returns to the engine's normal search.
+            if (job.compactOnly) {
+                job.source = Measure(job.profile.cacheOpen, [&] {
+                    return job.cache->Open(job.name, job.expected, Layout::shortName, job.cachePath);
+                });
+                matches();
+                return;
+            }
             // A different server may want the original GAME/PAK that a prior
             // binding currently hides. A match needs no replacement binding.
             if (job.pending) {
@@ -364,8 +380,8 @@ struct Session::Impl {
     std::shared_ptr<CatalogBytes> manifest;
     std::vector<std::uint32_t> bindingFlags;
     bool checkingCurrentView{};
-    std::vector<std::uint8_t> deferred;
-    bool repairDeferred{};
+    std::vector<Probe> deferred;
+    bool repairDeferred{}, retryBindings{};
     resource_download::Worker worker;
     std::vector<Resource> resources;
     resource_overlay::Paths mounted;
@@ -385,6 +401,7 @@ struct Session::Impl {
     Clock::time_point mountStarted{};
     struct Checking { std::size_t index; bool cache; std::shared_ptr<HashPool::Job> job; };
     std::vector<Checking> checking;
+    std::vector<std::size_t> lookupRetries;
     // By resource index: the read lease (writers, renames and deletion denied)
     // under which the first pass proved that VFS winner's SHA.
     std::vector<std::unique_ptr<resource_cache::SourceFile>> leases;
@@ -399,7 +416,7 @@ struct Session::Impl {
         }
         mountPlan.reset();
         for (auto& item : checking) item.job->cancelled.store(true, std::memory_order_release);
-        checking.clear(); leases.clear();
+        checking.clear(); lookupRetries.clear(); leases.clear();
     }
     bool Rollback() {
         if (!transaction) return true;
@@ -417,7 +434,7 @@ struct Session::Impl {
         }
         resources.clear(); status = {}; cursor = nextPending = carried = 0; url.clear();
         changed.clear(); manifest.reset(); bindingFlags.clear(); checkingCurrentView = false;
-        deferred.clear(); repairDeferred = false; return true;
+        deferred.clear(); repairDeferred = retryBindings = false; return true;
     }
     void Fail(std::string reason) {
         ResetReader(); worker.Cancel(); active.clear();
@@ -439,8 +456,12 @@ struct Session::Impl {
             status.phase = Phase::checking;
         }
         if (status.phase == Phase::verifying) {
-            if (deferred.empty() || !deferred[index])
+            if (deferred.empty() || deferred[index] == Probe::preliminary)
                 throw std::runtime_error("Final VFS body differs from manifest: " + resource.name);
+            if (!cached && deferred[index] == Probe::inherited) {
+                mounted.erase(resource.name);
+                --carried;
+            }
             // This is the first actual lookup of this name. Repair all such
             // misses together, then resolve the entire replacement view once.
             repairDeferred = true;
@@ -470,10 +491,16 @@ struct Session::Impl {
                 status.profile.unchanged.Merge(item.job->profile.unchanged);
                 if (item.job->reused) ++status.reused;
                 if (!item.job->success || item.job->digest != resource.expected.sha256) {
-                    Mismatch(item.index, item.cache); continue;
+                    if (item.job->compactOnly) lookupRetries.push_back(item.index);
+                    else Mismatch(item.index, item.cache);
+                    continue;
                 }
                 if (item.cache && !item.job->cachePath.empty()) {
                     mounted[resource.name] = std::move(item.job->cachePath);
+                    if (item.job->compactOnly) {
+                        changed.push_back(resource.name);
+                        leases[item.index] = std::move(item.job->source);
+                    }
                     ++status.cached;
                 } else {
                     if (!item.cache && (checkingCurrentView || status.phase == Phase::checking)) {
@@ -486,22 +513,37 @@ struct Session::Impl {
                 }
                 ++status.checked;
             }
-            while (cursor < resources.size() && checking.size() < InFlight && Clock::now() < deadline) {
-                const auto index = cursor;
-                if (status.phase == Phase::checking && !deferred.empty() && deferred[index]) {
-                    ++cursor;
-                    continue;
+            while ((!lookupRetries.empty() || cursor < resources.size()) &&
+                   checking.size() < InFlight && Clock::now() < deadline) {
+                const bool retry = !lookupRetries.empty();
+                const auto index = retry ? lookupRetries.back() : cursor;
+                const auto& resource = resources[index];
+                if (!retry && status.phase == Phase::checking && !deferred.empty()) {
+                    const auto probe = deferred[index];
+                    if (!retryBindings && probe == Probe::cached) {
+                        status.current = resource.name;
+                        checking.push_back({index, true, Measure(status.profile.submitHash, [&] {
+                            return hashes.SubmitCache(cache, resource.name, resource.expected, {}, true);
+                        })});
+                        ++cursor;
+                        continue;
+                    }
+                    if (retryBindings ? probe != Probe::inherited : probe != Probe::preliminary) {
+                        ++cursor;
+                        continue;
+                    }
                 }
-                const auto& resource = resources[index]; status.current = resource.name;
+                const auto advance = [&] { if (retry) lookupRetries.pop_back(); else ++cursor; };
+                status.current = resource.name;
                 auto source = OpenSource(resource, resource_overlay::Search::mounted);
-                if (!source) { ++cursor; Mismatch(index, false); continue; }
+                if (!source) { advance(); Mismatch(index, false); continue; }
                 auto job = Measure(status.profile.submitHash, [&] {
                     return hashes.Submit(std::move(source), resource.expected, leases[index]);
                 });
                 if (!job) break; // A cancelled generation may still be draining.
-                checking.push_back({index, false, std::move(job)}); ++cursor;
+                checking.push_back({index, false, std::move(job)}); advance();
             }
-            if (Clock::now() >= deadline || (cursor == resources.size() && checking.empty())) return;
+            if (Clock::now() >= deadline || (cursor == resources.size() && checking.empty() && lookupRetries.empty())) return;
             // Drain finished identities in this pump; do not impose a
             // files-per-frame cap on metadata-only verification.
             if (std::any_of(checking.begin(), checking.end(),
@@ -541,9 +583,27 @@ struct Session::Impl {
     void FinishMount(Clock::time_point deadline) {
         if (mountPlan) {
             if (!mountJobs.front() && !hashes.SubmitMount(mountPlan, mountJobs)) return;
+            bool valid = true;
             for (const auto& job : mountJobs) {
                 if (!job->done.load(std::memory_order_acquire)) return;
-                if (!job->success) throw std::runtime_error("Resource overlay requires a regular file");
+                valid &= job->success;
+            }
+            if (!valid) {
+                // A previously mounted file may have vanished. No new view has
+                // been published. Probe inherited names once through normal
+                // GAME/cache/HTTP resolution, leaving other completed work intact.
+                if (std::ranges::find(deferred, Probe::inherited) == deferred.end())
+                    throw std::runtime_error("Resource overlay requires a regular file");
+                mountJobs = {};
+                mountPlan.reset();
+                for (std::size_t i = 0; i < deferred.size(); ++i) {
+                    if (deferred[i] != Probe::inherited) continue;
+                    mounted.erase(resources[i].name);
+                    --carried;
+                }
+                retryBindings = true;
+                cursor = 0;
+                return;
             }
             if (Clock::now() >= deadline) return;
             remounted = true;
@@ -582,9 +642,21 @@ struct Session::Impl {
             Downloads();
             if (status.phase == Phase::checking || status.phase == Phase::verifying) {
                 Checks(deadline);
-                if (cursor != resources.size() || !checking.empty()) return;
+                if (cursor != resources.size() || !checking.empty() || !lookupRetries.empty()) return;
+                // Both hits and misses completed an actual first pass. If
+                // the final resolver observes different bytes, fail closed.
+                std::replace(deferred.begin(), deferred.end(), Probe::cached, Probe::preliminary);
+                if (retryBindings)
+                    std::replace(deferred.begin(), deferred.end(), Probe::inherited, Probe::preliminary);
+                retryBindings = false;
                 if (status.phase == Phase::verifying && !repairDeferred) {
-                    leases.clear();
+                    // Closing several thousand Win32 handles in one callback
+                    // can use another entire frame. No further checks or
+                    // consumers run until the last batch has been released.
+                    while (!leases.empty()) {
+                        leases.resize(leases.size() > 64 ? leases.size() - 64 : 0);
+                        if (!leases.empty() && Clock::now() >= deadline) return;
+                    }
                     status.phase = Phase::ready; status.current.clear(); return;
                 }
                 if (repairDeferred) {
@@ -664,6 +736,14 @@ bool Session::Begin(std::uint64_t generation, std::string url, std::vector<Resou
         const bool covered = impl_->catalog.Plan(impl_->manifest, unique, impl_->previous.paths, impl_->deferred);
         impl_->checkingCurrentView = impl_->changed.empty() && covered;
         if (impl_->checkingCurrentView) impl_->deferred.clear();
+        // Carry only the path, never a verification result. Stage checks the
+        // candidate paths and the final pass still resolves every VFS winner.
+        for (std::size_t i = 0; i < impl_->deferred.size(); ++i) {
+            if (impl_->deferred[i] != Probe::inherited) continue;
+            const auto& name = impl_->resources[i].name;
+            impl_->mounted.emplace(name, impl_->previous.paths.at(Lower(name)));
+            ++impl_->carried;
+        }
         impl_->status.phase = impl_->checkingCurrentView ? Phase::verifying : Phase::checking;
         return true;
     } catch (const std::exception& failure) { impl_->Fail(failure.what()); return false; }
