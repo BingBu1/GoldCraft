@@ -1,6 +1,9 @@
 {
   "format": 1,
   "files": [
+    "tests/csol-enchant-players/README.md",
+    "tests/csol-player-frost/sdk_edges.inc",
+    "tests/csol-player-frost/sdk_tests.inc",
     "native/csol/server/ammo_enchant_effects_direct.inl",
     "native/csol/server/ammo_enchant_effects_dispatch.inl",
     "native/csol/server/ammo_enchant_effects_procs.inl",

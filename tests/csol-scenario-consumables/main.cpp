@@ -51,7 +51,7 @@ struct Game final : Host
     std::vector<db::Outcome> notices;
     db::Identities* identities{};
     std::function<void()> duringApply;
-    bool prepared{true}, indeterminate{};
+    bool prepared{true}, declineBeforeWrite{}, indeterminate{};
     int hints{}, unavailable{};
     bool Read(unsigned slot, Player& out) const override
     {
@@ -66,6 +66,7 @@ struct Game final : Host
     }
     Applied Apply(const Effect& effect) noexcept override
     {
+        if (declineBeforeWrite) return Applied::Declined;
         effects.push_back(effect);
         if (duringApply) duringApply();
         if (indeterminate) return Applied::Indeterminate;
@@ -267,6 +268,54 @@ void ClassicMedicines()
     modern.game.players[1].now = 103;
     Check(modern.service.Command(1, "useitem", "zbs10") == UseResult::Queued,
         "modern medicine deadlines stay independent");
+}
+
+void HealingDeclinedBeforeWrite()
+{
+    // A blood pact may start after a healing item is requested. Reject it
+    // before submission, at receipt, or immediately after the claim.
+    for (bool classic : {false, true})
+    for (auto item : {Item::Recovery30, Item::Recovery100})
+    for (bool afterClaim : {false, true})
+    {
+        Fixture f;
+        f.Inventory(1, 1);
+        auto& p = f.game.players[1];
+        p.classic = classic;
+        p.health = 1;
+        const auto* command = item == Item::Recovery30 ? "zbs3" : "zbs10";
+        f.game.prepared = false;
+        Check(f.service.Command(1, "useitem", command) == UseResult::Rejected &&
+            f.database.requests.size() == 4, "blocked medicine submits no debit");
+        f.game.prepared = true;
+        Check(f.service.Command(1, "useitem", command) == UseResult::Queued, "eligible medicine queued");
+        const auto debit = f.database.requests.back();
+        const auto notice = f.Result(debit, db::Outcome::Applied, 0, 2);
+        f.game.prepared = afterClaim;
+        f.game.declineBeforeWrite = afterClaim;
+        f.database.submission = db::Submission::Busy;
+        f.service.Receipt(notice);
+        f.service.Receipt(notice);
+        f.service.Pump();
+        Check(p.health == 1 && f.game.effects.empty() && f.database.acknowledged.empty() &&
+            f.database.requests.size() == 5, "busy refund holds one unchanged debit");
+        f.database.submission = db::Submission::Queued;
+        f.service.Pump();
+        f.service.Pump();
+        const auto refund = f.database.requests.back();
+        Check(f.database.requests.size() == 6 && refund.operation == db::Operation::RefundDebit &&
+            refund.reference == debit.event && refund.amount == 1 && refund.asset == debit.asset,
+            "one refund references the correct medicine");
+        f.service.Receipt(f.Result(refund, db::Outcome::Applied, 1, 3));
+        f.service.Pump();
+        std::int64_t count{};
+        Check(f.service.Count(1, item, count) && count == 1 && f.database.acknowledged.size() == 1 &&
+            f.database.acknowledged.front() == debit.event, "inventory restored before debit acknowledgement");
+        f.game.prepared = true;
+        f.game.declineBeforeWrite = false;
+        p.now += 4;
+        Check(f.service.Command(1, "useitem", command) == UseResult::Queued, "declined medicine starts no cooldown");
+    }
 }
 
 void ClassicRevival()
@@ -579,7 +628,7 @@ void CompensationAndQuantity()
 }
 int main()
 {
-    ClassicMedicines(); ClassicRevival();
+    ClassicMedicines(); HealingDeclinedBeforeWrite(); ClassicRevival();
     OriginalArithmetic(); ContinuationTiming(); HealingAndReplay(); RefundAfterLifecycle(); FailuresAndOrdering();
     RespawnAndRetry(); FailClosedAndReentrancy(); BoxAndDeadline(); CompensationAndQuantity(); GateOwnsAutomaticRespawn();
     std::printf("%d checks, %d failures\n", checks, failures);

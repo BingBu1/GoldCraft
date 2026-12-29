@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define FIXTURE_RESOURCE_READER
 #include "native/csol/client/scenario/core/challenge_phase.cpp"
+#include "native/csol/scenario/custom/action_hud_layout.hpp"
 #include "tests/csol-challenge-hud/ui_fixture.hpp"
 #include "native/csol/client/resource_font_memory.hpp"
 #include "tests/csol-hud-style/allocation_probe.hpp"
@@ -9,7 +10,7 @@
 #include <thread>
 namespace test_phase
 {
-bool buy{},characters{},vote{},flashlightAvailable{},flashlightHeld{};
+bool buy{},characters{},vote{},flashlightAvailable{},flashlightHeld{},ranking{};
 unsigned reads{};
 std::vector<std::byte> fontBytes;
 std::vector<std::byte> atlasBytes;
@@ -39,7 +40,9 @@ struct Surface final:fixture::Surface
         t=heights[h]; w=0;
         while(*text)w+=(*text++>=0x3000?t:t/2);
     }
-    void DrawFilledRect(int,int,int,int)override{++filled;}
+    csol::scenario::custom::ActionHudRect panel;
+    void DrawFilledRect(int x,int y,int right,int bottom)override
+    {++filled;panel={x,y,right-x,bottom-y};}
     void DrawTexturedRect(int x,int y,int r,int b)override{rectangles.push_back({x,y,r,b});}
     void DrawTexturedPolygon(vgui::VGuiVertex* vertices,int count)override
     {
@@ -55,13 +58,14 @@ struct Surface final:fixture::Surface
             if(label==item.text){++jokes;jokeY=textY;hordeText=label;}
         for(const auto& item:csol::client::NightTips)
             if(label==item){++nightJokes;nightY=textY;nightText=label;}
-        flashlightSelectHints += label == L"[5] 手电筒";
+        flashlightSelectHints += label == L"[8] 手电筒";
         flashlightToggleHints += label == L"[F] 开关";
     }
 };
 }
 namespace csol::client
 {
+bool meter::Active(){return test_phase::ranking;}
 bool BuyMenuVisible(){return test_phase::buy;}
 bool CharacterMenuVisible(){return test_phase::characters;}
 bool ScenarioMapVoteVisible(){return test_phase::vote;}
@@ -153,6 +157,21 @@ int main(int argc,char** argv)
     {
         fake.width=w;fake.height=h;ChallengePhaseFrame();DrawChallengePhase(0);Paint();const auto r=fake.rectangles.back();
         Check(r[0]>=0&&r[1]>=0&&r[2]<=w&&r[3]<=h&&r[2]-r[0]==r[3]-r[1],"real consumer remains on-screen and square across viewport changes");
+        const auto p=custom::StaminaLayout(w,h);
+        for(bool ranking:{false,true})
+        {
+            test_phase::ranking=ranking;DrawChallengePhase(0);Paint();
+            const int expected=ranking?csol::damage_meter::PhaseLeft(w,layout.x,layout.y,layout.width,layout.height,layout.padding):layout.x;
+            const auto& clock=fake.panel;
+            Check(clock.x==expected&&clock.y==layout.y&&clock.width==layout.width&&clock.height==layout.height,
+                "phase owner shifts its actual panel for a live damage ranking");
+            const auto positions=custom::EnchantLayout(w,h,p,p.y-p.padding,2*p.fontHeight+2*p.padding,
+                11*p.fontHeight+4*p.padding,p.fontHeight+p.padding,ranking);
+            for(const auto& a:{positions.card,positions.tip})
+                Check(a.width&&(a.x>=clock.Right()||a.Right()<=clock.x||a.y>=clock.Bottom()||a.Bottom()<=clock.y),
+                    "enchant card and notification avoid the painted clock in both rank modes");
+        }
+        test_phase::ranking=false;
     }
     Check(fake.createdFonts<=11&&fake.uploads==4&&test_phase::reads==2,"resolution tiers keep a bounded font cache and immutable art");
     const unsigned before=fake.filled;
@@ -181,7 +200,7 @@ int main(int argc,char** argv)
     Check(fake.flashlightToggleHints == 1 && !fake.flashlightSelectHints, "holding the flashlight shows the F toggle hint");
     test_phase::flashlightHeld = false;
     DrawChallengePhase(0); Paint();
-    Check(fake.flashlightToggleHints == 1 && fake.flashlightSelectHints == 1, "after switching weapons the phase HUD shows slot 5 again");
+    Check(fake.flashlightToggleHints == 1 && fake.flashlightSelectHints == 1, "after switching weapons the phase HUD shows the current lighting shortcut 8");
     const auto ended=custom::EncodePhase({custom::Phase::Ended,false,3,1,0});
     Receive(custom::PhaseMessage,int(ended->size()),const_cast<std::byte*>(ended->data()));ChallengePhaseFrame();const auto last=fake.filled;DrawChallengePhase(0);Paint();Check(fake.filled==last,"ended server phase hides display");
     Init("InitHUD",0,nullptr);Check(!state.Sample(Now())&&!known,"new connection InitHUD clears old map ownership");

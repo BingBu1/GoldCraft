@@ -47,7 +47,7 @@ def main():
     flags = ['/nologo', '--target=i686-pc-windows-msvc', '/std:c++20', '/EHsc', '/MT', '/utf-8',
              '/O2', '/clang:-O3', '/clang:-flto=thin', '/clang:-fuse-ld=lld', '/arch:AVX2',
              '/fp:precise', '/clang:-ffp-contract=off', '/Gy', '/Gw', *('/D'+x for x in definitions),
-             *('/I'+str(x) for x in includes), '/I'+str(ROOT)]
+             *('/I'+str(x) for x in includes), '/I'+str(ROOT), '/I'+str(ROOT/'native/include')]
     # A small generated test adapter compiles the actual upstream random helper
     # and table, not a second implementation. Never copy a complete source tree.
     util = inputs[-2].read_text('utf-8-sig')

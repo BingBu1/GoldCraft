@@ -54,6 +54,7 @@ def main():
         if sha(model) != expected:
             raise ValueError('Actual model identity changed: ' + str(model))
     sources = [ROOT / 'tests/cryoffear-p345-effect-dispatch/main.cpp',
+        ROOT / 'native/csol/server/weapons/ammo_registry.cpp',
         ROOT / 'native/csol/server/weapons/guest_cof_owner_runtime.cpp',
         ROOT / 'native/csol/server/weapons/guest_cof_p345_owner.cpp',
         ROOT / 'native/csol/server/weapons/guest_cof_effects.cpp',

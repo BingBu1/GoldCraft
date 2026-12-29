@@ -3,6 +3,7 @@
 #include "precompiled.h"
 #include "native/guest/cof/server/ballistics.hpp"
 #include "native/csol/server/custom/body_stains.h"
+#include "native/csol/server/ammo_enchant_effects.h"
 
 #include <array>
 #include <bit>
@@ -126,6 +127,39 @@ void Initialize()
     g_engfuncs.pfnWriteString = [](const char* value) { Check(std::string_view(value) == "shot"); Event(10, 1); };
 }
 bool Current(void*) noexcept { return valid; }
+}
+
+// Record the observer contract independently of the original instruction log.
+// The production shot/effect implementation is exercised by its own SDK tests.
+namespace
+{
+struct ContactLog
+{
+    unsigned opened{}, closed{}, contacts{}, misses{}, skipped{}, rounds{};
+    const CSOLAmmoEnchantShot* active{};
+} contacts;
+}
+CSOLAmmoEnchantShot::CSOLAmmoEnchantShot(CBaseEntity* shooter, const Vector&,
+    const CBasePlayerWeapon*, int consumed)
+{
+    Check(shooter == &targets[1]);
+    previous_ = contacts.active;
+    contacts.active = this;
+    ++contacts.opened;
+    contacts.rounds += consumed;
+}
+CSOLAmmoEnchantShot::~CSOLAmmoEnchantShot()
+{
+    Check(contacts.active == this);
+    contacts.active = previous_;
+    ++contacts.closed;
+}
+void CSOLAmmoEnchantShot::Trace(CBaseEntity* target, float damage, const Vector&, const TraceResult* trace) const
+{
+    Check(contacts.active == this && damage >= 0 && trace);
+    if (!target) ++contacts.misses;
+    else if (target->IsPlayer()) ++contacts.skipped;
+    ++contacts.contacts;
 }
 
 // Body-stain rendering is an independent observer. Record the actual target callback here.
@@ -414,13 +448,34 @@ int main(int argc, char** argv)
         players=0; finalTarget=0; water=0; surface=200;
         gMultiDamage={}; gMultiDamage.amount=123; gMultiDamage.type=456;
     };
+    // A single 870 secondary attack spends two shells, with two sets of eight
+    // rays sharing one enchant scope. Skipped players are visible to healing.
+    reset(); contacts = {}; finalTarget = 2;
+    {
+        const CSOLAmmoEnchantShot volley(&targets[1], baseline.source, nullptr, 2);
+        for (int shell = 0; shell < 2; ++shell)
+        {
+            auto part = baseline;
+            part.seed += 8 * shell;
+            Check(FireShotgunBallistics(targets[1], part, fx, {Current, nullptr, &volley}).status == BallisticsStatus::Fired);
+        }
+        Check(contacts.opened == 1 && contacts.closed == 0 && contacts.rounds == 2);
+        Check(contacts.contacts == 16 && contacts.misses == 16 && contacts.active == &volley);
+    }
+    Check(contacts.closed == 1 && !contacts.active);
+    reset(); contacts = {}; players = 3;
+    Check(FirePistolBallistics(targets[1], baseline, fx, call).status == BallisticsStatus::Fired);
+    Check(contacts.opened == 1 && contacts.closed == 1 && contacts.rounds == 1);
+    Check(contacts.skipped == 3 && contacts.contacts == 4 && !contacts.active);
     // Cancellation at every pellet boundary must suppress the rest of the
     // burst and its final damage apply, restoring the enclosing transaction.
     for (int pellet=1;pellet<=8;++pellet)
     {
-        reset(); cancelTrace=pellet;
+        reset(); contacts = {}; cancelTrace=pellet;
         Check(FireShotgunBallistics(targets[1], baseline, fx, call).status == BallisticsStatus::Cancelled);
         Check(traces == pellet && gMultiDamage.amount == 123 && gMultiDamage.type == 456);
+        Check(contacts.opened == 1 && contacts.closed == 1 && !contacts.active);
+        Check(contacts.contacts == unsigned(pellet - 1));
         for (std::size_t at=0;at<events.size();at+=events[at+1]+2) Check(events[at] != 5);
     }
     // Cancellation stops callbacks after the current edge; begun packets finish.

@@ -57,6 +57,7 @@ inline bool blocked{},ready=true,damageReady=true,deployReady=true;
 struct CBaseEntity
 {
     entvars_t vars;entvars_t* pev=&vars;edict_t ed{this};int index=1;bool alive=true,dormant{},removed{};
+    static CBaseEntity* Instance(edict_t* edict){return edict ? edict->entity : nullptr;}
     virtual ~CBaseEntity()=default;virtual BOOL IsAlive(){return alive;}
     bool IsDormant(){return dormant;}int entindex(){return index;}edict_t* edict(){return &ed;}
     virtual Vector BodyTarget(const Vector&){return pev->origin;}

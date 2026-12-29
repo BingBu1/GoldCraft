@@ -4,6 +4,9 @@
 #include "native/guest/cof/server/player_think.hpp"
 #include "native/guest/cof/catalog.hpp"
 #include "native/csol/server/custom/weapon_mastery.h"
+#include "native/csol/server/weapons/ammo_registry.h"
+#include "native/csol/server/ammo_enchant.h"
+#include "native/csol/server/ammo_enchant_weapon.h"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -24,6 +27,15 @@ const Vector g_vecZero{};
 // This fixture exercises base capacities and timings for a player without a mastery bonus.
 float CSOL_MasteryReloadTime(const CBasePlayerWeapon&, float duration) { return duration; }
 void CSOL_MasteryScaleGuestShot(const CBasePlayerWeapon&, float, float&, float*, float*) {}
+
+// Observe the weapon's notifications while isolating effect calculations.
+// The FAMAS itself grants the full magazine, even without a free-reload perk.
+unsigned reloadStarts{}, reloadEnds{};
+bool csol::scenario::enchant::Enabled() noexcept { return false; }
+bool freeReload{};
+bool CSOL_FreeReload(const CBasePlayerWeapon&) { return freeReload; }
+void CSOL_EnchantReloadStart(const CBasePlayerWeapon&) { ++reloadStarts; }
+void CSOL_EnchantReloadEnd(CBasePlayerWeapon&) { ++reloadEnds; }
 
 
 namespace
@@ -470,18 +482,23 @@ int main(int argc,char** argv)
     for(int reserve:{0,150,32000})for(int clip:{0,5,30,34})
     {
         Initialize();Ready();weapon.m_iClip=clip;player.m_rgAmmo[RifleAmmoSlot]=reserve;
+        reloadStarts=reloadEnds=0;
         events.clear();weapon.Reload();
+        Check(reloadStarts==1 && !reloadEnds);
         const float duration=viewTimes.duration[clip?5:6];
         Check(SawView(clip?5:6)&&weapon.m_iClip==0&&State().loading&&State().action==2&&
             Bits(State().ownerAttack)==Bits(10.F+duration));
         globals.time=std::nextafter(State().ownerAttack,INFINITY);events.clear();weapon.ItemPostFrame();
         Check(weapon.m_iClip==35&&player.m_rgAmmo[RifleAmmoSlot]==reserve&&!State().loading);
         globals.time+=.01F;weapon.ItemPostFrame();Check(State().action==0);
+        Check(reloadStarts==1 && reloadEnds==1);
     }
+    reloadStarts=reloadEnds=0;
     Initialize();Ready();weapon.m_iClip=75;weapon.Reload();
     Check(weapon.m_iClip==75&&!State().loading);
     State().loading=true;State().action=2;State().ownerAttack=0;weapon.ItemPostFrame();
     Check(weapon.m_iClip==75&&!State().loading&&player.m_rgAmmo[RifleAmmoSlot]==150);
+    Check(!reloadStarts && !reloadEnds);
     Ready(20);weapon.ItemPostFrame();weapon.PrimaryAttack();Check(weapon.m_iClip==74);
     // Presentation delivery is optional. It cannot veto the input dispatcher,
     // mechanical reload completion, deployment or subsequent weapon use.
@@ -540,11 +557,28 @@ int main(int argc,char** argv)
     weapon.OwnerModelChanging();Check(weapon.RestoreInventoryBinding(player));
     Check(weapon.RestoreInventorySnapshot(saved));
     weapon.WeaponReloadCompleted(123);Check(weapon.m_fInReload==State().loading);
+    // An eligible empty reload wins over the aim key. Exercise the native
+    // reserve gate and a free reload on an empty reserve separately.
+    for (int reserve : {150, 0})
+    {
+        Initialize();Ready();weapon.m_iClip=0;player.m_rgAmmo[RifleAmmoSlot]=reserve;
+        freeReload=!reserve;reloadStarts=reloadEnds=0;
+        frame.toggleAim=true;player.pev->button=frame.pressed=0x40;
+        events.clear();weapon.ItemPostFrame();
+        Check(State().loading && !State().aiming && SawView(6) && !SawView(15));
+        Check(reloadStarts==1 && !reloadEnds);
+        player.pev->button=frame.pressed=0;
+        globals.time=std::nextafter(State().ownerAttack,INFINITY);weapon.ItemPostFrame();
+        Check(!State().loading && weapon.m_iClip==35 && player.m_rgAmmo[RifleAmmoSlot]==reserve);
+        Check(reloadStarts==1 && reloadEnds==1);
+    }
+    freeReload=false;
     // Fixed original aim/holster/idle sequences, independent of clip. Idle has
     // only its original idle/action gates, rather than copied G43 fire gates.
     for(int clip:{0,30,75})
     {
         Initialize();Ready();weapon.m_iClip=clip;frame.toggleAim=true;
+        if (!clip) player.m_rgAmmo[RifleAmmoSlot]=0; // Exercise aim outside the empty reload gate.
         frame.pressed=0x40;player.pev->button=0x40;events.clear();weapon.ItemPostFrame();
         Check(State().aiming&&SawView(15)&&player.pev->fov==50);
         Ready(12);weapon.ItemPostFrame();Check(!State().aiming&&SawView(18)&&player.pev->fov==90);

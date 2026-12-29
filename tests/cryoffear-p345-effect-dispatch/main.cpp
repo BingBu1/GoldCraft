@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "native/csol/server/weapons/guest_cof_effects.hpp"
+#include "native/csol/server/custom/weapon_mastery.h"
+#include "native/csol/server/weapons/ammo_registry.h"
+#include "native/csol/server/ammo_enchant.h"
+#include "native/csol/server/ammo_enchant_weapon.h"
+#include "native/csol/server/ammo_enchant_effects.h"
 #include "native/csol/server/weapons/guest_cof_recoil.hpp"
 #include "native/csol/server/weapons/guest_cof_p345_owner.hpp"
 #include "native/guest/cof/presentation_protocol.hpp"
@@ -15,6 +20,38 @@
 #include <map>
 #include "sdk-kickback.inc"
 #include "sdk-shared-random.inc"
+
+// This fixture keeps the player at baseline mastery.
+CSOLMasteryWeaponAction::CSOLMasteryWeaponAction(CBasePlayerItem&, bool) {}
+CSOLMasteryWeaponAction::~CSOLMasteryWeaponAction() = default;
+float CSOL_MasteryReloadTime(const CBasePlayerWeapon&, float duration) { return duration; }
+void CSOL_MasteryScaleGuestShot(const CBasePlayerWeapon&, float, float&, float*, float*) {}
+bool csol::scenario::enchant::Enabled() noexcept { return false; }
+bool CSOL_FreeReload(const CBasePlayerWeapon&) { return false; }
+void CSOL_EnchantReloadStart(const CBasePlayerWeapon& item) { Check(item.m_pPlayer==&player); }
+void CSOL_EnchantReloadEnd(CBasePlayerWeapon& item) { Check(item.m_pPlayer==&player); }
+
+// Track the 870 firing scope across the real trigger, shell debit and two
+// seeded pellet batches. The target and effect solvers have their own fixtures.
+namespace
+{
+const CSOLAmmoEnchantShot* activeVolley{};
+unsigned volleys{}, batches{}, expectedBatches{};
+std::uint32_t firstSeed{};
+Vector muzzle{};
+}
+CSOLAmmoEnchantShot::CSOLAmmoEnchantShot(CBaseEntity* shooter, const Vector& source,
+    const CBasePlayerWeapon* weapon, int consumed)
+{
+    Check(!activeVolley && shooter==&player && weapon && weapon==player.m_pActiveItem);
+    Check(volleys<2 && consumed==int(volleys+1));
+    activeVolley=this; muzzle=source; batches=0; expectedBatches=unsigned(consumed);
+}
+CSOLAmmoEnchantShot::~CSOLAmmoEnchantShot()
+{
+    Check(activeVolley==this && batches==expectedBatches);
+    activeVolley=nullptr; ++volleys;
+}
 
 namespace guest::cof
 {
@@ -116,6 +153,10 @@ BallisticsResult FireShotgunBallistics(CBaseEntity& actor,const PistolBallistics
 {
     Check(&actor==&player&&CheckPistolBallistics(shot,effects,call)==BallisticsStatus::Ready);
     Check(Bits(shot.spread.x)==0x3D8EDE55&&Bits(shot.spread.y)==0x3D8EDE55&&Bits(shot.spread.z)==0x3D8EDE55);
+    Check(activeVolley && call.volley==activeVolley && shot.source==muzzle);
+    if (!batches) firstSeed=shot.seed;
+    Check(batches<expectedBatches && shot.seed==firstSeed+8u*batches);
+    ++batches;
     ++dispatch_fixture::shotgunBallisticsCalls;return {BallisticsStatus::Fired,{}};
 }
 }
@@ -504,7 +545,11 @@ int main(int argc,char** argv)
     const auto supersededRelease=packets.size();Check(effects.SynchronizeSelection(player)&&packets.size()==supersededRelease);
     Check(LatestState().originalWeapon==9); // New current ownership replaces a failed old release.
     if(g43)CheckG43Effects(effects,glock);
-    if(shotgun)CheckShotgunEffects(effects,glock);
+    if (shotgun)
+    {
+        CheckShotgunEffects(effects,glock);
+        Check(!activeVolley && volleys==2 && shotgunBallisticsCalls==3);
+    }
     Check(legacyRecoilEvents == 1 && messages.contains("ScreenShake"));
     for(unsigned slot=1;slot<=32;++slot)
     {

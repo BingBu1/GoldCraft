@@ -14,6 +14,7 @@ for path in (out,*out.parents):assert not path.is_symlink() and not getattr(path
 out.mkdir(parents=True)
 env=os.environ.copy();env.update(json.loads(a.environment.read_text('utf-8-sig')))
 inputs=[ROOT/x for x in ['native/csol/server/custom/settings_store.hpp','native/csol/server/custom/settings_store.cpp',
+ 'native/csol/server/custom/settings_writer.hpp',
  'native/csol/scenario/custom/settings.hpp','native/csol/scenario/custom/settings.cpp','tests/csol-settings-store/main.cpp','tests/csol-settings-store/run.py']]
 inputs+=list((ROOT/'external/MetaHookSv-20261007/MetaHook/thirdparty/rapidjson/include').rglob('*.h'))
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()

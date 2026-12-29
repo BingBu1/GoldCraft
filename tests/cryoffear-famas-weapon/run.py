@@ -27,6 +27,7 @@ def main(factory=False):
     if output.exists() or not output.resolve().is_relative_to(ROOT/'build'):raise ValueError('Use fresh workspace build directory')
     output.mkdir(parents=True)
     sources=[ROOT/'tests/cryoffear-famas-weapon/main.cpp',ROOT/'native/guest/cof/server/famas_weapon.cpp',
+        ROOT/'native/csol/server/weapons/ammo_registry.cpp',
         ROOT/'native/guest/cof/famas_control.cpp',ROOT/'native/guest/cof/famas_shot.cpp',
         ROOT/'native/guest/cof/famas_aim.cpp',ROOT/'native/guest/cof/famas_frame.cpp',ROOT/'native/guest/cof/famas_reload.cpp',
         ROOT/'native/guest/cof/m16_control.cpp',ROOT/'native/guest/cof/magazine_reload.cpp',

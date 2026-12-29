@@ -50,10 +50,10 @@ void StockReconnect()
           "old map presentation still present at native reconnect");
 }
 
-void Hit(unsigned generation)
+void Hit(unsigned generation, unsigned seed = 7, float release = 60.f)
 {
     std::array<unsigned char,wave::MessageBytes> cast{};
-    auto hit = shock::Encode({generation,1,7,60.f,4.f,.75f,{20,0,100},true,81});
+    auto hit = shock::Encode({generation,1,seed,release,4.f,.75f,{20,0,100},true,81});
     Check(messages.at(wave::Message)(wave::Message, sizeof cast, cast.data()) == 19 &&
           messages.at(shock::Message)(shock::Message, sizeof hit, hit.data()) == 19,
           "message chain did not reach downstream handler");
@@ -115,5 +115,20 @@ int main()
     Hit(2);
     reconnect.function();
     Check(nativeCalls == 4 && plays == 2 && stops == 2,"new map hit was lost");
-    std::puts("Two active hits retired before native reconnect; idle and repeated reconnect forwarded once each.");
+    messages.at("InitHUD")("InitHUD",0,nullptr);
+    Hit(3);
+    ClearSirenShockImpact();
+    ClearSirenShockImpact();
+    client_data_t data{};
+    data.fov = 90.f;
+    SirenShockFov(data);
+    Check(data.fov == 90.f && plays == 3 && stops == 3, "cleanse must stop ringing and FOV exactly once");
+    auto stale = shock::Encode({3,1,6,60.f,4.f,.75f,{20,0,100},true,81});
+    Check(messages.at(shock::Message)(shock::Message, sizeof stale, stale.data()) == 19 &&
+          plays == 3 && stops == 3, "late packet crossed the cleanse boundary");
+    clockTime = 60.75f;
+    Hit(3,8,60.5f);
+    reconnect.function();
+    Check(nativeCalls == 5 && plays == 4 && stops == 4, "fresh same-life impact lost after cleanse");
+    std::puts("Siren impact, cleanse, stale rejection, same-life re-hit and reconnect passed.");
 }

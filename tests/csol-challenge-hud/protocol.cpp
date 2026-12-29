@@ -5,6 +5,7 @@
 #include "../../native/csol/scenario/custom/action_hud_layout.hpp"
 #include "../../native/csol/scenario/core/scenario_abilities.hpp"
 #include "../../native/csol/hud_style.hpp"
+#include "../../native/csol/scenario/bosses/boss_health.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -137,5 +138,79 @@ void Stamina()
     const auto arrow=StaminaLayout(1280,720);
     Check(arrow.x==813&&arrow.y+arrow.height==712&&arrow.kickY==686,"1280x720 preserves screenshot's right anchor and moves both controls to bottom");
 }
+bool Overlap(const ActionHudRect& a,const ActionHudRect& b)
+{
+    return a.width > 0 && b.width > 0 && a.x < b.Right() && b.x < a.Right() &&
+        a.y < b.Bottom() && b.y < a.Bottom();
 }
-int main(){Protocol();Layouts();Icons();Stamina();std::printf("challenge phase HUD: %u checks passed\n",checks);}
+void Enchant()
+{
+    csol::abilities::State skill;
+    Check(skill.Restore({1,30,15,0}), "skill snapshot for enchant spacing");
+    Check(!EnchantLayout(640,0,{},0,30,90,20,false).card.width,"invalid geometry stays hidden");
+    for (auto [w,h] : {std::pair{640,360},{640,480},{800,600},{854,480},{960,540},{1024,768},
+        {1152,864},{1280,720},{1280,960},{1366,768},{1600,900},{1920,1080},{1920,1200},
+        {2560,1080},{3440,1440},{3840,2160},{5120,1440},{7680,4320},{1280,720}})
+    for (float scale : {.5f,.75f,1.f,1.25f,1.5f,1.75f,2.f})
+    {
+        const auto p=StaminaLayout(w,h,scale);
+        const auto q=csol::hud_style::MakeLayout(w,h,scale).card;
+        const auto boss=csol::boss_health::MakeLayout(w,h,1.f);
+        const auto phase=PhaseLayout(w,h);
+        for (bool rank : {false,true})
+        for (bool extra : {false,true})
+        for (int rows : {0,1,2,3})
+        for (int chars : {0,7,11})
+        {
+            const int top=p.y-(extra?std::max(0,p.padding/2+2*(p.fontHeight+2)-p.height+p.padding+p.barHeight):0);
+            const int tall=rows?p.padding/2*3+rows*(p.fontHeight+2)-2+std::max(2,p.padding/4):0;
+            const int wide=chars?chars*p.fontHeight+4*p.padding:0;
+            const auto result=EnchantLayout(w,h,p,top,tall,wide,p.fontHeight+p.padding,rank);
+            const auto& card=result.card;
+            const auto& tip=result.tip;
+            const auto verify=[&](bool value,const char* why)
+            {
+                if (!value) std::fprintf(stderr,"%dx%d scale=%g rank=%d extra=%d rows=%d chars=%d "
+                    "stamina=%d,%d,%d card=%d,%d,%d,%d tip=%d,%d,%d,%d\n",
+                    w,h,double(scale),rank,extra,rows,chars,p.x,top,p.width,card.x,card.y,
+                    card.width,card.height,tip.x,tip.y,tip.width,tip.height);
+                Check(value,why);
+            };
+            verify(!Overlap(card,tip),"notice and card never intersect");
+            verify(!rows?!card.width:card.width==p.width && card.height==tall,"card keeps the stamina width");
+            verify(!chars?!tip.width:tip.width==wide,"room for the full notice");
+            if (card.width && !rank && h>=480)
+                verify(card.x==p.x && card.Bottom()<top,"unobstructed card follows the painted stamina top");
+            const int phaseLeft=rank?csol::damage_meter::PhaseLeft(w,phase.x,phase.y,phase.width,phase.height,phase.padding):phase.x;
+            const int sirenWidth=std::clamp(w/4,180,340);
+            for (const auto& a : {card,tip})
+            {
+                if (!a.width) continue;
+                verify(a.x>=0 && a.y>=0 && a.Right()<=w && a.Bottom()<=h,"enchant viewport bounds");
+                verify(!Overlap(a,{p.x,top,p.width,p.y+p.height-top}),"stamina with optional sprint / kill inset");
+                verify(!Overlap(a,{w/2-54,p.kickY,108,26}),"F kick prompt");
+                verify(!Overlap(a,{w/2-165,h-188,330,80}),"purchase strip");
+                verify(a.x>=q.x+q.width || a.Right()<=q.x || a.y>=q.y+q.height || a.Bottom()<=q.y,"original weapon and ammo card");
+                verify(!Overlap(a,{phaseLeft,phase.y,phase.width,phase.height}),"time icon including ranking shift");
+                verify(!rank||!Overlap(a,{w-csol::damage_meter::Width,csol::damage_meter::Top,
+                    csol::damage_meter::Width,195}),"active damage rankings");
+                verify(!Overlap(a,{(w-sirenWidth)/2,std::max(87,h*170/768),sirenWidth,28}),"siren health");
+                for (const auto& b:boss.background)
+                    verify(!Overlap(a,{b.x,b.y,b.width,b.height}),"actual boss background");
+                const auto& g=boss.gauge;
+                verify(!Overlap(a,{g.x,g.y,g.width,g.height}),"actual boss gauge");
+                for (bool elevated:{false,true})
+                {
+                    const auto f=skill.Layout(w,h,elevated);
+                    for (unsigned i=0;i<f.count;++i)
+                    {
+                        const auto& b=f.quads[i];
+                        verify(!Overlap(a,{b.x,b.y,b.width,b.height}),"normal and raised skill quads");
+                    }
+                }
+            }
+        }
+    }
+}
+}
+int main(){Protocol();Layouts();Icons();Stamina();Enchant();std::printf("challenge phase HUD: %u checks passed\n",checks);}

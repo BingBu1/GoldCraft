@@ -29,24 +29,37 @@ def main():
     args=parser.parse_args();out=args.output.resolve();build=args.client_build.resolve(strict=True)
     if out.exists()or not out.is_relative_to(ROOT/'build'):raise ValueError('Use a fresh workspace output directory')
     env=os.environ|json.loads(args.environment.read_text('utf-8-sig'))
-    cache=(build/'CMakeCache.txt').read_text('utf-8-sig');ninja=re.search(r'^CMAKE_MAKE_PROGRAM:FILEPATH=(.+)$',cache,re.M)[1].strip()
-    database=json.loads(subprocess.check_output([ninja,'-C',str(build),'-t','compdb'],env=env))
+    cache=(build/'CMakeCache.txt').read_text('utf-8-sig');ninja=re.search(r'^CMAKE_MAKE_PROGRAM:(?:FILEPATH|UNINITIALIZED)=(.+)$',cache,re.M)[1].strip()
+    database=json.loads(subprocess.check_output([ninja,'-C',str(build),'-t','compdb'],env=env,creationflags=subprocess.CREATE_NO_WINDOW))
     row=next(r for r in database if r['file'].replace('\\','/').endswith('/client/scenario/core/challenge_phase.cpp'))
     original=split(row['command']);flags=[];skip=False
     for value in original[1:]:
         if skip:skip=False;continue
-        if value.lower()in('-o','-mf','-mt'):skip=True;continue
+        if value in('-o','-MF'):skip=True;continue
+        if value.startswith(('-clang:-MD','-clang:-MT','-clang:-MF')):continue
         if value in('/c','-c','-MD','--')or value.lower().endswith('.cpp')or value.lower().startswith(('/fo','/fd')):continue
         flags.append(value)
     flags+=['/I'+str(ROOT),'/DCSOL_RESOURCE_REFRESH=1','/showIncludes']
     sources=[ROOT/f'tests/resource-refresh/probe_{args.fixture}.cpp',ROOT/'native/csol/client/resource_font_memory.cpp',ROOT/'native/csol/image_codec.cpp']
+    if args.fixture=='stamina':
+        sources.extend((ROOT/'native/csol/scenario/core/scenario_abilities.cpp',ROOT/'native/csol/hud_style.cpp',
+                        ROOT/'native/csol/scenario/bosses/boss_health.cpp'))
     paths=[*sources,ROOT/'native/csol/client/scenario/core/challenge_phase.cpp',ROOT/'native/csol/client/scenario/core/challenge_phase.hpp',ROOT/'native/csol/scenario/custom/phase_snapshot.hpp',ROOT/'native/csol/scenario/custom/phase_art.hpp',ROOT/'tests/csol-challenge-hud/ui_fixture.hpp',ROOT/'tests/csol-hud-style/allocation_probe.hpp',Path(__file__),args.environment,args.font,args.vgui_library,Path(original[0]),build/'build.ninja',build/'CMakeCache.txt']
     paths.append(args.atlas)
     paths.extend((ROOT/'native/csol/client/scenario/core/stamina_hud.cpp',ROOT/'native/csol/client/scenario/core/stamina_hud.hpp',ROOT/'native/csol/scenario/custom/stamina_snapshot.hpp'))
     paths.extend((ROOT/'native/csol/client/scenario/core/human_kick.cpp',ROOT/'native/csol/client/scenario/core/human_kick.hpp',ROOT/'native/csol/scenario/custom/action_hud_layout.hpp'))
+    if args.fixture=='stamina':
+        paths.extend((ROOT/'native/csol/client/scenario/core/ammo_enchant.hpp',ROOT/'native/csol/scenario/custom/ammo_enchant.hpp',
+                      ROOT/'native/csol/client/scenario/core/enchant_cache.hpp',
+                      ROOT/'native/csol/client/scenario/core/enchant_preview.hpp',
+                      ROOT/'native/csol/client/scenario/core/enchant_preview_gl.hpp',
+                      ROOT/'native/csol/client/scenario/core/enchant_preview_fx.hpp',ROOT/'native/csol/scenario/custom/enchant_audio.hpp',
+                      ROOT/'native/csol/scenario/core/scenario_abilities.hpp',ROOT/'native/csol/hud_style.hpp',
+                      ROOT/'native/csol/scenario/bosses/boss_health.hpp',
+                      ROOT/'native/csol/client/scenario/bosses/damage_meter.hpp',ROOT/'native/csol/scenario/bosses/damage_meter.hpp'))
     before=[identity(p)for p in paths];out.mkdir(parents=True);steps=[];dependencies={};success=False
     def run(name,command):
-        p=subprocess.run(list(map(str,command)),cwd=build,env=env,capture_output=True,timeout=180)
+        p=subprocess.run(list(map(str,command)),cwd=out,env=env,capture_output=True,timeout=180,creationflags=subprocess.CREATE_NO_WINDOW)
         data=p.stdout+p.stderr;(out/(name+'.log')).write_bytes(data);text=data.decode('utf8','replace')
         for path in re.findall(r'Note: including file:\s*([^\r\n]+)',text):
             path=Path(path.strip()).resolve(strict=True);dependencies[str(path)]=identity(path)
@@ -58,7 +71,7 @@ def main():
         for i,source in enumerate(sources):
             obj=out/f'{i}.obj';objects.append(obj);run('compile-'+str(i),[original[0],*flags,'/c','/Fo'+str(obj),source])
         exe=out/'owner.exe'
-        run('link',[original[0],'/nologo','--target=i686-pc-windows-msvc','-fuse-ld=lld','/MT',*objects,args.vgui_library.resolve(),'/Fe'+str(exe),'/link','/machine:x86','/threads:1','/OPT:REF','gdi32.lib','user32.lib','imm32.lib','winmm.lib','advapi32.lib'])
+        run('link',[original[0],'/nologo','--target=i686-pc-windows-msvc','-fuse-ld=lld','/MT',*objects,args.vgui_library.resolve(),'/Fe'+str(exe),'/link','/machine:x86','/threads:1','/opt:lldltojobs=1','/OPT:REF','gdi32.lib','user32.lib','imm32.lib','winmm.lib','advapi32.lib'])
         text=run('test',[exe,args.font.resolve(),args.font.resolve(),args.atlas.resolve()]);match=re.search(r'PASS (\d+) actual-owner checks',text)
         if not match:raise RuntimeError('missing actual UI summary')
         success=True

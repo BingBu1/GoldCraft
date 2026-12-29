@@ -33,6 +33,7 @@ def main():
     runtime = ROOT / 'native/csol/server/scenario/core/scenario_player_runtime.cpp'
     sender = ROOT / 'native/csol/server/scenario/core/scenario_messages.cpp'
     sender_header = ROOT / 'native/csol/server/scenario/core/scenario_messages.h'
+    guard_header = sender_header.with_name('scenario_message_scope.h')
     sender_fixture = ROOT / 'tests/csol-scenario-active-skill/sender.cpp'
     session = ROOT / 'native/csol/server/scenario/core/scenario_session.cpp'
     resource_fixture = ROOT / 'tests/csol-scenario-active-skill/resources.cpp'
@@ -40,7 +41,7 @@ def main():
     inputs = [production, header, fixture, runtime, Path(__file__).resolve(),
               ROOT / 'native/csol/server/scenario_active_skill.h',
               ROOT / 'native/csol/scenario/core/equipment.hpp', ROOT / 'native/csol/scenario/core/config.hpp',
-              sender, sender_header, sender_fixture, session, resource_fixture,
+              sender, sender_header, guard_header, sender_fixture, session, resource_fixture,
               ROOT / 'native/csol/scenario/core/scenario_upgrades.hpp', ROOT / 'native/csol/scenario/core/scenario_abilities.hpp', hud_fixture]
     before = [identity(path) for path in inputs]
     source = production.read_text('utf-8')
@@ -66,7 +67,7 @@ def main():
     sender_text = sender.read_text('utf-8')
     start = sender_text.index('namespace\n{')
     end = sender_text.index('bool CCSOLScenarioMessages::Register()', start)
-    actual_guard = sender_text[start:end]
+    actual_guard = guard_header.read_text('utf-8') + '\n' + sender_text[start:end]
     (output / 'actual_message_guard.inc').write_text(actual_guard, encoding='utf-8')
     start = sender_text.index('bool CCSOLScenarioMessages::SendActiveSkillCooldown(')
     end = sender_text.index('bool CCSOLScenarioMessages::SendMonsterKillChain(', start)

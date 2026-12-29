@@ -15,6 +15,7 @@
 int CSOL_AmmoCount(const CBasePlayer& player,int index){return player.m_rgAmmo[index];}
 void CSOL_SetAmmoCount(CBasePlayer& player,int index,int value){player.m_rgAmmo[index]=value;}
 CSOLWeaponDamageMode CSOL_CurrentWeaponDamageMode(CSOLWeaponDamageMode mode){return mode;}
+float CSOL_MasteryShotTime(const CBasePlayerWeapon&,float time){return time;}
 CCSOLBeamDamageConfig config;
 bool zombieHuman{};
 bool CSOL_ZombieHuman(CBasePlayer* player){return zombieHuman&&player&&player->IsAlive();}
@@ -27,6 +28,33 @@ void UTIL_PrecacheOtherWeapon(const char* name){CBeamGun gun;gun.pev->classname=
 int checks;
 void Check(bool value,const std::source_location at=std::source_location::current())
 {++checks;if(!value){std::cerr<<"FAIL beam entity line "<<at.line()<<'\n';std::exit(1);}}
+// The soul weapon is outside this fixture. Any accidental dispatch must fail.
+void CSOL_PackSoul(CBasePlayerWeapon&, weapon_data_s&) { std::abort(); }
+void CSOL_ResetSoul(CBasePlayerWeapon&, bool) { std::abort(); }
+
+int chargedShots{}, chargedTraces{};
+const CSOLAmmoEnchantShot* activeShot{};
+CSOLAmmoEnchantShot::CSOLAmmoEnchantShot(CBaseEntity* shooter, const Vector& source,
+    const CBasePlayerWeapon* weapon, int consumed)
+{
+    Check(!activeShot && shooter && weapon && weapon->m_pPlayer == shooter && !consumed);
+    Check((weapon->m_pPlayer->GetGunPosition() - source).Length() == 0);
+    activeShot = this;
+    ++chargedShots;
+}
+CSOLAmmoEnchantShot::~CSOLAmmoEnchantShot()
+{
+    Check(activeShot == this && chargedTraces == chargedShots);
+    activeShot = nullptr;
+}
+void CSOLAmmoEnchantShot::Trace(CBaseEntity* target, float raw,
+    const Vector& direction, const TraceResult* trace) const
+{
+    Check(activeShot == this && trace && raw > 0 && direction.Length() > 0);
+    Check(target == (trace->flFraction == 1 ? nullptr : CBaseEntity::Instance(trace->pHit)));
+    ++chargedTraces;
+}
+
 // Model the engine boundary: active input first, then one decay for each
 // inventory weapon (player.cpp pt_end). Advance owns only extension timers.
 void Tick(CBasePlayer& owner,CBeamGun& gun,float dt,int buttons=0)
@@ -124,7 +152,9 @@ void SwitchCooldowns()
         owner.m_afButtonPressed=IN_ATTACK|IN_ATTACK2;Tick(owner,gun,.01f,IN_ATTACK|IN_ATTACK2);
         owner.m_afButtonPressed=0;Tick(owner,gun,.31f);
         const int input=dive?IN_ATTACK2:IN_ATTACK;
+        const int before=chargedShots;
         Tick(owner,gun,.01f,input);
+        Check(!activeShot && chargedShots == before + (dive ? 0 : 1));
         const int mode=dive?4:3, phase=dive?1:0;
         const auto attacks=[&]{return std::count_if(effects.begin(),effects.end(),[&](auto& e){return e.mode==mode&&e.phase==phase;});};
         Check(attacks()==1);
@@ -141,6 +171,7 @@ void SwitchCooldowns()
         }
         while(gun.m_flNextPrimaryAttack>0)Tick(owner,gun,.01f,input);
         Check(attacks()==1);Tick(owner,gun,.01f,input);Check(attacks()==2);
+        Check(!activeShot && chargedShots == before + (dive ? 0 : 2));
         gun.Holster();owner.m_pActiveItem=nullptr;Tick(owner,gun,2.f);
         Check(gun.Deploy()&&gun.m_flNextPrimaryAttack==.1f); // No stale cooldown.
         gun.m_flNextPrimaryAttack=.7f;gun.m_flNextSecondaryAttack=.4f;
