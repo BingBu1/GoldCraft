@@ -484,8 +484,8 @@
             "comment": "全天随机尸潮。无需开启昼夜或阶段怪量，首只普通怪刷出时显示一次调侃提示。",
             "values": {
                 "horde_interval_seconds": {
-                    "value": 60,
-                    "comment": "从首次重复刷怪、上次抽样未命中或上次尸潮结束起计时，默认间隔 60 秒。"
+                    "value": 15,
+                    "comment": "从首次重复刷怪、上次抽样未命中或上次尸潮结束起计时，默认间隔 15 秒。"
                 },
                 "horde_probability": {
                     "value": 0.05,

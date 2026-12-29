@@ -30,7 +30,7 @@ void ScriptAndBlockedWave(std::map<std::string, std::string>& files)
     files["maps/zbs_wave_zs_deadend.cso"] = difficulty_test::Encrypt(
         "waveID,spawnPoint,startTime,endTime,intervalTime,zombi,zombiRatio,eventmessage\r\n"
         "1,1,0,1200,1,1,1,\r\n"
-        "1,2,61,61,0,1,1,\r\n");
+        "1,2,16,16,0,1,1,\r\n");
 }
 
 void RunHorde(std::string_view mode)
@@ -102,23 +102,23 @@ void RunHorde(std::string_view mode)
             if (auto* monster = pool.At(i); monster && pool.Borrowed(*monster))
                 monster->pev->origin = Vector(300 + float(i % 20) * 64, 200 + float(i / 20) * 64, 128);
         Require(pool.ActiveCount() == pool.CategoryCount(0), "this fixture only schedules ordinary monsters");
-        if (second == 39 || second % 30 == 0 || pool.ActiveCount() >= 199)
+        if (second == 39 || second % 15 == 0 || pool.ActiveCount() >= 199)
             std::cout << "elapsed=" << second << " active=" << pool.ActiveCount() << " draws=" << hordeDraws
                 << " tips=" << tips().size() << '\n';
     };
     if (mode == "dense")
     {
-        for (int i = 0; i < 60; ++i) tick(i);
+        for (int i = 0; i < 15; ++i) tick(i);
         Expect(pool.ActiveCount() == 39 && hordeDraws == 0 && tips().empty(), "six repeating rows share the normal cap");
-        tick(60);
+        tick(15);
         Expect(hordeDraws == 1 && tips().size() == 1 && pool.ActiveCount() == 45,
             "six simultaneous ordinary spawns use a single draw and tip");
-        for (int i = 61; i < 90; ++i) tick(i);
+        for (int i = 16; i < 45; ++i) tick(i);
         Expect(pool.ActiveCount() == 200 && tips().size() == 1 && hordeDraws == 1,
             "six real points reach 200 but never 201 in the default 30 seconds");
-        retire(199); tick(90);
+        retire(199); tick(45);
         Expect(pool.ActiveCount() == 199, "no horde refill at the default deadline");
-        retire(38); tick(91);
+        retire(38); tick(46);
         Expect(pool.ActiveCount() == 39, "one regular refill across six points");
         return;
     }
@@ -180,57 +180,69 @@ void RunHorde(std::string_view mode)
         return;
     }
     if (mode == "off") engine.Set("csol_custom_random_horde", "0");
+    if (mode == "override") engine.Set("csol_custom_horde_interval_seconds", "60");
     if (mode == "miss") hordeDraw = .05f;
-    for (int i = 0; i < 60; ++i) tick(i);
+    for (int i = 0; i < 15; ++i) tick(i);
     Expect(hordeDraws == 0 && tips().empty(), "no early draw, independent of the day/night clock");
-    if (mode != "blocked" && mode != "script" && mode != "expire") Expect(pool.ActiveCount() == 39, "regular waves reject ordinary number 40");
-    tick(60);
-    if (mode == "off" || mode == "miss")
+    tick(15);
+    if (mode == "off" || mode == "override" || mode == "miss")
     {
-        Expect(hordeDraws == (mode == "off" ? 0 : 1) && pool.ActiveCount() == 39 && tips().empty(),
-            "disabled or roll equal to five percent does not expand or announce");
+        const bool miss = mode == "miss";
+        for (int i = 16; i < 60; ++i)
+        {
+            Expect(hordeDraws == (miss ? (i - 1) / 15 : 0) && tips().empty(),
+                "disabled, override or exact five-percent boundary respects the next opportunity");
+            tick(i);
+        }
+        Expect(pool.ActiveCount() == 39 && tips().empty() && hordeDraws == (miss ? 3 : 0),
+            "regular waves stop at 39 and do not announce a miss");
+        hordeDraw = .049f;
+        tick(60);
+        const bool off = mode == "off";
+        Expect(hordeDraws == (off ? 0 : miss ? 4 : 1) && pool.ActiveCount() == (off ? 39 : 40) &&
+            tips().size() == (off ? 0 : 1), "fourth default draw or first manual draw at 60 seconds");
         return;
     }
-    Expect(hordeDraws == 1, "one chance at sixty seconds with both time and population disabled");
+    Expect(hordeDraws == 1, "one chance at fifteen seconds with both time and population disabled");
     if (mode == "script")
     {
-        tick(61);
+        tick(16);
         Expect(pool.ActiveCount() == 2 && tips().empty(), "a one-shot on the other point is not a horde spawn");
-        retire(0); tick(62);
+        retire(0); tick(17);
         Expect(pool.ActiveCount() == 1 && tips().size() == 1, "only the repeating row announces the horde");
         return;
     }
     if (mode == "expire")
     {
-        for (int i = 61; i <= 90; ++i) tick(i);
-        retire(0); tick(91);
+        for (int i = 16; i <= 45; ++i) tick(i);
+        retire(0); tick(46);
         Expect(pool.ActiveCount() == 1 && tips().empty(), "expiry cancels an entirely blocked announcement");
-        tick(149);
+        tick(59);
         Expect(hordeDraws == 1 && tips().empty(), "skipped frames do not draw immediately");
-        tick(150);
+        tick(60);
         Expect(hordeDraws == 2 && tips().empty(), "a second event waits behind the blocked point");
-        engine.Set("csol_custom_random_horde","0"); retire(0);tick(151);
+        engine.Set("csol_custom_random_horde","0"); retire(0);tick(61);
         Expect(hordeDraws == 2 && tips().empty(), "disabling cancels a blocked second event");
-        engine.Set("csol_custom_random_horde","1");tick(152);tick(211);
+        engine.Set("csol_custom_random_horde","1");tick(62);tick(76);
         Expect(hordeDraws == 2 && tips().empty(), "re-enabling starts a fresh interval");
-        retire(0);tick(212);
+        retire(0);tick(77);
         Expect(hordeDraws == 3 && tips().size() == 1, "a new event runs after re-enabled cooldown");
         return;
     }
     if (mode == "blocked")
     {
         Expect(pool.ActiveCount() == 1 && tips().empty(), "a blocked spawn cannot announce a horde");
-        retire(0); tick(61);
+        retire(0); tick(16);
         Expect(pool.ActiveCount() == 1 && tips().size() == 1, "announce the first successful spawn after quota returns");
-        tick(62);
+        tick(17);
         Expect(tips().size() == 1 && hordeDraws == 1, "no second tip while the point is full");
         return;
     }
-    Expect(pool.ActiveCount() == 40 && tips().size() == 1, "the first real horde spawn is announced");
+    Expect(pool.ActiveCount() == 16 && tips().size() == 1, "the first real horde spawn is announced");
     if (mode == "full")
     {
         engine.Set("csol_custom_horde_duration_seconds", "240");
-        for (int i = 61; i <= 222; ++i) tick(i);
+        for (int i = 16; i <= 222; ++i) tick(i);
         Expect(pool.ActiveCount() == 200 && hordeDraws == 1 && tips().size() == 1,
             "200 real wave spawns, no 201st and no repeated tip");
         engine.Set("csol_custom_random_horde", "0"); tick(223);
@@ -241,15 +253,15 @@ void RunHorde(std::string_view mode)
         Expect(pool.ActiveCount() == 39, "ordinary refill resumes below the original cap");
         return;
     }
-    for (int i = 61; i < 90; ++i) tick(i);
-    Expect(pool.ActiveCount() == 69 && tips().size() == 1, "all thirty seconds use authored wave cadence");
-    tick(90);
-    Expect(pool.ActiveCount() == 69, "at exact expiry over-limit survivors remain, with no new borrow");
-    retire(38); tick(91);
+    for (int i = 16; i < 45; ++i) tick(i);
+    Expect(pool.ActiveCount() == 45 && tips().size() == 1, "all thirty seconds use authored wave cadence");
+    tick(45);
+    Expect(pool.ActiveCount() == 45, "at exact expiry over-limit survivors remain, with no new borrow");
+    retire(38); tick(46);
     Expect(pool.ActiveCount() == 39, "natural deaths restore ordinary refill");
-    tick(149);
-    Expect(tips().size() == 1 && hordeDraws == 1, "another draw waits sixty seconds from expiry");
-    tick(150);
+    tick(59);
+    Expect(tips().size() == 1 && hordeDraws == 1, "another draw waits fifteen seconds from expiry");
+    tick(60);
     const auto lines = tips();
     Expect(pool.ActiveCount() == 40 && hordeDraws == 2 && lines.size() == 2 && lines[0] != lines[1],
         "the next event has one different joke");
@@ -263,7 +275,7 @@ int main(int argc, char** argv)
         sdk_test::Require(argc == 2, "one horde SDK group");
         const std::string_view mode(argv[1]);
         sdk_test::Require(mode == "default" || mode == "off" || mode == "miss" || mode == "phases" ||
-            mode == "full" || mode == "blocked" || mode == "script" || mode == "expire" || mode == "dense" ||
+            mode == "full" || mode == "override" || mode == "blocked" || mode == "script" || mode == "expire" || mode == "dense" ||
             mode == "rotation", "known horde SDK group");
         RunHorde(mode);
     }

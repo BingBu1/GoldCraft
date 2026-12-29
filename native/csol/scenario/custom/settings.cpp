@@ -97,7 +97,7 @@ constexpr std::array<SettingDescriptor, SettingCount> SettingRows{{
     {Setting::DuskZombieBase, Feature::ZombiePopulation, "dusk_zombie_base", "csol_custom_dusk_zombie_base", "黄昏普通怪基础上限。", ValueType::Integer, 0, 4096, {}, Scope::Immediate},
     {Setting::NightZombieBase, Feature::ZombiePopulation, "night_zombie_base", "csol_custom_night_zombie_base", "永夜普通怪基础上限。", ValueType::Integer, 0, 4096, {}, Scope::Immediate},
     {Setting::ZombiesPerPlayer, Feature::ZombiePopulation, "zombies_per_player", "csol_custom_zombies_per_player", "每位已加入战斗队伍的真人增加的普通怪上限。", ValueType::Integer, 0, 4096, {}, Scope::Immediate},
-    {Setting::HordeIntervalSeconds, Feature::RandomHorde, "horde_interval_seconds", "csol_custom_horde_interval_seconds", "从首次重复刷怪、上次抽样未命中或上次尸潮结束起计时，默认间隔 60 秒。", ValueType::Real, .001, 86400, 60, Scope::Immediate},
+    {Setting::HordeIntervalSeconds, Feature::RandomHorde, "horde_interval_seconds", "csol_custom_horde_interval_seconds", "从首次重复刷怪、上次抽样未命中或上次尸潮结束起计时，默认间隔 15 秒。", ValueType::Real, .001, 86400, 15, Scope::Immediate},
     {Setting::HordeProbability, Feature::RandomHorde, "horde_probability", "csol_custom_horde_probability", "每次抽样触发概率，取值 0 至 1，默认 0.05（5%）。", ValueType::Real, 0, 1, 0.05, Scope::Immediate},
     {Setting::HordeDurationSeconds, Feature::RandomHorde, "horde_duration_seconds", "csol_custom_horde_duration_seconds", "每次尸潮持续秒数，默认 30 秒。结束后保留存活怪物。", ValueType::Real, .001, 86400, 30, Scope::Immediate},
     {Setting::DamageRefundMaximumPerMonster, Feature::DamageRefundCap, "damage_refund_max_per_monster", "csol_custom_damage_refund_max_per_monster", "每player-victim组合累计CS金钱上限，怪物新租约是新额度。GoldCraft自定义默认，非CSOL原值。", ValueType::Integer, 0, 32000, 1000, Scope::NextMapSession},
@@ -324,37 +324,50 @@ bool ReadCofStartWeights(const rapidjson::Value& object, Draft& draft, Error& er
     }
     return true;
 }
-// Old installations wrote out an inactive placeholder before chances could
-// be configured. Recognize only those complete, untouched generated groups.
-// The normal parser still validates every field and rejects duplicates.
+// Recognize only complete generated groups. R13b through R14f wrote the 60-second
+// default into every save. Its old comment distinguishes that template from
+// a deliberate selection of 60 seconds after upgrading. Earlier placeholders
+// had no configured chance. The caller still rejects extra or duplicate fields.
 bool LegacyHordeTemplate(const rapidjson::Value& group)
 {
-    if (group["enabled"].GetBool()) return false;
     const auto& values = group["values"];
     if (!values.IsObject() || (values.MemberCount() != 3 && values.MemberCount() != 4)) return false;
     const auto& comment = group["comment"];
     const std::string_view title(comment.GetString(), comment.GetStringLength());
-    const bool early = title == "随机尸潮；间隔、0到1概率和持续时间必须明确。";
-    if (!early && title != "永夜随机尸潮；阶段怪量开启后，尸潮期间放宽普通怪上限。") return false;
-    const auto matches = [&](const char* name, std::string_view description, bool extra = false)
+    const auto matches = [&](Setting id, std::optional<double> expected, std::string_view description = {})
     {
-        const auto it = values.FindMember(name);
-        if (it == values.MemberEnd()) return extra && values.MemberCount() == 3;
+        const auto& setting = SettingRows[static_cast<std::size_t>(id)];
+        if (description.empty()) description = setting.comment;
+        const auto it = values.FindMember(setting.key.data());
+        if (it == values.MemberEnd()) return false;
         const auto& leaf = it->value;
         if (!leaf.IsObject() || !leaf.HasMember("value") || !leaf.HasMember("comment") ||
             !leaf["comment"].IsString()) return false;
         const auto& number = leaf["value"];
         const auto& text = leaf["comment"];
-        return (extra ? number.IsInt() && number.GetInt() == 8 : number.IsNull()) &&
-            std::string_view(text.GetString(), text.GetStringLength()) == description;
+        if (std::string_view(text.GetString(), text.GetStringLength()) != description) return false;
+        if (!expected) return number.IsNull();
+        return number.IsNumber() && (setting.type != ValueType::Integer || number.IsInt()) &&
+            number.GetDouble() == *expected;
     };
-    return matches("horde_interval_seconds", early ? "随机尸潮抽样间隔秒数，必须为正。" :
+    if (group["enabled"].GetBool())
+    {
+        return values.MemberCount() == 4 && title == FeatureRows[static_cast<std::size_t>(Feature::RandomHorde)].comment &&
+            matches(Setting::HordeIntervalSeconds, 60, "从首次重复刷怪、上次抽样未命中或上次尸潮结束起计时，默认间隔 60 秒。") &&
+            matches(Setting::HordeProbability, 0.05) &&
+            matches(Setting::HordeDurationSeconds, 30) &&
+            matches(Setting::HordeExtraZombies, 200);
+    }
+    const bool early = title == "随机尸潮；间隔、0到1概率和持续时间必须明确。";
+    if (!early && title != "永夜随机尸潮；阶段怪量开启后，尸潮期间放宽普通怪上限。") return false;
+    return matches(Setting::HordeIntervalSeconds, {}, early ? "随机尸潮抽样间隔秒数，必须为正。" :
                "永夜首次重复刷怪、上次未触发或上次尸潮结束后的抽样间隔，单位秒。") &&
-        matches("horde_probability", early ? "每次抽样尸潮概率，0到1而非百分整数。" :
+        matches(Setting::HordeProbability, {}, early ? "每次抽样尸潮概率，0到1而非百分整数。" :
                "每次抽样尸潮概率，取值0至1。") &&
-        matches("horde_duration_seconds", early ? "单次尸潮持续秒数，必须为正。" :
+        matches(Setting::HordeDurationSeconds, {}, early ? "单次尸潮持续秒数，必须为正。" :
                "单次尸潮放宽普通怪上限的持续秒数。") &&
-        matches("horde_extra_zombies", "尸潮期间增加的普通怪上限，默认8；仍受地图普通怪池限制。", true);
+        (values.MemberCount() == 3 || matches(Setting::HordeExtraZombies, 8,
+            "尸潮期间增加的普通怪上限，默认8；仍受地图普通怪池限制。"));
 }
 
 bool ReadGrouped(const rapidjson::Value& object, int format, Draft& draft, Error& error)

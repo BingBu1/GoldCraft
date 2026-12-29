@@ -208,12 +208,54 @@ void HordeSettings()
 {
     const auto defaults = [](const SnapshotPtr& s)
     {
-        Check(s->Enabled(Feature::RandomHorde) && s->Number(Setting::HordeIntervalSeconds) == 60 &&
+        Check(s->Enabled(Feature::RandomHorde) && s->Number(Setting::HordeIntervalSeconds) == 15 &&
             s->Number(Setting::HordeProbability) == .05 && s->Number(Setting::HordeDurationSeconds) == 30 &&
             s->Integer(Setting::HordeExtraZombies) == 200, "horde defaults are independent and usable");
     };
     defaults(Read(Document()));
     defaults(Read(Grouped({})));
+    // R13b through R14f serialized all four values, even without an admin edit.
+    const std::string former = R"({"version":7,"features":{"random_horde":{"enabled":true,
+        "comment":"全天随机尸潮。无需开启昼夜或阶段怪量，首只普通怪刷出时显示一次调侃提示。","values":{
+        "horde_interval_seconds":{"value":60,"comment":"从首次重复刷怪、上次抽样未命中或上次尸潮结束起计时，默认间隔 60 秒。"},
+        "horde_probability":{"value":0.05,"comment":"每次抽样触发概率，取值 0 至 1，默认 0.05（5%）。"},
+        "horde_duration_seconds":{"value":30,"comment":"每次尸潮持续秒数，默认 30 秒。结束后保留存活怪物。"},
+        "horde_extra_zombies":{"value":200,"comment":"尸潮期增加的普通怪额度，波次怪合计最多 200 只。默认放宽至上限，仍按地图点位和节奏刷怪。"}}}}})";
+    const auto change = [&](std::string_view oldText, std::string_view newText)
+    {
+        auto text = former;
+        text.replace(text.find(oldText), oldText.size(), newText);
+        return Read(text);
+    };
+    const auto upgraded = Read(former);
+    defaults(upgraded);
+    defaults(Read(Serialize(*upgraded)));
+    Check(upgraded->Comment(Setting::HordeIntervalSeconds).find("15 秒") != std::string_view::npos,
+        "the new interval is documented on the next save");
+    const auto oldOff = change("true", "false");
+    Check(!oldOff->Enabled(Feature::RandomHorde) && oldOff->Number(Setting::HordeIntervalSeconds) == 60,
+        "an explicitly disabled former group stays disabled with its old interval");
+    Check(change("60,", "12.5,")->Number(Setting::HordeIntervalSeconds) == 12.5,
+        "custom fractional interval is preserved");
+    Check(change("0.05,", "0.10,")->Number(Setting::HordeIntervalSeconds) == 60 &&
+        change("30,", "45,")->Number(Setting::HordeIntervalSeconds) == 60 &&
+        change("200,", "80,")->Number(Setting::HordeIntervalSeconds) == 60 &&
+        change("全天随机尸潮", "自定尸潮")->Number(Setting::HordeIntervalSeconds) == 60 &&
+        change("默认 30 秒", "服主设定")->Number(Setting::HordeIntervalSeconds) == 60 &&
+        change("默认间隔 60 秒", "保留间隔")->Number(Setting::HordeIntervalSeconds) == 60,
+        "custom values or notes disqualify an old group from the automatic change");
+    Check(Read(Grouped(R"("random_horde":{"enabled":true,"comment":"","values":{
+        "horde_interval_seconds":{"value":60,"comment":""}}})"))->Number(Setting::HordeIntervalSeconds) == 60 &&
+        Read(Document({}, R"("horde_interval_seconds":60)"))->Number(Setting::HordeIntervalSeconds) == 60,
+        "partial and flat explicit intervals remain authoritative");
+    Draft reset(*upgraded); Error editError; SnapshotPtr saved;
+    Require(reset.Set(Setting::HordeIntervalSeconds, 60, editError) && reset.Finish(saved, editError),
+        "admin may reselect the old interval");
+    Check(Read(Serialize(*saved))->Number(Setting::HordeIntervalSeconds) == 60,
+        "a deliberate return to sixty seconds survives reopening");
+    auto invalid = former;
+    invalid.replace(invalid.find("200,"), 4, "200.0,");
+    Reject(invalid, "an integer field still rejects a fractional JSON representation");
     const std::string legacy = Grouped(R"("random_horde":{"enabled":false,
         "comment":"永夜随机尸潮；阶段怪量开启后，尸潮期间放宽普通怪上限。","values":{
         "horde_interval_seconds":{"value":null,"comment":"永夜首次重复刷怪、上次未触发或上次尸潮结束后的抽样间隔，单位秒。"},
