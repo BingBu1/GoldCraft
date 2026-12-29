@@ -17,6 +17,9 @@ constexpr unsigned BonusForTicket(int ticket)
     return ticket >= 1 && ticket <= 4 ? static_cast<unsigned>(ticket) : 0;
 }
 
+// 1000 base coins plus the configured point-gold bonus (at most 15%).
+inline constexpr int MaxPickupCoins = 1150;
+
 enum class PickupSource { Personal, RoadSupply };
 enum class PickupState { Saving, Saved, Failed };
 

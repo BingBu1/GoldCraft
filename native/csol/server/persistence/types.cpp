@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "types.hpp"
+#include "../custom/loot_coin_storage.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -59,10 +60,22 @@ bool Request::Valid()const{
     if(operation==Operation::Snapshot)return amount==0&&!reference.Valid()&&(asset.empty()||ValidAsset(asset));
     if(amount<=0||amount>MaximumBalance)return false;
     if(operation==Operation::CreditCoins)
-        return !reference.Valid() && (asset.empty() || (amount<=1000 &&
+        return !reference.Valid() && (asset.empty() || (amount<=scenario::loot::MaxPickupCoins &&
             (asset=="csol_item_258" || asset=="csol_item_259" || asset=="csol_item_260" || asset=="csol_item_300")));
+    if(operation==Operation::DebitCoins)return asset.empty()&&!reference.Valid();
+    if(operation==Operation::RefundCoinDebit)return asset.empty()&&reference.Valid()&&reference!=event;
     if(operation==Operation::CreditItem||operation==Operation::DebitItem)return ValidAsset(asset)&&!reference.Valid();
     return operation==Operation::RefundDebit&&ValidAsset(asset)&&reference.Valid()&&reference!=event;
+}
+Request Request::CoinRefund()const{
+    if(operation!=Operation::DebitCoins||!Valid())return {};
+    auto refund=*this;
+    refund.operation=Operation::RefundCoinDebit;
+    refund.reference=event;
+    // EventId::Generate creates UUIDv4. Switching to the v8 namespace
+    // preserves all random bits and keeps refunds disjoint from new debits.
+    refund.event.bytes[6]^=0xc0;
+    return refund;
 }
 bool Request::SameMutation(const Request& other)const{
     return ledger==other.ledger&&event==other.event&&reference==other.reference&&account==other.account&&
@@ -70,7 +83,7 @@ bool Request::SameMutation(const Request& other)const{
 }
 ClaimResult EffectClaims::Claim(const Notice& notice,const Identities& identities){
     if(notice.kind!=NoticeKind::Finished||notice.recovered||
-        notice.request.operation!=Operation::DebitItem||notice.reply.outcome!=Outcome::Applied)return ClaimResult::Invalid;
+        !notice.request.Debit()||notice.reply.outcome!=Outcome::Applied)return ClaimResult::Invalid;
     auto index=EventHash{}(notice.request.event)%Capacity;
     for(std::size_t n=0;n<Capacity;++n,index=(index+1)%Capacity){
         if(claims_[index]==notice.request.event)return ClaimResult::Duplicate;

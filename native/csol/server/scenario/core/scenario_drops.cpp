@@ -789,7 +789,7 @@ std::optional<int> CCSOLScenarioDrops::CreditLocal(CBasePlayer& player, int amou
     auto& row = m_coins[state->slot];
     if (row.generation != state->generation) row = {state->generation};
     constexpr std::int64_t BalanceCap = 9'000'000'000'000'000LL;
-    const int credited = static_cast<int>(std::min<std::int64_t>(amount, BalanceCap - row.amount));
+    const int credited = static_cast<int>(std::min<std::int64_t>(amount, BalanceCap - row.amount - row.reserved));
     row.amount += credited;
     return credited;
 }

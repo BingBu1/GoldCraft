@@ -26,12 +26,14 @@ Request Mutation(unsigned id,Operation operation=Operation::CreditItem){
 struct Memory {
     std::atomic<bool> online{true},lostReply{},entered{},hold{};
     std::atomic<unsigned> calls{};
+    bool coinDebit{true};
     std::int64_t quantity{},coins{},revision{};
     std::map<std::string,std::pair<Request,Reply>> events;
 };
 class FakeStore final:public Store {
 public:
     explicit FakeStore(std::shared_ptr<Memory> memory):memory_(std::move(memory)){}
+    bool SupportsCoinDebit() const override {return memory_->coinDebit && memory_->online;}
     Reply Execute(const Request& request,std::stop_token stop)override{
         ++memory_->calls;memory_->entered=true;
         while(memory_->hold&&!stop.stop_requested())std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -43,6 +45,16 @@ public:
         }
         Reply reply{Outcome::Applied};
         if(request.operation==Operation::CreditCoins)memory_->coins+=request.amount;
+        else if(request.operation==Operation::DebitCoins){
+            if(memory_->coins<request.amount)reply.outcome=Outcome::Insufficient;
+            else memory_->coins-=request.amount;
+        }
+        else if(request.operation==Operation::RefundCoinDebit){
+            const auto source=memory_->events.find(request.reference.Text());
+            if(source==memory_->events.end() || source->second.second.outcome!=Outcome::Applied ||
+                !source->second.first.CoinRefund().SameMutation(request))reply.outcome=Outcome::Invalid;
+            else memory_->coins+=request.amount;
+        }
         else if(request.operation==Operation::CreditItem)memory_->quantity+=request.amount;
         else if(request.operation==Operation::DebitItem){
             if(memory_->quantity<request.amount)reply.outcome=Outcome::Insufficient;
@@ -255,11 +267,135 @@ void WorkerCases(const std::filesystem::path& root){
             (restored[1].event==Id(8)||restored[1].event==Id(9)),"shutdown retains original event identities");
     }
 }
+void CoinCases(const std::filesystem::path& root){
+    const auto path=root/"coins";
+    auto debit=Mutation(200,Operation::DebitCoins);debit.amount=40;
+    Check(!debit.Valid(),"coin debit rejects an item");
+    debit.asset.clear();debit.event=*EventId::Generate();
+    Check(debit.Valid()&&debit.Debit()&&!debit.Reward(),"coin debit shares gameplay disposition contract");
+    const auto refund=debit.CoinRefund();
+    Check(refund.Valid()&&!refund.Debit()&&!refund.Reward()&&refund.operation==Operation::RefundCoinDebit&&
+        refund.event!=debit.event&&refund.reference==debit.event&&refund.SameMutation(debit.CoinRefund())&&
+        refund.owner==debit.owner&&refund.event.bytes[6]>>4==8,"stable refund id and original identity");
+    auto bad=debit;bad.reference=refund.event;
+    Check(!bad.Valid()&&!bad.CoinRefund().Valid(),"debit cannot reference another event");
+    bad=refund;bad.asset="csol_item_260";Check(!bad.Valid(),"refund rejects an item");
+    bad=refund;bad.reference={};Check(!bad.Valid(),"refund requires the original debit");
+    bad=refund;bad.reference=refund.event;Check(!bad.Valid(),"no self compensation");
+    bad=debit;bad.amount=0;Check(!bad.Valid(),"price must be positive");
+    bad=debit;bad.amount=MaximumBalance+1;Check(!bad.Valid(),"out of range price");
+    {
+        Journal journal(root/"pair",debit.ledger);
+        std::vector<Request> records;
+        Check(journal.Open()&&journal.Put(debit)&&journal.Put(refund)&&journal.Load(records)&&records.size()==2,
+            "both operations survive the original on-disk format");
+        for(const auto& stored:records)Check(stored.owner==Owner{}&&
+            stored.SameMutation(stored.Debit()?debit:refund),"journal persists no gameplay identity");
+    }
+    const auto memory=std::make_shared<Memory>();memory->coins=100;memory->coinDebit=false;
+    {
+        Worker legacy(path,debit.ledger,std::make_unique<FakeStore>(memory));
+        Until([&]{return legacy.State()==WorkerState::Ready;},"legacy check");
+        Check(!legacy.SupportsCoinDebit()&&legacy.Submit(debit)==Submission::NotReady&&!memory->calls,
+            "non-migrated store never receives coin debits");
+    }
+    memory->coinDebit=true;
+    {
+        Worker worker(path,debit.ledger,std::make_unique<FakeStore>(memory));
+        Until([&]{return worker.State()==WorkerState::Ready;},"coin wallet startup");
+        bad=debit;bad.owner.life=0;Check(worker.Submit(bad)==Submission::NotReady,"life required");
+        bad=debit;bad.ledger=Id(66);Check(worker.Submit(bad)==Submission::Invalid,"wrong ledger rejected");
+        Until([&]{return worker.Submit(debit)==Submission::Queued;},"first coin debit");
+        const auto spent=Receive(worker,NoticeKind::Finished,Outcome::Applied);
+        Check(spent.effectEligible&&!spent.reply.replayed&&spent.reply.coins==60,"one fresh gameplay permit");
+        Identities ids;EffectClaims claims;
+        Check(ids.Approve(1,30,10,Account,false,false,false)&&ids.Life(1,30,10,20),"verified buyer");
+        ids.Disconnect(1,30,10);
+        Check(claims.Claim(spent,ids)==ClaimResult::Stale,"disconnected buyer never receives order");
+        Until([&]{return worker.RefundCoinDebit(debit.event);},"compensate stale order");
+        const auto paid=Receive(worker,NoticeKind::Finished,Outcome::Applied);
+        Check(!paid.effectEligible&&paid.request.SameMutation(refund)&&paid.reply.coins==100,
+            "refund restores the exact price and carries no permit");
+        Until([&]{return worker.Submit(debit)==Submission::Queued;},"duplicate while awaiting refund ack");
+        const auto duplicate=Receive(worker,NoticeKind::Finished,Outcome::Applied);
+        Check(!duplicate.effectEligible&&duplicate.request.SameMutation(refund)&&duplicate.reply.replayed,
+            "a refund receipt cannot be reclassified as a second debit");
+        // Lose the final acknowledgement. The original debit stays durable.
+    }
+    {
+        Worker worker(path,debit.ledger,std::make_unique<FakeStore>(memory));
+        const auto original=Receive(worker,NoticeKind::Finished,Outcome::Applied);
+        Check(original.recovered&&!original.effectEligible&&original.reply.replayed&&
+            original.request.owner==Owner{}&&original.request.SameMutation(debit),"unclaimed order survives restart");
+        Until([&]{return worker.RefundCoinDebit(original.request.event);},"reconcile after restart");
+        const auto replay=Receive(worker,NoticeKind::Finished,Outcome::Applied);
+        Check(replay.recovered&&!replay.effectEligible&&replay.reply.replayed&&replay.reply.coins==100&&
+            replay.request.SameMutation(refund),"restart reuses one compensation key");
+        Until([&]{return worker.Acknowledge(debit.event);},"acknowledge recovered debit");
+        Until([&]{return !worker.Pending();},"refund retired");
+        Check(memory->coins==100&&memory->events.size()==2,"two events and zero net spend");
+        auto unknown=debit;unknown.event=*EventId::Generate();memory->lostReply=true;
+        Until([&]{return worker.Submit(unknown)==Submission::Queued;},"transaction with lost reply");
+        const auto failed=Receive(worker,NoticeKind::Finished,Outcome::Unavailable);
+        Check(failed.reply.commitUnknown&&!failed.effectEligible,"failed purchase releases the game lock");
+        const auto event=path/(unknown.event.Text()+".pending");
+        Check(std::filesystem::exists(event),"unknown commit held for replay");
+        worker.CheckNow();
+        const auto recovered=Receive(worker,NoticeKind::Finished,Outcome::Applied);
+        Check(recovered.reply.replayed&&!recovered.effectEligible&&!recovered.recovered,
+            "lost reply cannot subsequently grant the failed order");
+        memory->lostReply=true;
+        Until([&]{return worker.RefundCoinDebit(unknown.event);},"refund after lost debit reply");
+        const auto suspense=Receive(worker,NoticeKind::Finished,Outcome::Unavailable);
+        Check(suspense.request.SameMutation(unknown.CoinRefund())&&suspense.reply.commitUnknown&&
+            std::filesystem::exists(event),"lost refund reply retains debit journal");
+        worker.CheckNow();
+        const auto settled=Receive(worker,NoticeKind::Finished,Outcome::Applied);
+        Check(settled.reply.replayed&&settled.request.SameMutation(unknown.CoinRefund())&&
+            settled.reply.coins==100,"lost refund reply resolves exactly once");
+        Until([&]{return worker.Acknowledge(unknown.event);},"acknowledge compensated lost response");
+        Until([&]{return !worker.Pending();},"lost response retired");
+        Check(memory->coins==100&&memory->events.size()==4&&!std::filesystem::exists(event),
+            "no double refund after loss in both directions");
+        auto expensive=debit;expensive.event=*EventId::Generate();expensive.amount=101;
+        Until([&]{return worker.Submit(expensive)==Submission::Queued;},"overdraft submitted");
+        const auto denied=Receive(worker,NoticeKind::Finished,Outcome::Insufficient);
+        Check(!denied.effectEligible&&denied.reply.coins==100,"insufficient purchase has no permit or debit");
+        Until([&]{return worker.Acknowledge(expensive.event);},"acknowledge insufficient");
+        Until([&]{return !worker.Pending();},"insufficient retired");
+        auto offline=debit;offline.event=*EventId::Generate();memory->online=false;
+        Until([&]{return worker.Submit(offline)==Submission::Queued;},"lost connection before execution");
+        const auto unsent=Receive(worker,NoticeKind::Finished,Outcome::Unavailable);
+        Check(!unsent.reply.commitUnknown&&!unsent.effectEligible,"known unexecuted order fails closed");
+        Check(worker.SupportsEnhancedPickup()&&!worker.SupportsCoinDebit(),
+            "outage blocks spending but preserves the verified enhanced pickup limit");
+        Until([&]{return !worker.Pending();},"unexecuted order retired");
+        Check(memory->coins==100&&memory->events.size()==5,"unexecuted order never charged");
+    }
+    memory->online=true;
+    {
+        Worker worker(path,debit.ledger,std::make_unique<FakeStore>(memory));
+        Identities ids;EffectClaims claims;
+        Check(ids.Approve(1,30,10,Account,false,false,false)&&ids.Life(1,30,10,20),"approved rebuyer");
+        auto order=debit;order.event=*EventId::Generate();
+        for(const bool first:{true,false}){
+            Until([&]{return worker.Submit(order)==Submission::Queued;},"replayed delivered charge");
+            const auto notice=Receive(worker,NoticeKind::Finished,Outcome::Applied);
+            Check(notice.reply.coins==60&&notice.effectEligible==first&&notice.reply.replayed!=first,
+                "replayed delivered charge cannot create a second gameplay permit");
+            Check(claims.Claim(notice,ids)==(first?ClaimResult::Granted:ClaimResult::Duplicate),
+                "previously claimed charge identified across acknowledgement");
+            Until([&]{return worker.Acknowledge(order.event);},"retire delivered order");
+            Until([&]{return !worker.Pending();},"delivered order leaves no durable replay");
+        }
+        Check(memory->coins==60&&memory->events.size()==6,"delivery replay cannot undo a grant");
+    }
+}
 int wmain(int argc,wchar_t** argv){
     try{if(argc!=2)throw std::runtime_error("Provide a NEW workspace test-output directory");
         const auto root=std::filesystem::absolute(argv[1]);if(std::filesystem::exists(root))throw std::runtime_error("Refuse existing output");
         std::filesystem::create_directories(root);IdentitiesAndClaims();JournalCases(root);LedgerCases(root);
-        ReconnectCases(root);WorkerCases(root);
+        ReconnectCases(root);WorkerCases(root);CoinCases(root);
         std::cout<<"persistence controlled-boundary tests: "<<checks<<" passed\n";return 0;
     }catch(const std::exception& error){std::cerr<<"FAIL "<<checks<<": "<<error.what()<<'\n';return 1;}
 }

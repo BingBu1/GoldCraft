@@ -14,6 +14,8 @@ Submission Worker::Submit(Request request){
     if(state_!=WorkerState::Ready)return Submission::NotReady;
     const auto last=lastOutcome_.load();
     if(last==Outcome::WrongLedger || last==Outcome::Invalid)return Submission::NotReady;
+    if (request.operation==Operation::DebitCoins && (!request.owner.life ||
+        !SupportsCoinDebit() || last==Outcome::Unavailable)) return Submission::NotReady;
     std::unique_lock lock(mutex_,std::try_to_lock);if(!lock.owns_lock()||requests_.size()>=QueueLimit)return Submission::Busy;
     if(thread_.get_stop_token().stop_requested())return Submission::Stopped;
     try{requests_.push_back(std::move(request));}catch(...){return Submission::Busy;}
@@ -23,10 +25,12 @@ std::optional<Notice> Worker::Poll(){
     std::unique_lock lock(mutex_,std::try_to_lock);if(!lock.owns_lock()||notices_.empty())return{};
     Notice notice=std::move(notices_.front());notices_.pop_front();wake_.notify_all();return notice;
 }
-bool Worker::Acknowledge(const EventId& event){
-    if(!event.Valid())return false;std::unique_lock lock(mutex_,std::try_to_lock);
+bool Worker::Acknowledge(const EventId& event){ return Resolve({event,false}); }
+bool Worker::RefundCoinDebit(const EventId& event){ return Resolve({event,true}); }
+bool Worker::Resolve(Disposition action){
+    if(!action.event.Valid())return false;std::unique_lock lock(mutex_,std::try_to_lock);
     if(!lock.owns_lock()||thread_.get_stop_token().stop_requested()||acknowledgements_.size()>=QueueLimit)return false;
-    try{acknowledgements_.push_back(event);}catch(...){return false;}
+    try{acknowledgements_.push_back(action);}catch(...){return false;}
     wake_.notify_all();return true;
 }
 void Worker::Publish(Notice notice,std::stop_token stop){
@@ -34,10 +38,41 @@ void Worker::Publish(Notice notice,std::stop_token stop){
     if(!wake_.wait(lock,stop,[&]{return notices_.size()<QueueLimit;}))return;
     notices_.push_back(std::move(notice));
 }
-void Worker::RetireAcknowledged(const std::deque<EventId>& acknowledged){
-    for(const auto& id:acknowledged){
-        const auto it=pending_.find(id);
-        if(it!=pending_.end()&&it->second.finished&&journal_.Erase(id))pending_.erase(it);
+void Worker::RetireAcknowledged(const std::deque<Disposition>& acknowledged){
+    for(const auto& action:acknowledged){
+        const auto it=pending_.find(action.event);
+        if(it==pending_.end()||!it->second.finished)continue;
+        auto& work=it->second;
+        if(action.refund){
+            if(!work.refunding && work.request.operation==Operation::DebitCoins &&
+                work.reply.outcome==Outcome::Applied){
+                // Keep the debit as the single durable source of truth. This
+                // also allows refunds with a full outbox and no live Owner.
+                work.refunding=true;
+                work.finished=work.failedNotice=false;
+            }
+            continue;
+        }
+        if((!work.refunding||work.reply.outcome==Outcome::Applied) && journal_.Erase(action.event))
+            pending_.erase(it);
+    }
+}
+void Worker::ReleaseCoinWaiters(std::stop_token stop){
+    for(auto it=pending_.begin();it!=pending_.end()&&!stop.stop_requested();){
+        auto& work=it->second;
+        if(work.request.operation!=Operation::DebitCoins || work.finished || work.refunding ||
+            work.recovered || work.failedNotice){ ++it; continue; }
+        // An unrelated transaction or a failed probe can put the database
+        // offline before this order gets its own first attempt. Never leave
+        // the player waiting behind the entire journal on such an outage.
+        work.failedNotice=true;
+        Publish({work.request,{Outcome::Unavailable,0,0,0,false,work.reply.commitUnknown},
+            NoticeKind::Finished,false,false},stop);
+        if(!work.reply.commitUnknown){
+            work.finished=true;
+            if(journal_.Erase(work.request.event)){ it=pending_.erase(it); continue; }
+        }
+        ++it;
     }
 }
 // The gameplay owner can finish a debit while another request is blocked.
@@ -46,7 +81,7 @@ void Worker::RetireAcknowledged(const std::deque<EventId>& acknowledged){
 // Persist queued rewards without waiting for a DB or another game frame.
 void Worker::FinishQueuedWork(){
     std::deque<Request> remaining;
-    std::deque<EventId> acknowledged;
+    std::deque<Disposition> acknowledged;
     {
         std::unique_lock lock(mutex_);
         remaining.swap(requests_);
@@ -74,7 +109,7 @@ void Worker::Run(std::stop_token stop){
         bool retryCheck=false;
         auto nextAttempt=std::chrono::steady_clock::now();
         while(!stop.stop_requested()){
-            std::deque<Request> incoming;std::deque<EventId> acknowledged;
+            std::deque<Request> incoming;std::deque<Disposition> acknowledged;
             {std::unique_lock lock(mutex_);incoming.swap(requests_);acknowledged.swap(acknowledgements_);}
             RetireAcknowledged(acknowledged);
             for(auto& request:incoming){
@@ -83,8 +118,12 @@ void Worker::Run(std::stop_token stop){
                     if(!found->second.request.SameMutation(request)){
                         Publish({std::move(request),{Outcome::Conflict},NoticeKind::Finished},stop);
                     }else if(found->second.finished){
-                        auto reply=found->second.reply;reply.replayed=true;
-                        Publish({request,reply,NoticeKind::Finished,found->second.recovered,false},stop);
+                        const auto& old=found->second;
+                        auto reply=old.reply;reply.replayed=true;
+                        // A retried debit can arrive during compensation. Never
+                        // mislabel the credit's balance/revision as another sale.
+                        Publish({old.refunding ? old.request.CoinRefund() : request,
+                            reply,NoticeKind::Finished,old.recovered,false},stop);
                     }continue;
                 }
                 if(pending_.size()>=PendingLimit||(request.operation!=Operation::Snapshot&&!journal_.Put(request))){
@@ -100,14 +139,19 @@ void Worker::Run(std::stop_token stop){
                 if(requested || retryCheck){
                     const auto probe=store_->Check(stop);
                     if(probe)lastOutcome_=*probe;
+                    if(!probe || *probe==Outcome::Applied)coinDebit_=store_->SupportsCoinDebit();
                     retryCheck=probe && *probe!=Outcome::Applied;
                     outage=retryCheck;
                     state_=WorkerState::Ready;
                 }
                 for(auto it=pending_.begin();it!=pending_.end()&&!stop.stop_requested()&&!outage;){
                     auto& work=it->second;if(work.finished){++it;continue;}
-                    work.reply=store_->Execute(work.request,stop);
+                    const auto refund=work.refunding ? work.request.CoinRefund() : Request{};
+                    const auto& sent=work.refunding ? refund : work.request;
+                    work.reply=store_->Execute(sent,stop);
                     if(stop.stop_requested())break;
+                    if(work.reply.outcome==Outcome::Applied || work.reply.outcome==Outcome::Insufficient)
+                        coinDebit_=store_->SupportsCoinDebit();
                     lastOutcome_=work.reply.outcome;
                     if(work.reply.outcome==Outcome::WrongLedger){
                         // A reconnect may have reached a replacement database.
@@ -116,18 +160,23 @@ void Worker::Run(std::stop_token stop){
                         retryCheck=true;outage=true;break;
                     }
                     if(work.reply.outcome==Outcome::Unavailable){
-                        if(!work.failedNotice){Publish({work.request,work.reply,NoticeKind::Finished,work.recovered,false},stop);work.failedNotice=true;}
+                        if(!work.failedNotice && sent.operation!=Operation::DebitCoins){
+                            Publish({sent,work.reply,NoticeKind::Finished,work.recovered,false},stop);
+                            work.failedNotice=true;
+                        }
                         retryCheck=true;outage=true;break;
                     }
                     work.finished=true;
                     // A replay in the same worker can resolve a lost DB ACK.
                     // A process-recovered debit is never a gameplay permit.
-                    const bool effect=work.request.operation==Operation::DebitItem&&work.reply.outcome==Outcome::Applied&&!work.recovered;
-                    Publish({work.request,work.reply,NoticeKind::Finished,work.recovered,effect},stop);
+                    const bool effect=sent.Debit() && work.reply.outcome==Outcome::Applied && !work.recovered &&
+                        !(sent.operation==Operation::DebitCoins && (work.failedNotice || work.reply.replayed));
+                    Publish({sent,work.reply,NoticeKind::Finished,work.recovered,effect},stop);
                     if(work.request.operation==Operation::Snapshot||
-                        (work.request.operation!=Operation::DebitItem&&work.reply.outcome==Outcome::Applied&&journal_.Erase(work.request.event)))it=pending_.erase(it);
+                        (!work.request.Debit()&&work.reply.outcome==Outcome::Applied&&journal_.Erase(work.request.event)))it=pending_.erase(it);
                     else ++it;
                 }
+                if(outage)ReleaseCoinWaiters(stop);
                 pendingCount_=pending_.size();
                 nextAttempt=std::chrono::steady_clock::now()+(outage?std::chrono::seconds(2):std::chrono::milliseconds(100));
             }

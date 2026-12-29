@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 
+namespace csol::scenario::loot { struct ScenarioCoinWallet; }
 
 // The original event 0x22 carries an opaque reward ID. A local request is not
 // an inventory grant: an explicit account/reward consumer must acknowledge it.
@@ -54,6 +55,7 @@ public:
         CSOLScenarioDropReward::Status status);
 
 private:
+    friend struct csol::scenario::loot::ScenarioCoinWallet;
     friend class CCSOLScenarioDropItem;
     friend class CCSOLRoadSupply;
     bool SupplyCurrent(std::uint64_t round) const;
@@ -79,7 +81,7 @@ private:
     struct CoinRow
     {
         std::uint64_t generation{};
-        std::int64_t amount{};
+        std::int64_t amount{}, reserved{};
     };
     std::optional<int> CreditLocal(CBasePlayer& player, int amount);
 

@@ -29,7 +29,7 @@ Record Encode(const Request& request){
 }
 bool Decode(const Record& bytes,Request& request){
     if(bytes[0]!='C'||bytes[1]!='S'||bytes[2]!='O'||bytes[3]!='P'||bytes[4]!=1||bytes[6]||bytes[7]||
-        bytes[5]>std::uint8_t(Operation::RefundDebit)||bytes[72]>48||Word(bytes,124,4)!=Checksum(std::span(bytes).first(124)))return false;
+        bytes[5]>std::uint8_t(Operation::RefundCoinDebit)||bytes[72]>48||Word(bytes,124,4)!=Checksum(std::span(bytes).first(124)))return false;
     for(std::size_t i=73+bytes[72];i<124;++i)if(bytes[i])return false;
     request={};request.operation=Operation(bytes[5]);
     std::copy_n(bytes.begin()+8,16,request.ledger.bytes.begin());std::copy_n(bytes.begin()+24,16,request.event.bytes.begin());

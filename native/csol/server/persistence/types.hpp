@@ -23,7 +23,10 @@ struct EventHash { std::size_t operator()(const EventId&) const noexcept; };
 bool ValidSteamAccount(std::uint64_t value);
 bool ValidAsset(std::string_view value);
 constexpr std::int64_t MaximumBalance=9'000'000'000'000'000LL;
-enum class Operation : std::uint8_t { Snapshot, CreditCoins, CreditItem, DebitItem, RefundDebit };
+enum class Operation : std::uint8_t {
+    Snapshot, CreditCoins, CreditItem, DebitItem, RefundDebit,
+    DebitCoins = 5, RefundCoinDebit = 6
+};
 enum class Outcome : std::uint8_t {
     Applied, Insufficient, Conflict, Invalid, Unavailable, StorageFailure, WrongLedger, Cancelled
 };
@@ -59,6 +62,10 @@ struct Request {
     Owner owner;
     bool Valid() const;
     bool SameMutation(const Request&) const;
+    bool Debit() const {return operation==Operation::DebitItem||operation==Operation::DebitCoins;}
+    // A stable companion ID permits retry even if the process died while
+    // the refund's SQL transaction was committing. No player chooses it.
+    Request CoinRefund() const;
     bool Reward() const {return operation==Operation::CreditCoins||operation==Operation::CreditItem;}
 };
 struct Reply {

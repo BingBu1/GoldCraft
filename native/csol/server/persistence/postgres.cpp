@@ -20,39 +20,58 @@ namespace {
 using Clock=std::chrono::steady_clock;
 constexpr char Query[]="SELECT outcome,coins,item_count,revision,replayed FROM goldcraft_inventory.apply($1::uuid,$2::uuid,$3::bigint,$4::smallint,$5::text,$6::bigint,$7::uuid)";
 constexpr char CoinQuery[]="SELECT outcome,coins,item_count,revision,replayed FROM goldcraft_inventory.scenario_apply($1::uuid,$2::uuid,$3::bigint,$4::smallint,$5::text,$6::bigint,$7::uuid)";
+// The migration is operator-owned. Probe a catalog entry without table
+// privileges or attempting a mutation on an older, still playable ledger.
+constexpr char DebitCapability[] =
+    "SELECT to_regclass('goldcraft_inventory.one_coin_refund_per_debit') IS NOT NULL";
 class Postgres final:public Store {
 public:
     explicit Postgres(PgOptions options):options_(std::move(options)){}
     ~Postgres()override{Disconnect();}
     std::optional<Outcome> Check(std::stop_token stop) override {
-        if (options_.localPort.empty()) return {};
         if (!Connect(stop)) return Outcome::Unavailable;
-        return PrepareFields(stop);
+        return Prepare(stop);
     }
+    bool SupportsCoinDebit() const override { return prepared_ && coinDebit_; }
     Reply Execute(const Request& request,std::stop_token stop)override{
         if(!request.Valid()||request.ledger!=options_.ledger)return{Outcome::Invalid};
         if(!Connect(stop))return{Outcome::Unavailable};
-        if(!options_.localPort.empty()&&!prepared_){
-            const auto ready=PrepareFields(stop);
+        if(!prepared_){
+            const auto ready=Prepare(stop);
             // No operation was sent. Keep the durable event pending. Check()
             // classifies a persistent schema error on the next worker probe.
             if(ready!=Outcome::Applied)return{ready==Outcome::Invalid?Outcome::Unavailable:ready};
         }
+        // A restored older database must not reject and consume a pending
+        // debit/refund or a previously accepted >1000 enhanced box.
+        if (!coinDebit_ && (request.operation == Operation::DebitCoins ||
+            request.operation == Operation::RefundCoinDebit ||
+            (request.operation == Operation::CreditCoins && request.amount > 1000 &&
+                (!request.asset.empty() || !options_.localPort.empty()))))
+            return {Outcome::Unavailable};
         const std::array values{request.ledger.Text(),request.event.Text(),std::to_string(request.account),
             std::to_string(unsigned(request.operation)),request.asset,std::to_string(request.amount),request.reference.Text()};
         std::array<const char*,7> parameters{};for(std::size_t i=0;i<values.size();++i)parameters[i]=values[i].c_str();
         if(!request.reference.Valid())parameters[6]=nullptr;
-        return QueryStore(options_.localPort.empty()?Query:CoinQuery,7,parameters.data(),false,stop);
+        return QueryStore(options_.localPort.empty()?Query:CoinQuery,7,parameters.data(),nullptr,stop);
     }
 private:
-    Outcome PrepareFields(std::stop_token stop){
-        const auto id=options_.ledger.Text();
-        const char* values[]{id.c_str(),ScenarioFields,"true"};
-        const auto result=QueryStore(VerifyFields,3,values,true,stop).outcome;
-        prepared_=result==Outcome::Applied;
-        return result;
+    Outcome Prepare(std::stop_token stop){
+        prepared_ = coinDebit_ = false;
+        if (!options_.localPort.empty()) {
+            const auto id=options_.ledger.Text();
+            const char* values[]{id.c_str(),ScenarioFields,"true"};
+            bool verified{};
+            const auto result=QueryStore(VerifyFields,3,values,&verified,stop).outcome;
+            if (result!=Outcome::Applied) return result;
+            if (!verified) return Outcome::WrongLedger;
+        }
+        const auto capability=QueryStore(DebitCapability,0,nullptr,&coinDebit_,stop).outcome;
+        if (capability!=Outcome::Applied) return capability;
+        prepared_=true;
+        return Outcome::Applied;
     }
-    Reply QueryStore(const char* sql,int count,const char* const* parameters,bool check,std::stop_token stop) {
+    Reply QueryStore(const char* sql,int count,const char* const* parameters,bool* check,std::stop_token stop) {
         if(!PQsendQueryParams(connection_,sql,count,nullptr,parameters,nullptr,nullptr,0)){Disconnect();return{Outcome::Unavailable,0,0,0,false,true};}
         const auto deadline=Clock::now()+options_.queryTimeout;Reply response{Outcome::Unavailable};
         bool valid=false,error=false;unsigned results=0;
@@ -70,7 +89,8 @@ private:
                     if(PQntuples(result)==1 && PQnfields(result)==1 && !PQgetisnull(result,0,0)){
                         const std::string_view match=PQgetvalue(result,0,0);
                         valid=match=="t" || match=="f";
-                        response.outcome=match=="t"?Outcome::Applied:Outcome::WrongLedger;
+                        *check=match=="t";
+                        response.outcome=Outcome::Applied;
                     }
                 } else valid=Parse(result,response);
                 if(!valid){error=true;response.outcome=Outcome::Invalid;}
@@ -143,7 +163,7 @@ private:
         return Number(result,1,reply.coins)&&Number(result,2,reply.itemCount)&&Number(result,3,reply.revision)&&
             reply.coins<=MaximumBalance&&reply.itemCount<=MaximumBalance;
     }
-    PgOptions options_;PGconn* connection_{};bool prepared_{};
+    PgOptions options_;PGconn* connection_{};bool prepared_{}, coinDebit_{};
 };
 }
 std::unique_ptr<Store> MakePostgresStore(PgOptions options){return std::make_unique<Postgres>(std::move(options));}

@@ -4,6 +4,9 @@
 // swds resolver. Game, identity validation, outbox and PostgreSQL are real.
 #include "../csol-scenario-rules-session/drops.cpp"
 #include "../../native/csol/server/custom/loot_coin_storage.h"
+#include "../../native/csol/server/custom/scenario_coin_wallet.h"
+#include "../../native/csol/server/scenario/core/game_rules_gate.h"
+#include "../../native/csol/server/scenario/core/scenario_runtime.h"
 #include "../../native/csol/server/persistence/steam_identity.h"
 #include "../../native/include/goldcraft/steam_approval_api.hpp"
 #include <chrono>
@@ -103,8 +106,222 @@ void Pick(Engine& e, Fixture& f, edict_t* box)
     Check(f.player->m_iAccount == money, "CS money untouched");
 }
 
+
+using Wallet = loot::ScenarioCoinWallet;
+using Payment = Wallet::Result;
+
+struct Order
+{
+    Wallet::Intent intent;
+    bool accept{true};
+    std::optional<Payment> result;
+    int grants{};
+    Engine* engine{};
+    edict_t* box{};
+};
+Order order;
+
+void Paid(int slot, int userid, const Wallet::Intent& intent, Payment result)
+{
+    Check(slot == 1 && userid == 1 && intent.token == order.intent.token &&
+        intent.mapGeneration == order.intent.mapGeneration &&
+        intent.roundGeneration == order.intent.roundGeneration &&
+        intent.price == order.intent.price && !order.result, "exactly one result bound to the original intent");
+    order.result = result;
+}
+
+bool Grant(CBasePlayer& player, const Wallet::Intent& intent)
+{
+    Check(++order.grants == 1 && intent.token == order.intent.token, "single-use gameplay callback");
+    Check(Wallet::Pending(player) &&
+        Wallet::Purchase(player, intent, Grant, Paid) == Payment::Busy, "reentrant purchase rejected");
+    if (order.box) order.engine->api.pfnTouch(order.box, player.edict());
+    return order.accept;
+}
+
+void InstallWallet(Engine& e, Fixture& f)
+{
+    CSOLScenarioSdkScope scope;
+    auto runtime = CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
+    Require(scope.Scenario() && scope.Current() && runtime && runtime->session == f.session,
+        "real SDK scope matches the fixture's active scenario");
+    // The drop fixture installs the session but builds its players and drops
+    // independently. The production wallet must bind the same live services.
+    runtime->players = f.players;
+    runtime->drops = f.drops;
+    f.player->m_iJoiningState = JOINED;
+    e.Set("csol_custom_loot_coins", "1");
+    e.Set("csol_custom_loot_coins_max_1", "200");
+    e.Set("csol_custom_loot_coins_min_1", "200");
+}
+
+void StartOrder(Fixture& f, int price, Payment expected, bool accept = true, edict_t* box = nullptr)
+{
+    static std::uint64_t token;
+    order = {};
+    order.intent = {f.session->Map().SpawnPoints().Generation(),
+        f.session->Map().RoundGeneration(), ++token, price};
+    order.accept = accept;
+    order.box = box;
+    order.engine = &f.engine;
+    auto result = Payment::Busy;
+    Until([&]
+    {
+        result = Wallet::Purchase(*f.player, order.intent, Grant, Paid);
+        return result != Payment::Busy;
+    }, "wallet submission");
+    if (result != expected)
+        std::cerr << "FAIL token=" << token << " expected=" << int(expected) << " returned=" << int(result) << '\n';
+    Require(result == expected && !order.result, "submission result precedes callback");
+    Check(Wallet::Pending(*f.player) == (result == Payment::Pending), "only asynchronous orders retain a lock");
+    if (result == Payment::Pending)
+        Check(Wallet::Purchase(*f.player, order.intent, Grant, Paid) == Payment::Busy && !order.grants,
+            "a double click has no second payment or early gameplay callback");
+}
+
+void WaitOrder(Payment expected, int grants)
+{
+    Until([] { return order.result.has_value(); }, "main-thread purchase completion");
+    Check(order.result == expected && order.grants == grants, "only an eligible charge can reach gameplay");
+}
+
+void WalletScenario(Engine& e, std::string_view mode, std::int64_t expected)
+{
+    const bool local = mode == "wallet-local";
+    Require(loot::Persistent() != local, "wallet persistence mode");
+    {
+        Fixture f(e);
+        InstallWallet(e, f);
+        const int money = f.player->m_iAccount;
+        Balance(f, f.player, expected);
+        Require(Wallet::Balance(*f.player) == expected, "wallet reads the actual drop balance");
+        if (mode == "wallet-restart")
+        {
+            Check(!Wallet::Pending(*f.player) && !order.grants && !order.result,
+                "recovery never replays gameplay or binds a new slot to the old order");
+            return;
+        }
+        if (mode == "wallet-abandon")
+        {
+            StartOrder(f, 40, Payment::Pending);
+            // The controller checks the actual committed debit on a second
+            // database connection. End this process before delivering Poll.
+            std::cout << "wallet-awaiting-restart" << std::endl;
+            std::string disposition;
+            Require(bool(std::getline(std::cin, disposition)) && disposition == "shutdown", "restart signal");
+            Check(!order.grants && !order.result, "no gameplay disposition before process restart");
+            loot::Shutdown();
+            return;
+        }
+        if (mode == "wallet-legacy")
+        {
+            StartOrder(f, 40, Payment::Unavailable);
+            auto receipt = loot::Credit(*f.player, f.session->Map().EntityAccess(),
+                loot::MaxPickupCoins, loot::PickupSource::Personal, 1);
+            Require(bool(receipt), "legacy reward still accepted");
+            Balance(f, f.player, expected+1000);
+            Check(!order.grants && f.player->m_iAccount == money,
+                "legacy ledger blocks spending and preserves the base reward");
+            return;
+        }
+        Require(local || mode == "wallet-pg", "known wallet scenario");
+        auto stale = Wallet::Intent{f.session->Map().SpawnPoints().Generation(),
+            f.session->Map().RoundGeneration(), 456, 40};
+        ++stale.mapGeneration;
+        Check(Wallet::Purchase(*f.player, stale, Grant, Paid) == Payment::Stale, "changed map quote");
+        --stale.mapGeneration;
+        ++stale.roundGeneration;
+        Check(Wallet::Purchase(*f.player, stale, Grant, Paid) == Payment::Stale, "changed round quote");
+        --stale.roundGeneration;
+        stale.price = 0;
+        Check(Wallet::Purchase(*f.player, stale, Grant, Paid) == Payment::Stale, "zero price rejected");
+        stale.price = 40;
+        f.player->pev->flags |= FL_FAKECLIENT;
+        Check(!Wallet::Balance(*f.player) &&
+            Wallet::Purchase(*f.player, stale, Grant, Paid) == Payment::Stale, "fake client blocked");
+        f.player->pev->flags &= ~FL_FAKECLIENT;
+        f.ThreeBoxes();
+        const auto boxes = f.Boxes();
+        if (local)
+        {
+            StartOrder(f, 40, Payment::Insufficient);
+            Check(!order.grants && Wallet::Balance(*f.player) == expected, "insufficient map coins");
+            e.api.pfnTouch(boxes[0], f.player->edict());
+            expected += 200;
+            Require(Wallet::Balance(*f.player) == expected, "actual local pickup");
+            StartOrder(f, 40, Payment::Stale, false, boxes[1]);
+            expected += 200;
+            Check(order.grants == 1 && Wallet::Balance(*f.player) == expected,
+                "failed quote refunded exactly even with a nested pickup");
+            for (const auto price : {40, 15, 60, 120})
+            {
+                StartOrder(f, price, Payment::Applied);
+                expected -= price;
+                Check(order.grants == 1 && Wallet::Balance(*f.player) == expected &&
+                    f.player->m_iAccount == money, "map purchase spends only loot coins");
+            }
+            return;
+        }
+        Pick(e, f, boxes[0]);
+        expected += 200;
+        Balance(f, f.player, expected);
+        auto receipt = loot::Credit(*f.player, f.session->Map().EntityAccess(),
+            loot::MaxPickupCoins, loot::PickupSource::Personal, 1);
+        Require(bool(receipt), "bonus with a 15 percent coin boost");
+        expected += loot::MaxPickupCoins;
+        Balance(f, f.player, expected);
+        StartOrder(f, int(expected+1), Payment::Pending);
+        WaitOrder(Payment::Insufficient, 0);
+        Check(!Wallet::Pending(*f.player) && Wallet::Balance(*f.player) == expected,
+            "insufficient coins unlock the buyer");
+        StartOrder(f, 40, Payment::Pending);
+        WaitOrder(Payment::Applied, 1);
+        expected -= 40;
+        Balance(f, f.player, expected);
+        StartOrder(f, 17, Payment::Pending, false);
+        WaitOrder(Payment::Stale, 1);
+        Balance(f, f.player, expected);
+        StartOrder(f, 61, Payment::Pending);
+        ++f.player->m_iNumSpawns;
+        WaitOrder(Payment::Stale, 0);
+        Balance(f, f.player, expected);
+        StartOrder(f, 126, Payment::Pending);
+        approved = false;
+        WaitOrder(Payment::Stale, 0);
+        Check(!Wallet::Balance(*f.player), "revoked identity cannot see a cached balance");
+        approved = true;
+        ++generation;
+        Balance(f, f.player, expected);
+        StartOrder(f, 244, Payment::Pending);
+        f.player->has_disconnected = true;
+        WaitOrder(Payment::Stale, 0);
+        ++generation;
+        f.player->has_disconnected = false;
+        Balance(f, f.player, expected);
+        StartOrder(f, 39, Payment::Pending);
+        ++generation;
+        swapped = true;
+        WaitOrder(Payment::Stale, 0);
+        Balance(f, f.player, 0);
+        ++generation;
+        swapped = false;
+        Balance(f, f.player, expected);
+        Check(f.player->m_iAccount == money, "real PostgreSQL transactions leave CS money alone");
+        StartOrder(f, 20, Payment::Pending);
+    }
+    {
+        Fixture next(e);
+        InstallWallet(e, next);
+        WaitOrder(Payment::Stale, 0);
+        Balance(next, next.player, expected);
+        Check(!Wallet::Pending(*next.player) && Wallet::Balance(*next.player) == expected,
+            "old map's pending order cannot lock or charge the next map");
+    }
+}
+
 void Scenario(Engine& e, std::string_view mode, std::int64_t expected)
 {
+    if (mode.starts_with("wallet-")) { WalletScenario(e, mode, expected); return; }
     const bool local = mode == "local";
     Require(loot::Persistent() != local, "correct persistence mode");
     if (local) { PickupAndClose(e); return; }
@@ -218,7 +435,8 @@ int main(int argc, char** argv)
         if (argc == 5) ticket = std::stoi(argv[4]);
         Require(ticket >= 1 && ticket <= 40, "valid controlled roll");
         const std::string_view mode(argv[1]);
-        Require(mode == "credit" || mode == "read" || mode == "offline" || mode == "local" || mode == "denied" || mode == "resume", "known mode");
+        Require(mode == "credit" || mode == "read" || mode == "offline" || mode == "local" || mode == "denied" || mode == "resume" ||
+            mode.starts_with("wallet-"), "known mode");
         Require(std::filesystem::exists("../isolated-coin-test.marker") &&
             std::filesystem::is_directory("cstrike") && std::filesystem::current_path().filename() == "cs" &&
             !std::filesystem::equivalent("cstrike", argv[2]), "isolated test server only");

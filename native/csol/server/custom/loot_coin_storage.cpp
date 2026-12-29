@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "loot_coin_storage.h"
+#include "scenario_coin_wallet.h"
+#include "../scenario/core/game_rules_gate.h"
+#include "../scenario/core/scenario_drops.h"
+#include "../scenario/core/scenario_entity_lookup.h"
+#include "../scenario/core/scenario_runtime.h"
+#include "../scenario/core/scenario_session.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 #ifdef GOLDCRAFT_POSTGRES
@@ -9,7 +16,6 @@
 #include "../persistence/steam_identity.h"
 #include "../../../include/goldcraft/steam_approval_api.hpp"
 #include "../persistence/worker.hpp"
-#include "../scenario/core/scenario_entity_lookup.h"
 #include "../scenario/core/scenario_item_bridge.h"
 
 #include <array>
@@ -20,7 +26,61 @@ namespace csol::scenario::loot
 {
 namespace
 {
-bool initialized{}, persistent{};
+bool initialized{}, persistent{}, purchasing{};
+
+using Wallet = ScenarioCoinWallet;
+using Result = Wallet::Result;
+
+// Calls through the engine can synchronously invalidate the map, entity or
+// player registry. Hold the SDK scope and compare identities again afterward.
+struct Buyer
+{
+    CSOLScenarioSdkScope scope;
+    std::shared_ptr<CCSOLScenarioRuntime> runtime;
+    std::shared_ptr<CCSOLScenarioDrops> drops;
+    std::shared_ptr<const CSOLScenarioPlayerRuntimeState> state;
+    EHANDLE handle;
+    int userid{};
+
+    bool Bind(CBasePlayer& player)
+    {
+        if (!scope.Scenario() || !scope.Current() || !player.pev || !g_engfuncs.pfnGetPlayerUserId)
+            return false;
+        runtime = CSOL_ScenarioRuntimeForAccess(scope.EntityAccess().get());
+        if (!runtime || runtime->Closing() || !runtime->players || !runtime->session) return false;
+        drops = runtime->drops;
+        if (!drops || !drops->Active()) return false;
+        handle = &player;
+        state = runtime->players->Find(handle);
+        if (!state || !state->generation || state->slot < 1 || state->slot > 32 ||
+            !scope.Current() || handle.Get<CBasePlayer>() != &player) return false;
+        userid = GETPLAYERUSERID(player.edict());
+        return userid > 0 && Current(player);
+    }
+
+    bool Current(CBasePlayer& player) const
+    {
+        return scope.Current() && !runtime->Closing() && runtime->drops == drops &&
+            drops->Active() && handle.Get<CBasePlayer>() == &player &&
+            !player.has_disconnected && player.pev && player.m_iTeam == CT &&
+            player.m_iJoiningState == JOINED && (player.pev->flags & FL_CLIENT) &&
+            !(player.pev->flags & (FL_FAKECLIENT | FL_PROXY | FL_DORMANT | FL_KILLME | FL_SPECTATOR)) &&
+            runtime->players && runtime->players->Find(handle, state->slot) == state.get();
+    }
+
+    bool Matches(const Wallet::Intent& intent) const
+    {
+        return runtime->session && runtime->session->Map().EntityAccess() == scope.EntityAccess() &&
+            runtime->session->Map().SpawnPoints().Generation() == intent.mapGeneration &&
+            runtime->session->Map().RoundGeneration() == intent.roundGeneration;
+    }
+};
+
+struct PurchaseGuard
+{
+    PurchaseGuard() { purchasing = true; }
+    ~PurchaseGuard() { purchasing = false; }
+};
 
 #ifdef GOLDCRAFT_POSTGRES
 struct Balance
@@ -32,6 +92,25 @@ struct Balance
     int spawns{};
     bool dead{};
     std::chrono::steady_clock::time_point retry{};
+};
+
+struct PendingPurchase
+{
+    persistence::EventId event;
+    persistence::Owner owner;
+    Wallet::Intent intent;
+    Wallet::Grant grant{};
+    Wallet::Done done{};
+    std::shared_ptr<const CSOLScenarioEntityAccess> access;
+    std::uint64_t generation{};
+    EHANDLE handle;
+
+    bool Matches(const Buyer& buyer) const
+    {
+        return done && access == buyer.scope.EntityAccess() && owner.userid == buyer.userid &&
+            owner.slot == buyer.state->slot && generation == buyer.state->generation &&
+            handle.Get() == buyer.handle.Get();
+    }
 };
 
 struct Storage
@@ -75,6 +154,21 @@ struct Storage
         return owner;
     }
 
+    // Nonblocking. Hold a single deferred decision if the worker's short
+    // queue is busy, and retry it before consuming the next receipt.
+    bool ResolveCoin()
+    {
+        if (!decision.Valid()) return true;
+        if (!(compensate ? worker.RefundCoinDebit(decision) : worker.Acknowledge(decision))) return false;
+        decision = {};
+        return true;
+    }
+
+    void CoinNotice(const persistence::Notice&);
+    std::array<PendingPurchase, 64> pendingPurchase{};
+    persistence::EventId decision;
+    bool compensate{};
+    persistence::EffectClaims coinClaims;
     persistence::EventId ledger;
     persistence::Worker worker;
     persistence::SteamIdentity identity;
@@ -89,6 +183,102 @@ struct Storage
 };
 
 std::unique_ptr<Storage> storage;
+
+void Storage::CoinNotice(const persistence::Notice& notice)
+{
+    using namespace persistence;
+    if (notice.kind == NoticeKind::Durable) return;
+    const auto& request = notice.request;
+    const auto outcome = notice.reply.outcome;
+    if (request.ledger != ledger) return;
+    if (notice.kind == NoticeKind::Finished &&
+        (outcome == Outcome::Applied || outcome == Outcome::Insufficient))
+    {
+        // Apply absolute revisions only, including recovered events and
+        // refunds which reached the database after a reconnect snapshot.
+        for (auto& balance : balances)
+            if (balance.account == request.account && balance.revision < notice.reply.revision)
+            {
+                balance.amount = notice.reply.coins;
+                balance.revision = notice.reply.revision;
+            }
+    }
+    if (request.operation == Operation::RefundCoinDebit)
+    {
+        if (notice.kind == NoticeKind::Finished && outcome == Outcome::Applied)
+        {
+            decision = request.reference;
+            compensate = false;
+        }
+        else if (outcome != Outcome::Unavailable && g_engfuncs.pfnServerPrint)
+            SERVER_PRINT("[coins] compensation unconfirmed. Debit retained for reconciliation.\n");
+        return;
+    }
+
+    const auto it = std::find_if(pendingPurchase.begin(), pendingPurchase.end(),
+        [&](const auto& entry)
+        {
+            return entry.done && entry.event == request.event && entry.owner == request.owner &&
+                entry.intent.price == request.amount && entry.owner.account == request.account;
+        });
+    const bool matched = it != pendingPurchase.end();
+    Result result = Result::Unavailable;
+    if (notice.kind == NoticeKind::JournalFailed || outcome == Outcome::StorageFailure)
+        result = Result::StorageFailure;
+    else if (outcome != Outcome::Unavailable && !notice.reply.commitUnknown)
+    {
+        decision = request.event;
+        compensate = false;
+        if (outcome == Outcome::Applied)
+        {
+            result = Result::Stale;
+            // A stale, recovered or previously abandoned debit has no
+            // effect permit. Compensation is the safe default.
+            compensate = true;
+            if (matched && !notice.recovered && notice.effectEligible)
+            {
+                Buyer buyer;
+                auto* player = it->access && it->access->Allowed()
+                    ? it->handle.Get<CBasePlayer>() : nullptr;
+                if (player && buyer.Bind(*player) && it->Matches(buyer) &&
+                    Identify(*player, it->access) == it->owner && storage.get() == this)
+                {
+                    const auto claim = coinClaims.Claim(notice, identity.Registry());
+                    if (claim == ClaimResult::Duplicate)
+                        compensate = false;
+                    else if (claim == ClaimResult::Granted && buyer.Current(*player) &&
+                        buyer.Matches(it->intent) && it->Matches(buyer))
+                    {
+                        PurchaseGuard guard;
+                        const bool granted = it->grant(*player, it->intent);
+                        if (storage.get() != this) return;
+                        if (granted)
+                        {
+                            compensate = false;
+                            result = Result::Applied;
+                        }
+                    }
+                }
+                if (storage.get() != this) return;
+            }
+            else if (!notice.recovered && !notice.effectEligible && notice.reply.replayed &&
+                coinClaims.Claim(notice, identity.Registry()) == ClaimResult::Duplicate)
+            {
+                // Retire an already claimed replay without undoing a grant.
+                // The worker ignores a late ACK when a refund is in flight.
+                compensate = false;
+            }
+        }
+        else if (outcome == Outcome::Insufficient) result = Result::Insufficient;
+    }
+    if (matched)
+    {
+        const auto delivery = *it;
+        *it = {};
+        ResolveCoin();
+        delivery.done(delivery.owner.slot, delivery.owner.userid, delivery.intent, result);
+    }
+}
 
 std::filesystem::path EnvironmentPath(const wchar_t* name)
 {
@@ -105,6 +295,92 @@ persistence::Request MakeRequest(const Storage& storage, const persistence::Owne
 }
 
 bool Persistent() { return persistent; }
+
+std::optional<std::int64_t> ScenarioCoinWallet::Balance(CBasePlayer& player)
+{
+    Buyer buyer;
+    if (!buyer.Bind(player)) return {};
+    const auto amount = buyer.drops->CoinBalance(player);
+    return buyer.Current(player) ? amount : std::nullopt;
+}
+
+bool ScenarioCoinWallet::Pending(CBasePlayer& player)
+{
+    if (purchasing) return true;
+#ifdef GOLDCRAFT_POSTGRES
+    if (storage)
+    {
+        Buyer buyer;
+        if (!buyer.Bind(player) || !storage) return false;
+        const auto& orders = storage->pendingPurchase;
+        return std::any_of(orders.begin(), orders.end(),
+            [&](const auto& order) { return order.Matches(buyer); });
+    }
+#else
+    (void)player;
+#endif
+    return false;
+}
+
+ScenarioCoinWallet::Result ScenarioCoinWallet::Purchase(CBasePlayer& player,
+    Intent intent, Grant grant, Done done)
+{
+    if (purchasing) return Result::Busy;
+    if (!grant || !done || !intent.mapGeneration || !intent.roundGeneration || !intent.token ||
+        intent.price <= 0) return Result::Stale;
+    PurchaseGuard guard;
+    Buyer buyer;
+    if (!buyer.Bind(player) || !buyer.Matches(intent)) return Result::Stale;
+#ifdef GOLDCRAFT_POSTGRES
+    if (storage)
+    {
+        const auto& orders = storage->pendingPurchase;
+        if (std::any_of(orders.begin(), orders.end(),
+            [&](const auto& order) { return order.Matches(buyer); })) return Result::Busy;
+    }
+#endif
+    const auto amount = buyer.drops->CoinBalance(player);
+    if (!buyer.Current(player) || !buyer.Matches(intent)) return Result::Stale;
+    if (!amount) return Result::Unavailable;
+    if (!persistent)
+    {
+        auto& row = buyer.drops->m_coins[buyer.state->slot];
+        if (*amount < intent.price || row.generation != buyer.state->generation ||
+            row.amount < intent.price) return Result::Insufficient;
+        // A nested pickup may credit the same account while granting. Reserve
+        // enough room for the exact rollback and never touch a reused slot.
+        row.amount -= intent.price;
+        row.reserved = intent.price;
+        const bool granted = grant(player, intent);
+        if (row.generation == buyer.state->generation)
+        {
+            row.reserved = 0;
+            if (!granted) row.amount += intent.price;
+        }
+        return granted ? Result::Applied : Result::Stale;
+    }
+#ifdef GOLDCRAFT_POSTGRES
+    if (!storage || storage->worker.State() != persistence::WorkerState::Ready)
+        return storage && storage->worker.State() == persistence::WorkerState::StorageFailed
+            ? Result::StorageFailure : Result::Unavailable;
+    const auto owner = storage->identity.CurrentOwner(buyer.state->slot);
+    if (!owner || !storage || owner->userid != buyer.userid || !buyer.Current(player) ||
+        !buyer.Matches(intent)) return Result::Stale;
+    auto& orders = storage->pendingPurchase;
+    const auto free = std::find_if(orders.begin(), orders.end(), [](const auto& order) { return !order.done; });
+    if (free == orders.end()) return Result::Busy;
+    if (!storage->worker.SupportsCoinDebit()) return Result::Unavailable;
+    const auto event = persistence::EventId::Generate();
+    if (!event) return Result::Unavailable;
+    const auto request = MakeRequest(*storage, *owner, persistence::Operation::DebitCoins, *event, intent.price);
+    *free = {*event, *owner, intent, grant, done, buyer.scope.EntityAccess(), buyer.state->generation, buyer.handle};
+    const auto submission = storage->worker.Submit(request);
+    if (submission == persistence::Submission::Queued) return Result::Pending;
+    *free = {};
+    if (submission == persistence::Submission::Busy) return Result::Busy;
+#endif
+    return Result::Unavailable;
+}
 
 #ifdef GOLDCRAFT_POSTGRES
 consumables::Service* Items() { return storage ? &storage->items : nullptr; }
@@ -176,9 +452,9 @@ void CoinStatus()
     const bool compatible = api && api->version == approval::ApiVersion && api->size == sizeof(*api) &&
         api->getApproved && api->isCurrent;
     char message[160]{};
-    Q_snprintf(message, sizeof(message), "[coins] PostgreSQL last=%s pending=%u engine=%s\n",
+    Q_snprintf(message, sizeof(message), "[coins] PostgreSQL last=%s pending=%u engine=%s debit=%s\n",
         state, static_cast<unsigned>(worker.Pending()),
-        compatible ? "present" : "missing");
+        compatible ? "present" : "missing", worker.SupportsCoinDebit() ? "ready" : "unavailable");
     SERVER_PRINT(message);
     worker.CheckNow();
 #else
@@ -287,7 +563,7 @@ void Shutdown()
 void Poll()
 {
 #ifdef GOLDCRAFT_POSTGRES
-    if (!storage || storage->polling) return;
+    if (!storage || storage->polling || purchasing) return;
     auto& service = *storage;
     struct PollGuard
     {
@@ -297,9 +573,18 @@ void Poll()
     service.polling = true;
     for (unsigned delivered = 0; delivered < 8; ++delivered)
     {
+        if (!service.ResolveCoin()) break;
         const auto notice = service.worker.Poll();
         if (!notice) break;
         const auto& request = notice->request;
+        if (request.operation == persistence::Operation::DebitCoins ||
+            request.operation == persistence::Operation::RefundCoinDebit)
+        {
+            service.CoinNotice(*notice);
+            if (storage.get() != &service) return;
+            service.ResolveCoin();
+            continue;
+        }
         if (!request.asset.empty() && notice->kind != persistence::NoticeKind::Durable)
         {
             // The only consumer of Worker::Poll. Revalidate before the SDK
@@ -413,6 +698,14 @@ void Poll()
         for (const auto& entry : service.receipts)
             if (entry.second->state == PickupState::Saving) entry.second->state = PickupState::Failed;
         service.receipts.clear();
+        for (auto& order : service.pendingPurchase)
+        {
+            if (!order.done) continue;
+            const auto delivery = order;
+            order = {};
+            delivery.done(delivery.owner.slot, delivery.owner.userid, delivery.intent, Result::StorageFailure);
+            if (storage.get() != &service) return;
+        }
     }
 #endif
 }
@@ -449,8 +742,11 @@ std::shared_ptr<const PickupReceipt> Credit(CBasePlayer& player,
     std::shared_ptr<const CSOLScenarioEntityAccess> access, int amount, PickupSource source, unsigned bonus)
 {
 #ifdef GOLDCRAFT_POSTGRES
-    if (storage && bonus <= consumables::Assets.size() && storage->receipts.size() < 256 && amount > 0 && amount <= 1000)
+    if (storage && bonus <= consumables::Assets.size() && storage->receipts.size() < 256 &&
+        amount > 0 && amount <= MaxPickupCoins)
     {
+        // Before the optional migration, retain the entire legacy reward.
+        if (!storage->worker.SupportsEnhancedPickup()) amount = std::min(amount, 1000);
         const auto owner = storage->Identify(player, std::move(access));
         if (!owner) return {};
         const auto event = persistence::EventId::Generate();

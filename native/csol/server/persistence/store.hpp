@@ -25,6 +25,9 @@ public:
     virtual ~Store()=default;
     // The default applies to legacy stores without a readiness query.
     virtual std::optional<Outcome> Check(std::stop_token) { return {}; }
+    // Read by the background worker only. The default keeps standalone
+    // transactional stores usable without the PostgreSQL capability probe.
+    virtual bool SupportsCoinDebit() const { return true; }
     virtual Reply Execute(const Request&,std::stop_token)=0;
 };
 std::unique_ptr<Store> MakePostgresStore(PgOptions);
