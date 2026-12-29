@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "docs/scenario-horde-cadence.md",
+    "tools/rooms/horde_update.py",
     "docs/release-20261228-r14f.md",
     "tests/csol-remote-motion/CMakeLists.txt",
     "docs/release-20261228-r14e.md",

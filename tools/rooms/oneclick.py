@@ -58,9 +58,7 @@ if($OpenRooms -and ($NoRestart -or $Restore -or $Plan)){throw 'Invalid automatic
 
 
 def create(server, setup, output, *, upgrade=None):
-    server, setup = server.absolute(), setup.absolute()
-    if server.resolve() != server or digest(server) != SERVER:
-        raise ValueError('Expected the original verified R14 server ZIP')
+    setup = setup.absolute()
     if setup.resolve() != setup or not setup.is_relative_to(ROOT/'build'):
         raise ValueError('Use the workspace coin setup build')
     receipt = json.loads((setup.parent/'receipt.json').read_bytes())
@@ -68,6 +66,16 @@ def create(server, setup, output, *, upgrade=None):
             str(ROOT/'tools/coin-store/local_admin.hpp') not in receipt['inputs'] or
             any(digest(Path(path)) != sha for path, sha in receipt['inputs'].items())):
         raise ValueError('Build the verified Windows Credential Manager integration first')
+    return assemble(server, setup, output, receipt['sha256'], upgrade)
+
+
+def assemble(server, setup, output, setup_sha, upgrade):
+    """Package a verified build or an explicitly pinned, previously issued setup binary."""
+    server, setup = server.absolute(), setup.absolute()
+    if server.resolve() != server or digest(server) != SERVER:
+        raise ValueError('Expected the original verified R14 server ZIP')
+    if setup.resolve() != setup or not setup.is_relative_to(ROOT/'build') or digest(setup) != setup_sha:
+        raise ValueError('Coin setup does not match the approved build')
     build = folder(output)
     work = folder(build/DIRECTORY)
     with zipfile.ZipFile(server) as archive:
@@ -107,7 +115,7 @@ def create(server, setup, output, *, upgrade=None):
     if link not in pins or link != 'cs/launcher-public/blobs/'+pins[link]+'/RoomLink.dll':
         raise ValueError('Missing room library')
     files['CoinSetup.exe'] = setup.read_bytes()
-    files['Update-Server.ps1'] = utf(integrate(src, receipt['sha256']))
+    files['Update-Server.ps1'] = utf(integrate(src, setup_sha))
     files['OpenLobby.ps1'] = utf((HERE/'OpenLobby.ps1').read_text('utf-8-sig'))
     # Only the updater, its required files and license texts travel in the EXE.
     for name, data in files.items():
@@ -153,11 +161,11 @@ def create(server, setup, output, *, upgrade=None):
                        env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
                        check=True, timeout=120)
     if (any(digest(ROOT/key) != sha for key, sha in inputs.items()) or digest(server) != SERVER or
-            digest(setup) != receipt['sha256'] or digest(package) != metadata['package'] or
+            digest(setup) != setup_sha or digest(package) != metadata['package'] or
             exe.stat().st_size < package.stat().st_size):
         raise ValueError('Input drift')
     info = dict(verified=True, release=manifest['release'], sourceServer=SERVER, sha256=digest(exe),
-                bytes=exe.stat().st_size, package=digest(package), setup=receipt['sha256'], inputs=inputs,
+                bytes=exe.stat().st_size, package=digest(package), setup=setup_sha, inputs=inputs,
                 manifest=digest(work/'update-manifest.json'), payload=digest(work/'data.cab'))
     put(build/'verified.json', json.dumps(info, indent=2).encode('utf8'))
     print('Built', APP, info['bytes'], info['sha256'])
