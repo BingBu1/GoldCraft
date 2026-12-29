@@ -70,16 +70,31 @@ public:
     // Keep a pending movement/kick debit observable even when the credit offsets it.
     std::optional<float> CreditKill(LifeKey key, int points) noexcept
     {
-        if (!Current(key) || phase_ == Phase::Noon || points < 20 || points > 30) return {};
+        if (points < 20 || points > 30) return {};
+        return Credit(key, float(points));
+    }
+    // Explicit PvE rewards use the same account as the next kick and sprint.
+    // An already full account may still have a movement debit awaiting Step.
+    std::optional<float> CreditEnchant(LifeKey key, float points) noexcept
+    {
+        if (!Current(key) || phase_ == Phase::Noon || !std::isfinite(points) || points <= 0) return {};
+        if (recovery_.amount >= Capacity()) return 0.f;
+        return Credit(key, points);
+    }
+private:
+    std::optional<float> Credit(LifeKey key, float points) noexcept
+    {
+        if (!Current(key) || phase_ == Phase::Noon) return {};
         const float before = recovery_.amount;
         const bool pending = recovery_.observed != before;
-        recovery_.amount = std::min(Capacity(), before + float(points));
+        recovery_.amount = std::min(Capacity(), before + points);
         if (!pending) recovery_.observed = recovery_.amount;
         else recovery_.observed = before;
         if (recovery_.amount >= config_.recovery.lowThreshold) recovery_.lowSound = false;
         depleted_ = recoveryVoice_ = false;
         return recovery_.amount - before;
     }
+public:
     bool RequestRun(LifeKey key, bool requested) noexcept
     {
         if (!Current(key)) return false;

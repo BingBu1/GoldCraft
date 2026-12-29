@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/ammo-enchant-config.md",
     "native/csol/server/persistence/sql/002_coin_debit.sql",
     "docs/scenario-horde-cadence.md",
     "tools/rooms/horde_update.py",

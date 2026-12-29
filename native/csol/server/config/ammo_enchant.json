@@ -1,0 +1,807 @@
+{
+  "version": 1,
+  "enabled": true,
+  "glint": true,
+  "inherit": true,
+  "economy": {
+    "pack_prices": [40, 40, 50],
+    "reroll_price": 18,
+    "xp_thresholds": [60, 120, 240],
+    "upgrade_prices": [70, 140, 280],
+    "xp_discount": 0.75,
+    "core_seconds": 45
+  },
+  "limits": {
+    "vulnerability": 2,
+    "jackpot_damage": 5000,
+    "cores": 6,
+    "singularities": 8,
+    "pools": 16,
+    "events_per_player_second": 8,
+    "events_per_frame": 16,
+    "lights": 4
+  },
+  "damage": {
+    "lv1": 0.36,
+    "lv2": 0.64,
+    "lv3": 0.96,
+    "max": 1.5,
+    "impact": 0.1,
+    "support": 0.14,
+    "focused": 0.18,
+    "elite": 0.2,
+    "special": 0.05,
+    "boss": 0.0035,
+    "wall": 0.02
+  },
+  "classes": {
+    "sniper": {
+      "proc_mult": 3,
+      "power_mult": 1.5,
+      "per_shot_only": false,
+      "pact_shots": 4
+    },
+    "pistol": {
+      "proc_mult": 1.8,
+      "power_mult": 1.2,
+      "per_shot_only": false,
+      "pact_shots": 6
+    },
+    "rifle": {
+      "proc_mult": 1,
+      "power_mult": 1,
+      "per_shot_only": false,
+      "pact_shots": 10
+    },
+    "smg": {
+      "proc_mult": 0.7,
+      "power_mult": 0.9,
+      "per_shot_only": false,
+      "pact_shots": 14
+    },
+    "mg": {
+      "proc_mult": 0.5,
+      "power_mult": 0.8,
+      "per_shot_only": false,
+      "pact_shots": 20
+    },
+    "shotgun": {
+      "proc_mult": 1,
+      "power_mult": 1,
+      "per_shot_only": true,
+      "pact_shots": 4
+    }
+  },
+  "weapons": {},
+  "enchants": {
+    "arc_lightning": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#38C8FF",
+        "secondary": "#D8FAFF",
+        "speed": 1.65,
+        "pulse": 15
+      },
+      "parameters": {
+        "lv1_chance": 0.24,
+        "lv2_chance": 0.28,
+        "lv3_chance": 0.32,
+        "lv1_icd": 0.55,
+        "lv2_icd": 0.35,
+        "lv3_icd": 0.28,
+        "lv1_targets": 2,
+        "lv2_targets": 3,
+        "lv3_targets": 4,
+        "lv1_radius": 180,
+        "lv2_radius": 220,
+        "lv3_radius": 260,
+        "lv1_damage": 0.35,
+        "lv2_damage": 0.45,
+        "lv3_damage": 0.55,
+        "lv1_stun": 0,
+        "lv2_stun": 0,
+        "lv3_stun": 0.6,
+        "conduction": 1,
+        "a_radius": 140,
+        "a_damage": 1.6,
+        "b_duration": 5,
+        "b_exposure": 0.25,
+        "b_hits": 3
+      }
+    },
+    "cryo_frost": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#6BE4FF",
+        "secondary": "#FFFFFF",
+        "speed": 0.46,
+        "pulse": 2
+      },
+      "parameters": {
+        "lv1_stacks": 5,
+        "lv2_stacks": 4,
+        "lv3_stacks": 3,
+        "lv1_duration": 2,
+        "lv2_duration": 2.2,
+        "lv3_duration": 2.5,
+        "lv1_slow": 0,
+        "lv2_slow": 0.08,
+        "lv3_slow": 0.08,
+        "lv1_shatter": 0,
+        "lv2_shatter": 0,
+        "lv3_shatter": 140,
+        "stack_duration": 5,
+        "shatter_damage": 0.75,
+        "icd": 0.2,
+        "elite_duration": 4,
+        "elite_slow": 0.3,
+        "elite_exposure": 0.15,
+        "a_radius": 160,
+        "b_critical": 0.4
+      }
+    },
+    "corrosive_acid": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#4CFF3B",
+        "secondary": "#D4FF38",
+        "speed": 0.68,
+        "pulse": 3
+      },
+      "parameters": {
+        "lv1_exposure": 0.04,
+        "lv2_exposure": 0.06,
+        "lv3_exposure": 0.08,
+        "lv1_duration": 6,
+        "lv2_duration": 8,
+        "lv3_duration": 8,
+        "lv1_armor_loss": 0,
+        "lv2_armor_loss": 0,
+        "lv3_armor_loss": 0.3,
+        "stacks": 5,
+        "a_fraction": 0.015,
+        "a_cap": 500,
+        "b_radius": 160,
+        "b_transfer": 0.5
+      }
+    },
+    "high_explosive": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#FF9E2C",
+        "secondary": "#FF3B1F",
+        "speed": 1.14,
+        "pulse": 7
+      },
+      "parameters": {
+        "lv1_chance": 0.18,
+        "lv2_chance": 0.22,
+        "lv3_chance": 0.26,
+        "lv1_icd": 0.55,
+        "lv2_icd": 0.4,
+        "lv3_icd": 0.32,
+        "lv1_radius": 90,
+        "lv2_radius": 120,
+        "lv3_radius": 150,
+        "lv1_damage": 0.45,
+        "lv2_damage": 0.6,
+        "lv3_damage": 0.75,
+        "lv1_wall": 0.3,
+        "lv2_wall": 0.5,
+        "lv3_wall": 0.75,
+        "lv1_lift": 0,
+        "lv2_lift": 0,
+        "lv3_lift": 220,
+        "a_delay": 0.4,
+        "a_radius": 78,
+        "a_damage": 0.4,
+        "b_siege": 2
+      }
+    },
+    "gravity_singularity": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#8F3BFF",
+        "secondary": "#D67DFF",
+        "speed": 0.78,
+        "pulse": 3.5
+      },
+      "parameters": {
+        "lv1_chance": 0.14,
+        "lv2_chance": 0.17,
+        "lv3_chance": 0.2,
+        "lv1_icd": 2.2,
+        "lv2_icd": 1.9,
+        "lv3_icd": 1.6,
+        "lv1_duration": 1.2,
+        "lv2_duration": 1.8,
+        "lv3_duration": 2.2,
+        "lv1_radius": 150,
+        "lv2_radius": 210,
+        "lv3_radius": 250,
+        "lv1_pull": 125,
+        "lv2_pull": 230,
+        "lv3_pull": 310,
+        "lv1_crush": 0,
+        "lv2_crush": 0.24,
+        "lv3_crush": 0.3,
+        "lv1_collapse": 0,
+        "lv2_collapse": 0,
+        "lv3_collapse": 1.5,
+        "elite_slow": 0.2,
+        "elite_crush": 0.2,
+        "a_execute": 0.3,
+        "b_radius": 320,
+        "b_target_cap": 6,
+        "b_stamina": 4,
+        "b_reserve": 2
+      }
+    },
+    "behead_refund": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#FF2E4C",
+        "secondary": "#FFF0C2",
+        "speed": 1.52,
+        "pulse": 6
+      },
+      "parameters": {
+        "lv1_refund": 1,
+        "lv2_refund": 2,
+        "lv3_refund": 2,
+        "lv1_radius": 0,
+        "lv2_radius": 110,
+        "lv3_radius": 110,
+        "lv1_focus": 0,
+        "lv2_focus": 0,
+        "lv3_focus": 0.08,
+        "mist_damage": 0.45,
+        "mist_icd": 0.2,
+        "stacks": 5,
+        "duration": 5,
+        "elite_threshold": 800,
+        "a_duration": 2.5,
+        "a_critical": 0.5,
+        "a_distance": 600,
+        "b_focus": 3,
+        "b_chance": 0.5,
+        "b_kills": 4,
+        "b_cooldown": 12
+      }
+    },
+    "bloodlust_fury": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#C8182E",
+        "secondary": "#FFB84D",
+        "speed": 0.94,
+        "pulse": 8
+      },
+      "parameters": {
+        "lv1_stamina": 2,
+        "lv2_stamina": 4,
+        "lv3_stamina": 6,
+        "lv1_health": 3,
+        "lv2_health": 5,
+        "lv3_health": 8,
+        "lv1_armor": 2,
+        "lv2_armor": 4,
+        "lv3_armor": 6,
+        "lv1_speed": 0,
+        "lv2_speed": 0,
+        "lv3_speed": 0.12,
+        "icd": 0.25,
+        "duration": 2,
+        "a_kick": 0.22,
+        "a_duration": 3,
+        "a_melee": 0.6,
+        "b_conversion": 0.75,
+        "b_cap": 50,
+        "b_decay_delay": 6,
+        "b_decay": 2
+      }
+    },
+    "blood_pact": {
+      "enabled": true,
+      "pack": 3,
+      "style": {
+        "primary": "#9E0B1C",
+        "secondary": "#FF1744",
+        "speed": 1.06,
+        "pulse": 11
+      },
+      "parameters": {
+        "lv1_damage": 0.35,
+        "lv2_damage": 0.6,
+        "lv3_damage": 0.8,
+        "lv1_rate": 0,
+        "lv2_rate": 0.25,
+        "lv3_rate": 0.25,
+        "lv1_elite_heal": 0,
+        "lv2_elite_heal": 0,
+        "lv3_elite_heal": 40,
+        "cost": 2,
+        "a_cooldown": 45,
+        "a_duration": 4,
+        "a_rage": 2,
+        "b_radius": 240,
+        "b_targets": 2,
+        "b_damage": 180
+      }
+    },
+    "dragon_breath": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#FF5A1F",
+        "secondary": "#FFD23F",
+        "speed": 1.23,
+        "pulse": 6.5
+      },
+      "parameters": {
+        "lv1_chance": 0.18,
+        "lv2_chance": 0.23,
+        "lv3_chance": 0.28,
+        "lv1_duration": 3,
+        "lv2_duration": 4.5,
+        "lv3_duration": 6,
+        "lv1_burn": 0.18,
+        "lv2_burn": 0.26,
+        "lv3_burn": 0.34,
+        "lv1_radius": 0,
+        "lv2_radius": 130,
+        "lv3_radius": 170,
+        "lv1_vs_burning": 0,
+        "lv2_vs_burning": 0,
+        "lv3_vs_burning": 0.15,
+        "icd": 0.2,
+        "a_duration": 4,
+        "a_damage": 0.4,
+        "b_radius": 160,
+        "b_cap": 2500
+      }
+    },
+    "plague_pool": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#22B14C",
+        "secondary": "#99FF66",
+        "speed": 0.49,
+        "pulse": 3.3
+      },
+      "parameters": {
+        "lv1_radius": 110,
+        "lv2_radius": 145,
+        "lv3_radius": 180,
+        "lv1_duration": 4,
+        "lv2_duration": 5.5,
+        "lv3_duration": 7,
+        "lv1_slow": 0.2,
+        "lv2_slow": 0.3,
+        "lv3_slow": 0.35,
+        "lv1_damage": 0.24,
+        "lv2_damage": 0.36,
+        "lv3_damage": 0.5,
+        "lv1_extend": 0,
+        "lv2_extend": 0,
+        "lv3_extend": 1.5,
+        "icd": 0.25,
+        "elite_bonus": 1.5,
+        "a_multiplier": 1.4,
+        "b_radius": 140,
+        "b_damage": 0.9,
+        "b_duration": 3,
+        "b_poison": 0.24
+      }
+    },
+    "holy_flash": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#FFF2A6",
+        "secondary": "#FFFFFF",
+        "speed": 0.79,
+        "pulse": 2.5
+      },
+      "parameters": {
+        "lv1_chance": 0.16,
+        "lv2_chance": 0.18,
+        "lv3_chance": 0.2,
+        "lv1_icd": 2.5,
+        "lv2_icd": 2,
+        "lv3_icd": 1.6,
+        "lv1_radius": 150,
+        "lv2_radius": 200,
+        "lv3_radius": 240,
+        "lv1_duration": 1.2,
+        "lv2_duration": 1.6,
+        "lv3_duration": 2,
+        "lv1_light": 0.28,
+        "lv2_light": 2.5,
+        "lv3_light": 2.5,
+        "lv1_exposure": 0,
+        "lv2_exposure": 0,
+        "lv3_exposure": 0.2,
+        "elite_duration": 2,
+        "elite_slow": 0.12,
+        "a_duration": 4,
+        "a_damage": 1.3,
+        "b_stamina": 25
+      }
+    },
+    "midas_bounty": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#FFD700",
+        "secondary": "#FFF8B8",
+        "speed": 1.04,
+        "pulse": 9
+      },
+      "parameters": {
+        "lv1_money": 1.2,
+        "lv2_money": 1.4,
+        "lv3_money": 1.6,
+        "lv1_chance": 1,
+        "lv2_chance": 1.2,
+        "lv3_chance": 1.35,
+        "lv1_coins": 1,
+        "lv2_coins": 1,
+        "lv3_coins": 1.15,
+        "elite_bonus": 2,
+        "a_per_thousand": 0.015,
+        "a_cap": 0.35,
+        "b_kills": 45,
+        "b_coins": 12
+      }
+    },
+    "medical_nano": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#2EFFC6",
+        "secondary": "#A8FFF0",
+        "speed": 0.77,
+        "pulse": 3.8
+      },
+      "parameters": {
+        "lv1_health": 6,
+        "lv2_health": 10,
+        "lv3_health": 14,
+        "lv1_speed": 0,
+        "lv2_speed": 0.12,
+        "lv3_speed": 0.15,
+        "lv1_stamina": 0,
+        "lv2_stamina": 0,
+        "lv3_stamina": 10,
+        "duration": 2,
+        "icd": 0.2,
+        "a_hits": 4,
+        "a_duration": 3,
+        "a_radius": 165,
+        "a_heal": 10,
+        "b_cap": 35,
+        "b_decay_delay": 5,
+        "b_decay": 2
+      }
+    },
+    "hunter_mark": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#FF7A00",
+        "secondary": "#FFE066",
+        "speed": 1.18,
+        "pulse": 5
+      },
+      "parameters": {
+        "lv1_duration": 6,
+        "lv2_duration": 8,
+        "lv3_duration": 10,
+        "lv1_exposure": 0.1,
+        "lv2_exposure": 0.16,
+        "lv3_exposure": 0.22,
+        "lv1_weaken": 0,
+        "lv2_weaken": 0,
+        "lv3_weaken": 0.1,
+        "icd": 0.2,
+        "a_radius": 450,
+        "b_radius": 1100,
+        "b_health": 500
+      }
+    },
+    "shockwave_push": {
+      "enabled": true,
+      "pack": 1,
+      "style": {
+        "primary": "#B8D4FF",
+        "secondary": "#5C9EFF",
+        "speed": 1.42,
+        "pulse": 14
+      },
+      "parameters": {
+        "lv1_chance": 0.22,
+        "lv2_chance": 0.25,
+        "lv3_chance": 0.28,
+        "lv1_icd": 0.45,
+        "lv2_icd": 0.36,
+        "lv3_icd": 0.28,
+        "lv1_push": 360,
+        "lv2_push": 470,
+        "lv3_push": 560,
+        "lv1_collision": 0,
+        "lv2_collision": 0.75,
+        "lv3_collision": 1,
+        "lv1_radius": 0,
+        "lv2_radius": 0,
+        "lv3_radius": 140,
+        "stun": 1.2,
+        "slow": 0.4,
+        "elite_slow": 0.12,
+        "elite_damage": 0.6,
+        "a_radius": 260,
+        "a_push": 410,
+        "b_push": 0.78,
+        "b_chain": 4
+      }
+    },
+    "ricochet_core": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#70FFE0",
+        "secondary": "#FFFFFF",
+        "speed": 1.54,
+        "pulse": 8
+      },
+      "parameters": {
+        "lv1_chance": 0.26,
+        "lv2_chance": 0.31,
+        "lv3_chance": 0.36,
+        "lv1_icd": 0.2,
+        "lv2_icd": 0.16,
+        "lv3_icd": 0.12,
+        "lv1_radius": 260,
+        "lv2_radius": 320,
+        "lv3_radius": 320,
+        "lv1_damage": 0.6,
+        "lv2_damage": 0.85,
+        "lv3_damage": 0.85,
+        "lv1_targets": 1,
+        "lv2_targets": 1,
+        "lv3_targets": 2,
+        "a_increase": 0.3,
+        "b_headshot": 3
+      }
+    },
+    "armor_pierce": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#3366FF",
+        "secondary": "#80D4FF",
+        "speed": 1.64,
+        "pulse": 5.5
+      },
+      "parameters": {
+        "lv1_targets": 2,
+        "lv2_targets": 3,
+        "lv3_targets": 4,
+        "lv1_increase": 0.15,
+        "lv2_increase": 0.25,
+        "lv3_increase": 0.35,
+        "lv1_wall": 0,
+        "lv2_wall": 0,
+        "lv3_wall": 0.35,
+        "distance": 600,
+        "icd": 0.08,
+        "a_duration": 1.5,
+        "a_radius": 28,
+        "a_damage": 0.45,
+        "b_bypass": 1
+      }
+    },
+    "shrapnel_split": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#FF7F50",
+        "secondary": "#FFDAB9",
+        "speed": 1.32,
+        "pulse": 9
+      },
+      "parameters": {
+        "lv1_chance": 0.18,
+        "lv2_chance": 0.24,
+        "lv3_chance": 0.3,
+        "lv1_icd": 0.4,
+        "lv2_icd": 0.32,
+        "lv3_icd": 0.25,
+        "lv1_count": 3,
+        "lv2_count": 4,
+        "lv3_count": 5,
+        "lv1_damage": 0.3,
+        "lv2_damage": 0.38,
+        "lv3_damage": 0.45,
+        "angle": 60,
+        "distance": 480,
+        "a_correction": 8,
+        "a_headshot": 1.5,
+        "b_duration": 3,
+        "b_damage": 0.24
+      }
+    },
+    "execute_reaper": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#6600CC",
+        "secondary": "#FF2A6D",
+        "speed": 1.1,
+        "pulse": 5
+      },
+      "parameters": {
+        "lv1_threshold": 0.18,
+        "lv2_threshold": 0.24,
+        "lv3_threshold": 0.3,
+        "lv1_elite_damage": 0,
+        "lv2_elite_damage": 0.25,
+        "lv3_elite_damage": 0.4,
+        "elite_threshold": 0.35,
+        "a_clip": 0.25,
+        "a_reload": 1.35,
+        "b_radius": 180,
+        "b_slow": 0.4,
+        "b_duration": 2,
+        "b_icd": 0.2
+      }
+    },
+    "final_act": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#FF4500",
+        "secondary": "#FFEA00",
+        "speed": 1.2,
+        "pulse": 6
+      },
+      "parameters": {
+        "lv1_threshold": 0.2,
+        "lv2_threshold": 0.25,
+        "lv3_threshold": 0.3,
+        "lv1_damage": 0.5,
+        "lv2_damage": 0.8,
+        "lv3_damage": 1.1,
+        "lv1_push": 0,
+        "lv2_push": 290,
+        "lv3_push": 350,
+        "icd": 0.12,
+        "a_radius": 128,
+        "a_damage": 1.6,
+        "b_reload": 2
+      }
+    },
+    "overclock_stream": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#00E5FF",
+        "secondary": "#FF00AA",
+        "speed": 1.28,
+        "pulse": 8
+      },
+      "parameters": {
+        "lv1_stacks": 10,
+        "lv2_stacks": 12,
+        "lv3_stacks": 15,
+        "lv1_damage": 0.03,
+        "lv2_damage": 0.04,
+        "lv3_damage": 0.04,
+        "lv1_rate": 0.015,
+        "lv2_rate": 0.02,
+        "lv3_rate": 0.025,
+        "timeout": 1.5,
+        "a_chance": 0.6,
+        "b_duration": 2,
+        "b_damage": 0.4
+      }
+    },
+    "charge_beam": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#00FFCC",
+        "secondary": "#80FFFF",
+        "speed": 0.82,
+        "pulse": 4
+      },
+      "parameters": {
+        "lv1_duration": 4,
+        "lv2_duration": 3.2,
+        "lv3_duration": 2.5,
+        "lv1_damage": 2.8,
+        "lv2_damage": 3.6,
+        "lv3_damage": 4.5,
+        "lv1_width": 8,
+        "lv2_width": 15,
+        "lv3_width": 18,
+        "lv1_radius": 0,
+        "lv2_radius": 0,
+        "lv3_radius": 100,
+        "explosion": 0.8,
+        "a_duration": 2,
+        "a_radius": 48,
+        "a_damage": 0.55,
+        "b_kills": 2,
+        "b_return": 0.5
+      }
+    },
+    "roulette_gamble": {
+      "enabled": true,
+      "pack": 3,
+      "style": {
+        "primary": "#FF00FF",
+        "secondary": "#00FF88",
+        "speed": 1.68,
+        "pulse": 17
+      },
+      "parameters": {
+        "lv1_floor": 0.5,
+        "lv2_floor": 0.6,
+        "lv3_floor": 0.7,
+        "lv1_ceiling": 2.4,
+        "lv2_ceiling": 3,
+        "lv3_ceiling": 3.5,
+        "lv1_chance": 0.02,
+        "lv2_chance": 0.03,
+        "lv3_chance": 0.04,
+        "lv1_damage": 6,
+        "lv2_damage": 8,
+        "lv3_damage": 10,
+        "a_floor": 1,
+        "b_radius": 200,
+        "b_damage": 1.6,
+        "b_icd": 0.5
+      }
+    },
+    "living_bomb": {
+      "enabled": true,
+      "pack": 3,
+      "style": {
+        "primary": "#FF2400",
+        "secondary": "#FFEE00",
+        "speed": 1.15,
+        "pulse": 10
+      },
+      "parameters": {
+        "lv1_chance": 0.14,
+        "lv2_chance": 0.18,
+        "lv3_chance": 0.22,
+        "lv1_icd": 1.8,
+        "lv2_icd": 1.45,
+        "lv3_icd": 1.1,
+        "lv1_radius": 150,
+        "lv2_radius": 190,
+        "lv3_radius": 220,
+        "lv1_damage": 1.9,
+        "lv2_damage": 2.35,
+        "lv3_damage": 2.8,
+        "lv1_early": 0,
+        "lv2_early": 0,
+        "lv3_early": 0.35,
+        "duration": 2,
+        "speed": 1.5,
+        "a_generations": 2,
+        "b_siege": 2
+      }
+    }
+  }
+}
