@@ -12,6 +12,7 @@ namespace csol::scenario::classic
 // subtype 0, 1 or 4. The subtype-6 limit is not a selectable grade.
 inline constexpr char HudBackground[] = "resource/csol/classic/v1/level.tga";
 inline constexpr char RecoveryTexture[] = "resource/csol/classic/v1/directitem.tga";
+inline constexpr char ModernRecoveryTexture[] = "resource/zombi/directitem.tga";
 inline constexpr char RecoverySound[] = "sound/zombi/TD_Buff.wav";
 
 // The short 27/4 event is an action. The host's 9-byte inventory

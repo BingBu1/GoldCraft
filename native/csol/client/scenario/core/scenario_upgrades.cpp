@@ -44,6 +44,7 @@ bool prepared{},requested{},gameUI{},console{};
 int hidden{};
 float frameTime{};
 std::uint64_t accepted{},malformed{},sounds{};
+std::uint64_t recoverySounds{}, recoveryStarts{}, recoveryDraws{};
 
 float RealTime()
 {
@@ -70,21 +71,33 @@ int Upload(const Image& image)
     if(texture)surface->DrawSetTextureRGBA(texture,image.RGBA.data(),image.Width,image.Height,1,true);
     return texture;
 }
+void PrepareRecovery(const char* path)
+{
+    // Both profiles ship the same image under separate download paths.
+    // Try once per profile on cold preparation, independently of the level art.
+    if (recoveryTexture) return;
+    try
+    {
+        const auto image = DecodeTGA(ReadResource(path));
+        if (image.Width != 128 || image.Height != 128)
+            throw std::runtime_error("recovery image dimensions changed");
+        recoveryTexture = Upload(image);
+    }
+    catch (const std::exception& error)
+    { engine.Con_DPrintf("CSOLSupport: %s: %s\n", path, error.what()); }
+}
 void PrepareClassic()
 {
     if (!classicPrepared)
     {
         classicPrepared = true;
+        PrepareRecovery(scenario::classic::RecoveryTexture);
         try
         {
-            auto image = DecodeTGA(ReadResource(scenario::classic::HudBackground));
+            const auto image = DecodeTGA(ReadResource(scenario::classic::HudBackground));
             if (image.Width != 204 || image.Height != 85)
                 throw std::runtime_error("classic level panel dimensions changed");
             classicTexture = Upload(image);
-            image = DecodeTGA(ReadResource(scenario::classic::RecoveryTexture));
-            if (image.Width != 128 || image.Height != 128)
-                throw std::runtime_error("classic recovery image dimensions changed");
-            recoveryTexture = Upload(image);
         }
         catch (const std::exception& error)
         { engine.Con_DPrintf("CSOLSupport: classic levels: %s\n",error.what()); }
@@ -117,6 +130,7 @@ void Prepare()
     if (!classicLevels)
     {
         prepared=true;
+        PrepareRecovery(scenario::classic::ModernRecoveryTexture);
         if(!additiveSurface)digitSprite=engine.pfnSPR_Load(upgrades::DigitSpritePath);
         for(unsigned i=0;i<textures.size();++i)
         {
@@ -165,6 +179,7 @@ void PaintRecovery(int width, int height)
     if (fullRecovery) surface->DrawSetColor(190,224,114,alpha);
     else surface->DrawSetColor(255,251,143,alpha);
     surface->DrawSetTexture(recoveryTexture);
+    ++recoveryDraws;
     // Mirror the original quarter-screen image without reversed winding.
     for (int row=0;row<2;++row)
     for (int column=0;column<2;++column)
@@ -182,14 +197,18 @@ void Paint()
     if(!requested)return;requested=false;
     if(!surface||gameUI||console||(hidden&4)||engine.pfnGetCvarFloat("hud_draw")==0)return;
     int width{},height{};surface->GetScreenSize(width,height);
+    if (width <= 0 || height <= 0) return;
     const auto root=surface->GetEmbeddedPanel();if(!root)return;
+    const bool recovery = recoveryTexture && recoveryEnd > frameTime;
     if (classicLevels)
     {
-        if (!classicTexture || !font || classicDirty) return;
+        const bool panel = classicTexture && font && !classicDirty;
+        if (!panel && !recovery) return;
+        surface->PushMakeCurrent(root,false);
+        if (recovery) PaintRecovery(width,height);
+        if (!panel) { surface->PopMakeCurrent(root); return; }
         // 019E30D1..019E30F8: physical screen coordinates.
         const auto [x,y] = ClassicPanelOrigin(width,height,HudStyleWeaponRegion());
-        surface->PushMakeCurrent(root,false);
-        if (recoveryEnd > frameTime) PaintRecovery(width,height);
         surface->DrawSetColor(255,255,255,255);
         surface->DrawSetTexture(classicTexture);
         surface->DrawTexturedRect(x,y,x+204,y+85);
@@ -206,8 +225,10 @@ void Paint()
     }
     if (!prepared) return;
     const auto frame=state.Layout(width,height,frameTime,RealTime());
-    if(!frame.count)return;
+    if(!frame.count && !recovery)return;
     surface->PushMakeCurrent(root,false);
+    // Use the classic mode-15 four corners in modern rooms too.
+    if (recovery) PaintRecovery(width,height);
     for(unsigned i=0;i<frame.count;++i)
     {
         const auto& q=frame.quads[i];
@@ -255,7 +276,13 @@ public:
     int GetAltitude()const override{return 22;}
     void Initialize(CreateInterfaceFn*,int)override{}
     void Start(cl_enginefuncs_s*,int)override{}
-    void Shutdown()override{ResetScenarioUpgrades();surface=nullptr;textures={};digits={};font=0;prepared=false;}
+    void Shutdown()override
+    {
+        ResetScenarioUpgrades();
+        surface=nullptr;
+        ReleaseImages();
+        font=0;
+    }
     void Key_Event(int&,int&,const char*&,VGUI2Extension_CallbackContext*)override{}
     void CallEngineSurfaceAppProc(void*&,void*&,VGUI2Extension_CallbackContext*)override{}
     void CallEngineSurfaceWndProc(void*&,unsigned int&,unsigned int&,long&,VGUI2Extension_CallbackContext*)override{}
@@ -272,17 +299,28 @@ int ReceiveLevels(const char* name,int size,void* data)
                   (size == 3 && scenario::classic::RecoveryEvent({bytes,3}))))
     {
         SynchronizeSession();
-        if (classicLevels)
+        if (classicLevels || state.Active())
         {
             if (size == 2)
             {
+                // The server sends 15/1 once per successful heal. A zero
+                // cooldown cancels the last flare and has no short action.
+                recoveryEnd = 0;
                 if (engine.pfnPlaySoundByNameAtPitch)
+                {
                     engine.pfnPlaySoundByNameAtPitch(scenario::classic::RecoverySound + sizeof("sound/") - 1,1,100);
+                    ++recoverySounds;
+                }
             }
-            else
+            else if (engine.GetClientTime)
             {
-                fullRecovery = bytes[2] != 0;
-                recoveryEnd = float(engine.GetClientTime() + 0.5);
+                const float now = engine.GetClientTime();
+                if (std::isfinite(now) && now >= 0)
+                {
+                    fullRecovery = bytes[2] != 0;
+                    recoveryEnd = float(now + 0.5);
+                    ++recoveryStarts;
+                }
             }
             ++accepted;
             return 1;
@@ -296,6 +334,7 @@ int ReceiveLevels(const char* name,int size,void* data)
         if (!levels) { ++malformed; return 1; }
         if (!classicLevels || levels->health != classicLevels->health || levels->attack != classicLevels->attack)
             classicDirty = true;
+        if (!classicLevels) recoveryEnd = 0;
         classicLevels = levels;
         state.Reset();
         ++accepted;
@@ -312,7 +351,7 @@ int Receive(const char* name,int size,void* data)
     if(result==upgrades::ParseResult::Accepted)
     {
         ++accepted;
-        classicLevels.reset();recoveryEnd=0;
+        if (classicLevels) { classicLevels.reset(); recoveryEnd = 0; }
         if(state.Apply(message,engine.GetClientTime(),RealTime()))
         {engine.pfnPlaySoundByNameAtPitch(upgrades::SoundPath,1,100);++sounds;}
     }
@@ -351,7 +390,12 @@ int ScenarioHudLevel(){return classicLevels ? 0 : state.Active()?state.Total():-
 void ScenarioUpgradesFrame(){if(classicLevels||state.Active())Prepare();}
 void ScenarioUpgradesVideoInit(){ReleaseImages();digitSprite=0;}
 void DrawScenarioUpgrades(float time,int intermission)
-{state.Advance(time);frameTime=time;requested=!intermission&&(classicLevels||state.Active());}
+{
+    state.Advance(time);
+    if (recoveryEnd > 0 && time >= recoveryEnd) recoveryEnd = 0;
+    frameTime=time;
+    requested=!intermission&&(classicLevels||state.Active());
+}
 void ShutdownScenarioUpgrades()
 {
     ResetScenarioUpgrades();ReleaseImages();
@@ -364,5 +408,7 @@ void ScenarioUpgradesDiagnostics(std::ostream& out)
     <<" notice="<<state.NoticeVisible()<<" prepared="<<prepared<<" font="<<bool(font)
     <<" classicHealth="<<(classicLevels ? classicLevels->health : 0)
     <<" classicAttack="<<(classicLevels ? classicLevels->attack : 0)<<" classicTexture="<<bool(classicTexture)<<" recoveryTexture="<<bool(recoveryTexture)
-    <<" accepted="<<accepted<<" rejected="<<malformed<<" sounds="<<sounds<<'\n';}
+    <<" accepted="<<accepted<<" rejected="<<malformed<<" sounds="<<sounds
+    <<" recoverySounds="<<recoverySounds<<" recoveryStarts="<<recoveryStarts<<" recoveryDraws="<<recoveryDraws
+    <<" recoveryAlpha="<<ClassicRecoveryAlpha(frameTime,recoveryEnd)<<'\n';}
 }

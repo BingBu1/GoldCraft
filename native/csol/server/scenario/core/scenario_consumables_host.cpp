@@ -117,6 +117,25 @@ bool Ready(const Binding& binding, const Effect& effect, bool* locked = nullptr)
     return false;
 }
 
+// MP 114C06C0 / 114C091A and 101F6450 / 101F6533. Use the short
+// action for both profiles. Service also sends nine-byte inventory updates
+// on replay, so a state update alone must never trigger feedback.
+void RecoveryFeedback(const Binding& binding, const Effect& effect) noexcept
+{
+    try
+    {
+        const auto* vars = binding.snapshot.entity->pev;
+        if (vars->deadflag != DEAD_NO || !std::isfinite(vars->health) ||
+            vars->health <= binding.snapshot.value.health) return;
+        const auto messages = binding.session->Messages();
+        messages.SendClassicRecoverySound(binding.handle.Get());
+        // Modern client 02A5B139 clears the screen effect for a zero cooldown.
+        if ((binding.snapshot.value.classic || effect.cooldown.hudDuration > 0) && binding.Current())
+            messages.SendClassicRecovery(binding.handle.Get(), effect.item == Item::Recovery100);
+    }
+    catch (...) { /* Feedback cannot invalidate a completed health write. */ }
+}
+
 template<class Send>
 void Message(Gateway& gateway, bool& busy, const Stamp& stamp, Send send)
 {
@@ -183,10 +202,7 @@ Applied SdkHost::Apply(const Effect& effect) noexcept
             auto* vars = binding.snapshot.entity->pev;
             const bool full = effect.item == Item::Recovery100;
             vars->health = full ? vars->max_health : classic::Recovery30(vars->health, vars->max_health);
-            const auto messages = binding.session->Messages();
-            messages.SendClassicRecoverySound(binding.handle.Get());
-            if (binding.Current()) messages.SendClassicRecovery(binding.handle.Get(), full);
-            // An interrupted HUD update cannot undo a completed health write.
+            RecoveryFeedback(binding, effect);
             return Applied::Yes;
         }
         CSOLPlayerRecoveryCall call(binding.snapshot.runtime, binding.handle,
@@ -196,8 +212,10 @@ Applied SdkHost::Apply(const Effect& effect) noexcept
         const bool completed = binding.players->ApplyRecovery(call, effect.amount, applied, error);
         // Blocked/DAMAGE_NO is a completed original no-op; the item remains
         // spent. Partial writes and interrupted notification stay uncertain.
-        return completed && !call.Cancelled() && binding.Current() && call.Current()
-            ? Applied::Yes : Applied::Indeterminate;
+        if (!completed || call.Cancelled() || !binding.Current() || !call.Current())
+            return Applied::Indeterminate;
+        if (applied) RecoveryFeedback(binding, effect);
+        return Applied::Yes;
     }
     catch (...) { return Applied::Indeterminate; }
 }

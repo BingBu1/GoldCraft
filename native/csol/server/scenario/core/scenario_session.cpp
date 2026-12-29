@@ -247,11 +247,10 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     hudPaths.emplace(csol::scenario_hud::MessagePath);
     hudPaths.emplace(csol::scenario_hud::LocalizationPath);
     hudPaths.emplace(csol::scenario_hud::FontPath);
-    if (classic)
-    {
-        hudPaths.emplace(csol::scenario::classic::HudBackground);
-        hudPaths.emplace(csol::scenario::classic::RecoveryTexture);
-    }
+    if (classic) hudPaths.emplace(csol::scenario::classic::HudBackground);
+    // Medicine also works when the optional character skill host is disabled.
+    hudPaths.emplace(classic ? csol::scenario::classic::RecoveryTexture :
+        csol::scenario::classic::ModernRecoveryTexture);
     for (const auto& image : csol::scenario_respawn_ui::Outcomes) hudPaths.emplace(image.path);
     for (const auto& image : csol::scenario_respawn_ui::RetryImages) hudPaths.emplace(image.path);
     hudPaths.emplace(csol::scenario_respawn_ui::ItemSprite);
@@ -304,18 +303,13 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     if (upgradeSoundSize <= 0)
         return Fail({upgradeSound, {0, "required scenario upgrade sound is missing or empty"}});
     PRECACHE_SOUND(csol::upgrades::SoundPath);
-    if (!m_map.EntityAccessAllowed()) return false;
-    if (classic)
-    {
-        for (const char* sound : {"sound/zombi/TD_Heal.wav", csol::scenario::classic::RecoverySound})
-        {
-            const int size = g_engfuncs.pfnGetFileSize(sound);
-            if (!m_map.EntityAccessAllowed() || m_map.EntityAccess() != access) return false;
-            if (size <= 0) return Fail({sound, {0, "classic item sound is missing"}});
-            PRECACHE_SOUND(sound + sizeof("sound/") - 1);
-            if (!m_map.EntityAccessAllowed() || m_map.EntityAccess() != access) return false;
-        }
-    }
+    if (!m_map.EntityAccessAllowed() || m_map.EntityAccess() != access) return false;
+    // RetrySounds already precaches TD_Heal. Both profiles use TD_Buff for 15/1.
+    const auto* recoverySound = csol::scenario::classic::RecoverySound;
+    const int recoverySize = g_engfuncs.pfnGetFileSize(recoverySound);
+    if (!m_map.EntityAccessAllowed() || m_map.EntityAccess() != access) return false;
+    if (recoverySize <= 0) return Fail({recoverySound, {0, "scenario recovery sound is missing or empty"}});
+    PRECACHE_SOUND(recoverySound + sizeof("sound/") - 1);
     if (!m_map.EntityAccessAllowed() || m_map.EntityAccess() != access) return false;
     for (const auto& sound : dialogue.sounds)
     {

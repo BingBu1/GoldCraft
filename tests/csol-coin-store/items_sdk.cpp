@@ -58,6 +58,8 @@ auto writeShort = g_engfuncs.pfnWriteShort;
 auto writeLong = g_engfuncs.pfnWriteLong;
 int mp{}, icons{}, target{}, messageId{}, mask{};
 std::vector<int> packet, countdown;
+int destination{};
+std::vector<int> recoveryEvents;
 std::array<int,4> counts{-1,-1,-1,-1};
 std::array<float,4> cooldowns{};
 unsigned announcements{};
@@ -73,6 +75,7 @@ void Observe(Fixture& f)
     g_engfuncs.pfnMessageBegin = [](int dest, int id, const float* pos, edict_t* to)
     {
         beginMessage(dest, id, pos, to);
+        destination = dest;
         packet.clear(); target = to ? Engine::Index(to) : 0; messageId = id;
     };
     g_engfuncs.pfnWriteByte = [](int v) { packet.push_back(v); writeByte(v); };
@@ -81,6 +84,16 @@ void Observe(Fixture& f)
     g_engfuncs.pfnMessageEnd = []
     {
         if (messageId == icons && target == 1 && packet.size() == 1) mask = packet.front();
+        if (messageId == mp && packet.size() == 2 && packet[0] == 15 && packet[1] == 1)
+        {
+            Check(destination == MSG_ONE && target == 1, "recovery sound reaches only the user");
+            recoveryEvents.push_back(15);
+        }
+        if (messageId == mp && packet.size() == 3 && packet[0] == 27 && packet[1] == 4)
+        {
+            Check(destination == MSG_ONE && target == 1, "recovery effect reaches only the user");
+            recoveryEvents.push_back(packet[2]);
+        }
         if (messageId == mp && packet.size() >= 2 && packet[0] == 27)
         {
             if (target == 1 && packet[1] == 4 && packet.size() == 5)
@@ -212,6 +225,7 @@ void Start(Fixture& f, bool depleted)
     p.pev->health = 10; p.pev->max_health = 200;
     Input(f,"zbs3");
     Check(!loot::Items()->Pending() && p.pev->health==10, "early preparation blocks use");
+    Check(recoveryEvents.empty(), "inventory load and rejected use have no feedback");
     Frame(f,1021);
     Require(!CSGameRules()->IsFreezePeriod() && CSGameRules()->IsGameStarted(), "real scenario thaw");
 }
@@ -227,17 +241,23 @@ void Heal(Fixture& f)
     WaitItems();
     std::cout << "after5 hp=" << p.pev->health << " count=" << counts[0] << " cooldown=" << cooldowns[0] << '\n';
     Check(p.pev->health==70 && counts[0]==9 && cooldowns[0]==60, "partial recovery and HUD");
+    Check(recoveryEvents==std::vector<int>({15,0}), "one sound and partial effect after repeated input");
+    Check(loot::Items()->Replay(1) && recoveryEvents==std::vector<int>({15,0}),
+        "replaying an active cooldown does not repeat feedback");
     Frame(f,1024);
     Input(f,"zbs3");
     Check(!loot::Items()->Pending(), "independent partial cooldown");
     Input(f,"zbs10"); WaitItems();
     Check(p.pev->health==200 && counts[1]==9 && cooldowns[1]==60, "full recovery and HUD");
+    Check(recoveryEvents==std::vector<int>({15,0,15,1}), "cooldown rejection stays silent before full use");
     Frame(f,1088);
     Input(f,"zbs10"); Input(f,"zbs3");
     Check(p.pev->health==200 && !loot::Items()->Pending() && p.m_iAccount==money, "full HP spends nothing");
     p.pev->health = 198;
     Input(f,"zbs3"); WaitItems();
     Check(p.pev->health==200 && counts[0]==8, "clamped final HP");
+    Check(recoveryEvents==std::vector<int>({15,0,15,1,15,0}),
+        "full health rejects both uses and a clamped positive recovery plays once");
 }
 void SpendLast(Fixture& f, bool depleted)
 {
@@ -275,6 +295,7 @@ void Cancel(Fixture& f, bool revoke)
     authorized=true;
     Frame(f,1024); WaitInventory(f,1);
     Check(loot::Items()->Loaded(1) && counts[1]==10 && mask==15, "unclaimed recovery returned after cancellation");
+    Check(recoveryEvents.empty(), "cancelled receipt, refund and refresh have no feedback");
 }
 void Ammo(Fixture& f)
 {

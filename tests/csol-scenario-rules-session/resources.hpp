@@ -30,6 +30,8 @@ inline std::map<std::string, std::string> Resources()
     return {{"resource/maplist.csv", catalog}, {"resource/buff/ClassMod.csv", "item,category,type,subtype,v1,v2,v3,v4,v5,v6,v7\r\n"},
         {"resource/buff/ClassModConfig.json", R"({"CategoryMaxSlots":[0,0,1,1,2,1,5,5,5]})"},
         {"resource/buff/ClassModPreset.csv", "ClassID,PresetID,slots\r\n"},
+        {"resource/zombi/directitem.tga", "fixture-recovery-image"},
+        {"sound/zombi/TD_Buff.wav", "fixture-recovery-sound"},
         {"maps/zbs_wave_map_session_test.cso", Unhex(fixtures::waves)},
         {"maps/zbs_map_session_test.cso", Unhex(fixtures::rounds)},
         {"maps/ZBS_ZT_map_session_test.cso", Unhex(fixtures::types)},
