@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/ammo_enchant_weapon.h"
+#include "../../../csol/server/ammo_enchant.h"
 #include "../../../csol/server/weapons/ammo_registry.h"
+#include "../../../csol/server/custom/weapon_mastery.h"
 #include "inventory_recovery.hpp"
 #include "glock_weapon.hpp"
 #include "../magazine_reload.hpp"
@@ -186,12 +189,17 @@ ActionResumeResult GlockWeapon::ResumeWeaponAction(ActionResumeToken token) noex
         if (!RequireEffects(EffectBit(GlockEffect::InventoryChanged))) return rejected();
         MagazineReload reload{action_.clip, action_.reserve, action_.ownerAttack, true};
         ActionBridge bridge{this, lease_}; bridge.lease.active = true;
-        const auto result = CommitMagazineReload(reload, 15, 0, gpGlobals->time, ReloadCommitted, &bridge);
+        const auto result = CommitMagazineReload(reload, 15, 0, gpGlobals->time, ReloadCommitted, &bridge, CSOL_FreeReload(*this));
         if (!Current(&bridge.lease)) return ActionResumeResult::Cancelled;
         // The transfer already happened before the observer. Retain its consumed
         // loading bit even if transport rejects; retry may never duplicate ammo.
         action_.clip = reload.clip; action_.reserve = reload.reserve; action_.loading = reload.loading;
         WriteAmmo();
+        if (result.rounds > 0)
+        {
+            CSOL_EnchantReloadEnd(*this);
+            if (!Current(&bridge.lease)) return ActionResumeResult::Cancelled;
+        }
         if (result.status == ReloadCommitStatus::Committed)
         {
             if (action_.action == 2) action_.action = 0;
@@ -633,7 +641,7 @@ bool GlockWeapon::RequireAnimation(PlayerAction action) noexcept
 bool GlockWeapon::ReloadReady(bool resumePending) noexcept
 {
     const float now = gpGlobals->time;
-    if (action_.reserve <= 0 || action_.primary > now || action_.action == 1 ||
+    if ((action_.reserve <= 0 && !CSOL_FreeReload(*this)) || action_.primary > now || action_.action == 1 ||
         action_.action > 2 || action_.special || (action_.pendingReload && !resumePending) || action_.aiming || action_.clip == 15)
         return true;
     return RequireSequence(action_.clip ? 4 : 5) && RequireAnimation(PlayerAction::Reload) &&
@@ -876,10 +884,15 @@ void GlockWeapon::Reload()
     if (overlay_.token.generation) return;
     GlockOwnerFrame frame{}; if (!Check(frame) || !ReloadReady()) return;
     ActionBridge bridge{this, lease_}; bridge.lease.active = true;
+    const float timeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+    const CSOLMasteryReloadAnimation presentation(*this, timeScale);
+    const bool wasLoading = action_.loading;
     const auto result = StartMagazineReload(Pistol::Glock, action_, gpGlobals->time,
-                                           prepared_.sequences, ActionHost(bridge));
+                                           prepared_.sequences, ActionHost(bridge),
+        timeScale, CSOL_FreeReload(*this));
     if (!Current(&bridge.lease)) return;
     WriteAmmo(); MirrorTimers(true); SetResult(result);
+    if (!wasLoading && action_.loading) CSOL_EnchantReloadStart(*this);
 }
 void GlockWeapon::SecondaryAttack()
 {
@@ -900,6 +913,7 @@ void GlockWeapon::DelayedMelee()
     { status_ = GlockStatus::MissingBackend; return; }
     meleePending_ = false; SetThink(nullptr); pev->nextthink = 0;
     Lease l = lease_; l.active = true;
+    const CSOLMasteryWeaponAction mastery(*this, true);
     const auto result = PistolWeaponMelee(*m_pPlayer,
         {frame.meleeDamage, frame.quietAudio, MeleeWorld::Multiplayer}, prepared_.melee, {Current, &l});
     if (!Current(const_cast<Lease*>(&l))) return;
@@ -986,6 +1000,7 @@ void GlockWeapon::PrimaryAttack()
     const auto result = FirePistolBallistics(*m_pPlayer,shot,prepared_.ballistics,{Current,&l});
     if (!Current(&l)) return;
     if (result.status != BallisticsStatus::Fired) { status_ = GlockStatus::Cancelled; return; }
+    if (csol::scenario::enchant::Enabled()) ReadAmmo();
     action_.idle = now + 1.0f;
     const int recoil = g_engfuncs.pfnRandomLong(-2,2);
     if (!Current(&l)) return;
@@ -1002,6 +1017,7 @@ void GlockWeapon::PrimaryAttack()
     if (!Emit(latch)) return;
     action_.primary = AddDouble(now,.1); action_.secondary = now + 1.0f;
     if (action_.clip <= 0) action_.primary = now + 1.0f;
+    CSOL_MasteryScaleGuestShot(*this, now, action_.primary);
     MirrorTimers(true); status_ = GlockStatus::Applied;
 }
 
@@ -1208,11 +1224,16 @@ void GlockWeapon::ItemPostFrame()
         if (!RequireEffects(EffectBit(GlockEffect::InventoryChanged))) return;
         MagazineReload reload{action_.clip,action_.reserve,action_.ownerAttack,true};
         ActionBridge bridge{this, lease_}; bridge.lease.active = true;
-        CommitMagazineReload(reload,15,0,now,ReloadCommitted,&bridge);
+        const auto committed = CommitMagazineReload(reload,15,0,now,ReloadCommitted,&bridge, CSOL_FreeReload(*this));
         if (!Current(&bridge.lease)) return;
         if (bridge.callbackFailed) return;
         action_.clip = reload.clip; action_.reserve = reload.reserve; action_.loading = reload.loading;
         WriteAmmo();
+        if (committed.rounds > 0)
+        {
+            CSOL_EnchantReloadEnd(*this);
+            if (!Current(&bridge.lease)) return;
+        }
     }
     const unsigned buttons = m_pPlayer->pev->button;
     const bool allowed = frame.activityBlock <= 0 && m_pPlayer->pev->movetype != 5;
@@ -1220,7 +1241,8 @@ void GlockWeapon::ItemPostFrame()
     {
         if (allowed) { if (!MeleeReady(frame) || !Emit({GlockEffect::InventoryChanged})) return; SecondaryAttack(); }
     }
-    else if (allowed && EmptyReloadReady(action_, now))
+    else if (allowed && EmptyReloadReady(action_, now,
+        !action_.clip && !action_.reserve && CSOL_FreeReload(*this)))
     {
         m_fFireOnEmpty = 0;
         if (!action_.pendingReload) Reload();

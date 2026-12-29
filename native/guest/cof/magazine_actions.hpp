@@ -19,9 +19,9 @@ struct MagazineActionState
 };
 
 // Called after the weapon's reload/aim/insert transitions and before firing.
-inline bool EmptyReloadReady(const MagazineActionState& state, float now) noexcept
+inline bool EmptyReloadReady(const MagazineActionState& state, float now, bool freeReload = false) noexcept
 {
-    return state.clip == 0 && state.reserve > 0 && !state.action && !state.special &&
+    return state.clip == 0 && (state.reserve > 0 || freeReload) && !state.action && !state.special &&
         !state.loading && state.primary <= now && state.secondary <= now && state.ownerAttack <= now;
 }
 
@@ -68,13 +68,13 @@ enum class MagazineActionResult : std::uint8_t
 // separate CompleteMagazineReload helper owns the eventual ammo transfer.
 // Revolver is deliberately unsupported here: it has cylinder/insert logic.
 MagazineActionResult StartMagazineReload(Pistol pistol, MagazineActionState& state,
-    float now, const MagazineSequenceTimes& times, const MagazineActionHost& host) noexcept;
+    float now, const MagazineSequenceTimes& times, const MagazineActionHost& host, float reloadTimeScale = 1.0f, bool freeReload = false) noexcept;
 
 // Original automatic TMP/MP5 reload start, using their own sequence/action
 // order. This does not implement automatic fire, sound latches or pump/bolt
 // insertion. Long-gun identities use the existing typed host catalog.
 MagazineActionResult StartAutomaticMagazineReload(server::LongGun weapon, MagazineActionState& state,
-    float now, const MagazineSequenceTimes& times, const MagazineActionHost& host) noexcept;
+    float now, const MagazineSequenceTimes& times, const MagazineActionHost& host, float reloadTimeScale = 1.0f, bool freeReload = false) noexcept;
 
 // MP5 1005BC60: original WeaponMelee, not the other long guns' pushback path.
 MagazineActionResult StartMP5WeaponMelee(MagazineActionState& state, float now,

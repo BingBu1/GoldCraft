@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_combat.h"
+#include "../../custom/weapon_mastery.h"
 #include "../../weapons/wpn_soulreaperex.h"
 #include "../../weapons/wpn_scenario_arms.h"
 #include "../../weapons/wpn_chainsaw.h"
@@ -99,6 +101,8 @@ bool CSOL_ScenarioApplyMonsterIncomingDamage(CBasePlayer& player,
         source.Get<CBaseEntity>() != monster || !session->Monsters().Borrowed(*monster) ||
         session->Monsters().Lease(*monster) != lease) return false;
     candidate *= factor;
+    if (csol::scenario::enchant::Enabled())
+        candidate *= csol::scenario::enchant::fx::IncomingScale(attacker);
     if (!std::isfinite(candidate)) return false;
     damage = candidate;
     return true;
@@ -226,7 +230,7 @@ CSOLMonsterDamageCall::CSOLMonsterDamageCall(CSOLMonsterSpawnCall& spawn,
     if (auto* monster = spawn.Current()) m_behavior = monster->Behavior();
 }
 
-CCSOLScenarioMonster* CSOLMonsterDamageCall::Current() const
+CCSOLScenarioMonster* CSOLMonsterDamageCall::CurrentVictim() const
 {
     // Spawn checks map/round/death generation before accessing old edicts.
     if (m_cancelled || !m_ownerActive) return nullptr;
@@ -236,6 +240,12 @@ CCSOLScenarioMonster* CSOLMonsterDamageCall::Current() const
     if (!monster || monster->Behavior() != m_behavior || !monster->Pool()->Borrowed(*monster) ||
         monster->pev->deadflag != DEAD_NO || monster->pev->takedamage == DAMAGE_NO ||
         (monster->pev->effects & EF_NODRAW) || (monster->pev->flags & FL_KILLME)) return nullptr;
+    return monster;
+}
+CCSOLScenarioMonster* CSOLMonsterDamageCall::Current() const
+{
+    auto* monster = CurrentVictim();
+    if (!monster) return nullptr;
     if (Action() == CSOLMonsterActionKind::None &&
         ((m_hadInflictor && !Live(m_inflictor)) || (m_hadAttacker && !Live(m_attacker)))) return nullptr;
     return monster;
@@ -461,8 +471,12 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
     if (!valid()) return FALSE;
     if ((inflictor && !Live(source)) || (attacker && !Live(actor))) return FALSE;
     CSOLMonsterDamageCall call(spawn, source, actor, input, bits, context, m_valid, ownerValid, ownerContext);
-    CSOL_CaptureMonsterActionDamage(call);
-    const bool independentAction = call.Action() != CSOLMonsterActionKind::None;
+    namespace enchant = csol::scenario::enchant;
+    const auto* target = enchant::Enabled() ? spawn.Current() : nullptr;
+    const auto* dispatch = target ? enchant::combat::Dispatch::For(*target) : nullptr;
+    call.secondary = dispatch && dispatch->secondary;
+    if (!call.secondary) CSOL_CaptureMonsterActionDamage(call);
+    const bool independentAction = call.Independent();
     const bool flareBurn = call.Action() == CSOLMonsterActionKind::GuestCofFlare;
     // Providers may report an error before a later callback cancels the hit.
     // Keep it local until the still-current stage commits its failure, so an
@@ -491,7 +505,7 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
     {
         const bool suppressed = services->DamageSuppressed();
         if (!current() || suppressed) return FALSE;
-        if (call.Player() && !flareBurn)
+        if (call.Player() && !flareBurn && !call.secondary)
         {
             const auto upgrades = players->Upgrades(actor);
             const auto samePlayer = [&]()
@@ -577,13 +591,14 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         // Both verified v150 entries are empty. The host clears/reuses its
         // hitgroup before calling the actual behavior's v154 modifier.
         const auto flags = static_cast<std::uint32_t>(call.bits);
-        if (independentAction || !flags || (flags & 0x01000060u) || ((flags & 0x08000000u) && !call.context.bytes[6]))
+        if (!call.secondary && (independentAction || !flags || (flags & 0x01000060u) ||
+            ((flags & 0x08000000u) && !call.context.bytes[6])))
             monster->HostState().lastHitgroup = 0;
         const bool specializedSource = damageBehavior->ReplacesSourceDamage();
         if (!independentAction || specializedSource)
         {
             int weaponId{};
-            if (auto* player = call.Player(); player && call.Inflictor() == player)
+            if (auto* player = call.Player(); !call.secondary && player && call.Inflictor() == player)
             {
                 auto* weapon = player->m_pActiveItem;
                 if (weapon && !(weapon->pev->flags & FL_KILLME)) weaponId = weapon->m_iId;
@@ -591,10 +606,20 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
             if (!step(damageBehavior->ResolveHitDamage(call, weaponId, stageError),
                     "monster hitgroup damage is invalid")) return FALSE;
         }
+        std::optional<enchant::fx::Hit> enchanted;
+        if (dispatch && call.damage > 0 && enchant::Enabled())
+        {
+            enchanted.emplace(*current(), attacker, call.damage, dispatch->direct && !independentAction);
+            if (!step(true, "invalid enchant damage")) return FALSE;
+        }
+        const float fraction = !enchanted ? 1.0f : enchanted->IgnoreArmor() ? 0.0f :
+            std::clamp(enchanted->ArmorFraction(), 0.0f, 1.0f);
+        const float incoming = call.damage;
         // MP113863D3 invokes v158 before113863D9 begins the armor stage.
         if (!step(damageBehavior->ResolvePreArmorDamage(call, stageError),
                 "monster pre-armor damage is invalid")) return FALSE;
         monster = current();
+        if (fraction < 1) call.damage = enchant::combat::Mitigated(incoming, call.damage, fraction);
         csol::scenario::MonsterArmorDamage armor;
         if (flareBurn && !specializedSource)
         {
@@ -607,6 +632,9 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         {
             if (!csol::scenario::ResolveMonsterArmorDamage(call.damage, monster->pev->armorvalue, flags, armor))
                 return fail("ordinary armor damage is invalid");
+            if (fraction < 1)
+                enchant::combat::ScaleArmor(call.damage, monster->pev->armorvalue, fraction,
+                    armor.healthDamage, armor.remainingArmor);
             monster->pev->armorvalue = armor.remainingArmor;
             call.damage = armor.healthDamage;
         }
@@ -614,7 +642,11 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         if (call.damage == 0.0f)
         { CSOL_FinishMonsterActionDamage(call, false); return TRUE; }
         if (!flareBurn && monster->HostState().damageScaleCount > 0)
+        {
+            const float previous = call.damage;
             call.damage *= monster->HostState().damageScale;
+            if (fraction < 1) call.damage = enchant::combat::Mitigated(previous, call.damage, fraction);
+        }
         if (!step(true, "ordinary timed damage multiplier failed")) return FALSE;
 
         if (!classicRules && !independentAction && call.Player())
@@ -628,6 +660,8 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         }
         CSOLMonsterHitAccount account;
         if (!step(services->BeforeHitReward(call, account, stageError), "ordinary player damage effects failed")) return FALSE;
+        if (enchanted && call.critical) enchanted->Critical(call.damage);
+        if (enchanted) call.damage = enchanted->FinalDamage(call.damage);
         const auto rewards = account.rewards;
         if (!rewards) return fail("ordinary damage requires current hit rewards");
         struct RewardOwner
@@ -656,10 +690,12 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         if ((static_cast<std::uint32_t>(call.bits) & 0x40000000u) && call.damage > 0)
             call.damage = monster->pev->health + 1000.0f;
         if (call.context.bytes[0x10] && call.damage > 0) call.damage = call.OriginalDamage();
+        if (enchanted) call.damage = enchanted->FinalDamage(call.damage);
         if (!std::isfinite(monster->pev->health) || !std::isfinite(call.damage))
             return fail("ordinary health damage is not finite");
         if (call.damage > monster->pev->health) call.damage = monster->pev->health;
-        const float health = monster->pev->health - call.damage;
+        const float before = monster->pev->health;
+        const float health = before - call.damage;
         if (!std::isfinite(health)) return fail("ordinary health subtraction overflowed");
         monster->pev->health = health;
         CSOL_CommitMonsterActionHealth(call);
@@ -677,15 +713,53 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
             if (!monster) return FALSE;
             if (!allowed) monster->pev->health = 1.0f;
         }
+        const bool lethal = monster->pev->health <= 0;
+        bool lostSource{}, lostGrenade{};
+        if (enchanted)
+        {
+            // A denied phase transition leaves one HP. A secondary proc may
+            // retire this lease or dispatch another death before returning.
+            const float dealt = std::clamp(before - monster->pev->health, 0.0f, std::max(0.0f, call.damage));
+            // The native death gate has accepted this hit. A synchronous
+            // effect can retire just the projectile or its player before
+            // Request. Keep the victim lease and source credit separate.
+            const bool accepted = lethal && dealt > 0 && call.Action() == CSOLMonsterActionKind::None;
+            auto* killer = accepted ? call.Player() : nullptr;
+            const auto registration = killer ? players->Upgrades(actor) : nullptr;
+            const bool grenade = accepted && inflictor && FClassnameIs(inflictor, "grenade");
+            if (dealt > 0) enchanted->Commit(dealt, lethal);
+            monster = accepted ? call.CurrentVictim() : current();
+            if (!monster || (!lethal && monster->pev->health <= 0)) return FALSE;
+            if (accepted)
+            {
+                if (!(monster->pev->health <= 0)) return FALSE;
+                if (!Live(actor) || (killer && (Live(actor) != killer || killer->has_disconnected ||
+                    !registration || !registration->Current())))
+                    actor.Set(nullptr);
+                if ((attacker && !actor.Get()) || (inflictor && !Live(source)))
+                {
+                    source.Set(nullptr);
+                    lostSource = true;
+                    lostGrenade = grenade;
+                }
+            }
+        }
         if (monster->pev->health <= 0)
         {
             CSOLMonsterDeathArguments arguments;
+            arguments.combatDeath = true;
+            arguments.lostGrenade = lostGrenade;
+            arguments.secondary = call.secondary;
+            arguments.secondaryWeapon = call.secondary ? dispatch->weapon : 0;
+            arguments.forceGib = enchanted && enchant::Enabled() &&
+                (enchanted->ForceGib() || enchant::fx::ForceGib(*monster));
             arguments.inflictor = source;
             arguments.attacker = actor;
             arguments.context = call.context;
             arguments.action = call.ActionCredit();
             const auto* type = monster->Type();
-            if (type->propensity == 0 && type->priority != 2 && type->skill < 1000 && call.Player())
+            if (type->propensity == 0 && type->priority != 2 && type->skill < 1000 &&
+                (lostSource ? dynamic_cast<CBasePlayer*>(Live(actor)) : call.Player()))
             {
                 if (call.Action() == CSOLMonsterActionKind::HumanKick)
                     arguments.gibKill = CSOLZombieGibKill::HumanKick;
@@ -693,6 +767,9 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
                     arguments.gibKill = !independentAction && weaponHeadshot ?
                         CSOLZombieGibKill::WeaponHeadshot : CSOLZombieGibKill::Normal;
             }
+            if (actor.Get() && enchant::combat::MasteryKill(type->id, type->skill, type->priority, type->propensity,
+                enchanted && (dispatch->direct || call.secondary)))
+                arguments.mastery = CSOLMasteryHit::Credit(*monster, inflictor, attacker);
             const auto result = m_deaths.Request(*monster, arguments);
             if (m_valid && spawn.SameSession() && result == CSOLDeathRequestResult::Failed)
                 fail(m_deaths.Error().c_str());
@@ -704,10 +781,11 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
         }
         const auto* appearance = csol::scenario::FindMonsterAppearance(monster->Type()->appearance);
         if (!appearance) return fail("ordinary damage appearance is unavailable");
-        if (monster->HostState().frozenRemaining <= 0 && monster->HostState().flinchEnabled &&
+        const bool frozen = enchant::Enabled() && enchant::fx::Frozen(*monster);
+        if (!frozen && monster->HostState().frozenRemaining <= 0 && monster->HostState().flinchEnabled &&
             !appearance->healthSummary && monster->TypeId() <= 29999)
             if (!step(damageBehavior->DamageFlinch(spawn, stageError), "monster flinch failed")) return FALSE;
-        if (!independentAction && !step(ApplyOrdinaryKnockback(call, knockbackAttribution, stageError), "ordinary weapon knockback failed")) return FALSE;
+        if (!frozen && !independentAction && !step(ApplyOrdinaryKnockback(call, knockbackAttribution, stageError), "ordinary weapon knockback failed")) return FALSE;
         CSOL_FinishMonsterActionDamage(call, false);
         return TRUE;
     }
@@ -1267,7 +1345,7 @@ bool CCSOLScenarioDamageServices::BeforeHitReward(CSOLMonsterDamageCall& call,
     { if (!current()) return call.Cancel(); return result && error.message.empty(); };
     try
     {
-        if (call.Action() == CSOLMonsterActionKind::None &&
+        if (!call.Independent() &&
             (!step(weapons->ApplyPartHitEffects(call, runtime, error)) ||
             !step(players->ApplyCriticalBuffDamage(call, runtime, error)) ||
             !step(weapons->ApplyAttributeDamage(call, runtime, error)) ||
@@ -1304,7 +1382,7 @@ bool CCSOLScenarioDamageServices::AfterHitReward(CSOLMonsterDamageCall& call,
 {
     const auto runtime = Pin(call);
     if (!runtime) return call.Cancel();
-    if (call.Action() != CSOLMonsterActionKind::None) return true;
+    if (call.Independent()) return true;
     const auto keepAlive = runtime->monsterDamageServices;
     if (!call.Player()) return true; // Mode15's later1143DD80 has no side effects.
     const auto session = runtime->session;
@@ -1357,7 +1435,7 @@ bool CCSOLScenarioDamageServices::AfterHealthDamage(CSOLMonsterDamageCall& call,
             const int hitgroup = call.Current()->HostState().lastHitgroup;
             const float damage = call.damage;
             const int cachedMap = *deaths->CachedMapId(), currentMap = *tables->mapId;
-            const bool independentAction = call.Action() != CSOLMonsterActionKind::None;
+            const bool independentAction = call.Independent();
             if (!session->Difficulty().Classic() && !independentAction && (!step(players->FinishAddonDamage(call, runtime, error)) ||
                 !step(players->RecordMonsterHeadHit(call, hitgroup, runtime, error)))) return false;
             if (!step(players->RecordMonsterKillChain(call, runtime, cachedMap, currentMap, error))) return false;

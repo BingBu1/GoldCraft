@@ -57,4 +57,4 @@ bool CSOL_ClearMonsterEffects(CSOLMonsterDeathCall& call);
 // callbacks. Normal SDK damage has the default context; unrelated targets,
 // inflictors, attackers, leases and recursive calls cannot inherit this one.
 CSOLMonsterDeathContext CSOL_ConsumeMonsterDamageContext(CCSOLScenarioMonster& monster,
-    entvars_t* inflictor, entvars_t* attacker, int bits);
+    entvars_t* inflictor, entvars_t* attacker, int bits, bool* characterSkill = nullptr);

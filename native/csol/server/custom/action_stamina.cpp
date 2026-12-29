@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "action_stamina.h"
+#include "../ammo_enchant.h"
+#include "../ammo_enchant_effects.h"
 #include "gameplay_settings.h"
 #include "../characters.h"
 #include "../../scenario/custom/stamina_audio.hpp"
@@ -489,6 +491,27 @@ std::uint64_t CSOL_StaminaKillOwner(CBasePlayer& player)
     if (slot < 1 || slot >= int(states.size())) return 0;
     const auto& state = states[slot];
     return state.Current(state.runtime.lock(), player) ? state.serial : 0;
+}
+
+bool csol::scenario::enchant::fx::Host::Stamina(CBasePlayer& player, float amount)
+{
+    if (!enchant::Enabled() || operating || !::Enabled() || !std::isfinite(amount) || amount < 0 ||
+        !player.pev || player.m_iTeam != CT || (player.pev->flags & (FL_FAKECLIENT | FL_PROXY))) return false;
+    Guard guard;
+    const int slot = player.entindex();
+    if (slot < 1 || slot >= int(states.size())) return false;
+    auto& state = states[slot];
+    const auto owner = state.serial;
+    if (!owner || !state.settings || !state.Current(state.runtime.lock(), player) || state.serial != owner) return false;
+    const auto view = state.stamina.View(state.key);
+    if (!view) return false;
+    if (view->infinite || view->amount >= view->maximum) return true;
+    if (!amount) return false;
+    // Commit immediately, then let the existing tick coalesce HUD changes.
+    // No random kill reward, kill tip, or additional reliable message.
+    const auto gained = state.stamina.CreditEnchant(state.key, amount >= 9999.f ? view->maximum : amount);
+    const auto after = state.stamina.View(state.key);
+    return gained && after && after->amount >= after->maximum;
 }
 
 void CSOL_RewardStaminaKill(CBasePlayer& player, std::uint64_t owner)

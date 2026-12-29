@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_effects.h"
 #include "../../weapons/wpn_soulreaperex.h"
 #include "../../weapons/wpn_machineguns.h"
 #include "../../weapons/wpn_scenario_arms.h"
@@ -943,7 +944,7 @@ bool CCSOLScenarioPlayerRuntime::ApplyRecoveryContext(CSOLPlayerRecoveryCall& ca
     }
     if (!std::isfinite(oldHealth) || !std::isfinite(maximum))
     { error.message = "attribute recovery health state is not finite"; return false; }
-    if (oldHealth >= maximum) return true;
+    if (oldHealth >= maximum || csol::scenario::enchant::fx::HealthLocked(*player)) return true;
     float health = oldHealth + amount;
     // ADDSS may overflow to +inf even for finite inputs; the original first
     // clamps that result to the finite upper limit, then computes the delta.
@@ -1486,19 +1487,27 @@ bool CCSOLScenarioPlayerRuntime::MonsterTrapActive(const EHANDLE& handle, float)
     return state && state->monsterMotion.Contains(17);
 }
 
-bool CCSOLScenarioPlayerRuntime::ResetMonsterSkillState(const EHANDLE& handle)
+bool CCSOLScenarioPlayerRuntime::ResetMonsterSkillState(const EHANDLE& handle, MotionReset reason,
+    bool* shockCleared)
 {
+    if (shockCleared) *shockCleared = false;
     const auto keepAlive = shared_from_this();
     const auto state = Resolve(handle);
     auto* player = state ? dynamic_cast<CBasePlayer*>(handle.Get<CBaseEntity>()) : nullptr;
-    if (!player) return true;
-    const auto life = ++state->monsterLifeSerial;
-    const bool movement = state->sirenShockUntil > 0 || state->monsterTrapMovementApplied ||
+    const bool retireLife = reason == MotionReset::RetireLife;
+    if (!player) return retireLife;
+    // A holy flash dispels trap/frost/sonic movement in the current life.
+    // Other in-flight monster actions still belong to that life.
+    if (retireLife) ++state->monsterLifeSerial;
+    const auto life = state->monsterLifeSerial;
+    const bool ringing = state->sirenShockUntil > 0;
+    const bool movement = ringing || state->monsterTrapMovementApplied ||
         !state->monsterMotion.Empty() || state->monsterMotionApplied;
     state->sirenShockUntil = state->sirenReferenceSpeed = 0;
     const bool restoreGravity = state->monsterTrapMovementApplied;
     state->monsterTrapUntil = 0;
-    state->monsterTrapPending = false;
+    // Pending protects an in-progress Touch from nested trap callbacks.
+    if (retireLife) state->monsterTrapPending = false;
     state->monsterTrapMovementApplied = false;
     state->monsterMotion.Clear();
     state->monsterMotionApplied = false;
@@ -1509,7 +1518,11 @@ bool CCSOLScenarioPlayerRuntime::ResetMonsterSkillState(const EHANDLE& handle)
         if (restoreGravity) player->pev->gravity = state->monsterTrapSavedGravity;
         player->ResetMaxSpeed();
     }
-    return Resolve(handle) == state && state->monsterLifeSerial == life && handle.Get<CBaseEntity>() == player;
+    const bool current = Resolve(handle) == state && state->monsterLifeSerial == life &&
+        handle.Get<CBaseEntity>() == player;
+    // ResetMaxSpeed may itself deliver another shock. Never silence that hit.
+    if (shockCleared && current && ringing && state->sirenShockUntil == 0) *shockCleared = true;
+    return current;
 }
 
 std::optional<std::pair<std::uint64_t, std::uint64_t>>
@@ -1824,6 +1837,7 @@ bool CCSOLScenarioPlayerRuntime::ApplyCriticalBuffDamage(CSOLMonsterDamageCall& 
         if (!std::isfinite(damage))
         { error.message = "scenario critical buff damage is not finite"; return false; }
         call.Current()->HostState().damageEffect = 8;
+        call.critical = true;
         call.damage = damage;
     }
     return true;
@@ -2083,6 +2097,7 @@ bool CCSOLScenarioPlayerRuntime::ApplyAddonDamage(CSOLMonsterDamageCall& call,
             {
                 const float increment = parameter(2,"DmgPercent","DmgPercentAdd");
                 state->addonCriticalPending = true;
+                call.critical = true;
                 percent = AddonAdd(increment,percent);
             }
         }
@@ -2772,9 +2787,9 @@ bool CCSOLScenarioPlayerRuntime::RecordMonsterDamage(CSOLMonsterDamageCall& call
         ++state->monsterDamageHits;
         const bool hasSkill = state->activeSkill != nullptr;
         total = updated;
-        // User-authored action damage counts for the actual player, but does
-        // not become a held-weapon/active-ability hit notification.
-        if (call.Action() != CSOLMonsterActionKind::None) return true;
+        // Count player actions and secondary enchant damage for the owner.
+        // Only a direct weapon hit can notify the active character skill.
+        if (call.Independent()) return true;
         if (!hasSkill) return true;
 
         // Only one original virtual call owns each pin. Release it and check

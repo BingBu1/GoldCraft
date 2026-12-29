@@ -6,6 +6,7 @@
 #include "owner_frame_weapon.hpp"
 #include "weapons.h"
 #include "../magazine_actions.hpp"
+#include "../round_reload.hpp"
 #include "../spread.hpp"
 #include "ballistics.hpp"
 #include "player_animation.hpp"
@@ -112,8 +113,10 @@ struct RevolverBackends
 struct RevolverCylinder
 {
     bool loading{}, cancel{}, pending{};
+    SingleRoundReload rounds{};
     float commitDeadline{};
     int targetAngle{};
+    float reloadTimeScale{1.0f};
 };
 
 // Original hl.dll0036b91c, ID21; actual SDK host898. Cold resources and typed

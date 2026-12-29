@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_effects.h"
 #include "../weapons/ammo_registry.h"
 #include "../scenario/core/scenario_player_runtime.h"
 #include "../scenario_active_skill.h"
@@ -48,13 +49,17 @@ public:
     {
         auto* player = Current() ? m_state->player.Get<CBasePlayer>() : nullptr;
         if (!player) return false;
-        player->pev->health = health;
+        // Consume the scheduled pulse, including its deadline, without
+        // reporting a heal or postponing it until the pact has expired.
+        m_suppressed = csol::scenario::enchant::fx::HealthLocked(*player);
+        if (!m_suppressed) player->pev->health = health;
         return true;
     }
     bool NotifyRecoveryPulse(ConfigError& error) override
     {
         auto* player = Current() ? m_state->player.Get<CBasePlayer>() : nullptr;
         if (!player) return false;
+        if (m_suppressed) return true;
         const auto origin = player->pev->origin;
         const int index = player->entindex();
         if (!Current()) return false;
@@ -67,6 +72,7 @@ private:
     std::shared_ptr<CSOLScenarioPlayerRuntimeState> m_state;
     std::shared_ptr<CCSOLScenarioSession> m_session;
     std::uint64_t m_life{};
+    bool m_suppressed{};
 };
 
 float SumStat(const CSOLScenarioPlayerRuntimeState& state, float now,
@@ -153,7 +159,8 @@ bool CCSOLScenarioPlayerRuntime::InstallSkillTemporaryHealth(const EHANDLE& hand
     state->skillTemporaryHealth = amount;
     state->skillTemporaryHealthUntil = gpGlobals->time + duration;
     player->pev->max_health = maximum;
-    player->pev->health = std::clamp(health, 1.0f, maximum);
+    if (!csol::scenario::enchant::fx::HealthLocked(*player))
+        player->pev->health = std::clamp(health, 1.0f, maximum);
     return true;
 }
 

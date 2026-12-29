@@ -617,6 +617,7 @@ void CCSOLOberonBehavior::Killed(CCSOLScenarioMonster& monster, entvars_t* attac
     CSOLMonsterSpawnCall call(services->Map(), services->Pool(), services->Deaths(), monster, this, services);
     if (!Current(call, state)) return;
     CSOLMonsterDeathArguments arguments;
+    arguments.combatDeath = true;
     if (attacker) arguments.attacker = CBaseEntity::Instance(attacker);
     services->Deaths().Request(monster, arguments);
 }

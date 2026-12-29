@@ -190,7 +190,7 @@ public:
     bool SendTeddyTentacleShake(edict_s* recipient) const;
     bool SendTeddyGiftShake(edict_s* recipient) const;
     bool SendZombieGibs(const Vector& origin, CSOLZombieGibModels models, int count,
-        const CSOLMonsterEffectGuard& guard) const;
+        const CSOLMonsterEffectGuard& guard, bool temporaryOnly = false) const;
     bool SendTeddyTentacleDebris(const float* origin, int modelIndex, int count) const;
     // MP10996D40 ground dust differs from the tentacle entity's debris.
     bool SendTeddyGroundDebris(const float* origin, int modelIndex) const;

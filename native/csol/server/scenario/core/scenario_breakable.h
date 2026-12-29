@@ -55,12 +55,15 @@ public:
     // MP10826860 scales only player-only zbsbreak health after map Restart.
     // zbstarget, mixed-damage walls and the saved restart baseline stay intact.
     bool DifficultyHealth(float multiplier, float& result) const;
+    float EnchantHealth() const { return m_roundHealth>0 ? m_roundHealth : m_flHealth; }
     void BindRules(std::shared_ptr<CCSOLScenarioWallRules> rules);
     static TYPEDESCRIPTION m_SaveData[];
 private:
     void ConfigureTouch();
     friend class CSOLScenarioWallCall;
     friend class CCSOLScenarioTarget;
+    friend class CCSOLScenarioWalls;
+    float m_roundHealth{};
     float m_playerRatio{}, m_monsterRatio{};
     string_t m_master{};
     std::shared_ptr<CCSOLScenarioWallRules> m_rules;

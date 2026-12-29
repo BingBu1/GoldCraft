@@ -21,7 +21,7 @@ struct Action
 // a second grenade in an out-of-band counter, nor advances a global clock.
 template<class WeaponData, class ClientData>
 Action Simulate(const Weapon& gun, WeaponData& w, ClientData& player, Buttons buttons,
-    Motion motion, float cycle, float reloadTime, int akAnimation)
+    Motion motion, float cycle, float reloadTime, int akAnimation, bool freeReload = false)
 {
     Action result;
     if (player.m_flNextAttack > 0) return result;
@@ -29,13 +29,14 @@ Action Simulate(const Weapon& gun, WeaponData& w, ClientData& player, Buttons bu
     if (dual) buttons.secondary = false;
     if (w.m_fInReload)
     {
-        const int moved = std::max(0, std::min(gun.clip - w.m_iClip, int(player.vuser4[1])));
+        const int space = std::max(0, gun.clip - w.m_iClip);
+        const int moved = freeReload ? space : std::clamp(int(player.vuser4[1]), 0, space);
         w.m_iClip += moved;
-        player.vuser4[1] -= moved;
+        if (!freeReload) player.vuser4[1] -= moved;
         w.m_fInReload = 0;
     }
     const auto reload = [&] {
-        if (w.m_iClip >= gun.clip || player.vuser4[1] <= 0) return;
+        if (w.m_iClip >= gun.clip || (!freeReload && player.vuser4[1] <= 0)) return;
         w.m_fInReload = 1;
         player.m_flNextAttack = reloadTime;
         w.m_flTimeWeaponIdle = reloadTime + .5f;
@@ -110,7 +111,7 @@ Action Simulate(const Weapon& gun, WeaponData& w, ClientData& player, Buttons bu
             --w.m_fInZoom;
             w.fuser2 = .0225f;
         }
-        if (!w.m_iClip && player.vuser4[1] > 0 && w.m_flNextPrimaryAttack < 0)
+        if (!w.m_iClip && (freeReload || player.vuser4[1] > 0) && w.m_flNextPrimaryAttack < 0)
             reload();
         else if (w.m_flTimeWeaponIdle <= 0 && (!dual || w.m_iClip))
         {

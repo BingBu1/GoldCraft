@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "settings_store.hpp"
+#include "settings_writer.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -137,13 +137,15 @@ struct Temp
         {FILE_DISPOSITION_INFO remove{TRUE};SetFileInformationByHandle(handle.value,FileDispositionInfo,&remove,sizeof(remove));}
     }
 };
-bool Temporary(const std::filesystem::path& directory,std::string_view bytes,Temp& output,StoreError& error)
+bool Temporary(const std::filesystem::path& destination,std::string_view bytes,Temp& output,StoreError& error)
 {
     static std::atomic<std::uint64_t> sequence{};
+    const auto directory=destination.parent_path();
+    const auto prefix=L"."+destination.stem().wstring()+L"-";
     if(bytes.size()>MaximumBytes)return Fail(error,directory,"serialized settings exceed bounded size");
     for(unsigned attempt=0;attempt<16;++attempt)
     {
-        output.path=directory/(L".gameplay-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(++sequence)+L".tmp");
+        output.path=directory/(prefix+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(++sequence)+L".tmp");
         output.handle=Handle(CreateFileW(output.path.c_str(),GENERIC_WRITE|DELETE|FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
         if(output.handle)break;
@@ -179,19 +181,19 @@ bool Persist(const std::vector<DirectoryPin>& directories,const std::filesystem:
     if(current.exists!=existed||(existed&&current.bytes!=expected))
         return Fail(error,path,"settings file changed outside the committed revision");
     Temp next;
-    if(!Temporary(path.parent_path(),candidate,next,error))return false;
+    if(!Temporary(path,candidate,next,error))return false;
     if(existed)
     {
-        const auto first=path.parent_path()/L"gameplay.json.bak1",second=path.parent_path()/L"gameplay.json.bak2";
+        const std::filesystem::path first=path.wstring()+L".bak1",second=path.wstring()+L".bak2";
         DiskRead oldFirst,oldSecond;
         if(!Read(first,oldFirst,error)||!Read(second,oldSecond,error))return false;
         if(oldFirst.exists)
         {
             Temp backup;
-            if(!Temporary(path.parent_path(),oldFirst.bytes,backup,error)||!Rename(backup,second,true,error))return false;
+            if(!Temporary(path,oldFirst.bytes,backup,error)||!Rename(backup,second,true,error))return false;
         }
         Temp backup;
-        if(!Temporary(path.parent_path(),current.bytes,backup,error)||!Rename(backup,first,true,error))return false;
+        if(!Temporary(path,current.bytes,backup,error)||!Rename(backup,first,true,error))return false;
         // Recheck the named target immediately before commit. Directory pins
         // deny rename/reparse substitution; the held file denies in-place write.
         DiskRead checked;
@@ -202,7 +204,9 @@ bool Persist(const std::vector<DirectoryPin>& directories,const std::filesystem:
 }
 }
 
-struct SettingsStore::State
+namespace detail
+{
+struct SettingsWriter::State
 {
     std::filesystem::path path;
     std::vector<DirectoryPin> directories;
@@ -211,10 +215,10 @@ struct SettingsStore::State
     std::condition_variable wake;
     std::thread worker;
     std::thread::id owner=std::this_thread::get_id();
-    SnapshotPtr snapshot;
+    bool initialized{};
     std::string bytes;
     std::uint64_t revision{1},nextTransaction{};
-    struct Job{std::uint64_t transaction{};SnapshotPtr snapshot;std::string bytes;};
+    struct Job{std::uint64_t transaction{};std::string bytes;};
     std::optional<Job> job;
     std::optional<StoreResult> result;
     bool outstanding{},stop{};
@@ -230,19 +234,20 @@ struct SettingsStore::State
             catch(const std::exception& exception){done.error={exception.what(),path,0,{}};}
             catch(...){done.error={"settings worker failed",path,0,{}};}
             std::lock_guard guard(mutex);
-            if(done.success){bytes=std::move(work.bytes);done.snapshot=std::move(work.snapshot);done.revision=revision+1;}
+            if(done.success){bytes=std::move(work.bytes);done.revision=revision+1;}
             else done.revision=revision;
             result=std::move(done);
         }
     }
 };
-SettingsStore::SettingsStore(std::unique_ptr<State> state):state_(std::move(state)){}
-SettingsStore::~SettingsStore()
+SettingsWriter::SettingsWriter(std::unique_ptr<State> state):state_(std::move(state)){}
+SettingsWriter::~SettingsWriter()
 {
     {std::lock_guard guard(state_->mutex);state_->stop=true;}state_->wake.notify_one();
     if(state_->worker.joinable())state_->worker.join();
 }
-std::unique_ptr<SettingsStore> SettingsStore::Open(const std::filesystem::path& gameDirectory,StoreError& error)
+std::unique_ptr<SettingsWriter> SettingsWriter::Open(const std::filesystem::path& gameDirectory,
+    Document document,std::optional<std::string>& loaded,StoreError& error)
 {
     error={};
     try
@@ -252,56 +257,46 @@ std::unique_ptr<SettingsStore> SettingsStore::Open(const std::filesystem::path& 
         auto directory=root;
         for(const auto* name:{L"addons",L"goldcraft",L"config"})
         {directory/=name;if(!Directory(directory,true,state->directories,error))return {};}
-        state->path=directory/L"gameplay.json";
-        const auto lockPath=directory/L"gameplay.lock";
+        const bool gameplay=document==Document::Gameplay;
+        state->path=directory/(gameplay?L"gameplay.json":L"ammo_enchant.json");
+        const auto lockPath=directory/(gameplay?L"gameplay.lock":L"ammo_enchant.lock");
         state->lock=Handle(CreateFileW(lockPath.c_str(),GENERIC_READ,0,nullptr,OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
         if(!state->lock){Fail(error,lockPath,"another writer owns settings or lock cannot be opened",GetLastError());return {};}
         if(!Identity(state->lock.value,lockPath,false,error))return {};
         DiskRead read;
         if(!Read(state->path,read,error))return {};
-        Error validation;
+        loaded.reset();
         if(read.exists)
         {
-            if(!Parse(read.bytes,state->snapshot,validation))
-            {error={"existing settings file is invalid; retained without replacement",state->path,0,std::move(validation)};return {};}
+            loaded=read.bytes;
             state->bytes=std::move(read.bytes);
+            state->initialized=true;
         }
-        else
-        {
-            if(!Draft{}.Finish(state->snapshot,validation))
-            {error={"default settings are invalid",state->path,0,std::move(validation)};return {};}
-            state->bytes=Serialize(*state->snapshot);
-            if(!Persist(state->directories,state->path,{},false,state->bytes,error))return {};
-        }
-        auto store=std::unique_ptr<SettingsStore>(new SettingsStore(std::move(state)));
+        auto store=std::unique_ptr<SettingsWriter>(new SettingsWriter(std::move(state)));
         store->state_->worker=std::thread([value=store->state_.get()]{value->Work();});
         return store;
     }
     catch(const std::exception& exception){Fail(error,gameDirectory,exception.what());return {};}
 }
-SnapshotPtr SettingsStore::Snapshot() const
-{std::lock_guard guard(state_->mutex);return state_->snapshot;}
-std::uint64_t SettingsStore::Revision() const
-{std::lock_guard guard(state_->mutex);return state_->revision;}
-bool SettingsStore::Busy() const
-{std::lock_guard guard(state_->mutex);return state_->outstanding;}
-const std::filesystem::path& SettingsStore::Path() const{return state_->path;}
-std::uint64_t SettingsStore::PrepareEdit(std::uint64_t expectedRevision,const Draft& draft,StoreError& error)
+bool SettingsWriter::Initialize(std::string defaults,StoreError& error)
 {
-    SnapshotPtr candidate;Error validation;
-    if(!draft.Finish(candidate,validation))
-    {error={"typed settings draft is invalid",state_->path,0,std::move(validation)};return 0;}
-    return Submit(expectedRevision,std::move(candidate),error);
+    if(state_->initialized||std::this_thread::get_id()!=state_->owner)
+        return Fail(error,state_->path,"settings initialization is not available");
+    if(!Persist(state_->directories,state_->path,{},false,defaults,error))return false;
+    state_->bytes=std::move(defaults);
+    state_->initialized=true;
+    return true;
 }
-std::uint64_t SettingsStore::Submit(std::uint64_t expectedRevision,SnapshotPtr candidate,StoreError& error)
+std::uint64_t SettingsWriter::Revision() const
+{std::lock_guard guard(state_->mutex);return state_->revision;}
+bool SettingsWriter::OwnerThread() const noexcept
+{return std::this_thread::get_id()==state_->owner;}
+const std::filesystem::path& SettingsWriter::Path() const{return state_->path;}
+std::uint64_t SettingsWriter::Submit(std::uint64_t expectedRevision,std::string bytes,StoreError& error)
 {
     error={};
     if(std::this_thread::get_id()!=state_->owner){Fail(error,state_->path,"settings edits require the owner thread");return 0;}
-    if(!candidate){Fail(error,state_->path,"settings candidate is missing");return 0;}
-    SnapshotPtr checked;Error validation;
-    if(!Draft(*candidate).Finish(checked,validation))
-    {error={"settings candidate is invalid",state_->path,0,std::move(validation)};return 0;}
-    auto bytes=Serialize(*checked);
+    if(!state_->initialized){Fail(error,state_->path,"settings defaults are missing");return 0;}
     if(bytes.size()>MaximumBytes){Fail(error,state_->path,"serialized settings exceed bounded size");return 0;}
     std::lock_guard guard(state_->mutex);
     if(state_->outstanding||state_->stop){Fail(error,state_->path,"settings transaction is busy or closing");return 0;}
@@ -309,17 +304,91 @@ std::uint64_t SettingsStore::Submit(std::uint64_t expectedRevision,SnapshotPtr c
     if(state_->revision==UINT64_MAX||state_->nextTransaction==UINT64_MAX)
     {Fail(error,state_->path,"settings transaction identity exhausted");return 0;}
     const auto transaction=++state_->nextTransaction;
-    state_->job=State::Job{transaction,std::move(checked),std::move(bytes)};
+    state_->job=State::Job{transaction,std::move(bytes)};
     state_->outstanding=true;state_->wake.notify_one();return transaction;
 }
-std::optional<StoreResult> SettingsStore::Poll()
+std::optional<StoreResult> SettingsWriter::Poll()
 {
     if(std::this_thread::get_id()!=state_->owner)
         return StoreResult{0,0,false,{},StoreError{"settings polling requires the owner thread",state_->path,0,{}}};
     std::lock_guard guard(state_->mutex);
     if(!state_->result)return {};
     auto result=std::move(state_->result);state_->result.reset();
-    if(result->success){state_->snapshot=result->snapshot;state_->revision=result->revision;}
+    if(result->success)state_->revision=result->revision;
     state_->outstanding=false;return result;
+}
+}
+
+struct SettingsStore::State
+{
+    std::unique_ptr<detail::SettingsWriter> writer;
+    mutable std::mutex mutex;
+    SnapshotPtr snapshot,candidate;
+};
+SettingsStore::SettingsStore(std::unique_ptr<State> state):state_(std::move(state)){}
+SettingsStore::~SettingsStore()=default;
+std::unique_ptr<SettingsStore> SettingsStore::Open(const std::filesystem::path& gameDirectory,StoreError& error)
+{
+    try
+    {
+        auto state=std::make_unique<State>();
+        std::optional<std::string> loaded;
+        state->writer=detail::SettingsWriter::Open(gameDirectory,detail::Document::Gameplay,loaded,error);
+        if(!state->writer)return {};
+        Error validation;
+        if(loaded)
+        {
+            if(!Parse(*loaded,state->snapshot,validation))
+            {error={"existing settings file is invalid; retained without replacement",state->writer->Path(),0,std::move(validation)};return {};}
+        }
+        else
+        {
+            if(!Draft{}.Finish(state->snapshot,validation))
+            {error={"default settings are invalid",state->writer->Path(),0,std::move(validation)};return {};}
+            if(!state->writer->Initialize(Serialize(*state->snapshot),error))return {};
+        }
+        return std::unique_ptr<SettingsStore>(new SettingsStore(std::move(state)));
+    }
+    catch(const std::exception& exception){Fail(error,gameDirectory,exception.what());return {};}
+}
+SnapshotPtr SettingsStore::Snapshot() const
+{std::lock_guard guard(state_->mutex);return state_->snapshot;}
+std::uint64_t SettingsStore::Revision() const
+{std::lock_guard guard(state_->mutex);return state_->writer->Revision();}
+bool SettingsStore::Busy() const
+{std::lock_guard guard(state_->mutex);return bool(state_->candidate);}
+const std::filesystem::path& SettingsStore::Path() const{return state_->writer->Path();}
+std::uint64_t SettingsStore::PrepareEdit(std::uint64_t expectedRevision,const Draft& draft,StoreError& error)
+{
+    SnapshotPtr candidate;Error validation;
+    if(!draft.Finish(candidate,validation))
+    {error={"typed settings draft is invalid",state_->writer->Path(),0,std::move(validation)};return 0;}
+    return Submit(expectedRevision,std::move(candidate),error);
+}
+std::uint64_t SettingsStore::Submit(std::uint64_t expectedRevision,SnapshotPtr candidate,StoreError& error)
+{
+    error={};
+    if(!state_->writer->OwnerThread()){Fail(error,state_->writer->Path(),"settings edits require the owner thread");return 0;}
+    if(!candidate){Fail(error,state_->writer->Path(),"settings candidate is missing");return 0;}
+    SnapshotPtr checked;Error validation;
+    if(!Draft(*candidate).Finish(checked,validation))
+    {error={"settings candidate is invalid",state_->writer->Path(),0,std::move(validation)};return 0;}
+    auto bytes=Serialize(*checked);
+    std::lock_guard guard(state_->mutex);
+    const auto id=state_->writer->Submit(expectedRevision,std::move(bytes),error);
+    if(id)state_->candidate=std::move(checked);
+    return id;
+}
+std::optional<StoreResult> SettingsStore::Poll()
+{
+    std::lock_guard guard(state_->mutex);
+    if(!state_->candidate&&state_->writer->OwnerThread())return {};
+    auto result=state_->writer->Poll();
+    if(result&&result->transaction)
+    {
+        if(result->success)result->snapshot=state_->snapshot=std::move(state_->candidate);
+        else state_->candidate.reset();
+    }
+    return result;
 }
 }

@@ -92,6 +92,8 @@ class CSOLMasteryHit
 public:
     CSOLMasteryHit(CCSOLScenarioMonster& target, entvars_s* inflictor, entvars_s* attacker,
         bool independent, float& damage, int actionWeapon = 0);
+    CSOLMasteryHit(CCSOLScenarioMonster& target, entvars_s* inflictor, entvars_s* attacker,
+        bool independent, float& damage, int actionWeapon, bool ignoreMultiplier);
     ~CSOLMasteryHit();
     bool Enabled() const { return m_enabled; }
     CSOLMasteryHit(const CSOLMasteryHit&) = delete;

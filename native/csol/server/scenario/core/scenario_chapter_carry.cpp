@@ -2,6 +2,7 @@
 #include "precompiled.h"
 #include "../../weapons/ammo_registry.h"
 #include "scenario_chapter_carry.h"
+#include "../../ammo_enchant_state.hpp"
 #include "game_rules_gate.h"
 #include "scenario_runtime.h"
 #include "scenario_session.h"
@@ -35,6 +36,7 @@ struct Snapshot
     bool upgrades{};                // ZS record 108F6870
     std::array<csol::scenario::UpgradeAttribute, 5> attributes{};
     int experience{};               // record +92
+    csol::scenario::enchant::Carry enchant; // Local PvE slot progression only.
 };
 
 std::map<int, Snapshot> table; // 11EE7654, keyed by the player's identity
@@ -70,6 +72,7 @@ void CSOL_ChapterCarryCapture(CCSOLScenarioRuntime& runtime)
         const int key = Key(*player);
         if (key <= 0) continue;
         Snapshot snapshot;
+        snapshot.enchant = csol::scenario::enchant::Capture(*player);
         // 114D4700 / 114D48E0
         snapshot.dead = player->pev->deadflag != DEAD_NO;
         snapshot.money = player->m_iAccount;
@@ -198,6 +201,8 @@ void CSOL_ChapterCarryRestore(CCSOLScenarioRuntime& runtime, CBasePlayer& player
     if (!current()) return;
     // Spawn tail: health = max(1, restored health).
     player.pev->health = std::fmax(1.0f, player.pev->health);
+    csol::scenario::enchant::Restore(player, snapshot.enchant);
+    if (!current()) return;
     // Consumed once the game has started, for a non-bot player.
     if (gameStarted && !player.IsBot()) table.erase(key);
     if (missingWeapon)

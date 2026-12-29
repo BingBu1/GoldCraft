@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_drops.h"
+#include "scenario_enchant_claims.hpp"
+#include "scenario_enchant_drops.h"
+#include "../../ammo_enchant_effects.h"
 #include "scenario_entity_lookup.h"
 #include "scenario_runtime.h"
 #include "scenario_playerclip.h"
@@ -16,6 +19,8 @@
 #include "game_rules_gate.h"
 #include "../../custom/gameplay_settings.h"
 #include "../../custom/loot_coin_storage.h"
+#include "entity_state.h"
+#include "../../../scenario/core/loot_marker.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -25,7 +30,10 @@
 
 namespace
 {
-constexpr const char* BoxModel = "models/dropitem.mdl";
+namespace marker = csol::scenario::loot_marker;
+namespace enchant = csol::scenario::enchant;
+namespace pickup = enchant::pickup;
+bool pickupHalo{};
 constexpr const char* EffectModel = "models/ef_special_box01.mdl";
 constexpr const char* PickupSound = "zombi/Get_Box.wav";
 
@@ -600,12 +608,14 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
     const auto armor = float(CSOL_PlayerArmorCapacity(player));
     if (!current()) return;
     const auto health = player->pev->max_health;
-    const auto canHeal = [&] { return player->pev->health < health || player->pev->armorvalue < armor; };
+    const auto canHeal = [&] {
+        return player->pev->health < health && !enchant::fx::HealthLocked(*player);
+    };
     road::Choices choices;
     using Kind = road::Reward;
     choices.Offer(Kind::Ammo, RoadAmmo(*player, false));
     if (!current()) return;
-    choices.Offer(Kind::HealthArmor, canHeal());
+    choices.Offer(Kind::HealthArmor, player->pev->armorvalue < armor || canHeal());
     const auto guns = CSOL_SupplyGuns(*player);
     if (!current()) return;
     choices.Offer(Kind::Weapon, guns.count > 0);
@@ -618,6 +628,7 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
     const auto reward = choices.Pick(RANDOM_LONG(1, choices.count));
     if (!current()) return;
     bool granted{};
+    bool armorOnly{};
     int credited{};
     int weapon{};
     switch (reward)
@@ -626,8 +637,9 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
         granted = RoadAmmo(*player, true);
         break;
     case Kind::HealthArmor:
-        if (!canHeal()) return;
-        if (player->pev->health < health) player->pev->health = health;
+        if (canHeal()) player->pev->health = health;
+        else if (!(player->pev->armorvalue < armor)) return;
+        else armorOnly = player->pev->health < health;
         if (player->pev->armorvalue < armor)
         {
             player->pev->armorvalue = armor;
@@ -684,11 +696,386 @@ void CCSOLRoadSupply::Pickup(CBaseEntity* other)
     switch (reward)
     {
     case Kind::Ammo: ClientPrint(player->pev, HUD_PRINTTALK, "【补给箱】主副武器弹药已补满\n"); break;
-    case Kind::HealthArmor: ClientPrint(player->pev, HUD_PRINTTALK, "【补给箱】生命值与护甲已补满\n"); break;
+    case Kind::HealthArmor:
+        ClientPrint(player->pev, HUD_PRINTTALK, armorOnly ?
+            "【补给箱】护甲已补满\n" : "【补给箱】生命值与护甲已补满\n");
+        break;
     case Kind::Weapon: NotifySupplyWeapon(*player, weapon); break;
     case Kind::Coins: loot::NotifyCredit(*player, credited, loot::PickupSource::RoadSupply); break;
     default: break;
     }
+}
+
+// Personal zbsitem tickets belong to one owner. Each cooperative pickup has
+// its own connection-aware ledger and never submits an opaque item reward.
+class CCSOLEnchantPickup final : public CBaseEntity
+{
+public:
+    void Spawn() override
+    {
+        // Keep the class inert until the owner has fenced every spawn callback.
+        pev->movetype = MOVETYPE_NONE;
+        pev->solid = SOLID_NOT;
+        pev->effects |= EF_NODRAW;
+        pev->nextthink = PickupThinkTime();
+    }
+    void OnDestroy() override
+    {
+        // Private SDK allocations are released without a C++ destructor.
+        auto owner = std::move(m_owner);
+        for (auto& receipt : m_receipts) receipt.reset();
+        if (owner) --owner->m_registered;
+        CBaseEntity::OnDestroy();
+    }
+    int ObjectCaps() override { return Current() ? FCAP_IMPULSE_USE : 0; }
+    void Use(CBaseEntity* actor, CBaseEntity* caller, USE_TYPE type, float value) override
+    {
+        if (actor && actor == caller && type == USE_SET && value == 1) Touch(actor);
+    }
+    void Touch(CBaseEntity* other) override;
+    void Think() override;
+    bool Available(edict_t& viewer) const;
+
+private:
+    friend class CCSOLScenarioDrops;
+    bool Current() const
+    {
+        return m_owner && m_owner->Active() && !(pev->flags & FL_KILLME) &&
+            m_epoch == m_owner->m_pickupGeneration && m_owner->m_pickups[m_slot].Get<CBaseEntity>() == this &&
+            gpGlobals && gpGlobals->time < m_deadline && enchant::Enabled() && (!m_coins || CoinDropsEnabled());
+    }
+    void RetireIfClaimed();
+    std::shared_ptr<CCSOLScenarioDrops> m_owner;
+    pickup::Claims m_claims;
+    std::array<std::shared_ptr<const loot::PickupReceipt>, 33> m_receipts;
+    std::array<float, 33> m_retry{};
+    std::uint64_t m_epoch{}, m_serial{};
+    std::size_t m_slot{};
+    float m_deadline{}, m_nextScan{};
+    int m_coins{};
+};
+LINK_ENTITY_TO_CLASS(zbs_enchant_core, CCSOLEnchantPickup, CCSEntity)
+LINK_ENTITY_TO_CLASS(zbs_enchant_bounty, CCSOLEnchantPickup, CCSEntity)
+
+bool CCSOLEnchantPickup::Available(edict_t& viewer) const
+{
+    if (!Current()) return false;
+    const auto* player = dynamic_cast<const CBasePlayer*>(static_cast<const CBaseEntity*>(viewer.pvPrivateData));
+    if (!HumanSurvivor(player) || player->pev->deadflag != DEAD_NO || player->pev->health <= 0) return false;
+    const auto state = m_owner->m_players->Find(EHANDLE(&viewer));
+    return state && m_claims.Open(state->slot, state->generation);
+}
+
+void CCSOLEnchantPickup::RetireIfClaimed()
+{
+    if (m_claims.Pending() || !m_claims.AnyClaimed()) return;
+    const auto owner = m_owner;
+    const EHANDLE self(this);
+    m_nextScan = gpGlobals->time + 1;
+    for (int index = 1; index <= gpGlobals->maxClients; ++index)
+    {
+        const auto* ed = INDEXENT(index);
+        if (!owner->Active() || self.Get<CBaseEntity>() != this || !Current()) return;
+        if (!ed || ed->free || !ed->pvPrivateData) continue;
+        const auto* player = dynamic_cast<const CBasePlayer*>(static_cast<const CBaseEntity*>(ed->pvPrivateData));
+        // A temporarily dead teammate may still claim its share after respawn.
+        if (!player || player->has_disconnected || player->m_iTeam != CT || player->m_iJoiningState != JOINED ||
+            !(ed->v.flags & FL_CLIENT) || (ed->v.flags & (FL_FAKECLIENT | FL_PROXY | FL_DORMANT | FL_KILLME))) continue;
+        if (const auto* state = owner->m_players->Find(EHANDLE(ed), index);
+            state && !m_claims.Claimed(index, state->generation)) return;
+    }
+    UTIL_Remove(this);
+}
+
+void CCSOLEnchantPickup::Touch(CBaseEntity* other)
+{
+    auto* player = dynamic_cast<CBasePlayer*>(other);
+    if (!HumanSurvivor(player) || !player->IsAlive() || !Current() || m_owner->Busy() ||
+        !g_engfuncs.pfnTraceLine) return;
+    const auto owner = m_owner;
+    CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(owner->m_session.get()));
+    if (scope.Scenario() && !scope.Current()) return;
+    const EHANDLE who(player), self(this);
+    const auto state = owner->m_players->Find(who);
+    if (!state || !m_claims.Open(state->slot, state->generation)) return;
+    const int slot = state->slot;
+    const auto generation = state->generation;
+    const auto now = gpGlobals->time;
+    const float distance = (player->pev->origin - pev->origin).LengthSquared();
+    if (now < m_retry[slot] || !(distance <= MAX_PLAYER_USE_RADIUS * MAX_PLAYER_USE_RADIUS)) return;
+    const auto valid = [&] {
+        return owner->Active() && self.Get<CBaseEntity>() == this && Current() &&
+            (!scope.Scenario() || scope.Current());
+    };
+    BoolGuard busy(owner->m_claiming);
+    // PlayerUse does not universally check walls. AABB Touch can also span
+    // thin glass. Both entry points share the same line and identity checks.
+    TraceResult hit{};
+    UTIL_TraceLine(player->pev->origin + player->pev->view_ofs, pev->origin,
+        ignore_monsters, player->edict(), &hit);
+    if (!valid() || hit.fAllSolid || hit.fStartSolid || hit.flFraction != 1 ||
+        owner->Recipient(who, generation) != player || !HumanSurvivor(player) || !player->IsAlive() ||
+        !m_claims.Begin(slot, generation)) return;
+
+    if (m_coins && loot::Persistent())
+    {
+        auto receipt = loot::Credit(*player, owner->m_session->Map().EntityAccess(),
+            m_coins, loot::PickupSource::Personal);
+        if (!valid()) return;
+        if (receipt)
+        {
+            m_receipts[slot] = std::move(receipt);
+            pev->nextthink = PickupThinkTime();
+            return;
+        }
+        m_claims.Finish(slot, false);
+        m_retry[slot] = now + .5f;
+        return;
+    }
+    const int credited = m_coins ? owner->CreditLocal(*player, m_coins).value_or(0) : 0;
+    const bool granted = m_coins ? credited > 0 : enchant::GrantCore(*player);
+    if (!valid()) return;
+    m_claims.Finish(slot, granted);
+    if (!granted)
+    {
+        m_retry[slot] = now + .5f;
+        return;
+    }
+    if (credited) loot::NotifyCredit(*player, credited, loot::PickupSource::Personal);
+    if (valid()) RetireIfClaimed();
+}
+
+void CCSOLEnchantPickup::Think()
+{
+    const auto owner = m_owner;
+    CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(owner ? owner->m_session.get() : nullptr));
+    if (scope.Scenario() && !scope.Current()) return;
+    if (!Current())
+    {
+        if ((!owner || owner->SameMap()) && !(pev->flags & FL_KILLME)) UTIL_Remove(this);
+        return;
+    }
+    const auto now = gpGlobals->time;
+    bool changed{};
+    for (auto bits = m_claims.Pending(); bits; bits &= bits - 1)
+    {
+        const int slot = 1 + std::countr_zero(bits);
+        auto& receipt = m_receipts[slot];
+        if (!receipt || receipt->state == loot::PickupState::Saving) continue;
+        const bool saved = receipt->state == loot::PickupState::Saved;
+        m_claims.Finish(slot, saved);
+        if (!saved) m_retry[slot] = now + .5f;
+        receipt.reset();
+        changed = true;
+    }
+    pev->nextthink = m_claims.Pending() ? PickupThinkTime() : std::min(m_deadline, now + 1);
+    if (changed || now >= m_nextScan) RetireIfClaimed();
+}
+
+void CCSOLScenarioDrops::ClearEnchantItems()
+{
+    if (m_clearingPickups) return;
+    auto keep = shared_from_this();
+    BoolGuard busy(m_clearingPickups);
+    ++m_pickupGeneration;
+    const auto handles = m_pickups;
+    m_pickups = {};
+    for (const auto& handle : handles)
+    {
+        if (!SameMap()) return;
+        auto* item = dynamic_cast<CCSOLEnchantPickup*>(handle.Get<CBaseEntity>());
+        if (item && item->m_owner.get() == this && !(item->pev->flags & FL_KILLME))
+            UTIL_Remove(item);
+    }
+}
+
+bool CCSOLScenarioDrops::DropEnchantCore(CSOLMonsterDeathCall& call)
+{
+    return call.CombatDeath() && SpawnEnchantItem(&call, nullptr, 0);
+}
+
+bool CCSOLScenarioDrops::SpawnTestCore(CBasePlayer& at)
+{
+    return SpawnEnchantItem(nullptr, &at, 0);
+}
+
+bool CCSOLScenarioDrops::SpawnBounty(CBasePlayer& at, int coins)
+{
+    return coins > 0 && coins <= 1000 && CoinDropsEnabled() && SpawnEnchantItem(nullptr, &at, coins);
+}
+
+bool CCSOLScenarioDrops::PlaceEnchantItem(CSOLMonsterDeathCall* call, const EHANDLE& at, Vector& result)
+{
+    const auto epoch = m_pickupGeneration;
+    const auto valid = [&] {
+        return Active() && m_pickupGeneration == epoch && (call ? call->Current() != nullptr : at.Get() != nullptr);
+    };
+    if (!g_engfuncs.pfnTraceLine || !g_engfuncs.pfnTraceHull || !g_engfuncs.pfnPointContents || !valid())
+        return false;
+    const auto access = m_session->Map().EntityAccess();
+    const auto runtime = CSOL_ScenarioRuntimeForAccess(access.get());
+    CCSOLScenarioPlayerClips::WalkClips obstacles;
+    if (runtime && runtime->playerClips)
+    {
+        const auto clips = runtime->playerClips;
+        if (!clips->GetWalkClips(obstacles) || !valid() || runtime->playerClips != clips) return false;
+    }
+
+    // Position owns the original navigation fallback. Never place on nav data
+    // alone: the monster may be above a pit or inside a player-only clip.
+    const auto safe = [&](const Vector& point, edict_t* ignore) {
+        if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) return false;
+        TraceResult hit{};
+        const auto top = point + Vector(0, 0, 4);
+        UTIL_TraceLine(top, top - Vector(0, 0, 8192), ignore_monsters, ignore, &hit);
+        if (!valid() || hit.fAllSolid || hit.fStartSolid || !(hit.flFraction < 1) ||
+            !(hit.vecPlaneNormal.z >= .7f) || !RoadTrace::StaticFloor(hit.pHit)) return false;
+        const auto center = hit.vecEndPos + Vector(0, 0, pickup::Height);
+        if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z) ||
+            UTIL_PointContents(center) != CONTENTS_EMPTY || !valid() ||
+            UTIL_PointContents(hit.vecEndPos + Vector(0,0,1)) != CONTENTS_EMPTY || !valid()) return false;
+        // head_hull is CS's crouching player. Its bounds include the entire
+        // trigger. Static BSP and player-only brushes must both be clear.
+        UTIL_TraceHull(center, center, ignore_monsters, head_hull, ignore, &hit);
+        if (!valid() || hit.fAllSolid || hit.fStartSolid || hit.flFraction != 1) return false;
+        for (std::size_t i = 0; i < obstacles.count; ++i)
+        {
+            auto* brush = obstacles.entities[i].Get();
+            if (!brush || !g_engfuncs.pfnTraceModel) return false;
+            UTIL_TraceModel(center, center, head_hull, brush, &hit);
+            if (!valid() || brush != obstacles.entities[i].Get() || hit.fAllSolid || hit.fStartSolid ||
+                hit.flFraction != 1) return false;
+        }
+        result = center;
+        return true;
+    };
+    if (!call) return safe(at.Get()->v.origin, at.Get());
+
+    const auto source = call->Current()->pev->origin;
+    Vector anchor;
+    if (std::isfinite(source.x) && std::isfinite(source.y) && std::isfinite(source.z) &&
+        Position(*call, source, {}, 0, anchor) && valid() && safe(anchor, call->Current()->edict())) return true;
+    // A moving or outsized boss can die on the edge of a ledge. Try the
+    // actual origin and a short ring before falling back to a survivor.
+    constexpr int offsets[][2] = {{0,0},{32,0},{0,32},{-32,0},{0,-32},{32,32},{-32,32},{32,-32},{-32,-32}};
+    for (const auto& offset : offsets)
+    {
+        if (!valid()) return false;
+        if (safe(source + Vector(offset[0], offset[1], 0), call->Current()->edict())) return true;
+    }
+    for (int index = 1; index <= gpGlobals->maxClients; ++index)
+    {
+        if (!valid()) return false;
+        auto* player = dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(index, access));
+        if (!valid()) return false;
+        if (HumanSurvivor(player) && player->IsAlive() && m_players->Find(EHANDLE(player), index) &&
+            safe(player->pev->origin, player->edict())) return true;
+    }
+    return false;
+}
+
+bool CCSOLScenarioDrops::SpawnEnchantItem(CSOLMonsterDeathCall* call, CBasePlayer* at, int coins)
+{
+    if (!enchant::Enabled() || !Active() || Busy() || !gpGlobals || !std::isfinite(gpGlobals->time) ||
+        (call && (!call->BelongsTo(m_session->Map()) || !call->Current()))) return false;
+    const auto keep = shared_from_this();
+    const EHANDLE player(at);
+    const auto state = at ? m_players->Find(player) : nullptr;
+    const auto generation = state ? state->generation : 0;
+    const auto epoch = m_pickupGeneration;
+    const auto valid = [&] {
+        if (!Active() || epoch != m_pickupGeneration || !enchant::Enabled()) return false;
+        if (call) return call->Current() != nullptr;
+        return Recipient(player, generation) == at && HumanSurvivor(at) && at->IsAlive();
+    };
+    BoolGuard spawning(m_spawningPickup);
+    Vector position;
+    if (!valid() || !PlaceEnchantItem(call, player, position) || !valid()) return false;
+    const float lifetime = coins ? 30.f : enchant::CoreSeconds();
+    const int limit = coins ? pickup::MaxBags : enchant::CoreLimit();
+    static_assert(pickup::MaxCores == pickup::MaxBags);
+    if (!std::isfinite(lifetime) || lifetime <= 0 || limit < 1 || limit > pickup::MaxCores) return false;
+    auto* entity = CREATE_NAMED_ENTITY(MAKE_STRING(coins ? pickup::BountyClass : pickup::CoreClass));
+    if (!SameMap() || !entity || entity->free) return false;
+    const EHANDLE handle(entity);
+    if (FNullEnt(entity) || !SameMap()) return false;
+    auto* item = dynamic_cast<CCSOLEnchantPickup*>(handle.Get<CBaseEntity>());
+    const auto discard = [&] {
+        if (SameMap())
+        {
+            if (auto* live = handle.Get<CBaseEntity>(); live && live == item && !(live->pev->flags & FL_KILLME))
+                UTIL_Remove(live);
+            else if (!item && handle.Get() && !handle.Get()->pvPrivateData) REMOVE_ENTITY(handle.Get());
+        }
+        return false;
+    };
+    const auto ready = [&] {
+        return valid() && item && handle.Get<CBaseEntity>() == item && !(item->pev->flags & FL_KILLME);
+    };
+    if (!ready()) return discard();
+    entity->v.origin = position;
+    entity->v.owner = nullptr;
+    if (DispatchSpawn(entity) < 0 || !ready()) return discard();
+    const bool halo = !coins && pickupHalo;
+    SET_MODEL(entity, halo ? marker::Sprite : marker::BoxModel);
+    if (!ready()) return discard();
+    const auto color = coins ? pickup::BountyColor : pickup::CoreColor;
+    entity->v.rendercolor = Vector(color.r, color.g, color.b);
+    entity->v.renderfx = halo ? kRenderFxNone : kRenderFxGlowShell;
+    entity->v.rendermode = halo ? kRenderTransAdd : kRenderNormal;
+    entity->v.renderamt = halo ? 150 : 8;
+    entity->v.scale = halo ? .22f : 1.f;
+    entity->v.solid = SOLID_TRIGGER;
+    UTIL_SetSize(&entity->v, Vector(-15,-15,-18), Vector(15,15,18));
+    if (!ready()) return discard();
+    UTIL_SetOrigin(&entity->v, position);
+    if (!ready()) return discard();
+
+    // Keep the old item if a new candidate fails any of the engine callbacks.
+    // A lowered live limit evicts the oldest entries, independent of slot.
+    const std::size_t base = coins ? pickup::MaxCores : 0;
+    std::array<std::uint64_t, pickup::MaxCores> serials{};
+    int occupied{};
+    for (std::size_t i = 0; i < serials.size(); ++i)
+    {
+        const auto* old = dynamic_cast<const CCSOLEnchantPickup*>(m_pickups[base + i].Get<CBaseEntity>());
+        if (!old || (old->pev->flags & FL_KILLME)) continue;
+        serials[i] = old->m_serial;
+        ++occupied;
+    }
+    while (occupied >= limit)
+    {
+        const auto oldest = pickup::Oldest(serials);
+        if (oldest >= serials.size()) return discard();
+        if (auto* old = m_pickups[base + oldest].Get<CBaseEntity>(); old && !(old->pev->flags & FL_KILLME))
+            UTIL_Remove(old);
+        if (!ready()) return discard();
+        serials[oldest] = 0;
+        --occupied;
+    }
+    const auto slot = base + std::size_t(std::find(serials.begin(), serials.end(), 0) - serials.begin());
+    item->m_owner = keep;
+    item->m_epoch = epoch;
+    item->m_serial = ++m_pickupSerial;
+    item->m_slot = slot;
+    item->m_deadline = gpGlobals->time + lifetime;
+    item->m_coins = coins;
+    m_pickups[slot] = handle;
+    ++m_registered;
+    entity->v.effects &= ~EF_NODRAW;
+    entity->v.nextthink = std::min(item->m_deadline, gpGlobals->time + 1);
+    if (!coins)
+    {
+        for (int index = 1; index <= gpGlobals->maxClients; ++index)
+        {
+            auto* viewer = dynamic_cast<CBasePlayer*>(CSOL_ScenarioPlayerEntity(index, m_session->Map().EntityAccess()));
+            if (!ready()) return false;
+            if (HumanSurvivor(viewer) && viewer->IsAlive() && m_players->Find(EHANDLE(viewer), index))
+                enchant::CoreDropped(*viewer);
+            if (!ready()) return false;
+        }
+    }
+    return true;
 }
 
 // EXPORT member-function definitions must have external linkage in the SDK.
@@ -703,9 +1090,11 @@ public:
     bool Configure(std::shared_ptr<CCSOLScenarioDrops> owner, const EHANDLE& player,
         std::uint64_t generation, const csol::scenario::DropItemRule& rule, bool coinsOnly);
     void Removing();
+    bool OwnerIs(edict_t& viewer) const;
 
 private:
     bool m_coinsOnly{};
+    float m_coinMultiplier{1};
     // Retain the first valid draw across slow authentication, busy queues
     // and journal errors. This belongs to the entity, never to a player slot.
     int m_boxCoins{};
@@ -735,9 +1124,11 @@ void CCSOLScenarioDrops::Precache()
         const int id = REG_USER_MSG(road::Message, -1);
         if (id >= 64 && id <= 255) roadMessage = id;
     }
-    PRECACHE_MODEL(const_cast<char*>(BoxModel));
+    PRECACHE_MODEL(const_cast<char*>(marker::BoxModel));
     PRECACHE_MODEL(const_cast<char*>(EffectModel));
     PRECACHE_SOUND(const_cast<char*>(PickupSound));
+    pickupHalo = g_engfuncs.pfnGetFileSize && GET_FILE_SIZE(marker::Sprite) > 0 &&
+        PRECACHE_MODEL(const_cast<char*>(marker::Sprite)) > 0;
 }
 
 bool CCSOLScenarioDrops::Active() const
@@ -849,6 +1240,7 @@ void CCSOLScenarioDrops::RemoveItems()
     } scope{*this};
     // Detach the container before engine callbacks; raw-free can reenter.
     if (m_supplyClock.active) ClearSupplies();
+    ClearEnchantItems();
     auto items = std::move(m_items);
     m_items.clear();
     for (const auto& handle : items)
@@ -880,7 +1272,7 @@ void CCSOLScenarioDropItem::Spawn()
     pev->solid = SOLID_TRIGGER;
     SetThink(nullptr);
     SetTouch(nullptr);
-    SET_MODEL(edict(), BoxModel);
+    SET_MODEL(edict(), marker::BoxModel);
 }
 
 bool CCSOLScenarioDropItem::Configure(std::shared_ptr<CCSOLScenarioDrops> owner,
@@ -935,7 +1327,7 @@ void CCSOLScenarioDropItem::ItemTouch(CBaseEntity* other)
             if (!current() || coins < limits[0] || coins > limits[1]) return;
             const int ticket = loot::Persistent() ? RANDOM_LONG(1, 40) : 40;
             if (!current() || ticket < 1 || ticket > 40) return;
-            m_boxCoins = coins;
+            m_boxCoins = pickup::CoinAmount(coins, m_coinMultiplier, loot::MaxPickupCoins);
             m_boxBonus = loot::BonusForTicket(ticket);
         }
         const int amount = m_boxCoins;
@@ -977,6 +1369,34 @@ void CCSOLScenarioDropItem::CompletePickup(CBasePlayer* recipient, bool creditCo
         loot::NotifyCredit(*recipient, localCredit, loot::PickupSource::Personal);
     if (owner->SameMap() && self.Get<CBaseEntity>() == this && !m_removing)
         UTIL_Remove(this);
+}
+
+bool CCSOLScenarioDropItem::OwnerIs(edict_t& viewer) const
+{
+    if (!m_owner || m_claimed || m_coinReceipt || m_removing || m_player.Get() != &viewer) return false;
+    auto* player = m_owner->Recipient(m_player, m_generation);
+    return HumanSurvivor(player) && player->IsAlive();
+}
+
+void CSOL_PackScenarioDropMarker(const edict_t& box, edict_t& viewer, entity_state_t& state)
+{
+    if (box.v.solid != SOLID_TRIGGER) return;
+    const char* name = STRING(box.v.classname);
+    if (FStrEq(name, pickup::CoreClass) || FStrEq(name, pickup::BountyClass))
+    {
+        const auto* item = dynamic_cast<const CCSOLEnchantPickup*>(static_cast<const CBaseEntity*>(box.pvPrivateData));
+        if (!item || !item->Available(viewer))
+        {
+            state.effects |= EF_NODRAW;
+            state.modelindex = 0;
+        }
+        return;
+    }
+    if (!FStrEq(name, "zbsitem")) return;
+    state.iuser4 &= ~marker::OwnerBit;
+    const auto* item = dynamic_cast<const CCSOLScenarioDropItem*>(static_cast<const CBaseEntity*>(box.pvPrivateData));
+    if (!(box.v.flags & FL_KILLME) && item && item->OwnerIs(viewer))
+        state.iuser4 |= marker::OwnerBit;
 }
 
 void CCSOLScenarioDropItem::ItemThink()
@@ -1108,7 +1528,8 @@ bool CCSOLScenarioDrops::Position(CSOLMonsterDeathCall& call, const Vector& sour
 }
 
 bool CCSOLScenarioDrops::SpawnItem(CSOLMonsterDeathCall& call,
-    const csol::scenario::DropItemRule& rule, const EHANDLE& recipient, std::size_t& created, bool coinsOnly)
+    const csol::scenario::DropItemRule& rule, const EHANDLE& recipient, std::size_t& created, bool coinsOnly,
+    float coinMultiplier)
 {
     auto* monster = call.Current();
     if (!Active() || !monster) return false;
@@ -1161,6 +1582,7 @@ bool CCSOLScenarioDrops::SpawnItem(CSOLMonsterDeathCall& call,
         UTIL_Remove(item);
         return Active() && call.Current();
     }
+    item->m_coinMultiplier = coinMultiplier;
     if (!Active() || m_removing || !call.Current() ||
         !item->Configure(shared_from_this(), recipient, generation, rule, coinsOnly))
     {
@@ -1211,7 +1633,9 @@ bool CCSOLScenarioDrops::DropSpecialCoins(CSOLMonsterDeathCall& call)
     csol::scenario::DropItemRule box{};
     box.removeSeconds = 30;
     std::size_t created{};
-    return SpawnItem(call, box, EHANDLE(killer), created, true) && created == 1;
+    const float multiplier = call.CombatDeath() && enchant::Enabled() ?
+        enchant::fx::Loot(*call.Current(), killer).coins : 1.f;
+    return SpawnItem(call, box, EHANDLE(killer), created, true, multiplier) && created == 1;
 }
 
 bool CCSOLScenarioDrops::MonsterKilled(CSOLMonsterDeathCall& call, int aliveCt, int totalCt,
@@ -1226,6 +1650,17 @@ bool CCSOLScenarioDrops::MonsterKilled(CSOLMonsterDeathCall& call, int aliveCt, 
     const bool dedicated = IS_DEDICATED_SERVER() != 0;
     if (!Active() || !(monster = call.Current())) return false;
     if (!dedicated) return true;
+    enchant::fx::Bounty bounty;
+    EHANDLE killer;
+    if (call.CombatDeath() && enchant::Enabled() && CoinDropsEnabled())
+    {
+        if (auto* player = dynamic_cast<CBasePlayer*>(call.Attacker()); HumanSurvivor(player))
+        {
+            killer = player;
+            bounty = enchant::fx::Loot(*monster, player);
+        }
+    }
+    bool killerBox{};
     const auto ids = monster->Type()->dropItems;
     std::size_t created{};
     for (const auto id : ids)
@@ -1237,7 +1672,7 @@ bool CCSOLScenarioDrops::MonsterKilled(CSOLMonsterDeathCall& call, int aliveCt, 
         {
             if (!Active() || m_removing || !call.Current()) return false;
             const int random = std::rand() % 10000;
-            if (!(static_cast<float>(random) < rule.probability * 100.0f) || aliveCt == 0) continue;
+            if (!pickup::PassesRoll(random, rule.probability, bounty.chance) || aliveCt == 0) continue;
             if (aliveCt < 0 || aliveCt > 32 || totalCt < 0 || totalCt > 32 ||
                 !gpGlobals || gpGlobals->maxClients < 1 || gpGlobals->maxClients > 32)
             { error.message = "scenario drop recipient count is invalid"; return false; }
@@ -1264,11 +1699,22 @@ bool CCSOLScenarioDrops::MonsterKilled(CSOLMonsterDeathCall& call, int aliveCt, 
                     !HumanSurvivor(player)) continue;
                 if (skip > 0) { --skip; continue; }
                 const EHANDLE recipient(player);
+                const auto before = created;
                 for (int count = 0; count < rule.count; ++count)
-                    if (!SpawnItem(call, rule, recipient, created)) return false;
+                    if (!SpawnItem(call, rule, recipient, created, false, bounty.coins)) return false;
+                if (created != before && bounty.guaranteed && killer.Get() == edict) killerBox = true;
                 if (--quota == 0) break;
             }
         }
+    }
+    // The special-infected path already grants one personal box. A chapter
+    // boss may have no drop rows at all, or only award boxes to teammates.
+    if (bounty.guaranteed && !killerBox && aliveCt > 0 && Active() && call.Current() &&
+        killer.Get<CBaseEntity>() && killer.Get<CBaseEntity>() == call.Attacker())
+    {
+        csol::scenario::DropItemRule box{};
+        box.removeSeconds = 30;
+        if (!SpawnItem(call, box, killer, created, true, bounty.coins)) return false;
     }
     return Active() && call.Current();
 }

@@ -30,6 +30,10 @@ public:
     const CSOLMonsterDeathContext& Context() const { return m_arguments.context; }
     CSOLMonsterActionKind Action() const { return m_arguments.action.kind; }
     bool SuppressSound() const { return m_arguments.suppressSound; }
+    bool CombatDeath() const { return m_arguments.combatDeath; }
+    bool Secondary() const { return m_arguments.secondary; }
+    int SecondaryWeapon() const { return m_arguments.secondaryWeapon; }
+    const csol::scenario::custom::MasteryCredit& MasteryCredit() const { return m_arguments.mastery; }
 
 private:
     friend class CCSOLMonsterDeathOwner;

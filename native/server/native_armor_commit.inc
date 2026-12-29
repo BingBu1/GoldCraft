@@ -34,6 +34,8 @@ BOOL CBasePlayer::GoldCraft_CommitEquipmentDamage(entvars_t *pevInflictor, entva
     float flDamage, int bitsDamageType, CBasePlayer *pAttack, BOOL bTeamAttack, int armorHit, bool explosion)
 {
 	if (CSOL_SoulGuardBlocks(*this, flDamage)) return FALSE;
+	if (csol::scenario::enchant::Enabled() &&
+	    !CSOLAmmoEnchantIncoming::Commit(*this, pevInflictor, pevAttacker, bitsDamageType, flDamage)) return FALSE;
 	if (!CSOL_NotifyPlayerAttackNumber(*this, pevAttacker, flDamage, bitsDamageType)) return FALSE;
 	BOOL bTookDamage;
 	if (explosion)

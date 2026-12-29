@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_weapon.h"
 #include "ammo_registry.h"
 #include "wpn_balrog3.h"
 #include "weapons.h"
@@ -202,12 +203,15 @@ void CBalrog3::PrimaryAttack()
     auto* stock = CSOL_AmmoSlot(*m_pPlayer, m_iPrimaryAmmoType);
     if (!stock) return;
     int& reserve = *stock;
-    const auto shot = state.BeginTrigger(m_iClip, reserve);
+    // BCS consumes reserve instead of clip. A pact allows entering BCS
+    // at zero stock without minting real inventory or charging the clip.
+    const bool freeReload = CSOL_FreeReload(*this);
+    const auto shot = state.BeginTrigger(m_iClip, freeReload ? gun::Clip : reserve);
     m_iShotsFired = state.shots;
     m_iWeaponState = state.bcs ? gun::BcsFlag : 0;
     if (!shot.fire) return;
     m_bDelayFire = true; m_flAccuracy = shot.accuracy;
-    state.Consume(m_iClip, reserve);
+    if (!shot.bcs || !freeReload) state.Consume(m_iClip, reserve);
     // Host adaptation: refresh engine globals before using the original
     // global forward/right/up inputs; no stale vector from another callback.
     UTIL_MakeVectors(m_pPlayer->pev->v_angle + m_pPlayer->pev->punchangle);
@@ -217,7 +221,7 @@ void CBalrog3::PrimaryAttack()
     if (!call.Current()) return;
     const auto& values = shot.bcs ? bg::Balrog3Base.bcsDamage : bg::Balrog3Base.damage;
     const Vector direction = CSOL_FireBalrogBullet(*m_pPlayer, source, forward, spread, 8192.f, 1,
-        int(values[ModeIndex()]), bg::Balrog3Base.rangeModifier, m_pPlayer->random_seed, bg::Bullet::Smg);
+        int(values[ModeIndex()]), bg::Balrog3Base.rangeModifier, m_pPlayer->random_seed, bg::Bullet::Smg, shot.bcs ? 0 : 1);
     if (!call.Current()) return;
     m_pPlayer->pev->effects |= EF_MUZZLEFLASH;
     m_pPlayer->SetAnimation(PLAYER_ATTACK1);

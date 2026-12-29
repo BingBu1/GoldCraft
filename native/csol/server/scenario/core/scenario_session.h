@@ -16,6 +16,7 @@
 #include "../monsters/scenario_monster_rewards.h"
 #include "../../weapons/scenario_weapon_state.h"
 #include "../../../scenario/core/difficulty.hpp"
+#include "../../../scenario/custom/weapon_mastery.hpp"
 #include "../../../scenario/core/drop_items.hpp"
 #include "../../../scenario/core/upgrade_tables.hpp"
 #include "../../../scenario/core/announce.hpp"
@@ -122,6 +123,11 @@ public:
     std::shared_ptr<csol::scenario::custom::RefundCap> DamageRefunds() const { return m_damageRefunds; }
     std::optional<csol::scenario::custom::RefundPlayer> DamageRefundPlayer(unsigned slot,
         const std::shared_ptr<const CSOLScenarioPlayerRuntimeState>& registration);
+    csol::scenario::custom::WeaponMastery* Mastery() const
+    {
+        return m_state == CSOLScenarioSessionState::Active && m_map.EntityAccessAllowed()
+            ? m_mastery.get() : nullptr;
+    }
     std::shared_ptr<CCSOLScenarioWeaponState> Weapons() const { return m_weapons; }
     std::shared_ptr<const csol::scenario::AnnounceTable> Announcements() const { return m_announcements.Snapshot(); }
     std::shared_ptr<const csol::scenario::DamageDisplayModes> DamageDisplayModes() const { return m_damageDisplayModes.Snapshot(); }
@@ -168,6 +174,7 @@ private:
     std::shared_ptr<CCSOLScenarioEquipment> m_equipment;
     std::shared_ptr<CCSOLMonsterHitRewards> m_hitRewards;
     std::shared_ptr<csol::scenario::custom::RefundCap> m_damageRefunds;
+    std::unique_ptr<csol::scenario::custom::WeaponMastery> m_mastery;
     struct RefundRegistration { std::weak_ptr<const CSOLScenarioPlayerRuntimeState> owner; std::uint64_t token{}; };
     std::array<RefundRegistration, csol::scenario::custom::RefundCap::PlayerCount> m_refundPlayers;
     std::uint64_t m_nextRefundPlayer{};

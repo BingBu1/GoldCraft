@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/ammo_enchant_weapon.h"
+#include "../../../csol/server/ammo_enchant.h"
 #include "../../../csol/server/weapons/ammo_registry.h"
+#include "../../../csol/server/custom/weapon_mastery.h"
 #include "inventory_recovery.hpp"
 #include "revolver_weapon.hpp"
 #include "../catalog.hpp"
@@ -685,24 +688,29 @@ void RevolverWeapon::Reload()
 {
     RevolverOwnerFrame frame{}; if (!Check(frame)) return;
     const float now = gpGlobals->time;
-    const int remaining = 5 - action_.clip;
-    if (action_.clip > 5 || action_.reserve <= 0 || action_.primary > now || action_.action == 1 ||
-        action_.action > 2 || (!(remaining >= action_.reserve) && remaining == 0) ||
+    if (action_.clip >= 5 || (action_.reserve <= 0 && !CSOL_FreeReload(*this)) ||
+        action_.primary > now || action_.action == 1 || action_.action > 2 ||
         cylinder_.loading || action_.pendingReload)
     { status_ = RevolverStatus::Ineligible; return; }
     if (action_.aiming) { action_.pendingReload = true; status_ = RevolverStatus::Applied; return; }
     action_.loading = false; m_fInReload = 0; action_.action = 2;
+    // Carry one multiplier through the cylinder Think chain, including a
+    // holstered reload or an inventory rollback.
+    cylinder_.reloadTimeScale = CSOL_MasteryReloadTime(*this, 1.0f);
     for (int i = 1; i <= pev->body; ++i)
     {
         RevolverEvent event{RevolverEffect::EjectEvent};
-        event.a = static_cast<float>(double(i)*.05 + 1.2);
+        event.a = static_cast<float>((double(i)*.05 + 1.2) * cylinder_.reloadTimeScale);
         event.value = action_.clip; event.first = m_pPlayer->pev->origin;
         if (!Emit(event)) return;
     }
     action_.clip = 0; WriteAmmo();
+    const CSOLMasteryReloadAnimation presentation(*this, cylinder_.reloadTimeScale);
     if (!View(4) || !ReloadAnimation(0)) return;
     ScheduleCylinder(CylinderThink::Reset, .2f);
+    cylinder_.rounds = {};
     cylinder_.loading = true;
+    CSOL_EnchantReloadStart(*this);
     status_ = RevolverStatus::Applied;
 }
 void RevolverWeapon::SecondaryAttack()
@@ -726,6 +734,7 @@ void RevolverWeapon::DelayedMelee()
     if (gpGlobals->time < meleeDeadline_) { status_ = RevolverStatus::Ineligible; return; }
     meleePending_ = false; ScheduleThink();
     Lease l = lease_; l.active = true;
+    const CSOLMasteryWeaponAction mastery(*this, true);
     const auto result = PistolWeaponMelee(*m_pPlayer,
         {frame.meleeDamage, frame.quietAudio, MeleeWorld::Multiplayer}, prepared_.melee, {Current, &l});
     if (!Current(&l)) return;
@@ -834,6 +843,7 @@ void RevolverWeapon::PrimaryAttack()
         FirePistolBallistics(*m_pPlayer, shot, prepared_.ballistics, {Current, &l});
     if (!Current(&l)) return;
     if (result.status != BallisticsStatus::Fired) { status_ = RevolverStatus::Cancelled; return; }
+    if (csol::scenario::enchant::Enabled()) ReadAmmo();
     action_.idle = now + 1.0f;
     RevolverEvent shotState{RevolverEffect::ShotState}; shotState.a = 4;
     RevolverEvent sound{RevolverEffect::FireSound}; sound.a = 0; sound.b = 1; sound.enabled = true;
@@ -842,6 +852,7 @@ void RevolverWeapon::PrimaryAttack()
     if (!Emit(latch)) return;
     action_.primary = action_.secondary = AddDouble(now,.65);
     if (action_.clip <= 0) action_.primary = now + 1.0f;
+    CSOL_MasteryScaleGuestShot(*this, now, action_.primary);
     MirrorTimers(true); status_ = RevolverStatus::Applied;
 }
 
@@ -929,9 +940,9 @@ void RevolverWeapon::ItemPostFrame()
     if (cylinder_.pending && now > cylinder_.commitDeadline)
     {
         cylinder_.pending = false;
-        if (action_.reserve != 0 && action_.clip < 5)
+        if (cylinder_.rounds.Insert(action_.clip, action_.reserve, 5, CSOL_FreeReload(*this)))
         {
-            ++action_.clip; --action_.reserve; WriteAmmo();
+            WriteAmmo();
             if (!Emit({RevolverEffect::InventoryChanged})) return;
             RevolverEvent event{RevolverEffect::AmmoX}; event.value = m_iPrimaryAmmoType;
             event.other = action_.reserve < 0 ? 0 : action_.reserve > 254 ? 254 : action_.reserve;
@@ -954,7 +965,8 @@ void RevolverWeapon::ItemPostFrame()
     {
         if (allowed) { if (!Emit({RevolverEffect::InventoryChanged})) return; SecondaryAttack(); }
     }
-    else if (allowed && EmptyReloadReady(action_, now))
+    else if (allowed && EmptyReloadReady(action_, now,
+        !action_.clip && !action_.reserve && CSOL_FreeReload(*this)))
     {
         m_fFireOnEmpty = 0;
         if (!action_.pendingReload) Reload();
@@ -1042,7 +1054,7 @@ void RevolverWeapon::ScheduleThink() noexcept
 void RevolverWeapon::ScheduleCylinder(CylinderThink kind, float delay) noexcept
 {
     cylinderThink_ = kind;
-    cylinderDeadline_ = gpGlobals->time + delay;
+    cylinderDeadline_ = gpGlobals->time + delay * cylinder_.reloadTimeScale;
     ScheduleThink();
 }
 void RevolverWeapon::RunCylinder()
@@ -1084,34 +1096,37 @@ void RevolverWeapon::ResetCylinder()
 void RevolverWeapon::ReloadInsert()
 {
     RevolverOwnerFrame frame{}; if (!Check(frame)) return;
+    const CSOLMasteryReloadAnimation presentation(*this, cylinder_.reloadTimeScale);
     const float now = gpGlobals->time;
-    if (action_.reserve <= 0 || (cylinder_.cancel && action_.clip > 0))
+    const bool cancelled = cylinder_.cancel && action_.clip > 0;
+    if ((action_.reserve <= 0 && !CSOL_FreeReload(*this)) || cancelled)
     {
         cylinder_.loading = cylinder_.cancel = false; action_.action = 0;
         if (!View(10) || !ReloadAnimation(2)) return;
         ScheduleCylinder(CylinderThink::Set, .3f);
-        action_.primary = action_.secondary = action_.extra = action_.idle = now + 1.0f;
+        action_.primary = action_.secondary = action_.extra = action_.idle = now + cylinder_.reloadTimeScale;
     }
     else
     {
         if (action_.clip < 5)
         {
-            cylinder_.pending = true; cylinder_.commitDeadline = AddDouble(now,.5);
+            cylinder_.pending = true; cylinder_.commitDeadline = AddDouble(now,.5 * cylinder_.reloadTimeScale);
             if (!Body(action_.clip + 1) || !View(5 + action_.clip)) return;
         }
         if (!ReloadAnimation(1)) return;
-        action_.primary = action_.secondary = action_.extra = action_.idle = AddDouble(now,.83);
+        action_.primary = action_.secondary = action_.extra = action_.idle = AddDouble(now,.83 * cylinder_.reloadTimeScale);
         if (action_.clip >= 5)
         {
             cylinder_.loading = cylinder_.cancel = false; action_.action = 0;
             if (!View(10) || !ReloadAnimation(2)) return;
             cylinderThink_ = CylinderThink::None;
-            action_.primary = action_.secondary = action_.extra = action_.idle = AddDouble(now,.83);
+            action_.primary = action_.secondary = action_.extra = action_.idle = AddDouble(now,.83 * cylinder_.reloadTimeScale);
             ScheduleThink();
         }
         else ScheduleCylinder(CylinderThink::Insert, .83f);
     }
     MirrorTimers(true); status_ = RevolverStatus::Applied;
+    if (!cylinder_.loading && cylinder_.rounds.Finish(cancelled)) CSOL_EnchantReloadEnd(*this);
 }
 void RevolverWeapon::SetCylinder()
 {

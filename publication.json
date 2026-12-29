@@ -1,6 +1,10 @@
 {
   "format": 1,
   "files": [
+    "native/csol/server/ammo_enchant_effects_direct.inl",
+    "native/csol/server/ammo_enchant_effects_dispatch.inl",
+    "native/csol/server/ammo_enchant_effects_procs.inl",
+    "native/csol/server/ammo_enchant_effects_zones.inl",
     "docs/ammo-enchant-config.md",
     "native/csol/server/persistence/sql/002_coin_debit.sql",
     "docs/scenario-horde-cadence.md",

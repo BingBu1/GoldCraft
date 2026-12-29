@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_combat.h"
 #include "siren_head.h"
+#include "../../ammo_enchant_player.h"
 #include "siren_terrain.h"
 #include "special_combat.h"
 #include "../../../scenario/custom/siren_wave.hpp"
@@ -159,6 +161,13 @@ public:
     SirenBehavior(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, const ModelData& model)
         : Combat(runtime), model_(model) {}
     ~SirenBehavior() override { ReleaseGrip(); }
+    bool Charging() const
+    { return pose_ == Shockwave && !struck_ && frame_ < model_.clips[Shockwave].strike; }
+    void Interrupt(CCSOLScenarioMonster& self)
+    {
+        if (Charging() && gpGlobals && self.pev->deadflag == DEAD_NO && self.pev->health > 0)
+            Begin(self, Flinch, gpGlobals->time);
+    }
     void Think(CCSOLScenarioMonster& self) override;
     bool Start(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self);
 private:
@@ -675,7 +684,8 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
         }
     }
     float heading = bearing;
-    const float stride = dt * (gait == Crouch ? 105.f : closeChase ? 285.f : 240.f);
+    float stride = dt * (gait == Crouch ? 105.f : closeChase ? 285.f : 240.f);
+    if (csol::scenario::enchant::Enabled()) stride *= csol::scenario::enchant::fx::MonsterSpeed(self);
     const bool atCorner = corner_ && (*corner_-feet).Length2D() <= 1.f;
     const bool goalMoved = (goal-corridorGoal_).LengthSquared() > 48*48;
     if (gait == Walk && !turnForAttack &&
@@ -1080,7 +1090,11 @@ void SirenBehavior::GrabTick(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& s
                 return player && player->m_iNumSpawns == life && !player->has_disconnected ? player : nullptr;
             };
             ReleaseGrip();
-            victim->TakeDamage(self.pev,self.pev,lethal,DMG_CRUSH | DMG_NEVERGIB);
+            {
+                std::optional<CSOLAmmoEnchantSwallow> swallow;
+                if (csol::scenario::enchant::Enabled()) swallow.emplace(self.pev, victim->pev);
+                victim->TakeDamage(self.pev,self.pev,lethal,DMG_CRUSH | DMG_NEVERGIB);
+            }
             // A player skill can absorb the damage. Consuming this same living
             // survivor still executes the swallow, with one credited death.
             auto* player = sameVictim();
@@ -1290,6 +1304,18 @@ void SirenBehavior::Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLS
     removeAt_ = now + clip.last/clip.fps + 6;
     csol::special::AwardKill(*runtime, call);
 }
+}
+
+bool csol::scenario::enchant::fx::Host::Charging(CCSOLScenarioMonster& monster)
+{
+    const auto* siren = dynamic_cast<const SirenBehavior*>(monster.Behavior());
+    return siren && siren->Charging();
+}
+
+void csol::scenario::enchant::fx::Host::Interrupt(CCSOLScenarioMonster& monster)
+{
+    if (auto* siren = dynamic_cast<SirenBehavior*>(monster.Behavior()))
+        siren->Interrupt(monster);
 }
 
 class CSOLSirenHead final : public CCSOLScenarioMonster

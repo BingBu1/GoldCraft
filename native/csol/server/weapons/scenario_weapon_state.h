@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "../../scenario/custom/weapon_mastery.hpp"
+
 #include "cbase.h"
 #include "ehandle.h"
 #include "../scenario/core/scenario_entity_access.h"
@@ -163,8 +165,9 @@ public:
     std::int32_t PaintType(const CBasePlayerWeapon& weapon) const;
     void RemovePlayer(const EHANDLE& player, std::uint64_t generation);
     // Called only by the actual native HE creation path, never by classname.
-    bool RecordHeGrenade(CBaseEntity& grenade);
+    bool RecordHeGrenade(CBaseEntity& grenade, csol::scenario::custom::MasteryCredit credit = {});
     int ProjectileSource(const CBaseEntity& entity) const;
+    csol::scenario::custom::MasteryCredit HeMasteryCredit(const CBaseEntity& entity) const;
     // Shared by damage and kill statistics: source IDs are mapped through
     // the actual catalog/owned weapon identity, never through HUD aliases.
     bool Item(CBasePlayer& attacker, int source, std::int32_t& item,
@@ -222,7 +225,8 @@ private:
     std::shared_ptr<const csol::scenario::CsvDocument> m_itemCatalog;
     std::array<std::int32_t, 2> m_defaultSelection{};
     std::vector<Selection> m_selections;
-    std::vector<EHANDLE> m_heGrenades;
+    struct HeGrenade { EHANDLE entity; csol::scenario::custom::MasteryCredit credit; };
+    std::vector<HeGrenade> m_heGrenades;
     std::vector<Weapon> m_weapons;
     // Counters outlive every record, including temporary copies. Their scope
     // is this map owner; no mutable state leaks into the next map session.

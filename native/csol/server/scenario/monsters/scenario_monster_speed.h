@@ -54,6 +54,14 @@ struct CSOLMonsterSpeedState
     // Mode15 ordinary-monster branch. The scalar pass and the vector pass
     // deliberately have different equal-priority behavior.
     bool ApplyVelocityEffects(const Vector& input, float maxSpeed, float now, Vector& output);
+    // Lease-scoped, expiring effects supply a fresh factor each tick. The
+    // original steering accumulator and the speed-limit ring stay untouched.
+    static void ApplyEnchantSpeed(Vector& velocity, float factor) noexcept
+    {
+        if (factor == 1.0f) return;
+        velocity.x *= factor;
+        velocity.y *= factor;
+    }
 };
 
 // Factory use, after other spawn effects and before SET_ORIGIN. Invalidates

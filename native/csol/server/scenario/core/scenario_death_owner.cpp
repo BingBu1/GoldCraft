@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_combat.h"
 #include "scenario_death_owner.h"
+#include "../../ammo_enchant_effects_world.h"
 #include "../../custom/action_stamina.h"
 #include "../../custom/gameplay_settings.h"
 #include "../monsters/scenario_monster_effects.h"
@@ -127,10 +129,13 @@ bool CCSOLMonsterDeathOwner::AwardKillMoney(CSOLMonsterDeathCall& call,
         if (!current()) return false;
         if (!modified) return fail("scenario kill money character modifier failed");
         attacker = dynamic_cast<CBasePlayer*>(player.Get<CBaseEntity>());
-        const auto* victim = call.Current();
+        auto* victim = call.Current();
         if (!attacker || !victim) return false;
         if (!state->Classic() && victim->Slot() < CCSOLMonsterPool::Capacity)
             money = CSOL_LimitZombieKillMoney(*victim->Type(), money, m_map.AppliedDifficulty().value_or(1));
+        if (money > 0 && call.CombatDeath() && csol::scenario::enchant::Enabled())
+            money = csol::scenario::enchant::combat::KillMoney(money, attacker->m_iAccount,
+                csol::scenario::enchant::fx::Loot(*victim, attacker).money);
         const auto balance = static_cast<std::int64_t>(attacker->m_iAccount) + money;
         if (balance < std::numeric_limits<int>::min() || balance > std::numeric_limits<int>::max())
             return fail("scenario kill money would overflow the native account");
@@ -203,7 +208,20 @@ bool CCSOLMonsterDeathOwner::ExecuteDeath(CCSOLScenarioMonster& monster,
             !(call.Current()->pev->effects & EF_NODRAW))
         {
             const int chance = m_gibChance(arguments.gibKill);
-            if (chance > 0 && RANDOM_LONG(1, 100) <= chance && call.Current())
+            const bool rolled = chance > 0 && RANDOM_LONG(1, 100) <= chance;
+            bool extra{};
+            if (!rolled && arguments.forceGib && csol::scenario::enchant::Enabled() &&
+                CSOL_CustomFeatureEnabled(csol::scenario::custom::Feature::ZombieGibs))
+            {
+                if (auto* killer = dynamic_cast<CBasePlayer*>(call.Attacker()))
+                {
+                    const int slot = killer->entindex();
+                    const int packets = 1 + (models.skull != 0) + (models.legBone != 0);
+                    extra = call.Current() && call.Attacker() == killer &&
+                        csol::scenario::enchant::fx::world::TrySpend(slot, packets);
+                }
+            }
+            if ((rolled || extra) && call.Current())
             {
                 const int count = RANDOM_LONG(4, 5);
                 if (const auto* victim = call.Current())
@@ -213,7 +231,7 @@ bool CCSOLMonsterDeathOwner::ExecuteDeath(CCSOLScenarioMonster& monster,
                     {
                         return static_cast<const CSOLMonsterDeathCall*>(context)->Current();
                     }, &call};
-                    gibbed = m_messages.SendZombieGibs(center, models, count, guard);
+                    gibbed = m_messages.SendZombieGibs(center, models, count, guard, extra);
                 }
             }
             if (!step(true, "scenario changed during zombie gib effect")) return false;
@@ -223,12 +241,21 @@ bool CCSOLMonsterDeathOwner::ExecuteDeath(CCSOLScenarioMonster& monster,
 
         auto moneyBehavior = std::dynamic_pointer_cast<CCSOLMonsterDeathBehavior>(call.Current()->RetainBehavior());
         if (!step(moneyBehavior != nullptr, "scenario money attribute owner is unavailable")) return false;
-        if (call.Attacker())
+        // MP 11386298..113862CA passes the attacker to 1137CD50 only when its
+        // vtBC IsPlayer is true, else null; 1137CF79 skips money for null. A
+        // map entity or monster killer therefore awards nothing (not an error).
+        bool playerKiller{};
+        if (auto* killer = call.Attacker())
+        {
+            playerKiller = killer->IsPlayer() != FALSE;
+            if (!step(true, "scenario changed while classifying the killer")) return false;
+        }
+        if (playerKiller)
         {
             // Original mode15 grenade kills skip this immediate money branch.
             // Drop rewards and the later player-kill branch still run normally.
             const auto* inflictor = call.Inflictor();
-            if (!inflictor || !FClassnameIs(inflictor->pev, "grenade"))
+            if (!arguments.lostGrenade && (!inflictor || !FClassnameIs(inflictor->pev, "grenade")))
             {
                 const auto money = moneyBehavior->DeathParameters().bonusMoney;
                 if (!step(true, "scenario changed while reading money attributes")) return false;
@@ -261,7 +288,8 @@ bool CCSOLMonsterDeathOwner::ExecuteDeath(CCSOLScenarioMonster& monster,
 
         // RulesDeath is called even for an environmental death with no attacker.
         if (!step(m_services.RulesDeath(call, error), "scenario rules death callback failed")) return false;
-        if (call.Attacker())
+        // Same null player pointer as above (1137D1C9/1137D1EC use [ebp-48]).
+        if (playerKiller && call.Attacker())
         {
             auto* attacker = dynamic_cast<CBasePlayer*>(call.Attacker());
             if (!step(attacker != nullptr, "scenario manager kill attacker is not a native player")) return false;
@@ -271,6 +299,15 @@ bool CCSOLMonsterDeathOwner::ExecuteDeath(CCSOLScenarioMonster& monster,
                 "scenario manager team kill counter failed")) return false;
             if (!step(m_services.PlayerKilledMonster(call, error),
                 "scenario player kill services failed")) return false;
+        }
+        if (csol::scenario::enchant::Enabled())
+        {
+            if (arguments.combatDeath)
+            {
+                csol::scenario::enchant::fx::Killed(*call.Current(), dynamic_cast<CBasePlayer*>(call.Attacker()));
+                if (!step(true, "scenario changed during enchant kill effects")) return false;
+            }
+            csol::scenario::enchant::fx::Retire(*call.Current());
         }
         // MP 1137D541..1137D569: reset host damage accumulators, then the
         // single v1F4 source-record cleanup. Its callbacks may change the

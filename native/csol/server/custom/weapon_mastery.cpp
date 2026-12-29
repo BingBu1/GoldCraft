@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "weapon_mastery.h"
+#include "../ammo_enchant.h"
+#include "../ammo_enchant_effects.h"
+#include "../ammo_enchant_weapon.h"
+#include "../../scenario/custom/ammo_enchant.hpp"
 #include "interface.h"
 #include "goldcraft/csol_mastery_admin_api.hpp"
 #include "../scenario/core/scenario_player_runtime.h"
@@ -24,6 +28,12 @@ struct TraceHit
     CBaseEntity* target;
     bool consumed{};
 };
+struct Trigger
+{
+    const CBasePlayerWeapon* weapon;
+    bool fired{};
+};
+thread_local Trigger* activeTrigger{};
 thread_local const CSOLMasteryWeaponAction* activeFrame{};
 thread_local TraceHit* activeTrace{};
 thread_local CSOLMasteryHit* activeHit{};
@@ -44,6 +54,11 @@ const MasteryModifiers* Timing(const CBasePlayerWeapon& weapon)
     const auto* frame = CSOLMasteryWeaponAction::Current();
     return frame && frame->CurrentFor(weapon) ? &frame->modifiers : nullptr;
 }
+}
+
+void csol::scenario::enchant::MarkShot(const CBasePlayerWeapon& weapon) noexcept
+{
+    if (activeTrigger && activeTrigger->weapon == &weapon) activeTrigger->fired = true;
 }
 
 void CSOL_ShowMasteryPromotion(CBasePlayer& player, unsigned tier)
@@ -107,6 +122,7 @@ void CSOL_LinkMasteryMessage()
     if (!g_engfuncs.pfnRegUserMsg) return;
     masteryMessage = REG_USER_MSG(MasteryPolicyMessage, MasteryPolicySize);
     masteryReloadMessage = REG_USER_MSG(MasteryReloadMessage, MasteryReloadMessageSize);
+    csol::scenario::enchant::LinkMessage();
 }
 
 void CSOL_SendMasteryPolicy(CBasePlayer& player, const csol::scenario::custom::WeaponMastery& mastery)
@@ -222,22 +238,30 @@ bool CSOLMasteryWeaponAction::CurrentFor(const CBasePlayerWeapon& candidate) con
 
 float CSOL_MasteryReloadTime(const CBasePlayerWeapon& weapon, float duration)
 {
-    if (const auto* modifiers = Timing(weapon)) return duration * modifiers->reloadTime;
-    return duration;
+    using namespace csol::scenario::enchant;
+    const auto* modifiers = Timing(weapon);
+    float scale = modifiers ? modifiers->reloadTime : 1.0f;
+    if (Enabled() && weapon.m_pPlayer)
+        scale = CombinedTime(scale, fx::Status(*weapon.m_pPlayer, weapon).reloadTime);
+    return duration * scale;
 }
 
 float CSOL_MasteryShotTime(const CBasePlayerWeapon& weapon, float duration)
 {
-    if (const auto* modifiers = Timing(weapon)) return duration * modifiers->shotInterval;
-    return duration;
+    using namespace csol::scenario::enchant;
+    const auto* modifiers = Timing(weapon);
+    float scale = modifiers ? modifiers->shotInterval : 1.0f;
+    if (Enabled() && weapon.m_pPlayer)
+        scale = CombinedTime(scale, fx::Status(*weapon.m_pPlayer, weapon).shotTime);
+    return duration * scale;
 }
 
 void CSOL_MasteryScaleGuestShot(const CBasePlayerWeapon& weapon, float now, float& primary,
     float* secondary, float* extra)
 {
-    const auto* modifiers = Timing(weapon);
-    if (!modifiers || modifiers->shotInterval == 1.0f) return;
-    const auto scale = [now, interval = modifiers->shotInterval](float& deadline)
+    const float interval = CSOL_MasteryShotTime(weapon, 1.0f);
+    if (interval == 1.0f) return;
+    const auto scale = [now, interval](float& deadline)
     {
         if (deadline > now) deadline = now + (deadline - now) * interval;
     };
@@ -248,8 +272,8 @@ void CSOL_MasteryScaleGuestShot(const CBasePlayerWeapon& weapon, float now, floa
 
 bool CSOL_MasteryPrimaryAttack(CBasePlayerWeapon& weapon)
 {
-    const auto* modifiers = Timing(weapon);
-    if (!modifiers || modifiers->shotInterval == 1.0f || weapon.m_iId == csol::balrog11::Id ||
+    const float interval = CSOL_MasteryShotTime(weapon, 1.0f);
+    if (interval == 1.0f || weapon.m_iId == csol::balrog11::Id ||
         weapon.m_iId == csol::skull1::Id ||
         weapon.m_iId == csol::BeamgunId || weapon.m_iId == csol::BeamgunLEId)
     {
@@ -263,15 +287,19 @@ bool CSOL_MasteryPrimaryAttack(CBasePlayerWeapon& weapon)
     if (!call.Current(true)) return false;
     const int clip = weapon.m_iClip;
     const float primary = weapon.m_flNextPrimaryAttack;
+    // A real round can be refunded before PrimaryAttack returns. A dry
+    // trigger, spin-up or failed launch must never shorten the cooldown.
+    Trigger trigger{&weapon};
+    const Scope scopedTrigger(activeTrigger, &trigger);
     weapon.PrimaryAttack();
     if (!call.Current(true)) return false;
-    if (clip <= weapon.m_iClip) return true;
+    if (clip <= weapon.m_iClip && !trigger.fired) return true;
 
     const float now = UTIL_WeaponTimeBase();
     const float deadline = weapon.m_flNextPrimaryAttack;
     if (deadline > now && deadline != primary)
     {
-        const float adjusted = now + (deadline - now) * modifiers->shotInterval;
+        const float adjusted = now + (deadline - now) * interval;
         weapon.m_flNextPrimaryAttack = adjusted;
         if (weapon.m_flNextSecondaryAttack == deadline)
             weapon.m_flNextSecondaryAttack = adjusted;
@@ -298,6 +326,12 @@ void CSOL_MasteryTraceDamage(CBaseEntity& target, entvars_t* inflictor, entvars_
 
 CSOLMasteryHit::CSOLMasteryHit(CCSOLScenarioMonster& target, entvars_t* inflictor,
     entvars_t* attacker, bool independent, float& damage, int actionWeapon)
+    : CSOLMasteryHit(target, inflictor, attacker, independent, damage, actionWeapon, false)
+{
+}
+
+CSOLMasteryHit::CSOLMasteryHit(CCSOLScenarioMonster& target, entvars_t* inflictor,
+    entvars_t* attacker, bool independent, float& damage, int actionWeapon, bool ignoreMultiplier)
     : m_previous(activeHit), m_target(&target), m_inflictor(inflictor), m_attacker(attacker)
 {
     activeHit = this;
@@ -344,7 +378,7 @@ CSOLMasteryHit::CSOLMasteryHit(CCSOLScenarioMonster& target, entvars_t* inflicto
             }
         }
     }
-    if (m_credit)
+    if (m_credit && !ignoreMultiplier)
     {
         const auto* frame = activeFrame;
         const float multiplier = frame && frame->attacker == attacker && frame->SameRound(*runtime) &&

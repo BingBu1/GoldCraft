@@ -90,14 +90,14 @@ M16ControlResult M16ToggleFireMode(M16ControlState& state, const M16ControlHost&
 }
 
 M16ControlResult StartM16MagazineReload(M16ControlState& state, const MagazineSequenceTimes& times,
-    const M16ControlHost& host) noexcept
+    const M16ControlHost& host, float reloadTimeScale, bool freeReload) noexcept
 {
     Call call{host};
     const auto ready = call.Ready();
     if (ready != M16ControlResult::Applied) return ready;
     auto& action = state.action;
     // Host adaptation shared by the other CoF guns: preserve skill grants.
-    if (action.clip > host.magazineSize || action.reserve <= 0 || action.action == 1 || action.action > 2 ||
+    if (action.clip > host.magazineSize || (action.reserve <= 0 && !freeReload) || action.action == 1 || action.action > 2 ||
         action.special || action.pendingReload) return M16ControlResult::Ineligible;
     if (action.aiming)
     {
@@ -113,7 +113,7 @@ M16ControlResult StartM16MagazineReload(M16ControlState& state, const MagazineSe
     if (!(times.present & (std::uint64_t{1} << sequence)) ||
         !std::isfinite(times.duration[sequence]) || times.duration[sequence] < 0)
         return M16ControlResult::MissingSequence;
-    const float deadline = now + times.duration[sequence];
+    const float deadline = now + times.duration[sequence] * reloadTimeScale;
     if (!std::isfinite(deadline)) return M16ControlResult::InvalidInput;
     action.action = 2;
     action.burstShots = 0;
@@ -237,7 +237,7 @@ M16ControlResult AdvanceM16DerivedFrame(MagazineActionState& state, float& deadl
 }
 
 M16ControlResult DispatchM16FrameInput(const MagazineActionState& state, int& fireOnEmpty,
-    const M16InputHost& host) noexcept
+    const M16InputHost& host, bool freeReload) noexcept
 {
     if (!host.current || !host.time || !host.owner || !host.event)
         return M16ControlResult::MissingHost;
@@ -263,7 +263,7 @@ M16ControlResult DispatchM16FrameInput(const MagazineActionState& state, int& fi
         host.time(host.context) >= state.secondary)
         return attack(M16InputEvent::Secondary);
     if (state.clip == 0 && owner.moveType != 5 && owner.activityBlock <= 0 &&
-        EmptyReloadReady(state, host.time(host.context)))
+        EmptyReloadReady(state, host.time(host.context), freeReload))
     {
         fireOnEmpty = 0;
         return state.pendingReload ? M16ControlResult::Applied : emit(M16InputEvent::Reload);

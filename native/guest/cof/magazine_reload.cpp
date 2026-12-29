@@ -7,7 +7,7 @@ namespace guest::cof
 {
 ReloadCommit CommitMagazineReload(MagazineReload& state, int capacity,
     std::uint32_t itemFlags, float weaponTime,
-    ReloadObserver observer, void* context) noexcept
+    ReloadObserver observer, void* context, bool freeReload) noexcept
 {
     // Host adaptation: reject corrupt or mismatched inputs before arithmetic.
     // These checks do not replace any of the weapon's original reload gates.
@@ -21,9 +21,11 @@ ReloadCommit CommitMagazineReload(MagazineReload& state, int capacity,
     // External authoritative grants can complete/refill the magazine while a
     // reload is pending. Never turn a negative deficit into reserve credit.
     const int missing = state.clip < capacity ? capacity - state.clip : 0;
-    const int rounds = missing < state.reserve ? missing : state.reserve;
+    // Blood pact supplies only the deficit. Observers, inventory and AmmoX
+    // must see the original reserve even while the transfer is in progress.
+    const int rounds = freeReload || missing < state.reserve ? missing : state.reserve;
     state.clip += rounds;
-    state.reserve -= rounds;
+    if (!freeReload) state.reserve -= rounds;
     if (observer) observer(context, state);
     state.loading = false;
     return {ReloadCommitStatus::Committed, rounds};

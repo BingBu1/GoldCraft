@@ -350,6 +350,7 @@ bool CCSOLScenarioWeaponState::PrepareAttributeDamage(CSOLMonsterDamageCall& cal
         {
             if (!multiply(number(6))) return false;
             call.Current()->HostState().damageEffect = 8;
+            call.critical = true;
         }
     }
     if (!valid()) return call.Cancel();
@@ -971,6 +972,7 @@ bool CCSOLScenarioWeaponState::ApplyPartHitEffects(CSOLMonsterDamageCall& call,
                 if (!std::isfinite(damage))
                 { error.message = "scenario part critical damage overflowed"; return false; }
                 call.Current()->HostState().damageEffect = 8;
+                call.critical = true;
                 call.damage = damage;
             }
         }
@@ -1164,21 +1166,30 @@ void CCSOLScenarioWeaponState::RemovePlayer(const EHANDLE& player, std::uint64_t
     { return state.generation == generation && state.player.Get() == player.Get(); });
 }
 
-bool CCSOLScenarioWeaponState::RecordHeGrenade(CBaseEntity& grenade)
+bool CCSOLScenarioWeaponState::RecordHeGrenade(CBaseEntity& grenade,
+    csol::scenario::custom::MasteryCredit credit)
 {
     if (!Current() || !Live(&grenade) || !dynamic_cast<CGrenade*>(&grenade)) return false;
-    std::erase_if(m_heGrenades, [](const EHANDLE& handle) { return !Live(handle.Get<CBaseEntity>()); });
-    for (const auto& handle : m_heGrenades) if (handle.Get<CBaseEntity>() == &grenade) return true;
-    m_heGrenades.emplace_back(&grenade);
+    std::erase_if(m_heGrenades, [](const HeGrenade& record) { return !Live(record.entity.Get<CBaseEntity>()); });
+    for (const auto& record : m_heGrenades) if (record.entity.Get<CBaseEntity>() == &grenade) return true;
+    m_heGrenades.push_back({EHANDLE(&grenade), credit});
     return true;
 }
 
 int CCSOLScenarioWeaponState::ProjectileSource(const CBaseEntity& entity) const
 {
     if (!Current() || !Live(&entity)) return 0;
-    for (const auto& handle : m_heGrenades)
-        if (handle.Get<CBaseEntity>() == &entity) return WEAPON_HEGRENADE;
+    for (const auto& record : m_heGrenades)
+        if (record.entity.Get<CBaseEntity>() == &entity) return WEAPON_HEGRENADE;
     return 0;
+}
+
+csol::scenario::custom::MasteryCredit CCSOLScenarioWeaponState::HeMasteryCredit(const CBaseEntity& entity) const
+{
+    if (!Current() || !Live(&entity)) return {};
+    for (const auto& record : m_heGrenades)
+        if (record.entity.Get<CBaseEntity>() == &entity) return record.credit;
+    return {};
 }
 bool CCSOLScenarioWeaponState::SetItemMultiplier(std::int32_t item, std::array<float, 2> values)
 {

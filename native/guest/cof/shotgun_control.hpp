@@ -13,6 +13,8 @@ struct ShotgunActionState
     bool aiming{}, pendingReload{};
     float primary{}, secondary{}, extra{}, idle{}, ownerAttack{};
     float playerAnimationDeadline{}, insertDeadline{};
+    float reloadTimeScale{1.0f};
+    bool inserted{};
 };
 enum class ShotgunControlEventKind : unsigned char
 {
@@ -33,6 +35,7 @@ struct ShotgunControlHost
     float (*time)(void*) noexcept {};
     bool (*event)(void*, const ShotgunControlEvent&) noexcept {};
     int capacity{ShotgunCapacity};
+    bool freeReload{};
 };
 enum class ShotgunControlResult : unsigned char
 {
@@ -43,8 +46,9 @@ enum class ShotgunControlResult : unsigned char
 // Matched MP1006E3E0 and1006E6F0. The insert callback belongs to the weapon;
 // the host supplies its tube capacity. SDK skill-expanded clips need a separate
 // admission guard before starting an ordinary reload, without losing rounds.
-ShotgunControlResult StartShotgunReload(ShotgunActionState&, const ShotgunControlHost&) noexcept;
-void InsertShotgunShell(ShotgunActionState&) noexcept;
+ShotgunControlResult StartShotgunReload(ShotgunActionState&, const ShotgunControlHost&,
+    float reloadTimeScale = 1.0f) noexcept;
+void InsertShotgunShell(ShotgunActionState&, bool freeReload = false) noexcept;
 // Original PostFrame prefix observes pressed attack, not held attack.
 void ObserveShotgunReloadAttack(ShotgunActionState&, bool attackPressed) noexcept;
 // Only the original PostFrame1006D6BF..1006D857 reload subgraph. Its caller must

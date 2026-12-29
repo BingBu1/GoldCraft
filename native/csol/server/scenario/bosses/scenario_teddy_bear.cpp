@@ -1384,6 +1384,7 @@ void CCSOLFsmBossBehavior::Killed(CCSOLScenarioMonster& monster, entvars_t* atta
     CSOLMonsterSpawnCall call(services->Map(), services->Pool(), services->Deaths(), monster, this, m_services);
     if (!Current(call, state)) return;
     CSOLMonsterDeathArguments arguments;
+    arguments.combatDeath = true;
     if (attacker) arguments.attacker = CBaseEntity::Instance(attacker);
     services->Deaths().Request(monster, arguments);
 }

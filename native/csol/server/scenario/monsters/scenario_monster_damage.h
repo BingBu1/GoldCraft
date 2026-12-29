@@ -31,10 +31,15 @@ public:
     float OriginalDamage() const { return m_originalDamage; }
     CSOLMonsterActionKind Action() const { return m_action.kind; }
     const CSOLMonsterActionCredit& ActionCredit() const { return m_action; }
+    bool Independent() const { return secondary || Action() != CSOLMonsterActionKind::None; }
+    bool secondary{};
+    bool critical{}; // Per hit. The host's notification field can be overwritten by later part effects.
     float damage{};
     int bits{};
     CSOLMonsterDeathContext context;
 private:
+    friend class CCSOLOrdinaryMonsterDamage;
+    CCSOLScenarioMonster* CurrentVictim() const;
     friend bool CSOL_CaptureMonsterActionDamage(CSOLMonsterDamageCall&);
     friend void CSOL_CommitMonsterActionHealth(CSOLMonsterDamageCall&);
     friend void CSOL_FinishMonsterActionDamage(CSOLMonsterDamageCall&, bool);

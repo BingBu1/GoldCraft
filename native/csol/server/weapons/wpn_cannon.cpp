@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_effects.h"
 #include "weapons.h"
 #include "wpn_cannon.h"
 #include "wpn_sfsniper.h"
@@ -124,6 +125,7 @@ void CCannon::PrimaryAttack()
         selected==CSOLWeaponDamageMode::ZombieEscape?escapeDamage:
         selected==CSOLWeaponDamageMode::Zombie?zombieDamage:normalDamage;
     const bool water=UTIL_PointContents(origin)==CONTENTS_WATER;
+    const CSOLAmmoEnchantShot enchantShot(m_pPlayer, origin, this);
     CBaseEntity* target=nullptr;
     while ((target=UTIL_FindEntityInSphere(target,origin,csol::cannon::Distance))) {
         if (target==m_pPlayer || target->pev->takedamage==DAMAGE_NO || base<=0 ||
@@ -141,7 +143,9 @@ void CCannon::PrimaryAttack()
         // MP 11421df8 seeds the accumulator before TraceAttack(DMG_BURN).
         // Keep the bullet/never-gib flags for armor, friendly fire and glass.
         gMultiDamage.type=DMG_BULLET|DMG_NEVERGIB;
-        target->TraceAttack(m_pPlayer->pev,csol::cannon::Damage(base,csol::cannon::Length(Point(body-origin))),direction,&trace,DMG_BURN);
+        const float damage = csol::cannon::Damage(base, csol::cannon::Length(Point(body - origin)));
+        enchantShot.Trace(target, damage, direction, &trace);
+        target->TraceAttack(m_pPlayer->pev,damage,direction,&trace,DMG_BURN);
         ApplyMultiDamage(m_pPlayer->pev,m_pPlayer->pev);
     }
     MESSAGE_BEGIN(MSG_ALL,effectMessage);

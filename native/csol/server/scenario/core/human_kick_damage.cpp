@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "human_kick_damage.h"
+#include "../../ammo_enchant.h"
+#include "../../ammo_enchant_effects.h"
 #include "../../custom/body_stains.h"
 #include "scenario_runtime.h"
 #include "scenario_session.h"
+#include "../../../../guest/cof/light_equipment.hpp"
 #include "scenario_player_runtime.h"
 #include "game_rules_gate.h"
 #include "../monsters/scenario_monster_damage.h"
@@ -41,6 +44,7 @@ struct Hit
     const CCSOLMonsterBehavior* behavior{};
     std::uint64_t lease{};
     CSOLMonsterActionCredit credit;
+    int weaponId{};
     bool (*ownerCurrent)(const void*){};
     const void* ownerContext{};
     const CSOLBodyStainShot* stain{};
@@ -106,7 +110,13 @@ CSOLMonsterActionDamageEntry::CSOLMonsterActionDamageEntry(CCSOLScenarioMonster&
         inflictor != hit->inflictorVars || attacker != hit->actorVars) return;
     hit->entered = true;
     enteredHit = hit;
+    m_bound = true;
 }
+int CSOLMonsterActionDamageEntry::WeaponId() const
+{
+    return m_bound && enteredHit ? enteredHit->weaponId : 0;
+}
+
 CSOLMonsterActionDamageEntry::~CSOLMonsterActionDamageEntry()
 { enteredHit = static_cast<Hit*>(m_previous); }
 
@@ -206,6 +216,7 @@ CSOLHumanKickDamageResult CSOL_HumanKickMonsterDamage(CCSOLScenarioMonster& targ
     if (stain && stain->PrepareContact(target, contact, hit.trace)) hit.stain = stain;
     if (stain && (!hit.OwnerCurrent() || !hit.Current())) return Result::Cancelled;
     // Actual entity/behavior/armor/death hooks execute, retaining actor credit.
+    if (csol::scenario::enchant::Enabled()) baseDamage = csol::scenario::enchant::fx::MeleeDamage(actor, target, baseDamage);
     target.TakeDamage(actor.pev, actor.pev, baseDamage, DMG_CLUB);
     if (hit.finished && hit.killed) return Result::Killed;
     auto* current = hit.Current();
@@ -228,7 +239,8 @@ CSOLHumanKickDamageResult CSOL_HumanKickMonsterDamage(CCSOLScenarioMonster& targ
 CSOLMonsterActionDamageResult CSOL_GuestCofPushbackMonsterDamage(CCSOLScenarioMonster& target,
     CBasePlayer& actor, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
     float baseDamage, csol::scenario::ConfigError& error,
-    bool (*ownerCurrent)(const void*), const void* ownerContext, const CSOLBodyStainShot* stain)
+    bool (*ownerCurrent)(const void*), const void* ownerContext, const CSOLBodyStainShot* stain,
+    int sourceWeapon)
 {
     using Result = CSOLMonsterActionDamageResult;
     if (!ownerCurrent || !ownerCurrent(ownerContext) ||
@@ -244,11 +256,13 @@ CSOLMonsterActionDamageResult CSOL_GuestCofPushbackMonsterDamage(CCSOLScenarioMo
         (target.pev->effects & EF_NODRAW) || actor.pev->deadflag != DEAD_NO ||
         actor.has_disconnected || (actor.pev->flags & (FL_KILLME | FL_DORMANT))) return Result::Ignored;
     Hit hit(target, actor, &actor, runtime, CSOLMonsterActionKind::GuestCofPushback, ownerCurrent, ownerContext);
+    hit.weaponId = sourceWeapon;
     if (!hit.OwnerCurrent() || !hit.Current() ||
         !CSOL_MonsterActionCreditCurrent(hit.credit, hit.actor.Get<CBasePlayer>())) return Result::Cancelled;
     if (stain && stain->PrepareContact(target, nullptr, hit.trace)) hit.stain = stain;
     if (stain && (!hit.OwnerCurrent() || !hit.Current())) return Result::Cancelled;
     // Original0x05001000 is not a native CS damage mask (it includes CS explosion).
+    if (csol::scenario::enchant::Enabled()) baseDamage = csol::scenario::enchant::fx::MeleeDamage(actor, target, baseDamage);
     target.TakeDamage(actor.pev, actor.pev, baseDamage, DMG_CLUB);
     if (hit.finished && hit.killed) return Result::Killed;
     if (!hit.OwnerCurrent() || !hit.Current() ||
@@ -261,6 +275,7 @@ void CSOL_GuestCofFlareMonsterDamage(CCSOLScenarioMonster& target, CBaseEntity& 
     bool (*ownerCurrent)(const void*), const void* ownerContext)
 {
     Hit hit(target, flare, thrower, runtime, CSOLMonsterActionKind::GuestCofFlare, ownerCurrent, ownerContext);
+    hit.weaponId = guest::cof::light::Flare.id;
     if (Hit::DamageCurrent(&hit))
         target.TakeDamage(flare.pev, thrower ? thrower->pev : nullptr, 5.0f, DMG_BURN);
 }

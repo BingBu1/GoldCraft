@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "human_kick.h"
+#include "../../ammo_enchant.h"
+#include "../../ammo_enchant_effects.h"
+#include "../../../scenario/custom/enchant_kick.hpp"
 #include "human_kick_damage.h"
 #include "../../custom/body_stains.h"
 #include "game_rules_gate.h"
@@ -59,6 +62,7 @@ struct State
     int nativeSpawns{}, modelIndex{}, activeModel{}, sequence{-1}, slot{};
     std::uint8_t sentFlags{255};
     kick::Clock clock;
+    csol::scenario::enchant::KickRecovery recovery;
     bool busy{}, retired{}, locked{}, resumable{}, restoring{}, resumePending{}, phaseClient{}, resumePresentation{};
 
     CBasePlayer* Current() const
@@ -222,6 +226,7 @@ bool Finish(const std::shared_ptr<State>& state, bool restore)
     state->clock.Finish();
     auto* player = state->Current();
     if (!player) return false;
+    if (state->recovery.Applied()) state->recovery.Finish(player->pev->framerate);
     auto* item = state->weapon.Get<CBasePlayerItem>();
     const bool ownsLock = state->locked && player->pev->viewmodel == resources.viewmodel &&
         player->m_flNextAttack > 100000.0f;
@@ -458,6 +463,9 @@ bool CSOL_UpdateHumanKick(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
         if (!CSOL_TickActionStamina(runtime, player, gpGlobals->time, error,force)) return false;
     }
     else CSOL_RetireActionStamina(player);
+    if ((state->recovery.Applied() || state->recovery.Pending()) &&
+        (!policyEnabled || !csol::scenario::enchant::Enabled()))
+        state->recovery.Cancel(player.pev->framerate);
     if (state->clock.ActiveNow())
     {
         const bool alive = player.pev->deadflag == DEAD_NO && player.pev->health > 0;
@@ -474,6 +482,16 @@ bool CSOL_UpdateHumanKick(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
     if (!Publish(state, force))
     { if (state->Current()) error.message = "human kick state message failed"; return false; }
     return true;
+}
+
+void csol::scenario::enchant::fx::Host::ReduceKick(CBasePlayer& player, float seconds, float duration)
+{
+    if (!enchant::Enabled() || !policyEnabled || !gpGlobals) return;
+    const auto state = ::Find(player);
+    if (!state || !::Enabled(*state, player) || !state->recovery.Grant(gpGlobals->time, seconds, duration)) return;
+    if (state->clock.ActiveNow() && state->locked && !state->resumePending && !player.m_fSequenceFinished &&
+        player.pev->sequence == state->sequence && player.pev->modelindex == state->activeModel)
+        state->recovery.Apply(gpGlobals->time, true, player.pev->framerate);
 }
 
 bool CSOL_TryHumanKick(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
@@ -529,6 +547,9 @@ bool CSOL_TryHumanKick(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
     player.pev->viewmodel = resources.viewmodel; player.pev->weaponmodel = 0;
     player.pev->fov = 90; player.m_iFOV = 90;
     player.pev->weaponanim = 1; player.pev->framerate = 1;
+    if (state->recovery.Pending())
+        state->recovery.Apply(gpGlobals->time, csol::scenario::enchant::Enabled() &&
+            csol::scenario::enchant::fx::FuryActive(player), player.pev->framerate);
     if (!Publish(state, true)) return false;
     if (!Animation(state, 1)) return false;
     return Attack(state, error);

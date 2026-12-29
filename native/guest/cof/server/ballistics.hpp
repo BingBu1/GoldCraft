@@ -5,6 +5,7 @@
 #include <cstdint>
 
 class CBaseEntity;
+class CSOLAmmoEnchantShot;
 
 namespace guest::cof
 {
@@ -41,6 +42,7 @@ struct BallisticsCall
     // Called on the authoritative thread around SDK/engine callbacks.
     bool (*current)(void*) noexcept;
     void* context;
+    const CSOLAmmoEnchantShot* volley{}; // A double 870 shot owns both pellet runs.
 };
 
 struct BallisticsResult

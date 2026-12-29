@@ -53,7 +53,7 @@ FamasControlResult StartFamasPushback(MagazineActionState& state, float stamina,
 }
 
 FamasControlResult StartFamasMagazineReload(MagazineActionState& state,
-    const MagazineSequenceTimes& times, const FamasControlHost& host) noexcept
+    const MagazineSequenceTimes& times, const FamasControlHost& host, float reloadTimeScale) noexcept
 {
     Call call{host};
     const auto ready = call.Ready();
@@ -73,7 +73,7 @@ FamasControlResult StartFamasMagazineReload(MagazineActionState& state,
     if (!(times.present & (std::uint64_t{1} << sequence)) ||
         !std::isfinite(times.duration[sequence]) || times.duration[sequence] < 0)
         return FamasControlResult::MissingSequence;
-    const float deadline = now + times.duration[sequence];
+    const float deadline = now + times.duration[sequence] * reloadTimeScale;
     if (!std::isfinite(deadline)) return FamasControlResult::InvalidInput;
     state.shotPhase = 0;
     state.action = 2;

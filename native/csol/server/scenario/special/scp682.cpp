@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_combat.h"
 #include "scp682.h"
 #include "scp682_regeneration.h"
 #include "special_combat.h"
@@ -813,6 +814,7 @@ bool ReptileBehavior::Pounce(CSOLMonsterSpawnCall& call, CBasePlayer& prey, Pose
     const float speed = running ? PounceSpeed : std::min(std::max(0.f,prey.pev->maxspeed-30.f),
                                                           std::max(speed_,.72f*prey.pev->maxspeed));
     float travel = speed*(running ? dashTime : std::min(dt,PounceWarning));
+    if (csol::scenario::enchant::Enabled()) travel *= csol::scenario::enchant::fx::MonsterSpeed(*self);
     while (travel > .01f)
     {
         const float stride = std::min(StepHeight,travel);
@@ -1176,6 +1178,10 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     monster->pev->velocity.x = monster->pev->velocity.y = 0;
     const auto idle = [&] { if (pose_ != Idle) Animate(*monster, Idle, now); };
     if (!target) { charge_ = Charge::Ready; retreatTime_ = 0; idle(); return; }
+    // Scale translation only. Keep gait selection, turning and attack clocks
+    // on their original timebase to avoid changing posture or accumulating slow.
+    const float walkTime = csol::scenario::enchant::Enabled() ?
+        dt * csol::scenario::enchant::fx::MonsterSpeed(*monster) : dt;
     const Vector separation = target->Center() - (monster->pev->origin + Vector(0,0,30));
     const float distance = separation.Length2D();
     const float yaw = monster->pev->angles.y;
@@ -1250,7 +1256,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     if (recovery_.Active() && !local && (monster->pev->flags & FL_ONGROUND))
     {
         bool relocated{};
-        const float stride = std::min(StepHeight, std::max(0.f,target->pev->maxspeed - 30.f) * .72f * dt);
+        const float stride = std::min(StepHeight, std::max(0.f,target->pev->maxspeed - 30.f) * .72f * walkTime);
         const bool moved = RecoverPursuit(call,world,Exclusions(scratch),*target,now,stride,
                                           assets.radius,assets.top,relocated);
         if (!current()) return;
@@ -1403,7 +1409,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
             if (now >= nextTurnStep_ && (!local || actorInTurn || retreat) && dt > 0)
             {
                 nextTurnStep_ = now + .4f;
-                const float stride = std::min(StepHeight, speed_ * dt);
+                const float stride = std::min(StepHeight, speed_ * walkTime);
                 float travelled = MakeTurningRoom(call, facing, lo, hi, stride);
                 if (!current()) return;
                 if (retreat && travelled == 0 && stride >= 1)
@@ -1450,7 +1456,7 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     { idle(); return; }
     const float a = facing * (3.14159265f / 180);
     const Vector direction(std::cos(a), std::sin(a), 0);
-    float stride = speed_ * dt;
+    float stride = speed_ * walkTime;
     if (local && !carryingTarget) stride = std::min(stride, std::abs(distance - jaw.center.Length2D()));
     if (bypass) stride = std::min(stride, waypointDistance);
     if (stride < minStride) { idle(); return; }

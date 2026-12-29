@@ -45,7 +45,7 @@ M16ControlResult M16ToggleFireMode(M16ControlState&, const M16ControlHost&) noex
 // Matched10051ED0 and1011C560/10120210. Skill-expanded host magazines are
 // retained until spent; requesting reload must not discard their extra ammo.
 M16ControlResult StartM16MagazineReload(M16ControlState&, const MagazineSequenceTimes&,
-    const M16ControlHost&) noexcept;
+    const M16ControlHost&, float reloadTimeScale = 1.0f, bool freeReload = false) noexcept;
 
 struct M16FrameOwner
 {
@@ -92,5 +92,5 @@ struct M16InputHost
 // Original1011D9BC onward for the M16 virtual table. Call after the original
 // common reload-commit stage; weapon actions retain their own eligibility.
 M16ControlResult DispatchM16FrameInput(const MagazineActionState&, int& fireOnEmpty,
-    const M16InputHost&) noexcept;
+    const M16InputHost&, bool freeReload = false) noexcept;
 }

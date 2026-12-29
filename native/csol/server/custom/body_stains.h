@@ -58,6 +58,7 @@ private:
     bool CaptureOwner(CBasePlayer& player, const Vector& source) noexcept;
     void Splash(const Vector& hit) const noexcept;
     const edict_s* weaponAttacker_{};
+    const edict_s* meleeAttacker_{};
     const edict_s* projectile_{};
     const edict_s* owner_{};
     const edict_s* weapon_{};

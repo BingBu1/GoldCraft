@@ -33,5 +33,5 @@ using ReloadObserver = void (*)(void*, const MagazineReload&) noexcept;
 // Invalid host data is reported without mutation; it is never a success.
 ReloadCommit CommitMagazineReload(MagazineReload& state, int capacity,
     std::uint32_t itemFlags, float weaponTime,
-    ReloadObserver observer = nullptr, void* context = nullptr) noexcept;
+    ReloadObserver observer = nullptr, void* context = nullptr, bool freeReload = false) noexcept;
 }

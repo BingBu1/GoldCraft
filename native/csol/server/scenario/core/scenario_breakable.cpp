@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_combat.h"
 #include "scenario_breakable.h"
 #include "game_rules_gate.h"
 #include "scenario_breakable_guard.h"
@@ -19,6 +20,7 @@ TYPEDESCRIPTION CCSOLScenarioBreakable::m_SaveData[] =
 {
     DEFINE_FIELD(CCSOLScenarioBreakable, m_playerRatio, FIELD_FLOAT),
     DEFINE_FIELD(CCSOLScenarioBreakable, m_monsterRatio, FIELD_FLOAT),
+    DEFINE_FIELD(CCSOLScenarioBreakable, m_roundHealth, FIELD_FLOAT),
 };
 
 TYPEDESCRIPTION CCSOLScenarioTarget::m_SaveData[] =
@@ -81,7 +83,8 @@ int CCSOLScenarioBreakable::Restore(CRestore& restore)
     if (!CBreakable::Restore(restore) || !call.Current()) return 0;
     const int result = restore.ReadFields("CCSOLScenarioBreakable", this, m_SaveData, ARRAYSIZE(m_SaveData));
     if (!call.Current()) return 0;
-    m_valid = result && std::isfinite(m_playerRatio) && std::isfinite(m_monsterRatio);
+    m_valid = result && std::isfinite(m_playerRatio) && std::isfinite(m_monsterRatio) &&
+        std::isfinite(m_roundHealth);
     return m_valid ? result : 0;
 }
 
@@ -140,6 +143,7 @@ void CCSOLScenarioBreakable::Spawn()
     CSOLScenarioWallCall call(*this);
     CBreakable::Spawn();
     if (!call.Current()) return;
+    m_roundHealth = 0;
     ConfigureTouch(); // Deliberately after the base's trigger-only flag.
     if (m_playerRatio == 0.0f && m_monsterRatio > 0.0f) pev->team = 2;
     else if (m_playerRatio > 0.0f && m_monsterRatio == 0.0f) pev->team = 1;
@@ -155,6 +159,7 @@ void CCSOLScenarioBreakable::Restart()
     CSOLScenarioWallCall call(*this, true);
     CBreakable::Restart();
     if (!call.Current()) return;
+    m_roundHealth = 0;
     ConfigureTouch(); // Restart does not repeat Spawn's team assignment.
     m_damaging = false;
 }
@@ -241,6 +246,11 @@ BOOL CCSOLScenarioBreakable::TakeDamage(entvars_t* inflictor, entvars_t* attacke
     if (!current() || !resolved || !std::isfinite(scaled) || !(scaled > 0)) return FALSE;
     if (player)
     {
+        if (csol::scenario::enchant::Enabled())
+        {
+            scaled = csol::scenario::enchant::fx::WallDamage(*this, attacker, scaled);
+            if (!std::isfinite(scaled) || !(scaled > 0)) return FALSE;
+        }
         const bool credited = rules->CreditPlayerDamage(actor, scaled);
         if (!current() || !credited) return FALSE;
     }
@@ -376,7 +386,8 @@ int CCSOLScenarioTarget::Restore(CRestore& restore)
         CCSOLScenarioBreakable::m_SaveData, ARRAYSIZE(CCSOLScenarioBreakable::m_SaveData)) || !call.Current()) return 0;
     const int result = restore.ReadFields("CCSOLScenarioTarget", this, m_SaveData, ARRAYSIZE(m_SaveData));
     if (!call.Current()) return 0;
-    m_valid = result && std::isfinite(m_playerRatio) && std::isfinite(m_monsterRatio);
+    m_valid = result && std::isfinite(m_playerRatio) && std::isfinite(m_monsterRatio) &&
+        std::isfinite(m_roundHealth);
     return m_valid ? result : 0;
 }
 
@@ -460,7 +471,13 @@ bool CCSOLScenarioWalls::ApplyRoundDifficulty(float multiplier, std::uint64_t ro
         }
         health.emplace_back(wall, value);
     }
-    for (const auto& [wall, value] : health) wall->pev->health = value;
+    for (const auto& [wall, value] : health)
+    {
+        // MP10826A2A only changes health. Preserve this round's starting
+        // value for siege effects without changing max_health or Restart.
+        wall->pev->health = value;
+        wall->m_roundHealth = value;
+    }
     m_difficultyRound = round;
     return true;
 }

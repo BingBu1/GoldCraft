@@ -2,6 +2,8 @@
 #include "precompiled.h"
 #include "../../../csol/server/custom/body_stains.h"
 #include "ballistics.hpp"
+#include "../../../csol/server/ammo_enchant_effects.h"
+#include <optional>
 
 #include <cmath>
 
@@ -152,6 +154,9 @@ BallisticsResult FireOriginalBallistics(CBaseEntity& shooter, const PistolBallis
     }
     const CSOLBodyStainShot stainShot(&shooter, shot.source);
     DamageRegister transaction;
+    std::optional<CSOLAmmoEnchantShot> single;
+    const auto& enchantShot = call.volley ? *call.volley : single.emplace(&shooter, shot.source);
+    if (!Current(call, owner)) return {BallisticsStatus::Cancelled, {0, 0, 0}};
     ClearMultiDamage();
     if (!Current(call, owner)) return {BallisticsStatus::Cancelled, {0, 0, 0}};
     gMultiDamage.type = PistolDamageBits;
@@ -195,7 +200,10 @@ BallisticsResult FireOriginalBallistics(CBaseEntity& shooter, const PistolBallis
             if (!Current(call, owner) || targetHandle.Get<CBaseEntity>() != target)
                 return {BallisticsStatus::Cancelled, result};
             if (!player) break;
-            if (targetHandle.Get<CBaseEntity>() != target) return {BallisticsStatus::Cancelled, result};
+            // The cooperative retrace deliberately skips player bodies. Give
+            // medical rounds the original contact before 'trace' is reused.
+            enchantShot.Trace(target, shot.damage, direction, &trace);
+            if (!Current(call, owner) || targetHandle.Get<CBaseEntity>() != target) return {BallisticsStatus::Cancelled, result};
             auto* const skip = target->edict();
             if (!Current(call, owner) || targetHandle.Get<CBaseEntity>() != target)
                 return {BallisticsStatus::Cancelled, result};
@@ -232,6 +240,9 @@ BallisticsResult FireOriginalBallistics(CBaseEntity& shooter, const PistolBallis
                 through = layers < 2 && target && effects.pierceZombie && effects.pierceZombie(*target);
             const auto impact = trace.vecEndPos;
             auto* const hitEdict = trace.pHit;
+            enchantShot.Trace(target, shot.damage, direction, &trace);
+            if (!Current(call, owner) || (target && targetHandle.Get<CBaseEntity>() != target))
+                return {BallisticsStatus::Cancelled, result};
             if (target && shot.damage != 0)
             {
                 stainShot.TraceAttack(target, inflictor, static_cast<float>(shot.damage), direction, &trace, PistolDamageBits);
@@ -257,6 +268,11 @@ BallisticsResult FireOriginalBallistics(CBaseEntity& shooter, const PistolBallis
                 if (!Current(call, owner)) return {BallisticsStatus::Cancelled, result};
             }
             break;
+        }
+        if (trace.flFraction == 1.f)
+        {
+            enchantShot.Trace(nullptr, shot.damage, direction, &trace);
+            if (!Current(call, owner)) return {BallisticsStatus::Cancelled, result};
         }
         if (layers) trace.flFraction = travelledFraction + (1.f - travelledFraction) * trace.flFraction;
         if (!BubbleTrail(shot.source, trace, effects, call, owner, Distance))

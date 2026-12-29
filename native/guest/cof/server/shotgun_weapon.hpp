@@ -169,7 +169,7 @@ private:
     static bool WorldCurrent(const WorldLease&) noexcept;
     void WorldMaterialize() noexcept;
     void RetireWorld(bool) noexcept;
-    struct ActionBridge { ShotgunWeapon* item; Lease lease; };
+    struct ActionBridge { ShotgunWeapon* item; Lease lease; bool completed{}; };
     static bool ControlEvent(void*, const ShotgunControlEvent&) noexcept;
     static ShotgunControlHost ControlHost(ActionBridge&) noexcept;
     ShotgunAimHost AimHost(ActionBridge&) noexcept;

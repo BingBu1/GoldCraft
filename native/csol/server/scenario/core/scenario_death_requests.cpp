@@ -127,6 +127,7 @@ bool CCSOLMonsterDeathRequests::EndTimedEvents(const TimedScope& scope)
 void CSOLMonsterDeathArguments::CaptureStamina(const CCSOLScenarioMonster& victim)
 {
     staminaOwner = 0;
+    if (secondary) return;
     // Independent melee actions have their own native life credit. A flare or
     // unrelated projectile never inherits the weapon held at death time.
     if (action.kind == CSOLMonsterActionKind::None)

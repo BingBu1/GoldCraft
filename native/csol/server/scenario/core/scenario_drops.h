@@ -4,9 +4,11 @@
 #include "scenario_player_runtime.h"
 #include "scenario_death_owner.h"
 #include "../../../scenario/custom/road_supply.hpp"
+#include "../../../scenario/core/enchant_pickup.hpp"
 #include <map>
 #include <optional>
 
+struct entity_state_s;
 namespace csol::scenario::loot { struct ScenarioCoinWallet; }
 
 // The original event 0x22 carries an opaque reward ID. A local request is not
@@ -22,6 +24,7 @@ struct CSOLScenarioDropReward
 
 class CCSOLScenarioDropItem;
 class CCSOLRoadSupply;
+class CCSOLEnchantPickup;
 
 class CCSOLScenarioDrops final : public std::enable_shared_from_this<CCSOLScenarioDrops>
 {
@@ -36,6 +39,10 @@ public:
     bool MonsterKilled(CSOLMonsterDeathCall& call, int aliveCt, int totalCt,
         csol::scenario::ConfigError& error);
     bool DropSpecialCoins(CSOLMonsterDeathCall& call);
+    bool DropEnchantCore(CSOLMonsterDeathCall& call);
+    bool SpawnTestCore(CBasePlayer& at);
+    bool SpawnBounty(CBasePlayer& at, int coins);
+    void ClearEnchantItems();
     // Called while player identity is still valid, before map/round teardown.
     // Removing an unclaimed box follows the same event path as the original.
     void RemoveItems();
@@ -44,7 +51,7 @@ public:
     void Deactivate();
     // Live private objects, not handles queued for removal or reward tickets.
     std::size_t RegisteredCount() const { return m_registered; }
-    bool Busy() const { return m_removing || m_searching || m_claiming; }
+    bool Busy() const { return m_removing || m_searching || m_claiming || m_spawningPickup || m_clearingPickups; }
     std::span<const CSOLScenarioDropReward> Rewards() const { return m_rewards; }
     // Issued tickets are not submitted event22 requests. Shutdown persistence
     // records them separately and never infers successful delivery.
@@ -58,6 +65,14 @@ private:
     friend struct csol::scenario::loot::ScenarioCoinWallet;
     friend class CCSOLScenarioDropItem;
     friend class CCSOLRoadSupply;
+    friend class CCSOLEnchantPickup;
+    bool SpawnEnchantItem(CSOLMonsterDeathCall* call, CBasePlayer* at, int coins);
+    bool PlaceEnchantItem(CSOLMonsterDeathCall* call, const EHANDLE& at, Vector& result);
+    static constexpr int PickupLimit = csol::scenario::enchant::pickup::MaxCores +
+        csol::scenario::enchant::pickup::MaxBags;
+    std::array<EHANDLE, PickupLimit> m_pickups{};
+    std::uint64_t m_pickupGeneration{1}, m_pickupSerial{};
+    bool m_spawningPickup{}, m_clearingPickups{};
     bool SupplyCurrent(std::uint64_t round) const;
     void ClearSupplies();
     bool SpawnSupply(std::size_t slot, std::uint64_t round);
@@ -76,7 +91,7 @@ private:
     bool Position(CSOLMonsterDeathCall& call, const Vector& source, const EHANDLE& recipient,
         std::size_t created, Vector& result);
     bool SpawnItem(CSOLMonsterDeathCall& call, const csol::scenario::DropItemRule& rule,
-        const EHANDLE& recipient, std::size_t& created, bool coinsOnly = false);
+        const EHANDLE& recipient, std::size_t& created, bool coinsOnly = false, float coinMultiplier = 1.0f);
 
     struct CoinRow
     {
@@ -99,3 +114,4 @@ private:
 // ReGameDLL's UpdateOnRemove is nonvirtual. UTIL_Remove calls this narrow
 // dispatch before FL_KILLME; raw private-data release also enters OnDestroy.
 bool CSOL_ScenarioItemRemoving(CBaseEntity* entity);
+void CSOL_PackScenarioDropMarker(const edict_s& box, edict_s& viewer, entity_state_s& state);

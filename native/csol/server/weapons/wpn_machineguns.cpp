@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_weapon.h"
 #include "ammo_registry.h"
 #include "goldcraft/inventory_restore.hpp"
 #include "goldcraft/resource_sync_hash.hpp"
@@ -400,7 +401,7 @@ void CMachinegunWeapon::PrimaryAttack()
     PLAYBACK_EVENT_FULL(FEV_NOTHOST, m_pPlayer->edict(), For(m_variant).fireEvent, 0, zero, zero,
         direction.x, direction.y, int(punch.x * 100), int(punch.y * 100), FALSE, FALSE);
     if (!call.Current()) return;
-    if (!m_iClip && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
+    if (!m_iClip && CSOL_ReloadAvailable(*this, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)) <= 0)
         m_pPlayer->SetSuitUpdate("!HEV_AMO0", SUIT_SENTENCE, SUIT_REPEAT_OK);
     if (call.Current())
         Kick(mg::Recoil(m_variant, grounded, speedSquared > 0, (m_pPlayer->pev->flags & FL_DUCKING) != 0), rotary);
@@ -408,7 +409,7 @@ void CMachinegunWeapon::PrimaryAttack()
 void CMachinegunWeapon::Reload()
 {
     const CSOLWeaponCall call(*this);
-    if (!call.Current() || m_iClip >= mg::Clip || CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0) return;
+    if (!call.Current() || m_iClip >= mg::Clip || CSOL_ReloadAvailable(*this, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)) <= 0) return;
     const bool rotary = mg::Rotary(m_variant);
     if (rotary && !mg::CanReload(m_sequence, gpGlobals->time >= m_deadline))
     {

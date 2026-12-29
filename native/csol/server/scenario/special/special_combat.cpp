@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_combat.h"
 #include "special_combat.h"
+#include "../../custom/weapon_mastery.h"
 #include "../core/scenario_gameplay.h"
 #include "../core/scenario_drops.h"
 #include "../core/scenario_breakable.h"
@@ -8,6 +10,8 @@
 #include "../core/scenario_nav_world.h"
 #include "../core/scenario_runtime.h"
 #include "../monsters/scenario_monster_damage.h"
+#include "../core/scenario_player_upgrades.h"
+#include "../../../scenario/core/classic_damage.hpp"
 #include <algorithm>
 #include <bitset>
 #include <cmath>
@@ -34,7 +38,7 @@ bool Playable(const std::shared_ptr<CCSOLScenarioRuntime>& runtime)
         rules && rules->IsGameStarted() && !rules->m_bRoundTerminating && !rules->IsFreezePeriod();
 }
 
-void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
+static void AwardPlayerKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
 {
     const auto* victim = call.Current();
     if (!victim || !JoinedHuman(dynamic_cast<CBasePlayer*>(call.Attacker()))) return;
@@ -48,8 +52,31 @@ void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
         ALERT(at_console, "[Special Infected] Kill money: %s\n", error.message.c_str());
     if (call.Current() && drops && !drops->DropSpecialCoins(call) && call.Current())
         ALERT(at_console, "[Special Infected] Could not create the kill reward box.\n");
+
+    const auto credit = call.MasteryCredit();
+    if (!credit || !call.Current()) return;
+    auto* player = dynamic_cast<CBasePlayer*>(call.Attacker());
+    if (!JoinedHuman(player)) return;
+    const auto current = CSOL_MasteryPlayerCredit(runtime, *player, credit.weapon);
+    if (current.registration != credit.registration || current.playerSlot != credit.playerSlot) return;
+    if (auto* mastery = runtime.session->Mastery())
+        if (const unsigned tier = mastery->RecordKill(credit)) CSOL_ShowMasteryPromotion(*player, tier);
 }
 
+
+void AwardKill(CCSOLScenarioRuntime& runtime, CSOLMonsterDeathCall& call)
+{
+    AwardPlayerKill(runtime, call);
+    if (!scenario::enchant::Enabled() || !call.Current()) return;
+    // Cores belong to the team, including on an unattributed monster death.
+    const auto drops = runtime.drops;
+    if (call.CombatDeath() && drops && !drops->DropEnchantCore(call) && call.Current())
+        ALERT(at_console, "[Enchant] Special infected core placement failed.\n");
+    if (!call.Current()) return;
+    if (call.CombatDeath())
+        scenario::enchant::fx::Killed(*call.Current(), dynamic_cast<CBasePlayer*>(call.Attacker()));
+    if (auto* victim = call.Current()) scenario::enchant::fx::Retire(*victim);
+}
 
 void Combat::RecordDamage(CBasePlayer& player, int slot, float now, float dealt)
 {
@@ -517,7 +544,10 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
     const bool active = true;
     CSOLMonsterDamageCall hit(spawn, inflictor, attacker, amount, bits, {}, active,
         [](const void* p) { return static_cast<const CSOLMonsterSpawnCall*>(p)->Current() != nullptr; }, &spawn);
-    CSOL_CaptureMonsterActionDamage(hit);
+    namespace enchant = csol::scenario::enchant;
+    const auto* dispatch = enchant::Enabled() ? enchant::combat::Dispatch::For(monster) : nullptr;
+    hit.secondary = dispatch && dispatch->secondary;
+    if (!hit.secondary) CSOL_CaptureMonsterActionDamage(hit);
     if (!hit.Current()) return FALSE;
     auto* player = hit.Player();
     if (player && (player->has_disconnected || player->m_iTeam != CT)) return FALSE;
@@ -526,18 +556,49 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
     const int attackerLife = player ? player->m_iNumSpawns : 0;
     const int attackerSlot = player ? player->entindex() : 0;
     if (!hit.Current() || (player && (hit.Player() != player || player->m_iNumSpawns != attackerLife))) return FALSE;
+    // Pool::TakeDamage already applied mastery. Only the initiating
+    // enchanted weapon needs the host attack stat before Hit::Modify.
+    if (dispatch && dispatch->direct && !hit.Independent() && player &&
+        enchant::fx::DirectShot(actor))
+    {
+        const auto registry = runtime->session->Players();
+        const auto upgrades = registry ? registry->Upgrades(attacker) : nullptr;
+        if (!upgrades || !upgrades->Current() ||
+            upgrades->Classic() != runtime->session->Difficulty().Classic()) return FALSE;
+        if (upgrades->Classic())
+            amount = scenario::classic::Damage(amount, upgrades->WallState()->attackLevel);
+        else
+        {
+            float attack{};
+            if (!upgrades->StatValue(scenario::UpgradeStat::Damage, attack)) return FALSE;
+            amount *= attack;
+        }
+        if (!std::isfinite(amount) || !(amount > 0) || !hit.Current() || hit.Player() != player ||
+            player->m_iNumSpawns != attackerLife || !upgrades->Current()) return FALSE;
+    }
     const float now = gpGlobals->time;
     BeforeHit(monster, now);
+    std::optional<enchant::fx::Hit> enchanted;
+    if (dispatch && enchant::Enabled())
+    {
+        enchanted.emplace(monster, actor, amount, dispatch->direct && !hit.Independent());
+        amount = enchanted->FinalDamage(amount);
+        if (!hit.Current() || !(amount > 0) || !std::isfinite(amount)) return FALSE;
+    }
     const float dealt = std::min(amount, monster.pev->health);
     monster.pev->health -= dealt;
     CSOLMonsterDeathArguments death{};
     death.attacker = player;
     death.inflictor = inflictor;
     death.action = hit.ActionCredit();
+    death.combatDeath = true;
+    death.secondary = hit.secondary;
+    death.secondaryWeapon = hit.secondary ? dispatch->weapon : 0;
     if (player && Survivor(player)) RecordDamage(*player, attackerSlot, now, dealt);
     const bool lethal = monster.pev->health <= 0;
     if (lethal)
     {
+        death.mastery = CSOLMasteryHit::Credit(monster, source, actor);
         death.CaptureStamina(monster);
     }
     lethalCommitted_ = lethal;
@@ -552,6 +613,11 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
             ALERT(at_console, "[Special Infected] Hit experience could not be credited.\n");
     }
     if (!spawn.Current() || monster.pev->deadflag != DEAD_NO) return TRUE;
+    if (enchanted && dealt > 0)
+    {
+        enchanted->Commit(dealt, lethal);
+        if (!spawn.Current() || monster.pev->deadflag != DEAD_NO || (!lethal && lethalCommitted_)) return TRUE;
+    }
     if (lethal) { Die(monster, runtime, death); return TRUE; }
     Injured(monster, hit.Current() ? hit.Player() : nullptr, now, dealt);
     return TRUE;
@@ -563,6 +629,7 @@ void Combat::Killed(CCSOLScenarioMonster& monster, entvars_t* actor, int)
     if (!Playable(runtime) || lethalCommitted_ || monster.pev->deadflag != DEAD_NO) return;
     lethalCommitted_ = true;
     CSOLMonsterDeathArguments death{};
+    death.combatDeath = true;
     if (actor) death.attacker = CBaseEntity::Instance(actor);
     Die(monster, runtime, death);
 }

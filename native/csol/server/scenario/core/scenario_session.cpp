@@ -90,6 +90,23 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
             return Fail({"", {0, "scenario damage refund limit is unavailable"}});
         m_damageRefunds = std::make_shared<csol::scenario::custom::RefundCap>(static_cast<int>(*limit));
     }
+    namespace custom = csol::scenario::custom;
+    if (scope == CSOLScenarioResourceScope::Combat &&
+        customSettings && CSOL_CustomFeatureEnabled(custom::Feature::Mastery))
+    {
+        using custom::Setting;
+        const auto threshold = [&](Setting id) { return static_cast<std::uint32_t>(*customSettings->Number(id)); };
+        const auto multiplier = [&](Setting id) { return static_cast<float>(*customSettings->Number(id)); };
+        const float laterReload = multiplier(Setting::MasteryReload2);
+        m_mastery = std::make_unique<custom::WeaponMastery>(
+            std::array{threshold(Setting::MasteryThreshold1), threshold(Setting::MasteryThreshold2),
+                threshold(Setting::MasteryThreshold3)},
+            std::array{custom::MasteryModifiers{},
+                custom::MasteryModifiers{multiplier(Setting::MasteryReload1)},
+                custom::MasteryModifiers{laterReload, multiplier(Setting::MasteryDamage2)},
+                custom::MasteryModifiers{laterReload, multiplier(Setting::MasteryDamage3),
+                    1.0f / multiplier(Setting::MasteryFireRate3)}});
+    }
     if (!m_monsters.BindEntityAccess(m_map.EntityAccess()))
         return Fail({"", {0, "scenario monster pool could not bind map access"}});
     m_walls.BindEntityAccess(m_map.EntityAccess());
@@ -567,6 +584,7 @@ bool CCSOLScenarioSession::Deactivate()
     m_hitRewards.reset();
     if (m_damageRefunds) m_damageRefunds->Invalidate();
     m_damageRefunds.reset();
+    m_mastery.reset();
     if (m_equipment) m_equipment->Invalidate();
     m_equipment.reset();
     if (m_players) m_players->Clear();

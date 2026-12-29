@@ -52,7 +52,7 @@ G43ControlResult StartG43Pushback(MagazineActionState& state, float stamina,
 }
 
 G43ControlResult StartG43MagazineReload(MagazineActionState& state,
-    const MagazineSequenceTimes& times, const G43ControlHost& host) noexcept
+    const MagazineSequenceTimes& times, const G43ControlHost& host, float reloadTimeScale, bool freeReload) noexcept
 {
     Call call{host};
     const auto ready = call.Ready();
@@ -61,7 +61,7 @@ G43ControlResult StartG43MagazineReload(MagazineActionState& state,
     if (!std::isfinite(now) || !std::isfinite(state.primary) || state.clip < 0 || state.action < 0)
         return G43ControlResult::InvalidInput;
     // Host adaptation: preserve rounds granted by CSOL character skills.
-    if (state.clip > 10 || state.reserve <= 0 || state.primary > now ||
+    if (state.clip > 10 || (state.reserve <= 0 && !freeReload) || state.primary > now ||
         state.action == 1 || state.action > 2 || state.special || state.pendingReload)
         return G43ControlResult::Ineligible;
     if (state.aiming)
@@ -75,7 +75,7 @@ G43ControlResult StartG43MagazineReload(MagazineActionState& state,
     if (!(times.present & (std::uint64_t{1} << sequence)) ||
         !std::isfinite(times.duration[sequence]) || times.duration[sequence] < 0)
         return G43ControlResult::MissingSequence;
-    const float deadline = now + times.duration[sequence];
+    const float deadline = now + times.duration[sequence] * reloadTimeScale;
     if (!std::isfinite(deadline)) return G43ControlResult::InvalidInput;
     state.action = 2;
     state.clip = 0;

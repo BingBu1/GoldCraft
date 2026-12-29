@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_effects.h"
 #include "scenario_player_upgrades.h"
 #include "game_rules_gate.h"
 #include <algorithm>
@@ -105,7 +106,16 @@ bool CCSOLScenarioPlayerUpgrades::ApplyPurchase(classic::Stat stat)
     auto* player = Player();
     if (!player || !std::isfinite(player->pev->health) || player->pev->health <= 0) return false;
     auto levels = ClassicLevels();
-    if (!levels.Upgrade(stat, player->pev->health, player->pev->max_health)) return false;
+    float health = player->pev->health;
+    float maximum = player->pev->max_health;
+    if (!levels.Upgrade(stat, health, maximum)) return false;
+    if (stat == classic::Stat::Health)
+    {
+        // Keep the purchased level and capacity. Never bank the skipped heal.
+        const bool locked = csol::scenario::enchant::fx::HealthLocked(*player);
+        player->pev->max_health = maximum;
+        if (!locked) player->pev->health = health;
+    }
     SetClassicLevels(levels);
     return true;
 }
@@ -404,7 +414,7 @@ bool CCSOLScenarioPlayerUpgrades::ApplyHealth()
     }
     const float base = maximum;
     if (!CSOL_ScenarioSkillMaximumHealth(*player, base, maximum) || !Current()) return false;
-    if (maximum != base)
+    if (maximum != base && !csol::scenario::enchant::fx::HealthLocked(*player))
     {
         // Original temporary-maximum producer preserves missing health when
         // another upgrade recalculates the base while this effect is active.
@@ -469,7 +479,7 @@ bool CCSOLScenarioPlayerUpgrades::HealAfterUpgrade()
     if (!player) return false;
     const float health = std::min(player->pev->max_health, player->pev->health + 100.0f);
     if (!std::isfinite(health)) return false;
-    player->pev->health = health;
+    if (!csol::scenario::enchant::fx::HealthLocked(*player)) player->pev->health = health;
     return true;
 }
 

@@ -50,7 +50,7 @@ bool Emit(const MagazineActionHost& host, MagazineEvent event) noexcept
 }
 
 MagazineActionResult StartMagazineReload(Pistol pistol, MagazineActionState& state,
-    float now, const MagazineSequenceTimes& times, const MagazineActionHost& host) noexcept
+    float now, const MagazineSequenceTimes& times, const MagazineActionHost& host, float reloadTimeScale, bool freeReload) noexcept
 {
     if (!Supported(pistol)) return MagazineActionResult::UnsupportedWeapon;
     if (!Valid(state, now)) return MagazineActionResult::InvalidInput;
@@ -59,7 +59,7 @@ MagazineActionResult StartMagazineReload(Pistol pistol, MagazineActionState& sta
     // A host skill may have granted an overfilled magazine. Keep those rounds
     // until used; a physical-magazine reload cannot replace them with fewer.
     if (state.clip > Capacity(pistol)) return MagazineActionResult::Ineligible;
-    if (state.reserve <= 0 || state.primary > now || state.action == 1 ||
+    if ((state.reserve <= 0 && !freeReload) || state.primary > now || state.action == 1 ||
         state.action > 2 || state.special || state.pendingReload)
         return MagazineActionResult::Ineligible;
 
@@ -77,7 +77,7 @@ MagazineActionResult StartMagazineReload(Pistol pistol, MagazineActionState& sta
     const bool loaded = state.clip != 0;
     const int sequence = (pistol == Pistol::VP70 ? 6 : 4) + !loaded;
     if (!HasSequence(times, sequence)) return MagazineActionResult::MissingSequence;
-    const float deadline = now + times.duration[sequence];
+    const float deadline = now + times.duration[sequence] * reloadTimeScale;
     if (!std::isfinite(deadline)) return MagazineActionResult::InvalidInput;
 
     state.action = 2;
@@ -102,7 +102,7 @@ MagazineActionResult StartMagazineReload(Pistol pistol, MagazineActionState& sta
 }
 
 MagazineActionResult StartAutomaticMagazineReload(server::LongGun weapon, MagazineActionState& state,
-    float now, const MagazineSequenceTimes& times, const MagazineActionHost& host) noexcept
+    float now, const MagazineSequenceTimes& times, const MagazineActionHost& host, float reloadTimeScale, bool freeReload) noexcept
 {
     if (weapon != server::LongGun::TMP && weapon != server::LongGun::MP5)
         return MagazineActionResult::UnsupportedWeapon;
@@ -110,7 +110,7 @@ MagazineActionResult StartAutomaticMagazineReload(server::LongGun weapon, Magazi
     const auto ready = CheckHost(host);
     if (ready != MagazineActionResult::Applied) return ready;
     // Preserve host skill grants instead of discarding an overfilled magazine.
-    if (state.clip >= 30 || state.reserve <= 0 || state.primary > now ||
+    if (state.clip >= 30 || (state.reserve <= 0 && !freeReload) || state.primary > now ||
         state.action == 1 || state.action > 2 || state.special || state.pendingReload)
         return MagazineActionResult::Ineligible;
     if (state.aiming)
@@ -121,7 +121,7 @@ MagazineActionResult StartAutomaticMagazineReload(server::LongGun weapon, Magazi
     const bool loaded = state.clip != 0;
     const int sequence = (weapon == server::LongGun::TMP ? 5 : 2) + !loaded;
     if (!HasSequence(times, sequence)) return MagazineActionResult::MissingSequence;
-    const float deadline = now + times.duration[sequence];
+    const float deadline = now + times.duration[sequence] * reloadTimeScale;
     if (!std::isfinite(deadline)) return MagazineActionResult::InvalidInput;
 
     state.shotPhase = 0;

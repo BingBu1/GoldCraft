@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_effects.h"
 #include "effects.hpp"
 #include "area_damage.hpp"
 #include "area_expanded.hpp"
@@ -127,7 +128,8 @@ bool StartSupportSkill(int subtype, EffectOwner& owner, ActivationState& timers,
         const float health = actor->pev->health + maximum * 0.5f;
         if (!std::isfinite(maximum) || !std::isfinite(health))
         { error.message = "mercenary character health is invalid"; return false; }
-        actor->pev->health = health > maximum ? maximum : health;
+        if (!csol::scenario::enchant::fx::HealthLocked(*actor))
+            actor->pev->health = health > maximum ? maximum : health;
         auto buff = makeBuff();
         buff.protection = true;
         if (!install(state->player, std::move(buff)) || !owner.Current()) return false;

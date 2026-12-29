@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_combat.h"
 #include "scenario_monster_motion.h"
 #include "../core/scenario_performance.h"
 
@@ -55,7 +56,8 @@ CSOLMonsterMotionResult CSOL_CommitMonsterMotion(CSOLMonsterSpawnCall& call,
     const auto& type = *monster->Type();
     // Original category getters: bosses and special event entities cannot
     // take this ordinary forced-XY shortcut. Equality ends the impulse.
-    if (type.skill < 1000 && type.eventClass <= 149 && effects.impulseUntil > now)
+    const bool forcedImpulse = type.skill < 1000 && type.eventClass <= 149 && effects.impulseUntil > now;
+    if (forcedImpulse)
         planar = effects.impulse;
     else
     {
@@ -123,6 +125,9 @@ CSOLMonsterMotionResult CSOL_CommitMonsterMotion(CSOLMonsterSpawnCall& call,
     if (!effects.ApplyVelocityEffects(finalVelocity, monster->pev->maxspeed, now, adjusted))
         return Result::Failed;
     if (Active(call) != monster) return Result::Cancelled;
+    if (!forcedImpulse && !motion.jumping && !motion.traversingLadder && !motion.climbSequence &&
+        csol::scenario::enchant::Enabled())
+        effects.ApplyEnchantSpeed(adjusted, csol::scenario::enchant::fx::MonsterSpeed(*monster));
     motion.velocity = planar;
     moveFlags = 0;
     effects.recovery = recovery;

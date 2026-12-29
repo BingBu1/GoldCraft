@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_inventory_capacity.h"
+#include "../../ammo_enchant_effects.h"
 #include "game_rules_gate.h"
 #include "scenario_player_runtime.h"
 #include <algorithm>
@@ -59,6 +60,14 @@ int CSOL_PlayerAmmoCapacity(CBasePlayer* player, const char* ammo, int nativeCap
     // scenario fallback is 600 after the named fixed-ammunition branches.
     if (player->pev->flags & FL_FAKECLIENT) return 600;
     return static_cast<int>(tableValue);
+}
+
+float csol::scenario::enchant::fx::Host::MaxArmor(CBasePlayer& player)
+{
+    // The ordinary capacity below already includes temporary armor. Reusing
+    // it for another overflow grant would raise the cap on every heal.
+    float base{};
+    return ReadStat(player, UpgradeStat::Armor, base) ? base : MAX_NORMAL_BATTERY;
 }
 
 int CSOL_PlayerArmorCapacity(CBasePlayer* player)

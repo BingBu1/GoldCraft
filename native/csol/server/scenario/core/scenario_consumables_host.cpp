@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_effects.h"
 #include "scenario_consumables_host.h"
 #include "../../../scenario/core/classic_damage.hpp"
 #include "scenario_player_runtime.h"
@@ -90,7 +91,7 @@ bool RecoveryReady(const Binding& binding, const Effect& effect)
     return std::isfinite(expected) && effect.amount == expected;
 }
 
-bool Ready(const Binding& binding, const Effect& effect)
+bool Ready(const Binding& binding, const Effect& effect, bool* locked = nullptr)
 {
     // Gate's Clock owns all free automatic respawn. This SDK adapter only
     // applies inventory effects already claimed by the process service.
@@ -99,6 +100,13 @@ bool Ready(const Binding& binding, const Effect& effect)
     {
     case Item::Recovery30:
     case Item::Recovery100:
+        // Prepare runs before debit and again on receipt. Apply checks once
+        // more after claiming the transaction, before any effect is written.
+        if (enchant::fx::HealthLocked(*binding.snapshot.entity))
+        {
+            if (locked) *locked = true;
+            return false;
+        }
         return RecoveryReady(binding, effect);
     case Item::Revival:
         return binding.gateway.PrepareRevival(effect) && binding.Current();
@@ -163,8 +171,9 @@ Applied SdkHost::Apply(const Effect& effect) noexcept
     try
     {
         Binding binding{gateway_};
-        if (!binding.Load(effect.stamp.owner.slot, &effect.stamp) || !Ready(binding, effect))
-            return Applied::Indeterminate;
+        bool locked{};
+        if (!binding.Load(effect.stamp.owner.slot, &effect.stamp) || !Ready(binding, effect, &locked))
+            return locked ? Applied::Declined : Applied::Indeterminate;
         if (effect.item == Item::Revival) return gateway_.ApplyRevival(effect);
         if (effect.item == Item::Retry) return gateway_.ApplyRetry(effect);
         if (binding.snapshot.value.classic)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "ammo_enchant_effects.h"
 #include "scenario_active_skill.h"
 #include "scenario/monsters/scenario_monster_damage.h"
 #include "scenario/core/scenario_death_owner.h"
@@ -323,7 +324,13 @@ private:
             return true;
         }
         bool WriteHealth(float value, csol::scenario::ConfigError&) override
-        { if (!Current()) return false; call.Player()->pev->health = value; return true; }
+        {
+            if (!Current()) return false;
+            auto* player = call.Player();
+            if (!player) return false;
+            if (!csol::scenario::enchant::fx::HealthLocked(*player)) player->pev->health = value;
+            return true;
+        }
         bool RecoverSelf(float amount, csol::scenario::ConfigError& error) override
         {
             if (!Current()) return false;

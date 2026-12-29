@@ -55,7 +55,8 @@ CSOLHumanKickDamageResult CSOL_HumanKickMonsterDamage(CCSOLScenarioMonster& targ
 CSOLMonsterActionDamageResult CSOL_GuestCofPushbackMonsterDamage(CCSOLScenarioMonster& target,
     CBasePlayer& actor, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
     float baseDamage, csol::scenario::ConfigError& error,
-    bool (*ownerCurrent)(const void*), const void* ownerContext, const CSOLBodyStainShot* stain = nullptr);
+    bool (*ownerCurrent)(const void*), const void* ownerContext, const CSOLBodyStainShot* stain = nullptr,
+    int sourceWeapon = 0);
 
 // A thrown flare keeps burning if its thrower's player/life registration expires.
 void CSOL_GuestCofFlareMonsterDamage(CCSOLScenarioMonster& target, CBaseEntity& flare,
@@ -79,6 +80,9 @@ public:
     ~CSOLMonsterActionDamageEntry();
     CSOLMonsterActionDamageEntry(const CSOLMonsterActionDamageEntry&) = delete;
     CSOLMonsterActionDamageEntry& operator=(const CSOLMonsterActionDamageEntry&) = delete;
+    bool Bound() const { return m_bound; }
+    int WeaponId() const;
 private:
     void* m_previous{};
+    bool m_bound{};
 };

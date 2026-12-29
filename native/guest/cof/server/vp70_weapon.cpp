@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/ammo_enchant_weapon.h"
+#include "../../../csol/server/ammo_enchant.h"
 #include "../../../csol/server/weapons/ammo_registry.h"
+#include "../../../csol/server/custom/weapon_mastery.h"
 #include "inventory_recovery.hpp"
 #include "vp70_weapon.hpp"
 #include "../magazine_reload.hpp"
@@ -691,10 +694,15 @@ void VP70Weapon::Reload()
 {
     VP70OwnerFrame frame{}; if (!Check(frame, !burstDispatch_)) return;
     ActionBridge bridge{this, lease_}; bridge.lease.active = selected_;
+    const float timeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+    const CSOLMasteryReloadAnimation presentation(*this, timeScale);
+    const bool wasLoading = action_.loading;
     const auto result = StartMagazineReload(Pistol::VP70, action_, gpGlobals->time,
-                                           prepared_.sequences, ActionHost(bridge));
+                                           prepared_.sequences, ActionHost(bridge),
+        timeScale, CSOL_FreeReload(*this));
     if (!Current(&bridge.lease)) return;
     WriteAmmo(); MirrorTimers(selected_); SetResult(result);
+    if (!wasLoading && action_.loading) CSOL_EnchantReloadStart(*this);
 }
 void VP70Weapon::SecondaryAttack()
 {
@@ -714,6 +722,7 @@ void VP70Weapon::DelayedMelee()
     meleePending_ = false;
     ScheduleThink();
     Lease l = lease_;
+    const CSOLMasteryWeaponAction mastery(*this, true);
     const auto result = PistolWeaponMelee(*m_pPlayer,
         {frame.meleeDamage, frame.quietAudio, MeleeWorld::Multiplayer}, prepared_.melee, {Current, &l});
     if (!Current(const_cast<Lease*>(&l))) return;
@@ -746,6 +755,7 @@ void VP70Weapon::ScheduledBurst()
     if (gpGlobals->time < burstDeadline_) { status_ = VP70Status::Ineligible; return; }
     burstPending_ = false;
     ScheduleThink();
+    const CSOLMasteryWeaponAction mastery(*this, true);
     Shoot();
 }
 
@@ -791,10 +801,13 @@ void VP70Weapon::PrimaryAttack()
     { status_ = VP70Status::MissingBackend; return; }
     // Original event is once per group, before Shoot, including underwater.
     if (!FireEvent(frame)) return;
+    const int shots = action_.burstShots;
     Shoot();
     Lease l = lease_; l.active = true;
     if (!Current(&l) || status_ == VP70Status::MissingBackend || status_ == VP70Status::Cancelled) return;
     action_.primary = action_.secondary = action_.extra = AddDouble(now,.55);
+    if (action_.burstShots > shots)
+        CSOL_MasteryScaleGuestShot(*this, now, action_.primary, &action_.secondary, &action_.extra);
     action_.idle = AddDouble(now,.6);
     MirrorTimers(true);
 }
@@ -879,6 +892,7 @@ void VP70Weapon::Shoot()
                                           {Current, const_cast<Lease*>(&l)});
     if (!Current(const_cast<Lease*>(&l))) return;
     if (result.status != BallisticsStatus::Fired) { status_ = VP70Status::Cancelled; return; }
+    if (csol::scenario::enchant::Enabled()) ReadAmmo();
     VP70Event sound{VP70Effect::FireSound}; sound.a=1; sound.b=.8f; sound.value=1; sound.other=100;
     if (!Emit(sound)) return;
     VP70Event shotState{VP70Effect::ShotState}; shotState.a = 3;
@@ -997,11 +1011,16 @@ void VP70Weapon::ItemPostFrame()
     {
         MagazineReload reload{action_.clip,action_.reserve,action_.ownerAttack,true};
         ActionBridge bridge{this, lease_}; bridge.lease.active = true;
-        CommitMagazineReload(reload,18,0,now,ReloadCommitted,&bridge);
+        const auto committed = CommitMagazineReload(reload,18,0,now,ReloadCommitted,&bridge, CSOL_FreeReload(*this));
         if (!Current(&bridge.lease)) return;
         if (bridge.callbackFailed) return;
         action_.clip = reload.clip; action_.reserve = reload.reserve; action_.loading = reload.loading;
         WriteAmmo();
+        if (committed.rounds > 0)
+        {
+            CSOL_EnchantReloadEnd(*this);
+            if (!Current(&bridge.lease)) return;
+        }
     }
     const unsigned buttons = m_pPlayer->pev->button;
     const bool allowed = frame.activityBlock <= 0 && m_pPlayer->pev->movetype != 5;
@@ -1009,7 +1028,8 @@ void VP70Weapon::ItemPostFrame()
     {
         if (allowed) { if (!Emit({VP70Effect::InventoryChanged})) return; SecondaryAttack(); }
     }
-    else if (allowed && EmptyReloadReady(action_, now))
+    else if (allowed && EmptyReloadReady(action_, now,
+        !action_.clip && !action_.reserve && CSOL_FreeReload(*this)))
     {
         m_fFireOnEmpty = 0;
         if (!action_.pendingReload) Reload();

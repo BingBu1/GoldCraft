@@ -97,10 +97,13 @@ void EXT_FUNC ApplyDotMultiDamageOriginal(entvars_t* inflictor, entvars_t* attac
 }
 
 CSOLMonsterDeathContext CSOL_ConsumeMonsterDamageContext(CCSOLScenarioMonster& monster,
-    entvars_t* inflictor, entvars_t* attacker, int bits)
+    entvars_t* inflictor, entvars_t* attacker, int bits, bool* characterSkill)
 {
     if (const auto skill = CSOL_ConsumeCharacterSkillDamageContext(monster, inflictor, attacker, bits))
+    {
+        if (characterSkill) *characterSkill = true;
         return *skill;
+    }
     auto* scope = DamageDispatch::active;
     if (!scope || !scope->armed || scope->consumed || scope->target != &monster || bits != DamageBits ||
         scope->call.Current() != &monster || scope->guard.Current() != &monster ||

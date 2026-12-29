@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_effects.h"
 #include "ammo_registry.h"
 #include "wpn_balrog7.h"
 #include "weapons.h"
@@ -178,6 +179,9 @@ Vector CBalrog7::Blast(const Vector& source, const Vector& forward, float spread
     const int mode = ModeIndex();
     const int damage = int(bg::Balrog7Base.explosionDamage[mode]);
     const float radius = bg::Balrog7Base.explosionRadius[mode];
+    const CSOLAmmoEnchantShot enchantShot(m_pPlayer, source, this);
+    enchantShot.Trace(trace.flFraction == 1 ? nullptr : CBaseEntity::Instance(trace.pHit), damage, direction, &trace);
+    if (!call.Current()) return center;
     // HW37858860 selector0 is the native random explode3/4/5 path. Stock
     // TE3 ends at flags; the extra CSO zero is deliberately not sent.
     MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, center);

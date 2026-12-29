@@ -508,7 +508,9 @@ public:
     bool ApplySirenShock(CBasePlayer& player, float now, float duration);
     void LimitSirenSpeed(CBasePlayer& player, float now);
     float SirenReference(CBasePlayer& player, float now) const;
-    bool ResetMonsterSkillState(const EHANDLE& player);
+    enum class MotionReset { RetireLife, Cleanse };
+    bool ResetMonsterSkillState(const EHANDLE& player, MotionReset reason = MotionReset::RetireLife,
+        bool* shockCleared = nullptr);
     bool ActivateCharacterSkill(CSOLPlayerRecoveryCall& call, bool& activated,
         csol::scenario::ConfigError& error);
     bool UpdateCharacterSkill(CSOLPlayerRecoveryCall& call, csol::scenario::ConfigError& error);

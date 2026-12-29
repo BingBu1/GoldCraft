@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/ammo_enchant_weapon.h"
+#include "../../../csol/server/ammo_enchant.h"
+#include "../../../csol/server/ammo_enchant_effects.h"
 #include "../../../csol/server/weapons/ammo_registry.h"
+#include "../../../csol/server/custom/weapon_mastery.h"
 #include "inventory_recovery.hpp"
 #include "shotgun_weapon.hpp"
 #include "player_think.hpp"
@@ -624,7 +628,7 @@ void ShotgunWeapon::Holster(int)
 ShotgunControlHost ShotgunWeapon::ControlHost(ActionBridge& bridge) noexcept
 {
     return {&bridge, [](void* p) noexcept { return Current(&static_cast<ActionBridge*>(p)->lease); },
-        [](void*) noexcept { return gpGlobals->time; }, ControlEvent};
+        [](void*) noexcept { return gpGlobals->time; }, ControlEvent, ShotgunCapacity, CSOL_FreeReload(*bridge.item)};
 }
 
 bool ShotgunWeapon::ControlEvent(void* context, const ShotgunControlEvent& event) noexcept
@@ -633,7 +637,11 @@ bool ShotgunWeapon::ControlEvent(void* context, const ShotgunControlEvent& event
     self.WriteAmmo(); self.MirrorTimers(self.selected_, false);
     switch (event.kind)
     {
-    case ShotgunControlEventKind::ViewAnimation: return self.View(event.sequence);
+    case ShotgunControlEventKind::ViewAnimation:
+    {
+        const CSOLMasteryReloadAnimation presentation(self, event.delay > 0 ? event.delay : 1.0f);
+        return self.View(event.sequence);
+    }
     case ShotgunControlEventKind::ScheduleShellInsert:
         self.task_ = WeaponTask::Insert; self.taskDeadline_ = gpGlobals->time + event.delay;
         self.ScheduleThink(); return true;
@@ -656,6 +664,7 @@ bool ShotgunWeapon::ControlEvent(void* context, const ShotgunControlEvent& event
     if (!self.Animate(PlayerAction::Reload)) return false;
     ShotgunEvent output{ShotgunEffect::ReloadStage}; output.value = stage;
     if (stage < 2) output.a = gpGlobals->time + 1.F;
+    b.completed = (stage == 2 || stage == 3) && self.shot_.action.inserted && !self.shot_.action.reloadAbort;
     return self.Emit(output);
 }
 void ShotgunWeapon::SetResult(ShotgunControlResult result) noexcept
@@ -673,9 +682,12 @@ void ShotgunWeapon::Reload()
     GuardExpandedReload();
     if (shot_.action.clip >= ShotgunCapacity) { status_ = ShotgunStatus::Ineligible; return; }
     ActionBridge bridge{this, lease_}; bridge.lease.active = true;
-    const auto result = StartShotgunReload(shot_.action, ControlHost(bridge));
+    const bool starting = !shot_.action.reloadStage;
+    const auto result = StartShotgunReload(shot_.action, ControlHost(bridge),
+        CSOL_MasteryReloadTime(*this, 1.0f));
     if (!Current(&bridge.lease)) return;
     WriteAmmo(); MirrorTimers(true); SetResult(result);
+    if (starting && shot_.action.reloadStage) CSOL_EnchantReloadStart(*this);
 }
 void ShotgunWeapon::SecondaryAttack()
 {
@@ -806,12 +818,17 @@ ShotgunShotHost ShotgunWeapon::ShotHost(ActionBridge& bridge) noexcept
                 bullet.seed, bullet.damage, b.item->shot_.action.aiming,
                 PistolPlayerHits::OriginalCooperativeSkipPlayers, f.sourceMode};
             // Both shells use the same pose and different runs of eight pellet seeds.
-            for (unsigned shell = 0; shell < bullet.shells; ++shell)
             {
-                const auto result = FireShotgunBallistics(*b.item->m_pPlayer, shot, b.item->prepared_.ballistics, {Current, &b.lease});
-                if (!Current(&b.lease) || result.status != BallisticsStatus::Fired) return false;
-                shot.seed += ShotgunBullet::Pellets;
+                const CSOLAmmoEnchantShot volley(b.item->m_pPlayer, shot.source, b.item, int(bullet.shells));
+                if (!Current(&b.lease)) return false;
+                for (unsigned shell = 0; shell < bullet.shells; ++shell)
+                {
+                    const auto result = FireShotgunBallistics(*b.item->m_pPlayer, shot, b.item->prepared_.ballistics, {Current, &b.lease, &volley});
+                    if (!Current(&b.lease) || result.status != BallisticsStatus::Fired) return false;
+                    shot.seed += ShotgunBullet::Pellets;
+                }
             }
+            if (!Current(&b.lease)) return false;
             b.item->ReadAmmo();
             return true;
         },
@@ -847,8 +864,11 @@ void ShotgunWeapon::Fire(bool doubleShot) noexcept
     request.attackPressed = (owner.pressed & (doubleShot ? IN_ATTACK2 : IN_ATTACK)) != 0;
     const auto result = FireShotgun(shot_, request, ShotHost(bridge));
     if (!Current(&bridge.lease)) return;
-    if (result == ShotgunShotResult::Fired && doubleShot)
-        shot_.action.secondary = shot_.action.primary;
+    if (result == ShotgunShotResult::Fired)
+    {
+        CSOL_MasteryScaleGuestShot(*this, gpGlobals->time, shot_.action.primary);
+        if (doubleShot) shot_.action.secondary = shot_.action.primary;
+    }
     WriteAmmo(); MirrorTimers(true);
     status_ = result == ShotgunShotResult::Fired || result == ShotgunShotResult::Empty ? ShotgunStatus::Applied :
         result == ShotgunShotResult::Ineligible ? ShotgunStatus::Ineligible :
@@ -869,9 +889,14 @@ void ShotgunWeapon::AdvanceOwnerFrame() noexcept
 void ShotgunWeapon::GuardExpandedReload() noexcept
 {
     auto& a = shot_.action;
-    if (!a.reloadStage || (a.clip < ShotgunCapacity && a.reserve > 0)) return;
+    if (!a.reloadStage) return;
+    const bool canLoad = a.reserve > 0 || CSOL_FreeReload(*this);
+    if (a.clip < ShotgunCapacity && canLoad) return;
     // Host-only skill grants must not enter the ordinary shell insertion loop.
-    if (a.clip > ShotgunCapacity || a.reserve <= 0) a.reloadAbort = 1;
+    // The final real shell can empty the reserve. Let the ordinary end
+    // action finish in that case, preserving actual attack cancellation.
+    if (a.clip > ShotgunCapacity || (!canLoad && !(a.inserted && csol::scenario::enchant::Enabled())))
+        a.reloadAbort = 1;
 }
 bool ShotgunWeapon::Fidget() noexcept
 {
@@ -947,7 +972,8 @@ bool ShotgunWeapon::CommonFrame() noexcept
             b.Refresh();
             return b.item.status_ == ShotgunStatus::Applied || b.item.status_ == ShotgunStatus::Ineligible;
         }};
-    const auto result = DispatchM16FrameInput(input, m_fFireOnEmpty, host);
+    const auto result = DispatchM16FrameInput(input, m_fFireOnEmpty, host,
+        !input.clip && !input.reserve && CSOL_FreeReload(*this));
     if (!Current(&lease)) return false;
     status_ = result == M16ControlResult::Applied ? ShotgunStatus::Applied :
         result == M16ControlResult::Cancelled ? ShotgunStatus::Cancelled :
@@ -989,10 +1015,12 @@ void ShotgunWeapon::ItemPostFrame()
             return false;
         },
         [](void* p, float& duration) noexcept { return static_cast<ActionBridge*>(p)->item->CurrentDuration(duration); },
-        ControlEvent};
+        ControlEvent, ShotgunCapacity, shot_.action.reloadStage && !shot_.action.reserve && CSOL_FreeReload(*this)};
     const auto result = AdvanceShotgunDerivedFrame(shot_, actionDeadline_, host);
     if (!Current(&bridge.lease)) return;
     WriteAmmo(); MirrorTimers(true); SetResult(result);
+    if (bridge.completed && !shot_.action.reloadStage && result == ShotgunControlResult::Applied)
+        CSOL_EnchantReloadEnd(*this);
 }
 void ShotgunWeapon::WeaponIdle()
 {
@@ -1015,8 +1043,9 @@ void ShotgunWeapon::DispatchThink()
     if (task == WeaponTask::Insert)
     {
         auto& a = shot_.action;
-        if (a.clip >= ShotgunCapacity || a.reserve <= 0) { a.reloadStage = 1; a.reloadAbort = 1; }
-        else InsertShotgunShell(a);
+        const bool freeReload = CSOL_FreeReload(*this);
+        if (a.clip >= ShotgunCapacity || (!freeReload && a.reserve <= 0)) { a.reloadStage = 1; a.reloadAbort = 1; }
+        else InsertShotgunShell(a, freeReload);
         WriteAmmo(); status_ = ShotgunStatus::Applied;
     }
     else

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_messages.h"
+#include "scenario_message_scope.h"
 #include "../../../scenario/core/classic_upgrades.hpp"
 #include "../../../scenario/custom/horde_tips.hpp"
 #include "scenario_zombie_gibs.h"
@@ -28,15 +29,9 @@
 
 namespace
 {
-// GoldSrc messages run on the server thread. Keep the open-packet guard outside
-// a map-owned object: a message hook can reset/replace that object before End.
-bool g_scenarioMessageOpen{};
+using csol::scenario::g_scenarioMessageOpen;
+using csol::scenario::ScenarioMessageScope;
 std::array<int, 2> g_gibSplashDecals{-1, -1};
-struct ScenarioMessageScope
-{
-    ScenarioMessageScope() { g_scenarioMessageOpen = true; }
-    ~ScenarioMessageScope() { g_scenarioMessageOpen = false; }
-};
 }
 
 bool CCSOLScenarioMessages::Register()
@@ -1691,7 +1686,7 @@ bool CSOL_ZombieGibImpact(edict_t* surface, edict_t* moving)
 }
 
 bool CCSOLScenarioMessages::SendZombieGibs(const Vector& origin, CSOLZombieGibModels models,
-    int count, const CSOLMonsterEffectGuard& guard) const
+    int count, const CSOLMonsterEffectGuard& guard, bool temporaryOnly) const
 {
     if (g_scenarioMessageOpen || models.flesh <= 0 || models.flesh > 32767 ||
         models.skull < 0 || models.skull > 32767 || models.legBone < 0 || models.legBone > 32767 ||
@@ -1706,8 +1701,10 @@ bool CCSOLScenarioMessages::SendZombieGibs(const Vector& origin, CSOLZombieGibMo
 
     if (!guard.Current()) return false;
     const ScenarioMessageScope scope;
-    const bool blood = gpGlobals && g_engfuncs.pfnCVarGetFloat && g_engfuncs.pfnRandomLong &&
-        ZombieGibBloodEnabled();
+    // Extra enchanted gibs reserve up to three MSG_PVS packets. Physical
+    // gibs and their later blood/decal callbacks belong to ordinary kills.
+    const bool blood = !temporaryOnly && gpGlobals && g_engfuncs.pfnCVarGetFloat &&
+        g_engfuncs.pfnRandomLong && ZombieGibBloodEnabled();
 #ifdef REGAMEDLL_API
     if (blood && SpawnBloodGibs(origin, models, count, guard))
     {

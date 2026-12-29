@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_weapon.h"
+#include "../ammo_enchant_effects.h"
 #include "ammo_registry.h"
+#include "../custom/weapon_mastery.h"
 #include "wpn_balrog11.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -50,6 +53,8 @@ struct FlameVolley
     // All five projectiles share the original per-volley hit list. EHANDLE
     // prevents an edict recycled during the volley from inheriting immunity.
     std::vector<EHANDLE> hits;
+    csol::scenario::enchant::fx::Projectile enchant{};
+    Vector launchPoint;
 };
 }
 
@@ -158,7 +163,15 @@ void CBalrog11Flame::FlameTouch(CBaseEntity* other)
         // MP's five projectiles share one hit vector rather than multiplying
         // the 2400 scenario base damage by five for one target.
         m_volley->hits.emplace_back(other);
+        const EHANDLE self(this), target(other);
+        const CSOLAmmoEnchantShot shot(owner, m_volley->launchPoint, m_volley->enchant);
+        TraceResult contact{};
+        contact.vecEndPos = pev->origin;
+        contact.pHit = other->edict();
+        shot.Trace(other, m_damage, m_launchVelocity.Normalize(), &contact);
+        if (self.Get<CBaseEntity>() != this || target.Get<CBaseEntity>() != other || m_owner != owner) return;
         other->TakeDamage(pev, owner->pev, m_damage, DMG_GENERIC);
+        if (self.Get<CBaseEntity>() != this || target.Get<CBaseEntity>() != other) return;
     }
     if (other->IsBSPModel())
     {
@@ -277,7 +290,7 @@ void CBalrog11::Event(bool secondary, float volume)
 }
 void CBalrog11::Fired(float interval)
 {
-    m_flNextPrimaryAttack = m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + interval;
+    m_flNextPrimaryAttack = m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + CSOL_MasteryShotTime(*this, interval);
     m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + (m_iClip ? csol::balrog11::FireIdle : csol::balrog11::EmptyIdle);
     m_fInSpecialReload = 0;
 }
@@ -317,7 +330,7 @@ void CBalrog11::PrimaryAttack()
         gained ? .2f : 1.f, .52f, 0, 94 + RANDOM_LONG(0, 15));
     Event(false, gained ? .2f : 1.f);
     Fired(csol::balrog11::Interval);
-    if (!m_iClip && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
+    if (!m_iClip && CSOL_ReloadAvailable(*this, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)) <= 0)
         m_pPlayer->SetSuitUpdate("!HEV_AMO0", SUIT_SENTENCE, SUIT_REPEAT_OK);
     const bool grounded = (m_pPlayer->pev->flags & FL_ONGROUND) != 0;
     m_pPlayer->pev->punchangle.x -= UTIL_SharedRandomLong(m_pPlayer->random_seed + 1,
@@ -336,6 +349,11 @@ void CBalrog11::SecondaryAttack()
     const Vector up = gpGlobals->v_up;
     const Vector origin = m_pPlayer->GetGunPosition() - up * 2 + forward * csol::balrog11::FlameForwardMargin;
     auto volley = std::make_shared<FlameVolley>();
+    volley->launchPoint = origin;
+    {
+        const CSOLAmmoEnchantShot shot(m_pPlayer, origin, this, 0);
+        volley->enchant = shot.Capture();
+    }
     const int damage = Damage(true);
     for (const float degrees : csol::balrog11::FlameAngles)
     {
@@ -349,16 +367,18 @@ void CBalrog11::SecondaryAttack()
 }
 void CBalrog11::Reload()
 {
-    if (CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0 || m_iClip >= iMaxClip() ||
+    if (CSOL_ReloadAvailable(*this, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)) <= 0 || m_iClip >= iMaxClip() ||
         m_flNextPrimaryAttack > UTIL_WeaponTimeBase()) return;
     if (!m_fInSpecialReload)
     {
         m_pPlayer->SetAnimation(PLAYER_RELOAD);
-        SendWeaponAnim(csol::balrog11::StartReload, UseDecrement());
+        const float timeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+        CSOL_PlayMasteryReloadAnimation(*this, csol::balrog11::StartReload, UseDecrement(), timeScale);
         m_fInSpecialReload = 1;
-        m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + csol::balrog11::ReloadFirst;
-        m_flTimeWeaponIdle = m_flNextPrimaryAttack = m_flNextSecondaryAttack =
-            UTIL_WeaponTimeBase() + csol::balrog11::ReloadFirst;
+        CSOL_EnchantReloadStart(*this);
+        const float delay = csol::balrog11::ReloadFirst * timeScale;
+        m_pPlayer->m_flNextAttack = m_flTimeWeaponIdle = m_flNextPrimaryAttack =
+            m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + delay;
     }
     else if (m_fInSpecialReload == 1)
     {
@@ -366,13 +386,16 @@ void CBalrog11::Reload()
         m_fInSpecialReload = 2;
         EMIT_SOUND_DYN(m_pPlayer->edict(), CHAN_ITEM, "weapons/balrog11_insert.wav",
             1, .8f, 0, 85 + RANDOM_LONG(0, 31));
-        SendWeaponAnim(csol::balrog11::Insert, UseDecrement());
-        m_flNextReload = m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + csol::balrog11::ReloadInsert;
+        const float timeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+        CSOL_PlayMasteryReloadAnimation(*this, csol::balrog11::Insert, UseDecrement(), timeScale);
+        m_flNextReload = m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + csol::balrog11::ReloadInsert * timeScale;
     }
     else
     {
         ++m_iClip;
-        if (int* reserve = CSOL_AmmoSlot(*m_pPlayer, m_iPrimaryAmmoType)) --*reserve;
+        CSOL_EnchantShellInserted(*this);
+        if (int* reserve = CSOL_AmmoSlot(*m_pPlayer, m_iPrimaryAmmoType); reserve && !CSOL_FreeReload(*this))
+            --*reserve;
         m_fInSpecialReload = 1;
     }
 }
@@ -382,15 +405,17 @@ void CBalrog11::WeaponIdle()
     ResetEmptySound();
     m_pPlayer->GetAutoaimVector(AUTOAIM_5DEGREES);
     if (m_flTimeWeaponIdle >= UTIL_WeaponTimeBase()) return;
-    if (!m_iClip && !m_fInSpecialReload && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) > 0) Reload();
+    if (!m_iClip && !m_fInSpecialReload && CSOL_ReloadAvailable(*this, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)) > 0) Reload();
     else if (m_fInSpecialReload)
     {
-        if (m_iClip < iMaxClip() && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) > 0) Reload();
+        if (m_iClip < iMaxClip() && CSOL_ReloadAvailable(*this, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)) > 0) Reload();
         else
         {
-            SendWeaponAnim(csol::balrog11::AfterReload, UseDecrement());
+            const float timeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+            CSOL_PlayMasteryReloadAnimation(*this, csol::balrog11::AfterReload, UseDecrement(), timeScale);
             m_fInSpecialReload = 0;
-            m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + csol::balrog11::ReloadFinish;
+            m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + csol::balrog11::ReloadFinish * timeScale;
+            CSOL_EnchantReloadEnd(*this);
         }
     }
     else

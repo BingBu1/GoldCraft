@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_combat.h"
 #include "scenario_monster_ordinary.h"
 #include "../core/scenario_performance.h"
 #include "scenario_monster_damage.h"
@@ -781,7 +782,16 @@ void CCSOLOrdinaryMonsterBehavior::Think(CCSOLScenarioMonster& entity)
                 if (!Step(call, state, reset, "ordinary thaw sequence reset failed")) return;
             }
         }
-        if (gpGlobals->time > state->spawn->animationAt)
+        const bool frozen = csol::scenario::enchant::Enabled() && csol::scenario::enchant::fx::Frozen(*monster);
+        if (frozen)
+        {
+            // The packed frame rate is zero while frozen. Advance only the
+            // animation clock here, so thaw neither skips frames nor writes a
+            // replacement framerate over an existing weapon freeze.
+            vars.animtime = gpGlobals->time;
+            vars.velocity.x = vars.velocity.y = 0;
+        }
+        if (!frozen && gpGlobals->time > state->spawn->animationAt)
         {
             monster = CurrentAlive(call, state);
             if (monster->HostState().frozenRemaining > 0) monster->pev->framerate = 0;
@@ -802,7 +812,7 @@ void CCSOLOrdinaryMonsterBehavior::Think(CCSOLScenarioMonster& entity)
         monster = CurrentAlive(call, state);
         if (!monster) return;
         const bool meleeControl = host.cofMelee.lease && monster->UpdateCofMeleeControl(gpGlobals->time);
-        if (host.frozenRemaining <= 0 && !meleeControl)
+        if (!frozen && host.frozenRemaining <= 0 && !meleeControl)
         {
             const auto behavior = services->Deaths().BeginBehavior(*monster);
             if (!Step(call, state, behavior.has_value(), "ordinary behavior death scope failed")) return;
@@ -849,7 +859,7 @@ void CCSOLOrdinaryMonsterBehavior::Think(CCSOLScenarioMonster& entity)
         state->spawn->updateAt = gpGlobals->time + 0.1f;
         monster = CurrentAlive(call, state);
         if (!monster) return;
-        if (monster->HostState().frozenRemaining <= 0 && !monster->HostState().cofMelee.lease &&
+        if (!frozen && monster->HostState().frozenRemaining <= 0 && !monster->HostState().cofMelee.lease &&
             !CSOL_HumanKickMonsterStaggered(*monster, gpGlobals->time) &&
             !UpdateBehavior(call, state, *services)) return;
         if (!CurrentAlive(call, state)) return;
@@ -878,6 +888,7 @@ void CCSOLOrdinaryMonsterBehavior::Touch(CCSOLScenarioMonster& entity, CBaseEnti
     if (!monster) return;
     const auto skill = monster->HostState().activeSkill;
     if (skill != 9 && skill != 12) return; // Original mode15 ordinary early return.
+    if (csol::scenario::enchant::Enabled() && csol::scenario::enchant::fx::Frozen(*monster)) return;
     const auto& meleeControl = monster->HostState().cofMelee;
     if (meleeControl.lease == state->lease &&
         (meleeControl.pushUntil > 0 || gpGlobals->time < meleeControl.staggerUntil)) return;
@@ -1010,6 +1021,7 @@ void CCSOLOrdinaryMonsterBehavior::Killed(CCSOLScenarioMonster& monster, entvars
     CSOLMonsterSpawnCall call(services->Map(), services->Pool(), services->Deaths(), monster, this, services);
     if (!Current(call, state)) return;
     CSOLMonsterDeathArguments arguments;
+    arguments.combatDeath = true;
     if (attacker) arguments.attacker = CBaseEntity::Instance(attacker);
     services->Deaths().Request(monster, arguments);
 }

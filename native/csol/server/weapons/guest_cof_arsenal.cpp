@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_weapon.h"
 #include "ammo_registry.h"
 #include "guest_cof_arsenal.hpp"
 #include "native/guest/cof/shot_prediction.hpp"
@@ -9,6 +10,7 @@
 #include "guest_cof_pushback.hpp"
 #include "guest_cof_recoil.hpp"
 #include "weapon_call_guard.h"
+#include "../custom/weapon_mastery.h"
 #include "weapon_slots.h"
 #include "primary_purchase.h"
 #include "melee_purchase.h"
@@ -22,6 +24,7 @@
 #include "native/guest/cof/server/effects_dispatch.hpp"
 #include "native/guest/cof/server/screen_shake.hpp"
 #include "native/guest/cof/spread.hpp"
+#include "native/guest/cof/round_reload.hpp"
 #include <rapidjson/document.h>
 #include <algorithm>
 #include <array>
@@ -519,13 +522,14 @@ protected:
     }
     bool HasReserve() const
     {
-        return m_iPrimaryAmmoType>0 && m_iPrimaryAmmoType<CSOL_AmmoSlotCount() && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)>0;
+        return m_iPrimaryAmmoType>0 && m_iPrimaryAmmoType<CSOL_AmmoSlotCount() &&
+            (CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)>0 || CSOL_FreeReload(*this));
     }
 };
 
 class BrowningWeapon final : public Gun
 {
-    float buildup{}, decay{}, magazineIn{};
+    float buildup{}, decay{}, magazineIn{}, reloadTimeScale{1.0f};
     int PredictionFlags() override { return magazineIn ? 0 : guest::cof::prediction::Ready; }
     Id Identity() const override { return Browning; }
     int DrawSequence() const override { return 0; }
@@ -547,7 +551,7 @@ public:
         CSOLWeaponCall call(*this);
         if(!Fire(spread,false,call))return;
         buildup=next;
-        m_flNextPrimaryAttack=m_iClip>0?.25F:1.F;
+        m_flNextPrimaryAttack=CSOL_MasteryShotTime(*this, m_iClip>0 ? .25F : 1.F);
         m_flNextSecondaryAttack=m_flTimeWeaponIdle=1.F;
         Eject(false,call);
     }
@@ -556,8 +560,11 @@ public:
         if(!Deployed() || magazineIn || m_iClip>=13 || !HasReserve() || m_flNextPrimaryAttack>0)return;
         CSOLWeaponCall call(*this);
         m_iClip=0;
-        magazineIn=gpGlobals->time+1.F; // sequence 3 is the one-second holster
-        Lock(1.F);SendWeaponAnim(3,0);
+        reloadTimeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+        CSOL_EnchantReloadStart(*this);
+        magazineIn = gpGlobals->time + reloadTimeScale; // sequence 3 is the one-second holster
+        Lock(reloadTimeScale);
+        CSOL_PlayMasteryReloadAnimation(*this, 3, 0, reloadTimeScale);
         if(call.Current())Sound(*m_pPlayer,BrowningSounds[2]);
     }
     void ItemPostFrame() override
@@ -571,12 +578,17 @@ public:
             CSOLWeaponCall call(*this);
             if (m_iClip < Info().clip && HasReserve()) {
                 const int reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
-                const int loaded = std::min(Info().clip - m_iClip, reserve);
+                const bool freeReload = CSOL_FreeReload(*this);
+                const int space = Info().clip - m_iClip;
+                const int loaded = freeReload ? space : std::min(space, reserve);
                 m_iClip += loaded;
-                CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, reserve - loaded);
+                if (!freeReload) CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, reserve - loaded);
                 if (!CSOL_ScenarioSkillReload(*this) || !call.Current()) return;
+                CSOL_EnchantReloadEnd(*this);
+                if (!call.Current()) return;
             }
-            Lock(1);SendWeaponAnim(0,0);
+            Lock(reloadTimeScale);
+            CSOL_PlayMasteryReloadAnimation(*this, 0, 0, reloadTimeScale);
             if(call.Current())Sound(*m_pPlayer,BrowningSounds[1]);
             return;
         }
@@ -594,6 +606,8 @@ class HuntingRifle final : public Gun
     int PredictionFlags() override { return action == Action::Ready ? guest::cof::prediction::Ready : 0; }
     float due{}, eject{}, bolt{};
     bool scoped{}, pullingBolt{}, cancelReload{}, breath{};
+    SingleRoundReload rounds{};
+    float reloadTimeScale{1.0f};
     float breathAfter{};
     SpreadState spread;
     SpreadTransitions transitions;
@@ -625,7 +639,13 @@ class HuntingRifle final : public Gun
     void BeginReload()
     {
         if(m_iClip>=Info().clip || !HasReserve())return;
-        cancelReload=false;Schedule(Action::Reload,.66F);Lock(1);SendWeaponAnim(4,0);
+        cancelReload = false;
+        rounds = {};
+        reloadTimeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+        CSOL_EnchantReloadStart(*this);
+        Schedule(Action::Reload, .66F * reloadTimeScale);
+        Lock(reloadTimeScale);
+        CSOL_PlayMasteryReloadAnimation(*this, 4, 0, reloadTimeScale);
     }
     void Step(CSOLWeaponCall& call)
     {
@@ -640,17 +660,27 @@ class HuntingRifle final : public Gun
         case Action::StartReload: BeginReload();break;
         case Action::Reload:
             if(cancelReload || m_iClip>=Info().clip || !HasReserve()){
-                cancelReload=false;Lock(.66F);SendWeaponAnim(6,0);
+                const bool completed = rounds.Finish(cancelReload);
+                cancelReload = false;
+                Lock(.66F * reloadTimeScale);
+                CSOL_PlayMasteryReloadAnimation(*this, 6, 0, reloadTimeScale);
+                if (completed && call.Current()) CSOL_EnchantReloadEnd(*this);
             }else{
-                Schedule(Action::Insert,.3F);Lock(.83F);SendWeaponAnim(5,0);
+                Schedule(Action::Insert, .3F * reloadTimeScale);
+                Lock(.83F * reloadTimeScale);
+                CSOL_PlayMasteryReloadAnimation(*this, 5, 0, reloadTimeScale);
             }
             break;
         case Action::Insert:
-            if(m_iClip<Info().clip && HasReserve()){
-                ++m_iClip;CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) - 1);
-                Sound(*m_pPlayer,RifleSounds[3],95+RANDOM_LONG(0,10));
+            if (m_iPrimaryAmmoType > 0 && m_iPrimaryAmmoType < CSOL_AmmoSlotCount()) {
+                int reserve = CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType);
+                const bool freeReload = CSOL_FreeReload(*this);
+                if (rounds.Insert(m_iClip, reserve, Info().clip, freeReload)) {
+                    if (!freeReload) CSOL_SetAmmoCount(*m_pPlayer, m_iPrimaryAmmoType, reserve);
+                    Sound(*m_pPlayer,RifleSounds[3],95+RANDOM_LONG(0,10));
+                }
             }
-            if(call.Current())Schedule(Action::Reload,.5F);
+            if(call.Current())Schedule(Action::Reload, .5F * reloadTimeScale);
             break;
         case Action::Push:{
             CSOLScenarioSdkScope scope;
@@ -689,6 +719,7 @@ public:
         spread.scalar+=5;spread.recoveryDeadline=gpGlobals->time+1.8F;
         if(scoped){pullingBolt=true;bolt=gpGlobals->time+.66F;}
         eject=gpGlobals->time+.76F;Lock(1.66F);
+        m_flNextPrimaryAttack=CSOL_MasteryShotTime(*this, 1.66F);
     }
     void SecondaryAttack() override
     {

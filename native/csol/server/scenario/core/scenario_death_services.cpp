@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_combat.h"
 #include "scenario_death_services.h"
+#include "../../custom/weapon_mastery.h"
 #include "scenario_wall_upgrade_services.h"
 #include "scenario_runtime.h"
 #include "scenario_player_runtime.h"
@@ -99,7 +101,20 @@ bool CCSOLScenarioDeathServices::RoomOption(CSOLMonsterDeathCall& call, int& opt
 bool CCSOLScenarioDeathServices::RulesDeath(CSOLMonsterDeathCall& call, csol::scenario::ConfigError&)
 {
     // Verified Ver2 v32C = MP10611B90, ret8. Do not run the manager/root twice.
-    return static_cast<bool>(Pin(call));
+    const auto runtime = Pin(call);
+    if (!runtime) return false;
+    // Cleanup, scripted retreats and navigation retirement use separate
+    // death requests. An unattributed combat death still gets one core.
+    const auto* type = call.Current()->Type();
+    if (call.CombatDeath() && csol::scenario::enchant::Enabled() &&
+        csol::scenario::enchant::combat::ChapterBoss(type->id, type->skill))
+    {
+        const auto drops = runtime->drops;
+        if (drops && !drops->DropEnchantCore(call) && call.Current())
+            ALERT(at_console, "[Enchant] Chapter boss core placement failed.\n");
+        return Pin(call) == runtime;
+    }
+    return true;
 }
 
 bool CCSOLScenarioDeathServices::Append(CSOLScenarioDeathRecord record, csol::scenario::ConfigError& error)
@@ -159,7 +174,7 @@ bool CCSOLScenarioDeathServices::PlayerKilledMonster(CSOLMonsterDeathCall& call,
 
     const auto run = [&]() -> bool
     {
-        const bool independentAction = call.Action() != CSOLMonsterActionKind::None;
+        const bool independentAction = call.Secondary() || call.Action() != CSOLMonsterActionKind::None;
         if (!independentAction && (!players->RootMonsterKilled(call, error) || !current())) return false;
         if (!CSOL_CompleteScenarioMonsterClearPoint(call, error) || !current()) return false;
         // Completion may enter Advancing/Completing. It does not invalidate this
@@ -199,7 +214,8 @@ bool CCSOLScenarioDeathServices::PlayerKilledMonster(CSOLMonsterDeathCall& call,
         case CSOLMonsterActionKind::GuestCofFlare: record.kind = Kind::GuestCofFlareKill; break;
         }
         record.flags = flags;
-        if (!independentAction)
+        if (call.Secondary()) record.source = call.SecondaryWeapon();
+        else if (!independentAction)
         {
             record.source = attribution.weapon;
             record.item = attribution.item;
@@ -265,7 +281,18 @@ bool CCSOLScenarioDeathServices::PlayerKilledMonster(CSOLMonsterDeathCall& call,
         return players->NotifyMonsterKill(call, notification.weapon, error) && current();
     };
     const bool completed = run();
-    if (completed) return true;
+    if (completed)
+    {
+        const auto credit = call.MasteryCredit();
+        if (credit && credit.registration == playerGeneration && credit.playerSlot == state->slot)
+        {
+            if (auto* mastery = session->Mastery())
+            {
+                if (const auto tier = mastery->RecordKill(credit)) CSOL_ShowMasteryPromotion(*player, tier);
+            }
+        }
+        return true;
+    }
     if (error.message.empty() && ownerCurrent() &&
         (players->Find(handle) != state || state->generation != playerGeneration || call.Attacker() != player))
     {

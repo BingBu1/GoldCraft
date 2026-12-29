@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "body_stains.h"
+#include "../ammo_enchant.h"
+#include "../ammo_enchant_effects.h"
 #include "../../scenario/custom/body_stains.hpp"
 #include "../../scenario/custom/monster_stains.hpp"
 #include "../../scenario/monsters/monster_impact.hpp"
@@ -371,6 +373,16 @@ CSOLBodyStainShot::CSOLBodyStainShot(CBaseEntity* shooter, const Vector& source,
     const bool firearm = slot == PRIMARY_WEAPON_SLOT || slot == PISTOL_SLOT;
     if (melee ? slot == KNIFE_SLOT : firearm) weaponAttacker_ = player->edict();
     melee_ = melee && weaponAttacker_;
+    // An explicit contact can be a knife, a saw or a firearm's butt strike.
+    // Capture its actor even when cosmetic stains are disabled.
+    if (melee && csol::scenario::enchant::Enabled())
+    {
+        meleeAttacker_ = player->edict();
+        ownerSerial_ = meleeAttacker_->serialnumber;
+        spawn_ = player->m_iNumSpawns;
+        weapon_ = active;
+        weaponSerial_ = active->serialnumber;
+    }
     if (!enabled || (!melee && (!firearm || !splashRadiusSquared)) ||
         !player->pev->viewmodel || !player->pev->weaponmodel) return;
     if (!CaptureOwner(*player, source)) return;
@@ -412,6 +424,16 @@ CSOLBodyStainShot::~CSOLBodyStainShot()
 void CSOLBodyStainShot::TraceAttack(CBaseEntity* target, entvars_t* attacker, float damage,
     const Vector& direction, TraceResult* trace, int damageType) const
 {
+    if (meleeAttacker_ && attacker == &meleeAttacker_->v && !meleeAttacker_->free &&
+        meleeAttacker_->serialnumber == ownerSerial_ && meleeAttacker_->pvPrivateData &&
+        csol::scenario::enchant::Enabled() && dynamic_cast<CCSOLScenarioMonster*>(target))
+    {
+        auto& actor = *static_cast<CBasePlayer*>(meleeAttacker_->pvPrivateData);
+        if (actor.m_iNumSpawns == spawn_ && actor.m_pActiveItem && actor.m_pActiveItem->edict() == weapon_ &&
+            weapon_->serialnumber == weaponSerial_ && !(weapon_->v.flags & FL_KILLME))
+            damage = csol::scenario::enchant::fx::MeleeDamage(actor,
+                *static_cast<CCSOLScenarioMonster*>(target), damage);
+    }
     const bool head = trace && trace->iHitgroup == HITGROUP_HEAD &&
         weaponAttacker_ && attacker == &weaponAttacker_->v;
     const bool stain = owner_ && attacker == &owner_->v && (melee_ || (damageType & DMG_BULLET));

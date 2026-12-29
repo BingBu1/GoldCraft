@@ -33,5 +33,5 @@ FamasControlResult StartFamasPushback(MagazineActionState&, float stamina,
 // Host adaptation preserves skill-expanded magazines and reports optional
 // view-delivery failure without leaving the mechanical reload incomplete.
 FamasControlResult StartFamasMagazineReload(MagazineActionState&,
-    const MagazineSequenceTimes&, const FamasControlHost&) noexcept;
+    const MagazineSequenceTimes&, const FamasControlHost&, float reloadTimeScale = 1.0f) noexcept;
 }

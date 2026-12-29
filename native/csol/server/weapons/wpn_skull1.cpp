@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "ammo_registry.h"
+#include "../custom/weapon_mastery.h"
 #include "wpn_skull1.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -156,7 +157,7 @@ void CSkull1::Fire(bool rapid)
     float zero[3]{};
     PLAYBACK_EVENT_FULL(FEV_NOTHOST,m_pPlayer->edict(),rapid?m_rapidEvent:m_fireEvent,0,zero,zero,
         direction.x,direction.y,int(m_pPlayer->pev->punchangle.x*100),int(m_pPlayer->pev->punchangle.y*100),m_iClip==0,FALSE);
-    m_flNextPrimaryAttack=m_flNextSecondaryAttack=UTIL_WeaponTimeBase()+mode.interval;
+    m_flNextPrimaryAttack=m_flNextSecondaryAttack=UTIL_WeaponTimeBase()+CSOL_MasteryShotTime(*this,mode.interval);
     m_flTimeWeaponIdle=UTIL_WeaponTimeBase()+csol::skull1::FireIdle;
     if(!m_iClip&&CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)<=0)m_pPlayer->SetSuitUpdate("!HEV_AMO0",SUIT_SENTENCE,SUIT_REPEAT_OK);
     if(!rapid){m_pPlayer->pev->punchangle.x-=2;return;}

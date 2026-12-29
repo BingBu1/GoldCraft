@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_effects.h"
 #include "wpn_soulreaperex.h"
 #include "ammo_registry.h"
+#include "../custom/weapon_mastery.h"
 #include "weapon_damage_mode.h"
 #include "weapons.h"
 #include "wpn_beamgun.h"
@@ -332,9 +334,17 @@ void CBeamGun::Apply(const csol::BeamAction& action)
         Blast(trace.vecEndPos + trace.vecPlaneNormal, 4, CSOLBeamDamage::ShootB2);
         Effect(2, static_cast<int>(CurrentDamageMode()), trace.vecEndPos); break;
     case BeamAttack::ChargedPrimary:
-        UTIL_TraceLine(source, source + gpGlobals->v_forward * (100 * Metre), dont_ignore_monsters, m_pPlayer->edict(), &trace);
+    {
+        const Vector direction = gpGlobals->v_forward;
+        UTIL_TraceLine(source, source + direction * (100 * Metre), dont_ignore_monsters, m_pPlayer->edict(), &trace);
+        // Charged primary is still a gun trigger but consumes no clip. The
+        // independent charge transition, dive and wingmen are not gun hits.
+        const CSOLAmmoEnchantShot shot(m_pPlayer, source, this, 0);
+        shot.Trace(trace.flFraction == 1 ? nullptr : CBaseEntity::Instance(trace.pHit),
+            Damage(CSOLBeamDamage::ChargeShootA), direction, &trace);
         Blast(trace.vecEndPos + trace.vecPlaneNormal, 6, CSOLBeamDamage::ChargeShootA);
         Effect(3, 0, trace.vecEndPos); KickBack(5, 0, 0, 0, 10, 0, 0); break;
+    }
     case BeamAttack::FullCharge:
         // CSO FullChargeGodTime=1; independent of FullChargeDuration=7.
         if (CSOL_ZombieHuman(m_pPlayer)) m_flGuardUntil = gpGlobals->time + 1.0f;
@@ -366,7 +376,14 @@ void CBeamGun::Apply(const csol::BeamAction& action)
 void CBeamGun::PrimaryAttack()
 {
     if (!CanAttackNow()) return;
-    Pull(); Apply(m_state.Primary(m_fFireOnEmpty != FALSE));
+    Pull();
+    const auto action = m_state.Primary(m_fFireOnEmpty != FALSE);
+    if (action.attack == csol::BeamAttack::Primary || action.attack == csol::BeamAttack::ChargedPrimary)
+    {
+        m_state.nextPrimary = CSOL_MasteryShotTime(*this, m_state.nextPrimary);
+        m_state.nextSecondary = CSOL_MasteryShotTime(*this, m_state.nextSecondary);
+    }
+    Apply(action);
 }
 void CBeamGun::SecondaryAttack()
 {

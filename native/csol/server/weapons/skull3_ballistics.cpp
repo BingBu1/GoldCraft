@@ -3,6 +3,7 @@
 // Original bullet28 evidence: docs/2026-11-05_分析-SKULL3射击弹道原证-report.md.
 #include "precompiled.h"
 #include "../custom/body_stains.h"
+#include "../ammo_enchant_effects.h"
 #include "skull3_ballistics.h"
 #include "balrog_ballistics.h"
 #include "../../weapons/sfsniper.hpp"
@@ -17,7 +18,7 @@ bool EXT_FUNC IsPenetrableEntity_default(Vector& source, Vector& end,
 namespace {
 Vector FireOriginalBullet(CBasePlayer& player, const Vector& initialSource, const Vector& forward,
     float spread, float distance, int penetration, int damage, float rangeModifier, unsigned seed,
-    csol::balrog::Penetration parameters)
+    csol::balrog::Penetration parameters, int consumed = 1)
 {
     // 1141E98C: the original changes excessive absolute spread to positive 1.2.
     if (std::abs(spread) > 1.2f) spread = 1.2f;
@@ -46,6 +47,7 @@ Vector FireOriginalBullet(CBasePlayer& player, const Vector& initialSource, cons
     };
     if (!current()) return result;
     const CSOLBodyStainShot stainShot(&player, initialSource);
+    const CSOLAmmoEnchantShot enchantShot(&player, initialSource, nullptr, consumed);
     Vector source = initialSource;
     const int initialPenetration = penetration;
     int power = parameters.power;
@@ -62,7 +64,11 @@ Vector FireOriginalBullet(CBasePlayer& player, const Vector& initialSource, cons
         TraceResult trace;
         UTIL_TraceLine(source, end, dont_ignore_monsters, player.edict(), &trace);
         if (!current()) return result;
-        if (trace.flFraction == 1.f) break;
+        if (trace.flFraction == 1.f)
+        {
+            enchantShot.Trace(nullptr, damage, direction, &trace);
+            break;
+        }
         auto* target = CBaseEntity::Instance(trace.pHit);
         if (!target) break;
         const EHANDLE targetHandle(target);
@@ -107,6 +113,8 @@ Vector FireOriginalBullet(CBasePlayer& player, const Vector& initialSource, cons
         const bool brush = target->pev->solid == SOLID_BSP && penetration > 0;
         source = trace.vecEndPos + direction * float(brush ? power : 42);
         distance = float(double(distance - travelled) * (brush ? .5 : .75));
+        enchantShot.Trace(target, hitDamage, direction, &trace);
+        if (!current() || targetHandle.Get<CBaseEntity>() != target) return result;
         target->SetDmgPenetrationLevel(level);
         stainShot.TraceAttack(target, player.pev, hitDamage, direction, &trace, DMG_BULLET | DMG_NEVERGIB);
         if (!current() || targetHandle.Get<CBaseEntity>() != target)
@@ -131,10 +139,10 @@ Vector CSOL_Fire45ACPAZ(CBasePlayer& player, const Vector& source, const Vector&
 
 Vector CSOL_FireBalrogBullet(CBasePlayer& player, const Vector& source, const Vector& forward,
     float spread, float distance, int penetration, int damage, float rangeModifier,
-    unsigned seed, csol::balrog::Bullet bullet)
+    unsigned seed, csol::balrog::Bullet bullet, int consumed)
 {
     return FireOriginalBullet(player, source, forward, spread, distance, penetration,
-        damage, rangeModifier, seed, csol::balrog::BulletPenetration(bullet));
+        damage, rangeModifier, seed, csol::balrog::BulletPenetration(bullet), consumed);
 }
 
 Vector CSOL_FireRailBeam(CBasePlayer& player, const Vector& source, const Vector& forward,

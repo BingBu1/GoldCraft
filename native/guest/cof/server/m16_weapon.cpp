@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/ammo_enchant_weapon.h"
+#include "../../../csol/server/ammo_enchant.h"
 #include "../../../csol/server/weapons/ammo_registry.h"
+#include "../../../csol/server/custom/weapon_mastery.h"
 #include "inventory_recovery.hpp"
 #include "m16_weapon.hpp"
 #include "player_think.hpp"
@@ -684,7 +687,7 @@ bool M16Weapon::ControlEvent(void* context, const guest::cof::M16ControlEvent& e
     {
     case M16ControlEventKind::Shoot:
         self.action_.burstShots = 0;
-        self.Shoot();
+        bridge.fired = self.Shoot();
         if (!Current(&bridge.lease)) return false;
         control = {self.action_, self.burst_};
         return self.status_ == M16Status::Applied || self.status_ == M16Status::Ineligible;
@@ -714,10 +717,15 @@ void M16Weapon::Reload()
     M16OwnerFrame frame{}; if (!Check(frame, !burstDispatch_)) return;
     M16ControlState control{action_, burst_};
     ActionBridge bridge{this, lease_, &control}; bridge.lease.active = selected_;
-    const auto result = StartM16MagazineReload(control, prepared_.sequences, ControlHost(bridge));
+    const float timeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+    const CSOLMasteryReloadAnimation presentation(*this, timeScale);
+    const bool wasLoading = action_.loading;
+    const auto result = StartM16MagazineReload(control, prepared_.sequences, ControlHost(bridge),
+        timeScale, CSOL_FreeReload(*this));
     if (!Current(&bridge.lease)) return;
     action_ = control.action; burst_ = control.burst;
     WriteAmmo(); MirrorTimers(selected_); SetResult(result);
+    if (!wasLoading && action_.loading) CSOL_EnchantReloadStart(*this);
 }
 void M16Weapon::SecondaryAttack()
 {
@@ -755,6 +763,7 @@ void M16Weapon::ScheduledBurst()
     if (gpGlobals->time < burstDeadline_) { status_ = M16Status::Ineligible; return; }
     burstPending_ = false;
     ScheduleThink();
+    const CSOLMasteryWeaponAction mastery(*this, true);
     Shoot();
 }
 
@@ -787,6 +796,8 @@ void M16Weapon::PrimaryAttack()
     const auto result = M16PrimaryTrigger(control, triggerDown && !burstPending_,
         m_fFireOnEmpty != 0, ControlHost(bridge));
     if (!Current(&bridge.lease)) return;
+    if (bridge.fired)
+        CSOL_MasteryScaleGuestShot(*this, gpGlobals->time, control.action.primary, &control.action.secondary);
     action_ = control.action; burst_ = control.burst;
     WriteAmmo(); MirrorTimers(true); SetResult(result);
 }
@@ -801,16 +812,16 @@ void M16Weapon::ToggleFireMode()
     WriteAmmo(); MirrorTimers(true); SetResult(result);
 }
 
-void M16Weapon::Shoot()
+bool M16Weapon::Shoot()
 {
-    M16OwnerFrame frame{}; if (!Check(frame, false)) return;
+    M16OwnerFrame frame{}; if (!Check(frame, false)) return false;
     PistolBallistics shot{{},{1,0,0},{spread_.vector[0],spread_.vector[1],spread_.vector[2]},
         {0,1,0},{0,0,1},frame.randomSeed,frame.bulletDamage,action_.aiming,
         PistolPlayerHits::OriginalCooperativeSkipPlayers,frame.sourceMode};
     Lease lease = lease_; lease.active = selected_;
     if (!action_.action && !action_.special && action_.clip > 0 && m_pPlayer->pev->waterlevel != 3 &&
         CheckPistolBallistics(shot,prepared_.ballistics,{Current,&lease}) != BallisticsStatus::Ready)
-    { status_ = M16Status::MissingBackend; return; }
+    { status_ = M16Status::MissingBackend; return false; }
     M16ShotState state{{action_,burst_},spread_,spreadIncrement_,emptyDeadline_,burstDeadline_,burstPending_};
     struct Bridge
     {
@@ -830,7 +841,7 @@ void M16Weapon::Shoot()
     request.canContinueBurst = frame.infiniteAmmo || action_.clip > 1;
     request.damage=float(frame.bulletDamage);request.waterLevel=m_pPlayer->pev->waterlevel;
     request.shellModel=prepared_.shellModel;request.weaponEntity=g_engfuncs.pfnIndexOfEdict(lease.weapon);
-    if(!Current(&lease))return;
+    if(!Current(&lease))return false;
     request.viewModel=prepared_.viewModelString;request.ownerFlags=frame.originalFlags;
     request.randomSeed=frame.randomSeed;request.eventOwner2814=frame.eventOwner2814;
     request.fireOnEmpty=m_fFireOnEmpty!=0;request.infiniteAmmo=frame.infiniteAmmo;
@@ -906,7 +917,16 @@ void M16Weapon::Shoot()
                 FireCSRifleBallistics(*b.item.m_pPlayer,shot,b.item.prepared_.ballistics,{Current,&b.lease},
                     b.item.prepared_.csPenetration,CSRifleMaterial::Rifle556):
                 FirePistolBallistics(*b.item.m_pPlayer,shot,b.item.prepared_.ballistics,{Current,&b.lease});
-            return Current(&b.lease)&&result.status==BallisticsStatus::Fired;
+            if (!Current(&b.lease) || result.status != BallisticsStatus::Fired) return false;
+            if (csol::scenario::enchant::Enabled())
+            {
+                // Sync() below mirrors the action back into the actual gun.
+                // Preserve rounds the hit or kill callback just returned.
+                b.item.ReadAmmo();
+                b.state.control.action.clip = b.item.action_.clip;
+                b.state.control.action.reserve = b.item.action_.reserve;
+            }
+            return true;
         },
         [](void* p,M16Vector& out) noexcept
         {
@@ -918,12 +938,13 @@ void M16Weapon::Shoot()
             e.first=Bridge::V(position);e.value=0;e.other=1;e.enabled=true;return b.item.Emit(e);
         }};
     const auto result=M16Shoot(state,request,host);
-    if(!Current(&lease))return;
+    if(!Current(&lease))return false;
     bridge.Sync();burstDeadline_=state.burstDeadline;burstPending_=state.burstPending;
     status_=result==M16ShotResult::Fired||result==M16ShotResult::Empty||result==M16ShotResult::ReloadRequested?
         M16Status::Applied:result==M16ShotResult::Ineligible?M16Status::Ineligible:
         result==M16ShotResult::Cancelled?M16Status::Cancelled:result==M16ShotResult::InvalidInput?
         M16Status::InvalidInput:M16Status::MissingBackend;
+    return result == M16ShotResult::Fired;
 }
 
 void M16Weapon::ReloadCommitted(void* context, const MagazineReload& state) noexcept
@@ -1019,11 +1040,16 @@ void M16Weapon::ItemPostFrame()
     {
         MagazineReload reload{action_.clip,action_.reserve,action_.ownerAttack,true};
         ActionBridge bridge{this, lease_}; bridge.lease.active = true;
-        CommitMagazineReload(reload,MagazineSize,0,gpGlobals->time,ReloadCommitted,&bridge);
+        const auto committed = CommitMagazineReload(reload,MagazineSize,0,gpGlobals->time,ReloadCommitted,&bridge, CSOL_FreeReload(*this));
         if (!Current(&bridge.lease)) return;
         if (bridge.callbackFailed) return;
         action_.clip = reload.clip; action_.reserve = reload.reserve; action_.loading = reload.loading;
         WriteAmmo();
+        if (committed.rounds > 0)
+        {
+            CSOL_EnchantReloadEnd(*this);
+            if (!Current(&bridge.lease)) return;
+        }
     }
     const M16InputHost input{&bridge,
         [](void* p) noexcept { return Current(&static_cast<Bridge*>(p)->lease); },
@@ -1062,7 +1088,8 @@ void M16Weapon::ItemPostFrame()
             return Current(&b.lease) && (b.item.status_ == M16Status::Applied ||
                 b.item.status_ == M16Status::Ineligible);
         }};
-    const auto dispatched = DispatchM16FrameInput(action_, m_fFireOnEmpty, input);
+    const auto dispatched = DispatchM16FrameInput(action_, m_fFireOnEmpty, input,
+        !action_.clip && !action_.reserve && CSOL_FreeReload(*this));
     if (!Current(&l)) return;
     if (dispatched != M16ControlResult::Applied) { SetResult(dispatched); return; }
     WriteAmmo(); MirrorTimers(true);

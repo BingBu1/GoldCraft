@@ -36,5 +36,5 @@ G43ControlResult StartG43Pushback(MagazineActionState&, float stamina,
 // Matched MP10044D60 and actual1011C560/10120210. Keep host skill-expanded
 // magazines until spent; an ordinary physical reload fills ten rounds.
 G43ControlResult StartG43MagazineReload(MagazineActionState&,
-    const MagazineSequenceTimes&, const G43ControlHost&) noexcept;
+    const MagazineSequenceTimes&, const G43ControlHost&, float reloadTimeScale = 1.0f, bool freeReload = false) noexcept;
 }

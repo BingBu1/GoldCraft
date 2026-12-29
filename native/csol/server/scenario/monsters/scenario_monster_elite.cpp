@@ -657,7 +657,7 @@ bool CCSOLEliteMonsterBehavior::ResolvePreArmorDamage(CSOLMonsterDamageCall& cal
     if (state->abilities.contains(11))
     {
         auto* player = call.Player();
-        const bool directKnife = player && call.Inflictor() == player && player->m_pActiveItem &&
+        const bool directKnife = !call.secondary && player && call.Inflictor() == player && player->m_pActiveItem &&
             !(player->m_pActiveItem->pev->flags & FL_KILLME) && player->m_pActiveItem->m_iId == WEAPON_KNIFE;
         float multiplier{};
         if (directKnife)

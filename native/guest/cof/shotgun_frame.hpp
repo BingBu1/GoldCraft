@@ -23,6 +23,7 @@ struct ShotgunFrameHost
     bool (*duration)(void*, float&) noexcept {};
     bool (*control)(void*, const ShotgunControlEvent&) noexcept {};
     int capacity{ShotgunCapacity};
+    bool freeReload{};
 };
 
 // Entire ordinary1006D3E0 body through its required common1011D560 consumer.

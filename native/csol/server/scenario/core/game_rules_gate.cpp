@@ -6,8 +6,11 @@
 #include "scenario_chapter_carry.h"
 #include "human_kick.h"
 #include "../../custom/gameplay_settings.h"
+#include "../../custom/weapon_mastery.h"
 #include "../../custom/loot_coin_storage.h"
 #include "../../custom/action_stamina.h"
+#include "../../ammo_enchant.h"
+#include "../../ammo_enchant_effects.h"
 #include "../../custom/challenge_environment.h"
 #include "../../../scenario/custom/challenge_cycle.hpp"
 #include "../../../scenario/custom/phase_snapshot.hpp"
@@ -127,6 +130,7 @@ bool CCSOLScenarioRuntime::SetClearPointProtection(bool enabled)
 
 void CCSOLScenarioRuntime::RequestClose()
 {
+    if (!m_closing) csol::scenario::enchant::Close(*this);
     if (environment) environment->Revoke();
     // No callbacks: retire owned render references while edicts still belong
     // to this map. Once access is revoked, finalization only drops records.
@@ -776,6 +780,8 @@ public:
             return;
         }
         CSOL_ResetScenarioMapVote();
+        csol::scenario::enchant::Precache();
+        if (!OwnsRules()) return;
         const bool voteResourcesReady = CSOL_PrecacheScenarioMapVote();
         if (!OwnsRules()) return;
         if (!voteResourcesReady && g_engfuncs.pfnAlertMessage)
@@ -948,6 +954,8 @@ public:
             return true;
         }
         if (!m_runtime->gameplay->Activate()) return FailGameplay();
+        csol::scenario::enchant::Activate(*m_runtime);
+        if (!OwnsRules()) return false;
         m_phase = Phase::Waiting;
         m_bGameOver = false;
         m_bGameStarted = false;
@@ -961,6 +969,8 @@ public:
         const EHANDLE handle(player);
         CHalfLifeMultiplay::InitHUD(player);
         if (!scope.Current() || !player || handle.Get<CBaseEntity>() != player) return;
+        csol::scenario::enchant::Join(*player);
+        if (!scope.Current() || handle.Get<CBaseEntity>() != player) return;
         if (m_runtime->session->ResourceScope() == CSOLScenarioResourceScope::Combat)
         {
             const bool initialized = m_runtime->session->InitializeWallUpgradePlayer(*player);
@@ -992,6 +1002,8 @@ public:
     void ScenarioThink()
     {
         if (!SelectionReady() || m_completing || m_restarting || m_applyingFinish) return;
+        csol::scenario::enchant::Frame(*m_runtime);
+        if (!SelectionReady()) return;
         CSOL_UpdateGameplayBodyStains();
         if (const auto session = m_runtime->session) CSOL_FlushMonsterStains(session->Messages());
         if (!SelectionReady()) return;
@@ -1614,6 +1626,8 @@ public:
         if (!ownerCurrent()) return;
         if (session->Map().RoundGeneration() != previousRound + 1 ||
             session->Map().RoundIndex() != nextRound || m_pendingRound != pending) return;
+        csol::scenario::enchant::Wave(*runtime, replay != nullptr);
+        if (!ownerCurrent()) return;
         const auto elites = runtime->eliteManager;
         csol::scenario::ConfigError eliteError;
         if (!elites || !elites->ResetRound(now,
@@ -1754,6 +1768,7 @@ public:
     void PlayerKilled(CBasePlayer* victim, entvars_t* killer, entvars_t* inflictor) override
     {
         const auto runtime = m_runtime;
+        if (victim) csol::scenario::enchant::Death(*victim);
         if (victim && runtime->environment) runtime->environment->ReleaseNightFlashlight(*victim);
         const auto players = runtime->players;
         const EHANDLE handle(victim);
@@ -2640,7 +2655,13 @@ public:
             (profiles && profiles->WasRemoved(handle))) return;
         if (standalone)
         {
-            player.pev->maxspeed = *standalone;
+            float speed = *standalone;
+            if (csol::scenario::enchant::Enabled())
+            {
+                const float bonus = csol::scenario::enchant::fx::PlayerSpeed(player);
+                if (bonus != 1.f) speed = csol::scenario::skills::CharacterActionMaxSpeed(player, speed * bonus);
+            }
+            player.pev->maxspeed = speed;
             if (profiles && gpGlobals) profiles->LimitSirenSpeed(player, gpGlobals->time);
             return;
         }
@@ -2657,6 +2678,7 @@ public:
             const float absolute = profiles->SkillAbsoluteSpeed(handle, gpGlobals->time);
             float speed = absolute > 0 ? absolute : player.pev->maxspeed;
             speed += profiles->SkillSpeed(handle, gpGlobals->time);
+            if (csol::scenario::enchant::Enabled()) speed *= csol::scenario::enchant::fx::PlayerSpeed(player);
             player.pev->maxspeed = csol::scenario::skills::CharacterActionMaxSpeed(player, speed);
             profiles->LimitSirenSpeed(player, gpGlobals->time);
         }
@@ -3440,6 +3462,7 @@ void CSOL_ShutdownScenarioRules()
     CSOL_RetireScenarioRules(&g_pGameRules);
     CSOL_CollectRetiredScenarioRules();
     csol::scenario::loot::Shutdown();
+    csol::scenario::enchant::Shutdown();
     CSOL_ShutdownGameplaySettings();
 }
 
@@ -4079,6 +4102,16 @@ std::shared_ptr<CCSOLScenarioPlayerRuntime> CSOL_ScenarioPlayerAuthority(
     return players && players->Active() ? players : nullptr;
 }
 
+std::shared_ptr<CCSOLScenarioRuntime> CSOL_ScenarioMasteryRuntime()
+{
+    // The active entity owner is already indexed by the rules installer.
+    // Disabled and ordinary maps need no registry walk on weapon commands.
+    const auto* record = entityRules.get();
+    if (!record || record->rules != g_pGameRules || record->retired || record->runtime->Closing() ||
+        !record->runtime->session || !record->runtime->session->Mastery()) return {};
+    return record->runtime;
+}
+
 std::shared_ptr<CCSOLScenarioRuntime> CSOL_ScenarioRuntimeForAccess(const CSOLScenarioEntityAccess* access)
 {
     if (!access || !access->Allowed()) return {};
@@ -4248,8 +4281,14 @@ bool CSOL_ScenarioHeGrenadeCreated(CBaseEntity& grenade)
     if (!scope.Scenario()) return true;
     if (!scope.Current()) return false;
     const auto* rules = dynamic_cast<const CCSOLScenarioRules*>(scope.Rules());
-    const auto weapons = rules ? rules->Runtime()->session->Weapons() : nullptr;
-    if (weapons && weapons->RecordHeGrenade(grenade)) return true;
+    const auto runtime = rules ? rules->Runtime() : nullptr;
+    const auto weapons = runtime ? runtime->session->Weapons() : nullptr;
+    csol::scenario::custom::MasteryCredit credit;
+    if (weapons && runtime->session->Mastery() && grenade.pev->owner)
+        if (auto* player = dynamic_cast<CBasePlayer*>(CBaseEntity::Instance(grenade.pev->owner)))
+            credit = CSOL_MasteryPlayerCredit(*runtime, *player, WEAPON_HEGRENADE);
+    if (!scope.Current()) return false;
+    if (weapons && weapons->RecordHeGrenade(grenade, credit)) return true;
     CSOL_RejectGameRules("Scenario HE damage source could not be recorded.");
     return false;
 }
@@ -4449,6 +4488,8 @@ void CSOL_ScenarioPlayerDisconnected(CBasePlayer& player)
     if (sdkScope.Scenario() && !sdkScope.Current()) return;
     CSOL_ResetHumanKick(player, false);
     CSOL_ClearBodyStain(player);
+    csol::scenario::enchant::Leave(player);
+    if (!sdkScope.Current()) return;
     if (auto* scenario = dynamic_cast<CCSOLScenarioRules*>(g_pGameRules)) scenario->RemovePlayer(player);
 }
 

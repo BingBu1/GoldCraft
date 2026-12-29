@@ -3,6 +3,7 @@
 
 #include "../monsters/scenario_monster_pool.h"
 #include "human_kick_damage.h"
+#include "../../../scenario/custom/weapon_mastery.hpp"
 
 #include <optional>
 #include <vector>
@@ -27,7 +28,11 @@ struct CSOLMonsterDeathArguments
     CSOLZombieGibKill gibKill{};
     CSOLMonsterDeathContext context;
     CSOLMonsterActionCredit action;
+    csol::scenario::custom::MasteryCredit mastery;
     std::uint64_t staminaOwner{};
+    // Death dispatch can be deferred beyond the originating shot and hit.
+    int secondaryWeapon{};
+    bool combatDeath{}, secondary{}, forceGib{}, lostGrenade{};
     void CaptureStamina(const CCSOLScenarioMonster& victim);
 };
 

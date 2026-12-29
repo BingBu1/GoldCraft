@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/ammo_enchant_weapon.h"
+#include "../../../csol/server/ammo_enchant.h"
 #include "../../../csol/server/weapons/ammo_registry.h"
+#include "../../../csol/server/custom/weapon_mastery.h"
 #include "inventory_recovery.hpp"
 #include "p345_weapon.hpp"
 #include "../magazine_reload.hpp"
@@ -657,10 +660,15 @@ void P345Weapon::Reload()
 {
     P345OwnerFrame frame{}; if (!Check(frame)) return;
     ActionBridge bridge{this, lease_}; bridge.lease.active = true;
+    const float timeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+    const CSOLMasteryReloadAnimation presentation(*this, timeScale);
+    const bool wasLoading = action_.loading;
     const auto result = StartMagazineReload(Pistol::P345, action_, gpGlobals->time,
-                                           prepared_.sequences, ActionHost(bridge));
+                                           prepared_.sequences, ActionHost(bridge),
+        timeScale, CSOL_FreeReload(*this));
     if (!Current(&bridge.lease)) return;
     WriteAmmo(); MirrorTimers(true); SetResult(result);
+    if (!wasLoading && action_.loading) CSOL_EnchantReloadStart(*this);
 }
 void P345Weapon::SecondaryAttack()
 {
@@ -679,6 +687,7 @@ void P345Weapon::DelayedMelee()
     if (gpGlobals->time < pev->nextthink) { status_ = P345Status::Ineligible; return; }
     meleePending_ = false; SetThink(nullptr); pev->nextthink = 0;
     Lease l = lease_; l.active = true;
+    const CSOLMasteryWeaponAction mastery(*this, true);
     const auto result = PistolWeaponMelee(*m_pPlayer,
         {frame.meleeDamage, frame.quietAudio, MeleeWorld::Multiplayer}, prepared_.melee, {Current, &l});
     if (!Current(const_cast<Lease*>(&l))) return;
@@ -773,6 +782,7 @@ void P345Weapon::PrimaryAttack()
                                           {Current, const_cast<Lease*>(&l)});
     if (!Current(const_cast<Lease*>(&l))) return;
     if (result.status != BallisticsStatus::Fired) { status_ = P345Status::Cancelled; return; }
+    if (csol::scenario::enchant::Enabled()) ReadAmmo();
     action_.idle = now + 1.0f;
     // Original100F9100(3) is part of the authenticated recoil/effect backend.
     P345Event shotState{P345Effect::ShotState}; shotState.a = 3;
@@ -781,6 +791,7 @@ void P345Weapon::PrimaryAttack()
     if (!Emit(latch)) return;
     action_.primary = action_.secondary = AddDouble(now,.2);
     if (action_.clip <= 0) action_.primary = now + 1.0f;
+    CSOL_MasteryScaleGuestShot(*this, now, action_.primary);
     MirrorTimers(true); status_ = P345Status::Applied;
 }
 
@@ -884,11 +895,16 @@ void P345Weapon::ItemPostFrame()
     {
         MagazineReload reload{action_.clip,action_.reserve,action_.ownerAttack,true};
         ActionBridge bridge{this, lease_}; bridge.lease.active = true;
-        CommitMagazineReload(reload,8,0,now,ReloadCommitted,&bridge);
+        const auto committed = CommitMagazineReload(reload,8,0,now,ReloadCommitted,&bridge, CSOL_FreeReload(*this));
         if (!Current(&bridge.lease)) return;
         if (bridge.callbackFailed) return;
         action_.clip = reload.clip; action_.reserve = reload.reserve; action_.loading = reload.loading;
         WriteAmmo();
+        if (committed.rounds > 0)
+        {
+            CSOL_EnchantReloadEnd(*this);
+            if (!Current(&bridge.lease)) return;
+        }
     }
     const unsigned buttons = m_pPlayer->pev->button;
     const bool allowed = frame.activityBlock <= 0 && m_pPlayer->pev->movetype != 5;
@@ -896,7 +912,8 @@ void P345Weapon::ItemPostFrame()
     {
         if (allowed) { if (!Emit({P345Effect::InventoryChanged})) return; SecondaryAttack(); }
     }
-    else if (allowed && EmptyReloadReady(action_, now))
+    else if (allowed && EmptyReloadReady(action_, now,
+        !action_.clip && !action_.reserve && CSOL_FreeReload(*this)))
     {
         m_fFireOnEmpty = 0;
         if (!action_.pendingReload) Reload();

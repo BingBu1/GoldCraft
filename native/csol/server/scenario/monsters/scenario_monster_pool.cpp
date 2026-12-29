@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../ammo_enchant_combat.h"
 #include "scenario_monster_death.h"
 #include "scenario_monster_pool.h"
 #include "../../custom/body_stains.h"
@@ -10,6 +11,7 @@
 #include "../core/scenario_runtime.h"
 #include "../core/scenario_session.h"
 #include "../../damage_notice.h"
+#include "../../custom/weapon_mastery.h"
 #include "scenario_monster_ordinary.h"
 #include "scenario_monster_factory.h"
 #include "../../../scenario/monsters/monster_impact.hpp"
@@ -258,8 +260,17 @@ BOOL CCSOLScenarioMonster::TakeDamage(entvars_t* inflictor, entvars_t* attacker,
         pev->takedamage == DAMAGE_NO)
         return FALSE;
     auto behavior = RetainBehavior();
-    const auto context = CSOL_ConsumeMonsterDamageContext(*this, inflictor, attacker, damageType);
+    bool characterSkill{};
+    const auto context = CSOL_ConsumeMonsterDamageContext(*this, inflictor, attacker, damageType, &characterSkill);
     const PoolCall owner(*m_pool, *this);
+    namespace enchant = csol::scenario::enchant;
+    const bool action = characterSkill || actionEntry.Bound();
+    std::optional<enchant::combat::Dispatch> dispatch;
+    if (enchant::Enabled()) dispatch.emplace(*this, attacker, action);
+    const bool secondary = dispatch && dispatch->secondary;
+    const CSOLMasteryHit mastery(*this, inflictor, attacker, action || secondary, damage,
+        secondary ? dispatch->weapon : characterSkill ? 0 : actionEntry.WeaponId(), secondary);
+    if (mastery.Enabled() && !owner.Current()) return FALSE;
     auto* ordinary = dynamic_cast<CCSOLOrdinaryMonsterBehavior*>(behavior.get());
     struct NumberOwner
     {
@@ -274,6 +285,8 @@ BOOL CCSOLScenarioMonster::TakeDamage(entvars_t* inflictor, entvars_t* attacker,
     const CSOLAttackNumberCall number(*this, attacker,
         [](const void* value) { return static_cast<const NumberOwner*>(value)->Current(); }, &numberOwner);
     const float before = pev->health;
+    if (secondary)
+        m_host.lastHitgroup = enchant::fx::SecondaryHead(*this) ? HITGROUP_HEAD : HITGROUP_GENERIC;
     const BOOL result = behavior->TakeDamageWithContext(*this, inflictor, attacker, damage, damageType, context);
     // MP11533410 retains v44's return; lethal hits returning FALSE still
     // notify. The caller's bits are passed to v44 by value in the original.
@@ -302,6 +315,7 @@ void CCSOLScenarioMonster::ApplyCofMeleeControl(const Vector& direction, float p
 {
     if (!m_pool || !m_pool->Borrowed(*this) || !m_type || !CSOL_AppliesOrdinaryMonsterPhaseRules(*m_type) ||
         pev->deadflag != DEAD_NO || pev->health <= 0 || m_host.frozenRemaining > 0) return;
+    if (csol::scenario::enchant::Enabled() && csol::scenario::enchant::fx::Frozen(*this)) return;
     const auto lease = m_pool->Lease(*this);
     auto& control = m_host.cofMelee;
     if (control.lease != lease) control = {};
@@ -419,6 +433,8 @@ void CCSOLScenarioMonster::Touch(CBaseEntity* other)
         if (component) component->Touch(*this, target.Get<CBaseEntity>());
         if (!current()) return;
     }
+    if (csol::scenario::enchant::Enabled())
+        csol::scenario::enchant::fx::Contact(*this, target.Get<CBaseEntity>());
 }
 
 void CCSOLScenarioMonster::FreeThink()
@@ -714,6 +730,9 @@ bool CCSOLMonsterPool::Return(std::size_t slot, bool clearCallbacks)
 {
     auto* monster = At(slot);
     if (!monster) return Fail("scenario monster return has no valid entity");
+    // ParkForDeath keeps the lease for the pending money and drop callbacks.
+    if (clearCallbacks && csol::scenario::enchant::Enabled())
+        csol::scenario::enchant::fx::Retire(*monster);
     auto& record = m_slots[slot];
     if (slot >= Capacity)
     {

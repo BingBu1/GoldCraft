@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/ammo_enchant_weapon.h"
+#include "../../../csol/server/ammo_enchant.h"
 #include "../../../csol/server/weapons/ammo_registry.h"
+#include "../../../csol/server/custom/weapon_mastery.h"
 #include "famas_weapon.hpp"
 #include "player_think.hpp"
 #include "../famas_reload.hpp"
@@ -711,9 +714,14 @@ void FamasWeapon::Reload()
 {
     FamasOwnerFrame frame{}; if (!Check(frame)) return;
     ActionBridge bridge{this, lease_}; bridge.lease.active = true;
-    const auto result = StartFamasMagazineReload(action_, prepared_.sequences, ControlHost(bridge));
+    const float timeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+    const CSOLMasteryReloadAnimation presentation(*this, timeScale);
+    const bool wasLoading = action_.loading;
+    const auto result = StartFamasMagazineReload(action_, prepared_.sequences, ControlHost(bridge),
+        timeScale);
     if (!Current(&bridge.lease)) return;
     WriteAmmo(); MirrorTimers(true); SetResult(result);
+    if (!wasLoading && action_.loading) CSOL_EnchantReloadStart(*this);
 }
 void FamasWeapon::SecondaryAttack()
 {
@@ -895,7 +903,16 @@ void FamasWeapon::PrimaryAttack()
                 FireCSRifleBallistics(*b.item.m_pPlayer,shot,b.item.prepared_.ballistics,{Current,&b.lease},
                     b.item.prepared_.csPenetration,CSRifleMaterial::Rifle556):
                 FirePistolBallistics(*b.item.m_pPlayer,shot,b.item.prepared_.ballistics,{Current,&b.lease});
-            return Current(&b.lease)&&result.status==BallisticsStatus::Fired;
+            if (!Current(&b.lease) || result.status != BallisticsStatus::Fired) return false;
+            if (csol::scenario::enchant::Enabled())
+            {
+                // Sync() below mirrors the action back into the actual gun.
+                // Preserve rounds the hit or kill callback just returned.
+                b.item.ReadAmmo();
+                b.state.action.clip = b.item.action_.clip;
+                b.state.action.reserve = b.item.action_.reserve;
+            }
+            return true;
         },
         [](void* p,FamasVector& out) noexcept
         {
@@ -908,6 +925,8 @@ void FamasWeapon::PrimaryAttack()
         }};
     const auto result=FamasPrimaryAttack(state,request,host);
     if(!Current(&lease))return;
+    if (result == FamasShotResult::Fired)
+        CSOL_MasteryScaleGuestShot(*this, gpGlobals->time, state.action.primary);
     bridge.Sync();
     switch(result)
     {
@@ -1010,6 +1029,11 @@ void FamasWeapon::ItemPostFrame()
         if (committed.status==ReloadCommitStatus::Invalid) {status_=FamasStatus::InvalidInput; return;}
         action_.clip=reload.clip; action_.reserve=reload.reserve; action_.loading=reload.loading;
         WriteAmmo();
+        if (committed.rounds > 0)
+        {
+            CSOL_EnchantReloadEnd(*this);
+            if (!Current(&lease)) return;
+        }
     }
     // Shared original1011D9BC dispatcher; ID23 never enters ID17 auto-idle.
     const M16InputHost input{&bridge,
@@ -1045,7 +1069,8 @@ void FamasWeapon::ItemPostFrame()
             return Current(&b.lease) && (b.item.status_==FamasStatus::Applied ||
                 b.item.status_==FamasStatus::AppliedWithoutPresentation || b.item.status_==FamasStatus::Ineligible);
         }};
-    const auto dispatched=DispatchM16FrameInput(action_,m_fFireOnEmpty,input);
+    const auto dispatched=DispatchM16FrameInput(action_, m_fFireOnEmpty, input,
+        !action_.clip && !action_.reserve && CSOL_FreeReload(*this));
     if (!Current(&lease)) return;
     status_=dispatched==M16ControlResult::Applied?
         (bridge.partial?FamasStatus::AppliedWithoutPresentation:FamasStatus::Applied):

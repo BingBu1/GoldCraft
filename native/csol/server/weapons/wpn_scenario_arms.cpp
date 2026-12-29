@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_weapon.h"
+#include "../ammo_enchant_effects.h"
 #include "wpn_scenario_arms.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -320,7 +322,7 @@ void CScenarioArm::PrimaryAttack()
     PLAYBACK_EVENT_FULL(FEV_NOTHOST, m_pPlayer->edict(), right ? Events().secondary : Events().primary,
         0, zero, zero, dir.x, dir.y, int(punch.x * 100), int(punch.y * 100), dual && m_iClip <= 1, FALSE);
     if (!call.Current()) return;
-    if (!m_iClip && CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0)
+    if (!m_iClip && CSOL_ReloadAvailable(*this, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)) <= 0)
         m_pPlayer->SetSuitUpdate("!HEV_AMO0", SUIT_SENTENCE, SUIT_REPEAT_OK);
     if (!call.Current()) return;
     if (spec.id == arm::Svd)
@@ -340,7 +342,7 @@ void CScenarioArm::Reload()
 {
     const CSOLWeaponCall call(*this);
     if (!call.Current() || m_fInReload || m_iClip >= spec.clip ||
-        CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType) <= 0) return;
+        CSOL_ReloadAvailable(*this, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)) <= 0) return;
     if (!DefaultReload(spec.clip, spec.reloadAnim, spec.reload) || !call.Current()) return;
     if (spec.id == arm::AK)
     {
@@ -440,6 +442,8 @@ public:
     void Ignite();
     void Follow();
     EHANDLE owner;
+    csol::scenario::enchant::fx::Projectile enchant{};
+    Vector launchPoint;
     int life{};
     std::uint64_t round{};
     std::shared_ptr<const CSOLScenarioEntityAccess> access;
@@ -486,7 +490,7 @@ bool CScenarioArm::Launch(const CSOLWeaponCall& call, EHANDLE& launched, EHANDLE
     rocket->owner = m_pPlayer;
     rocket->pev->owner = m_pPlayer->edict();
     rocket->pev->dmg = arm::SvdGrenadeDamage;
-    rocket->pev->origin = hit.vecEndPos;
+    rocket->launchPoint = rocket->pev->origin = hit.vecEndPos;
     rocket->pev->angles = Vector(-angles.x, angles.y, angles.z);
     rocket->pev->velocity = velocity;
     rocket->Spawn();
@@ -527,6 +531,13 @@ void CScenarioArm::SecondaryAttack()
         if (auto* rocket = launched.Get<CBaseEntity>()) UTIL_Remove(rocket);
         return;
     }
+    if (auto* rocket = launched.Get<CScenarioSvdRocket>())
+    {
+        const CSOLAmmoEnchantShot shot(m_pPlayer, rocket->launchPoint, this, 0);
+        if (!call.Current() || launched.Get<CScenarioSvdRocket>() != rocket) return;
+        rocket->enchant = shot.Capture();
+    }
+    if (!call.Current()) return;
     m_flNextPrimaryAttack = m_flNextSecondaryAttack = now + arm::SvdGrenadeCycle;
     m_flTimeWeaponIdle = now + arm::FireIdle(spec.id);
     m_pPlayer->m_iWeaponVolume = 600;
@@ -620,6 +631,7 @@ void CScenarioSvdRocket::Impact(CBaseEntity* other)
         SetThink(nullptr);
         pev->solid = SOLID_NOT;
         pev->effects |= EF_NODRAW;
+        const EHANDLE contact(other);
         const auto point = pev->origin;
         const auto direction = pev->velocity.Normalize();
         pev->velocity = g_vecZero;
@@ -629,7 +641,16 @@ void CScenarioSvdRocket::Impact(CBaseEntity* other)
         {
             const Vector center = tr.flFraction < 1.f && !tr.fStartSolid ?
                 tr.vecEndPos + tr.vecPlaneNormal * (76.f * .6f) : point;
-            Blast(center, self, scope);
+            const CSOLAmmoEnchantShot shot(owner.Get<CBasePlayer>(), launchPoint, enchant);
+            if (auto* target = contact.Get<CBaseEntity>())
+            {
+                tr.vecEndPos = point;
+                tr.pHit = target->edict();
+                tr.flFraction = 0;
+                shot.Trace(target, pev->dmg, direction, &tr);
+            }
+            else shot.Trace(CBaseEntity::Instance(tr.pHit), pev->dmg, direction, &tr);
+            if (Current(self, scope)) Blast(center, self, scope);
         }
     }
     if (scope.Current() && self.Get<CBaseEntity>() == this && !(pev->flags & FL_KILLME)) UTIL_Remove(this);

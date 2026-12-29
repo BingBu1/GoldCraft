@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_weapon.h"
+#include "../ammo_enchant.h"
+#include "weapon_call_guard.h"
 #include "wpn_soulreaperex.h"
 #include "ammo_registry.h"
 #include "weapon_slots.h"
@@ -92,7 +95,11 @@ void CSOL_BeforeWeaponDrop(CBasePlayerItem* item)
 }
 void CSOL_WeaponReloadCompleted(CBasePlayerWeapon& weapon,int loaded)
 {
-    if(auto* lifecycle=dynamic_cast<CSOLWeaponLifecycle*>(&weapon))lifecycle->WeaponReloadCompleted(loaded);
+    auto* lifecycle = dynamic_cast<CSOLWeaponLifecycle*>(&weapon);
+    const bool notify = loaded > 0 && csol::scenario::enchant::Enabled();
+    const CSOLWeaponCall call(notify && lifecycle ? &weapon : nullptr);
+    if (lifecycle) lifecycle->WeaponReloadCompleted(loaded);
+    if (notify && call.Current()) CSOL_EnchantReloadEnd(weapon);
 }
 bool CSOL_ExtendedWeapon(int id){return csol::ExtendedWeaponId(id);}
 bool CSOL_CanUseExtendedWeapons(CBasePlayer* player)
@@ -216,6 +223,7 @@ int CSOL_MaxAmmoCarry(const char* ammo)
 }
 void CSOL_ResetWeaponRegistry()
 {
+    CSOL_ResetEnchantShellReloads();
     CSOL_ResetWeaponService();
     Q_memset(extendedSlots,0,sizeof(extendedSlots));
     Q_memset(extendedInfo,0,sizeof(extendedInfo));clients={};haveExtendedDefinitions=false;InitMessages();

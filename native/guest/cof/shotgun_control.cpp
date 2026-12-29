@@ -33,13 +33,16 @@ struct Call
 float After(float time, double delay) noexcept { return static_cast<float>(double(time) + delay); }
 }
 
-ShotgunControlResult StartShotgunReload(ShotgunActionState& state, const ShotgunControlHost& host) noexcept
+ShotgunControlResult StartShotgunReload(ShotgunActionState& state, const ShotgunControlHost& host,
+    float reloadTimeScale) noexcept
 {
     Call call{host};
     const auto ready = call.Ready();
     if (ready != ShotgunControlResult::Applied) return ready;
-    if (!std::isfinite(call.Time()) || !std::isfinite(state.primary)) return ShotgunControlResult::InvalidInput;
-    if (state.reserve <= 0 || state.clip == host.capacity) return ShotgunControlResult::Ineligible;
+    if (!std::isfinite(call.Time()) || !std::isfinite(state.primary) ||
+        !(reloadTimeScale > 0) || !std::isfinite(reloadTimeScale))
+        return ShotgunControlResult::InvalidInput;
+    if ((state.reserve <= 0 && !host.freeReload) || state.clip == host.capacity) return ShotgunControlResult::Ineligible;
     // Original sets this even when a later action/timer/aim gate rejects reload.
     if (!state.clip) state.emptyStart = 1;
     if (state.action == 1 || state.action > 2 || state.special || state.primary > call.Time() || state.pendingReload)
@@ -54,11 +57,13 @@ ShotgunControlResult StartShotgunReload(ShotgunActionState& state, const Shotgun
     if (!stage)
     {
         state.reloadAbort = 0;
-        if (!call.Emit(ShotgunControlEventKind::ViewAnimation, 2)) return call.result;
+        state.inserted = false;
+        if (!call.Emit(ShotgunControlEventKind::ViewAnimation, 2, reloadTimeScale)) return call.result;
         state.reloadStage = 1;
-        state.ownerAttack = After(call.Time(), .5);
-        state.idle = After(call.Time(), .5);
-        state.primary = After(call.Time(), .51);
+        state.reloadTimeScale = reloadTimeScale;
+        state.ownerAttack = After(call.Time(), .5 * reloadTimeScale);
+        state.idle = After(call.Time(), .5 * reloadTimeScale);
+        state.primary = After(call.Time(), .51 * reloadTimeScale);
         if (!call.Emit(ShotgunControlEventKind::PlayerReloadStart)) return call.result;
         state.playerAnimationDeadline = call.Time() + 1.F;
         return ShotgunControlResult::Applied;
@@ -67,19 +72,20 @@ ShotgunControlResult StartShotgunReload(ShotgunActionState& state, const Shotgun
     if (!std::isfinite(state.idle)) return ShotgunControlResult::InvalidInput;
     if (state.idle > call.Time()) return ShotgunControlResult::Deferred;
     state.reloadStage = 2;
-    if (!call.Emit(ShotgunControlEventKind::ViewAnimation, 3) ||
+    if (!call.Emit(ShotgunControlEventKind::ViewAnimation, 3, state.reloadTimeScale) ||
         !call.Emit(ShotgunControlEventKind::PlayerReloadInsert)) return call.result;
     state.playerAnimationDeadline = call.Time() + 1.F;
-    state.insertDeadline = After(call.Time(), .6);
-    state.idle = After(call.Time(), .65);
-    if (!call.Emit(ShotgunControlEventKind::ScheduleShellInsert, 0, .33F)) return call.result;
+    state.insertDeadline = After(call.Time(), .6 * state.reloadTimeScale);
+    state.idle = After(call.Time(), .65 * state.reloadTimeScale);
+    if (!call.Emit(ShotgunControlEventKind::ScheduleShellInsert, 0, .33F * state.reloadTimeScale)) return call.result;
     return ShotgunControlResult::Applied;
 }
 
-void InsertShotgunShell(ShotgunActionState& state) noexcept
+void InsertShotgunShell(ShotgunActionState& state, bool freeReload) noexcept
 {
+    state.inserted = true;
     state.clip = std::bit_cast<std::int32_t>(std::uint32_t(state.clip) + 1U);
-    state.reserve = std::bit_cast<std::int32_t>(std::uint32_t(state.reserve) - 1U);
+    if (!freeReload) state.reserve = std::bit_cast<std::int32_t>(std::uint32_t(state.reserve) - 1U);
     state.reloadStage = 1;
 }
 
@@ -96,27 +102,28 @@ ShotgunControlResult AdvanceShotgunReload(ShotgunActionState& state, const Shotg
     const float now = call.Time();
     if (!std::isfinite(now) || !std::isfinite(state.idle)) return ShotgunControlResult::InvalidInput;
     if (!(now > state.idle) || !state.reloadStage) return ShotgunControlResult::Deferred;
-    if (!state.reloadAbort && state.clip != host.capacity && state.reserve) return StartShotgunReload(state, host);
+    if (!state.reloadAbort && state.clip != host.capacity && (state.reserve || host.freeReload)) return StartShotgunReload(state, host);
     if (state.emptyStart)
     {
-        if (!call.Emit(ShotgunControlEventKind::ViewAnimation, 5)) return call.result;
-        state.primary = After(call.Time(), .6);
+        if (!call.Emit(ShotgunControlEventKind::ViewAnimation, 5, state.reloadTimeScale)) return call.result;
+        state.primary = After(call.Time(), .6 * state.reloadTimeScale);
         if (!call.Emit(ShotgunControlEventKind::PlayerReloadEndEmpty)) return call.result;
     }
     else if (!state.reloadAbort)
     {
         // The completed loaded path reverses the other two callback orders.
         if (!call.Emit(ShotgunControlEventKind::PlayerReloadEndLoaded) ||
-            !call.Emit(ShotgunControlEventKind::ViewAnimation, 4)) return call.result;
-        state.primary = After(call.Time(), .5);
+            !call.Emit(ShotgunControlEventKind::ViewAnimation, 4, state.reloadTimeScale)) return call.result;
+        state.primary = After(call.Time(), .5 * state.reloadTimeScale);
     }
     else
     {
-        if (!call.Emit(ShotgunControlEventKind::ViewAnimation, 4)) return call.result;
-        state.primary = After(call.Time(), .5);
+        if (!call.Emit(ShotgunControlEventKind::ViewAnimation, 4, state.reloadTimeScale)) return call.result;
+        state.primary = After(call.Time(), .5 * state.reloadTimeScale);
         if (!call.Emit(ShotgunControlEventKind::PlayerReloadEndAbort)) return call.result;
     }
     state.action = state.emptyStart = state.reloadStage = 0;
+    state.inserted = false;
     state.idle = call.Time() + 1.F;
     state.reloadAbort = 0;
     return ShotgunControlResult::Applied;

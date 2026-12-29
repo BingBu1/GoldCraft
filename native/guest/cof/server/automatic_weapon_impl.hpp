@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "precompiled.h"
+#include "../../../csol/server/ammo_enchant_weapon.h"
+#include "../../../csol/server/ammo_enchant.h"
 #include "../../../csol/server/weapons/ammo_registry.h"
+#include "../../../csol/server/custom/weapon_mastery.h"
 #include "inventory_recovery.hpp"
 #include "automatic_weapon.hpp"
 #include "../mp5_primary.hpp"
@@ -720,9 +723,14 @@ void AutomaticWeapon<Weapon>::Reload()
 {
     TMPOwnerFrame frame{};if(!Check(frame))return;
     ActionBridge bridge{this,lease_};bridge.lease.active=true;
-    const auto result=StartAutomaticMagazineReload(Weapon,action_,gpGlobals->time,prepared_.sequences,ActionHost(bridge));
+    const float timeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+    const CSOLMasteryReloadAnimation presentation(*this, timeScale);
+    const bool wasLoading = action_.loading;
+    const auto result=StartAutomaticMagazineReload(Weapon,action_,gpGlobals->time,prepared_.sequences,ActionHost(bridge),
+        timeScale, CSOL_FreeReload(*this));
     if(!Current(&bridge.lease))return;
     WriteAmmo();MirrorTimers(true);SetResult(result);
+    if (!wasLoading && action_.loading) CSOL_EnchantReloadStart(*this);
 }
 template<LongGun Weapon>
 void AutomaticWeapon<Weapon>::SecondaryAttack()
@@ -753,6 +761,7 @@ void AutomaticWeapon<Weapon>::DelayedMelee()
     if (gpGlobals->time < pev->nextthink) { status_ = TMPStatus::Ineligible; return; }
     meleePending_ = false; SetThink(nullptr); pev->nextthink = 0;
     Lease l = lease_; l.active = true;
+    const CSOLMasteryWeaponAction mastery(*this, true);
     const auto result = PistolWeaponMelee(*m_pPlayer,
         {frame.meleeDamage, frame.quietAudio, MeleeWorld::Multiplayer}, prepared_.melee, {Current, &l});
     if (!Current(const_cast<Lease*>(&l))) return;
@@ -884,6 +893,8 @@ void AutomaticWeapon<Weapon>::PrimaryAttack()
             [](void* p) noexcept{auto& b=*static_cast<Bridge*>(p);b.Sync();return b.item.AutomaticSound(true,b.frame);}};
         const auto result=MP5PrimaryAttack(state,request,host);
         if(!Current(&lease))return;
+        if (result == MP5PrimaryResult::Fired)
+            CSOL_MasteryScaleGuestShot(*this, now, state.action.primary);
         bridge.Sync();
         status_=result==MP5PrimaryResult::Fired||result==MP5PrimaryResult::Empty||result==MP5PrimaryResult::ReloadRequested?
             TMPStatus::Applied:result==MP5PrimaryResult::Ineligible?TMPStatus::Ineligible:
@@ -938,11 +949,13 @@ void AutomaticWeapon<Weapon>::PrimaryAttack()
     const auto result=FirePistolBallistics(*m_pPlayer,shot,prepared_.ballistics,{Current,&lease});
     if(!Current(&lease))return;
     if(result.status!=BallisticsStatus::Fired){status_=TMPStatus::Cancelled;return;}
+    if (csol::scenario::enchant::Enabled()) ReadAmmo();
     action_.idle=now+1.F;TMPEvent shotState{TMPEffect::ShotState};shotState.a=1;
     if(!Emit(shotState)||!AutomaticSound(true,frame))return;
     TMPEvent latch{TMPEffect::ShotLatch};latch.value=1;latch.a=AddDouble(now,.2);if(!Emit(latch))return;
     action_.primary=AddDouble(now,.07);action_.secondary=now+1.F;
     if(action_.clip<=0)action_.primary=now+1.F;
+    CSOL_MasteryScaleGuestShot(*this, now, action_.primary);
     MirrorTimers(true);status_=TMPStatus::Applied;
 }
 
@@ -1028,15 +1041,21 @@ void AutomaticWeapon<Weapon>::ItemPostFrame()
     {
         MagazineReload reload{action_.clip,action_.reserve,action_.ownerAttack,true};
         ActionBridge bridge{this,lease_};bridge.lease.active=true;
-        CommitMagazineReload(reload,30,0,now,ReloadCommitted,&bridge);
+        const auto committed = CommitMagazineReload(reload,30,0,now,ReloadCommitted,&bridge, CSOL_FreeReload(*this));
         if(!Current(&bridge.lease)||bridge.callbackFailed)return;
         action_.clip=reload.clip;action_.reserve=reload.reserve;action_.loading=reload.loading;WriteAmmo();
+        if (committed.rounds > 0)
+        {
+            CSOL_EnchantReloadEnd(*this);
+            if (!Current(&bridge.lease)) return;
+        }
     }
     const unsigned buttons=m_pPlayer->pev->button;
     const bool allowed=frame.activityBlock<=0&&m_pPlayer->pev->movetype!=5;
     if((buttons&0x800u)&&frame.activityBlock<=0&&action_.secondary<=now)
     {if(allowed){if(!Emit({TMPEffect::InventoryChanged}))return;SecondaryAttack();}}
-    else if (allowed && EmptyReloadReady(action_, now))
+    else if (allowed && EmptyReloadReady(action_, now,
+        !action_.clip && !action_.reserve && CSOL_FreeReload(*this)))
     {
         m_fFireOnEmpty = 0;
         if (!action_.pendingReload) Reload();

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../../../csol/server/ammo_enchant_weapon.h"
+#include "../../../csol/server/ammo_enchant.h"
 #include "../../../csol/server/weapons/ammo_registry.h"
+#include "../../../csol/server/custom/weapon_mastery.h"
 #include "inventory_recovery.hpp"
 #include "g43_weapon.hpp"
 #include "player_think.hpp"
@@ -687,9 +690,14 @@ void G43Weapon::Reload()
 {
     G43OwnerFrame frame{}; if (!Check(frame)) return;
     ActionBridge bridge{this, lease_}; bridge.lease.active = true;
-    const auto result = StartG43MagazineReload(action_, prepared_.sequences, ControlHost(bridge));
+    const float timeScale = CSOL_MasteryReloadTime(*this, 1.0f);
+    const CSOLMasteryReloadAnimation presentation(*this, timeScale);
+    const bool wasLoading = action_.loading;
+    const auto result = StartG43MagazineReload(action_, prepared_.sequences, ControlHost(bridge),
+        timeScale, CSOL_FreeReload(*this));
     if (!Current(&bridge.lease)) return;
     WriteAmmo(); MirrorTimers(true); SetResult(result);
+    if (!wasLoading && action_.loading) CSOL_EnchantReloadStart(*this);
 }
 void G43Weapon::SecondaryAttack()
 {
@@ -845,7 +853,16 @@ void G43Weapon::PrimaryAttack()
                 FireCSRifleBallistics(*b.item.m_pPlayer,shot,b.item.prepared_.ballistics,{Current,&b.lease},
                     b.item.prepared_.csPenetration,CSRifleMaterial::Rifle762):
                 FirePistolBallistics(*b.item.m_pPlayer,shot,b.item.prepared_.ballistics,{Current,&b.lease});
-            return Current(&b.lease)&&result.status==BallisticsStatus::Fired;
+            if (!Current(&b.lease) || result.status != BallisticsStatus::Fired) return false;
+            if (csol::scenario::enchant::Enabled())
+            {
+                // Sync() below mirrors the action back into the actual gun.
+                // Preserve rounds the hit or kill callback just returned.
+                b.item.ReadAmmo();
+                b.state.action.clip = b.item.action_.clip;
+                b.state.action.reserve = b.item.action_.reserve;
+            }
+            return true;
         },
         [](void* p,G43Vector& out) noexcept
         {
@@ -858,6 +875,8 @@ void G43Weapon::PrimaryAttack()
         }};
     const auto result=G43PrimaryAttack(state,request,host);
     if(!Current(&lease))return;
+    if (result == G43ShotResult::Fired)
+        CSOL_MasteryScaleGuestShot(*this, gpGlobals->time, state.action.primary);
     bridge.Sync();
     status_=result==G43ShotResult::Fired||result==G43ShotResult::Empty||result==G43ShotResult::ReloadRequested?
         G43Status::Applied:result==G43ShotResult::Ineligible?G43Status::Ineligible:
@@ -939,10 +958,15 @@ void G43Weapon::ItemPostFrame()
     {
         MagazineReload reload{action_.clip, action_.reserve, action_.ownerAttack, true};
         ActionBridge commit{this, lease};
-        CommitMagazineReload(reload, 10, 0, gpGlobals->time, ReloadCommitted, &commit);
+        const auto committed = CommitMagazineReload(reload, 10, 0, gpGlobals->time, ReloadCommitted, &commit, CSOL_FreeReload(*this));
         if (!Current(&lease) || commit.callbackFailed) return;
         action_.clip = reload.clip; action_.reserve = reload.reserve; action_.loading = reload.loading;
         WriteAmmo();
+        if (committed.rounds > 0)
+        {
+            CSOL_EnchantReloadEnd(*this);
+            if (!Current(&lease)) return;
+        }
     }
     // This is the shared original1011D9BC segment; its legacy C++ name does
     // not add an M16 mode, burst scheduler, fidget or derived-frame behavior.
@@ -970,7 +994,8 @@ void G43Weapon::ItemPostFrame()
             }
             return Current(&b.lease) && (b.item.status_ == G43Status::Applied || b.item.status_ == G43Status::Ineligible);
         }};
-    const auto dispatched = DispatchM16FrameInput(action_, m_fFireOnEmpty, input);
+    const auto dispatched = DispatchM16FrameInput(action_, m_fFireOnEmpty, input,
+        !action_.clip && !action_.reserve && CSOL_FreeReload(*this));
     if (!Current(&lease)) return;
     status_ = dispatched == M16ControlResult::Applied ? G43Status::Applied :
         dispatched == M16ControlResult::Cancelled ? G43Status::Cancelled :

@@ -162,7 +162,7 @@ public:
     // weapon input path, even while ownerAttack locks ItemPostFrame. Per-player
     // spread transitions are an explicit host multiplayer isolation adaptation.
     void AdvanceOwnerFrame() noexcept override;
-    void Shoot();
+    bool Shoot();
     void ToggleFireMode();
     bool BurstMode() const noexcept { return burst_; }
     bool BurstPending() const noexcept { return burstPending_; }
@@ -189,7 +189,7 @@ private:
         bool (*current)(void*) noexcept {};
         bool active{};
     } lease_;
-    struct ActionBridge { M16Weapon* item; Lease lease; M16ControlState* control{}; bool callbackFailed{}; };
+    struct ActionBridge { M16Weapon* item; Lease lease; M16ControlState* control{}; bool callbackFailed{}, fired{}; };
     static bool Current(void*) noexcept;
     struct WorldLease
     {

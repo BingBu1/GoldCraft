@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include "../ammo_enchant_effects.h"
 #include "wpn_janus1.h"
 #include "weapons.h"
 #include "weapon_slots.h"
@@ -30,6 +31,8 @@ public:
  void Ignite();void Follow();void Impact(CBaseEntity*);
  int DamageWeaponId()const override{return j::Id;}
  EHANDLE weapon,owner;
+ csol::scenario::enchant::fx::Projectile enchant{};
+ Vector launchPoint;
  int spawn{},launchMode{};float radius{};bool exploded{};
  CGameRules* rules{};std::shared_ptr<const CSOLScenarioEntityAccess> access;
  std::shared_ptr<CCSOLScenarioRuntime> runtime;std::uint64_t round{};
@@ -114,6 +117,7 @@ bool CJanus1::Launch(j::Mode mode,const CSOLWeaponCall& call,EHANDLE& launched,E
  const auto damageMode=CSOL_CurrentWeaponDamageMode(CSOL_ZombieMode()?CSOLWeaponDamageMode::Zombie:CSOLWeaponDamageMode::Normal);
  const int damageIndex=damageMode==CSOLWeaponDamageMode::Scenario?2:damageMode==CSOLWeaponDamageMode::Zombie?1:0;
  const int crazy=mode==j::Mode::Crazy;rocket->pev->dmg=j::Damage[damageIndex][crazy];rocket->radius=float(int(j::Radius[damageIndex][crazy]*j::RadiusUnits));
+ rocket->launchPoint=source;
  rocket->pev->origin=source;rocket->pev->owner=m_pPlayer->edict();rocket->pev->velocity=direction*j::ShootPower+velocity;
  rocket->pev->angles=m_pPlayer->pev->v_angle;rocket->Spawn();
  if(handle.Get<CJanus1Rocket>()!=rocket)return false;
@@ -127,7 +131,15 @@ void CJanus1::PrimaryAttack(){const CSOLWeaponCall call(*this);if(!call.Current(
  j::Primary(s,gpGlobals->time,coin,fx);if(fx.playbackAnimation>=0&&!Launch(s.mode,call,launched,contact,blocked))return;if(!call.Current())return;
  if(fx.playbackAnimation<0){Store(s);Apply(fx,call);return;}
  const float primary=s.primary,secondary=s.secondary,idle=s.idle;
+ const int consumed = m_iClip - s.clip;
  s.primary=m_flNextPrimaryAttack;s.secondary=m_flNextSecondaryAttack;s.idle=m_flTimeWeaponIdle;Store(s);
+ if (auto* rocket = launched.Get<CJanus1Rocket>())
+ {
+     const CSOLAmmoEnchantShot shot(m_pPlayer, rocket->launchPoint, this, consumed);
+     if (!call.Current() || launched.Get<CJanus1Rocket>() != rocket) return;
+     rocket->enchant = shot.Capture();
+ }
+ if (!call.Current()) return;
  if(blocked){if(auto* rocket=launched.Get<CJanus1Rocket>())rocket->Impact(contact.Get<CBaseEntity>());if(!call.Current())return;}
  if(!Apply(fx,call))return;
  m_bDelayFire=true;m_pPlayer->m_iWeaponVolume=600;m_pPlayer->m_iExtraSoundTypes=32;m_pPlayer->m_iWeaponFlash=512;
@@ -172,6 +184,7 @@ void CJanus1Rocket::Follow(){const EHANDLE self(this);CSOLScenarioSdkScope scope
  auto* player=owner.Get<CBasePlayer>();if(!player||player->has_disconnected||player->m_iNumSpawns!=spawn){UTIL_Remove(this);return;}pev->nextthink=float(double(gpGlobals->time)+.1);}
 void CJanus1Rocket::Impact(CBaseEntity* other){
  if(exploded||other==owner.Get<CBasePlayer>())return;const EHANDLE self(this);CSOLScenarioSdkScope scope;if(!Current(self,scope))return;
+ const Vector direction = pev->velocity.Normalize();
  exploded=true;SetTouch(nullptr);SetThink(nullptr);pev->solid=SOLID_NOT;pev->effects|=EF_NODRAW;pev->velocity=g_vecZero;
  const EHANDLE contact(other);
  auto* contactMonster=dynamic_cast<CCSOLScenarioMonster*>(other);
@@ -188,6 +201,15 @@ void CJanus1Rocket::Impact(CBaseEntity* other){
   MESSAGE_BEGIN(MSG_BROADCAST,SVC_TEMPENTITY);WRITE_BYTE(TE_EXPLOSION);WRITE_COORD(point.x);WRITE_COORD(point.y);WRITE_COORD(point.z);
   WRITE_SHORT(effect?secondBlastModel:blastModel);WRITE_BYTE(effect?30:25);WRITE_BYTE(30);WRITE_BYTE(TE_EXPLFLAG_NOSOUND);MESSAGE_END();if(!valid())return;}
  EMIT_SOUND_DYN(edict(),CHAN_VOICE,j::ExplosionSound,1,.8f,0,100);if(!valid())return;
+ const CSOLAmmoEnchantShot shot(attacker, launchPoint, enchant);
+ if (contactCurrent())
+ {
+     TraceResult impact{};
+     impact.vecEndPos = center;
+     impact.pHit = other ? other->edict() : nullptr;
+     shot.Trace(other, damage, direction, &impact);
+     if (!valid()) return;
+ }
  // A single broad-phase pass. Each target is borrowed only until its damage
  // callback; a recycled monster pool lease cannot count as the previous hit.
  edict_t* cursor{};

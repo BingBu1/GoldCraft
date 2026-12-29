@@ -2,6 +2,7 @@
 // Trace pipeline adapted from ReGameDLL_CS CBaseEntity::FireBullets3 (GPL-3.0).
 #include "precompiled.h"
 #include "../custom/body_stains.h"
+#include "../ammo_enchant_effects.h"
 #include "skull_ballistics.h"
 #include "../../weapons/m249ex.hpp"
 #include "../../weapons/machineguns.hpp"
@@ -27,6 +28,7 @@ Vector FirePenetratingBullet(CBasePlayer& player, const Vector& initialSource, c
     const float y = UTIL_SharedRandomFloat(seed + 2, -.5f, .5f) + UTIL_SharedRandomFloat(seed + 3, -.5f, .5f);
     const Vector direction = forward + gpGlobals->v_right * (x * spread) + gpGlobals->v_up * (y * spread);
     const CSOLBodyStainShot stainShot(&player, initialSource);
+    const CSOLAmmoEnchantShot enchantShot(&player, initialSource);
     Vector source = initialSource;
     const int initialPenetration = penetration;
     float materialDamage = .5f;
@@ -40,7 +42,11 @@ Vector FirePenetratingBullet(CBasePlayer& player, const Vector& initialSource, c
         Vector end = source + direction * distance;
         TraceResult trace;
         UTIL_TraceLine(source, end, dont_ignore_monsters, player.edict(), &trace);
-        if (trace.flFraction == 1) break;
+        if (trace.flFraction == 1.f)
+        {
+            enchantShot.Trace(nullptr, damage, direction, &trace);
+            break;
+        }
         auto* target = CBaseEntity::Instance(trace.pHit);
         if (!target) break;
         if (TheBots) TheBots->OnEvent(EVENT_BULLET_IMPACT, &player, reinterpret_cast<CBaseEntity*>(&trace.vecEndPos));
@@ -62,6 +68,7 @@ Vector FirePenetratingBullet(CBasePlayer& player, const Vector& initialSource, c
         if (travelled > penetrationDistance) penetration = 0;
         if (!g_ReGameHookchains.m_IsPenetrableEntity.callChain(IsPenetrableEntity_default,
             source, trace.vecEndPos, player.pev, trace.pHit)) penetration = 0;
+        enchantShot.Trace(target, hitDamage, direction, &trace);
         if (trace.iHitgroup == HITGROUP_SHIELD)
         {
             target->HitShield(hitDamage, &trace);
