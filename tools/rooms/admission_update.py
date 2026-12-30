@@ -42,27 +42,31 @@ def client_build(receipt):
 
 
 def compose(publication, public, client):
+    return replace_plugin(publication, public, client, BASE, RELEASE, GAME, CLIENT, OLD_CLIENT)
+
+
+def replace_plugin(publication, public, client, base, version, expected, component, old_hash):
     """The game address, launcher, plug-in order and every other client byte are inherited."""
     original = publication/'manifest.json'
-    check(original.resolve() == original and digest(original) == GAME, 'Expected the signed R15 game publication')
+    check(original.resolve() == original and digest(original) == expected, 'Expected the signed base game publication')
     old = managed.verify(original.read_bytes(), public)
-    check(old['sequence'] == BASE.sequence and old['version'] == BASE.version and
+    check(old['sequence'] == base.sequence and old['version'] == base.version and
           (len(old['files']), len(old['resources']), len(old['plugins'])) == (21, 266, 12) and
-          'GoldCraft.dll' in old['plugins'], 'Unexpected R15 client channel')
+          Path(component).name in old['plugins'], 'Unexpected base client channel')
     current = {r['path']: r for r in old['files']}
-    check(len(current) == 21 and current[CLIENT]['sha256'] == OLD_CLIENT, 'Wrong resource client base')
-    replacement = dict(path=CLIENT, **managed.image(client))
-    check(replacement['sha256'] != OLD_CLIENT, 'Expected a new resource client')
+    check(len(current) == 21 and current[component]['sha256'] == old_hash, 'Wrong client component base')
+    replacement = dict(path=component, **managed.image(client))
+    check(replacement['sha256'] != old_hash, 'Expected a new client component')
     files, sources = [], []
     for row in old['files']:
         check(managed.managed.CORE.fullmatch(row['path']) and '..' not in row['path'], 'Invalid client path')
         source = managed.checked(publication/managed.blob(row), row)
-        if row['path'] == CLIENT:
+        if row['path'] == component:
             source = managed.checked(client, replacement)
             row = replacement
         files.append(row)
         sources.append(dict(row, source=str(source)))
-    release = dict(old, files=files, sequence=RELEASE.sequence, version=RELEASE.version)
+    release = dict(old, files=files, sequence=version.sequence, version=version.version)
     for row in release['resources']:
         body = gzip.decompress(base64.b64decode(row['gzip'], validate=True))
         check(len(body) == row['bytes'] and managed.sha(body) == row['sha256'], 'Signed catalog changed')
@@ -128,6 +132,11 @@ def inventory(args, public):
 def seal(args, files, build):
     public = managed.public_key(files['release-public-key.xml'])
     doc, sources, changes = inventory(args, public)
+    return seal_payload(args, files, build, doc, sources, changes, BASE, RELEASE, RELEASE.accepted[managed.UI])
+
+
+def seal_payload(args, files, build, doc, sources, changes, base, version, ui, *, extra_tools=(), fastdl=0):
+    """Verify the cabinet before applying the room, coin, and rollback installer changes."""
     manifest = (json.dumps(doc, ensure_ascii=False, indent=2) + '\n').encode()
     rows = {row['path']: row for row in doc['files']}
     check(set(sources) == {row['sha256'] for row in rows.values()}, 'Unexpected payload source')
@@ -143,21 +152,23 @@ def seal(args, files, build):
     server = rows[MP]['sha256']
     payload = {'data.cab': cab, 'update-manifest.json': manifest,
                'LauncherChannel.ps1': utf(helper.read_text('utf-8-sig')),
-               'Update-Server.ps1': package.installer(files, manifest, cab, server, RELEASE, map_coins=True)}
+               'Update-Server.ps1': package.installer(files, manifest, cab, server, version, map_coins=True)}
     files.update(payload)
     tools = [Path(__file__), helper, here/'CoinUpgrade.ps1', Path(package.__file__), Path(managed.__file__),
              here/'soul_update.py', ROOT/'tools/client-launcher/managed_release.py', ROOT/'tools/coin-store/schema.py',
              ROOT/'native/csol/server/persistence/sql/002_coin_debit.sql']
-    core, = [row['sha256'] for path, row in rows.items() if path.endswith('/GoldCraft.dll')]
-    receipt = dict(verified=True, release=RELEASE.name, previous=oneclick.SERVER, previousManifest=PREVIOUS,
-                   source=args.source, sequence=RELEASE.sequence, files=len(rows), unique=len(sources), changes=changes,
-                   baseline=len(doc['requiredBaseline']), server=server, host=RELEASE.accepted['RoomHost.exe'],
-                   ui=RELEASE.accepted[managed.UI], link=RELEASE.accepted[managed.LINK], roomProtocol=2,
-                   resourceClient=core, coinUpgrade=True, parts=0, fastdl=0,
+    tools.extend(extra_tools)
+    installed = {row['path']: row for row in doc['files'] + doc['requiredBaseline']}
+    core, = [row['sha256'] for path, row in installed.items() if path.endswith('/GoldCraft.dll')]
+    receipt = dict(verified=True, release=version.name, previous=oneclick.SERVER, previousManifest=version.previous,
+                   source=args.source, sequence=version.sequence, files=len(rows), unique=len(sources), changes=changes,
+                   baseline=len(doc['requiredBaseline']), server=server, host=version.accepted['RoomHost.exe'],
+                   ui=ui, link=version.accepted[managed.LINK], roomProtocol=2,
+                   resourceClient=core, coinUpgrade=True, parts=0, fastdl=fastdl,
                    sealed={name: managed.sha(data) for name, data in payload.items()},
                    tools={str(p.relative_to(ROOT)): digest(p) for p in tools})
     if args.delta:
-        receipt['deltaBase'] = BASE.name
+        receipt['deltaBase'] = base.name
     put(build/'sealed.json', (json.dumps(receipt, indent=2) + '\n').encode())
     return receipt
 
