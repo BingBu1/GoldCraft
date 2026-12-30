@@ -1460,8 +1460,12 @@ EnchantItem(menu, const text[], const key[], bool:enabled = true)
         menu_additem(menu, text, key);
         return;
     }
-    if (g_EnchantDisabled < 0) g_EnchantDisabled = menu_makecallback("EnchantDisabled");
-    menu_additem(menu, text, "-", 0, g_EnchantDisabled);
+    // newmenus.cpp skips MPROP_NUMBER_COLOR for disabled entries.
+    // A numbered text slot has no key bit, but still counts for paging.
+    // The only multi-page caller uses six previews and a return key.
+    new line[192];
+    formatex(line, charsmax(line), "      \d%d. %s\w", 1 + menu_items(menu) % (GALLERY_ROWS + 1), text);
+    menu_addtext2(menu, line);
 }
 
 bool:EnchantUser(id, userid)
@@ -1478,7 +1482,13 @@ EnchantEntryItem(id, menu, const balance[])
     if (data[EPending]) copy(label, charsmax(label), "弹药附魔    正在结算");
     else if (!balance[0]) copy(label, charsmax(label), "弹药附魔    余额同步中");
     else formatex(label, charsmax(label), "弹药附魔    余额 %s 金币", balance);
-    EnchantItem(menu, label, "e", !data[EPending] && balance[0] != 0);
+    if (!data[EPending] && balance[0]) menu_additem(menu, label, "e");
+    else
+    {
+        // The player menu uses its own numbering and indentation.
+        if (g_EnchantDisabled < 0) g_EnchantDisabled = menu_makecallback("EnchantDisabled");
+        menu_additem(menu, label, "-", 0, g_EnchantDisabled);
+    }
 }
 
 // Keep the wallet's decimal string intact, including balances above INT_MAX.
@@ -1513,9 +1523,9 @@ EnchantTitle(menu, hand, const subject[], const balance[], tickets)
 {
     new title[160];
     if (balance[0])
-        formatex(title, charsmax(title), "%s    %s^n余额 %s 金币    晶核突破券 %d", g_EnchantHands[hand], subject, balance, tickets);
+        formatex(title, charsmax(title), "%s    %s    余额 %s 金币    晶核突破券 %d^n", g_EnchantHands[hand], subject, balance, tickets);
     else
-        formatex(title, charsmax(title), "%s    %s^n余额同步中    晶核突破券 %d", g_EnchantHands[hand], subject, tickets);
+        formatex(title, charsmax(title), "%s    %s    余额同步中    晶核突破券 %d^n", g_EnchantHands[hand], subject, tickets);
     menu_setprop(menu, MPROP_TITLE, title);
 }
 
@@ -1548,13 +1558,15 @@ BuildEnchantDetails(menu, hand, const data[CsolEnchantState])
     EnchantSummary(data, summary, charsmax(summary));
     new enchant = data[EId], branch = data[EBranch];
     if (!enchant)
-        formatex(title, charsmax(title), "%s    尚未附魔^n同槽换枪可继承附魔和等级", g_EnchantHands[hand]);
-    else if (branch)
-        formatex(title, charsmax(title), "%s    附魔详情^n%s^n%s^n%s", g_EnchantHands[hand], summary,
-            g_EnchantEffects[enchant], branch == 1 ? g_EnchantA[enchant] : g_EnchantB[enchant]);
+        formatex(title, charsmax(title), "%s    尚未附魔    同槽换枪可继承附魔和等级^n", g_EnchantHands[hand]);
     else
-        formatex(title, charsmax(title), "%s    附魔详情^n%s^n%s", g_EnchantHands[hand], summary, g_EnchantEffects[enchant]);
-    if (enchant) add(title, charsmax(title), "^n附加伤害取决于附魔等级和目标血量");
+    {
+        // A five-line title centers the money display on line three.
+        formatex(title, charsmax(title), "%s    附魔详情    %s^n%s^n^n", g_EnchantHands[hand], summary,
+            g_EnchantEffects[enchant]);
+        if (branch) add(title, charsmax(title), branch == 1 ? g_EnchantA[enchant] : g_EnchantB[enchant]);
+        add(title, charsmax(title), "^n附加伤害取决于附魔等级和目标血量");
+    }
     menu_setprop(menu, MPROP_TITLE, title);
     formatex(label, charsmax(label), "查看%s", g_EnchantHands[3-hand]);
     menu_additem(menu, label, "other");
@@ -1586,7 +1598,7 @@ BuildEnchantPacks(menu, hand, const data[CsolEnchantState], const balance[], boo
 BuildEnchantOffers(menu, hand, const data[CsolEnchantState], const balance[])
 {
     new title[180], name[48], label[160], key[4];
-    formatex(title, charsmax(title), "%s    %s    三选一^n余额 %s 金币    已重随 %d 次^n关闭后保留本次候选",
+    formatex(title, charsmax(title), "%s    %s    三选一    余额 %s 金币    已重随 %d 次^n^n关闭后保留本次候选",
         g_EnchantHands[hand], g_EnchantPacks[data[EPack]], balance[0] ? balance : "同步中", data[ERerolls]);
     menu_setprop(menu, MPROP_TITLE, title);
     for (new i = 0; i < 3; i++)
@@ -1615,7 +1627,7 @@ BuildEnchantUpgrade(menu, hand, const data[CsolEnchantState], const balance[], b
     EnchantSummary(data, summary, charsmax(summary));
     if (data[ELevel] >= 3)
     {
-        formatex(title, charsmax(title), "%s    选择觉醒分支^n%s^n%s", g_EnchantHands[hand], summary, payment);
+        formatex(title, charsmax(title), "%s    选择觉醒分支    %s^n^n%s", g_EnchantHands[hand], summary, payment);
         for (new i = 1; i <= 2; i++)
         {
             if (!csol_enchant_label(enchant, i, branch, charsmax(branch))) continue;
@@ -1626,7 +1638,7 @@ BuildEnchantUpgrade(menu, hand, const data[CsolEnchantState], const balance[], b
     }
     else
     {
-        formatex(title, charsmax(title), "%s    槽位升级^n%s^n按当前经验计价    余额 %s 金币", g_EnchantHands[hand], summary,
+        formatex(title, charsmax(title), "%s    槽位升级    %s^n^n按当前经验计价    余额 %s 金币", g_EnchantHands[hand], summary,
             balance[0] ? balance : "同步中");
         formatex(label, charsmax(label), "升至 %s    %s", g_EnchantLevels[data[ELevel]+1], payment);
         EnchantItem(menu, label, "level", payable);
@@ -1752,6 +1764,8 @@ EnchantKeys(menu, page)
     // A single seven-row AMXX page reserves keys 8/9 and puts Exit on 0.
     // All eight admin actions stay on one page. With pagination disabled,
     // MEXIT_FORCE follows the final item, so reserve key 9 as a blank.
+    // Reserve title space for account money and inset keys past the buy icon.
+    menu_setprop(menu, MPROP_NUMBER_COLOR, "      \r");
     menu_setprop(menu, MPROP_PERPAGE, page == EnchantAdmin ? 0 : 7);
     if (page == EnchantAdmin) menu_addblank2(menu);
     menu_setprop(menu, MPROP_EXIT, MEXIT_FORCE);
@@ -1887,7 +1901,7 @@ ShowEnchantPreview(id, userid, hand, const data[CsolEnchantState], from, index, 
     g_PreviewIndex[id] = index;
     g_PreviewMode[id] = mode;
     // Keep the left-side controls short, leaving the center of the view clear.
-    formatex(title, charsmax(title), "%s  %d/%d    %s^n%s%s", offers ? "候选" : "预览",
+    formatex(title, charsmax(title), "%s  %d/%d    %s    %s^n%s", offers ? "候选" : "预览",
         index, count, name, g_EnchantEffects[enchant], retry ? "^n暂未播放，请稍后重试" : "");
     menu_setprop(menu, MPROP_TITLE, title);
     menu_additem(menu, "只看特效", "visual");

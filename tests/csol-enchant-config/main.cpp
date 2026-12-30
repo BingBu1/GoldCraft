@@ -249,6 +249,44 @@ void HotReads()
     std::cout << "read_iterations=500000 allocations=" << used << " micros=" << elapsed << " checksum=" << sum << "\n";
 }
 
+void PreviousCatalog(const fs::path& base)
+{
+    const auto game = base / "previous-catalog";
+    const auto file = Target(game);
+    fs::create_directories(file.parent_path());
+    // An operator can keep the old 24 entries and override prices and switches.
+    std::string old = R"({"version":1,"enabled":true,"glint":false,)"
+                      R"("economy":{"pack_prices":[41,43,53]},"enchants":{)";
+    for (int id = 1; id <= 24; ++id)
+    {
+        if (id > 1) old += ',';
+        old += '"';
+        old += Key(id);
+        old += id == 24 ? R"(":{"enabled":false})" : R"(":{"enabled":true})";
+    }
+    old += "}}";
+    Write(file, old);
+    Config expected;
+    expected.glint = false;
+    expected.prices = {41, 43, 53};
+    expected.entries[24].enabled = false;
+    std::string error;
+    Check(OpenConfig(game, error) && Settings() == expected && Read(file) == old,
+          "opening the previous catalog inherits the new entry without rewriting the file");
+    const auto& laser = Settings().entries[25];
+    Check(std::string_view(Key(25)) == "laser_round" && laser.enabled && laser.pack == 2 &&
+          Settings().effects.laser.a_damage == .5f && Settings().effects.laser.b_hits == 5,
+          "laser round has its arsenal pack and both awakening parameters");
+    Check(SaveSwitches(ConfigRevision(), true, true) && Wait(error) == SaveResult::Saved,
+          "switches on the old catalog remain editable");
+    CloseConfig();
+    expected.glint = true;
+    Check(OpenConfig(game, error) && Settings() == expected &&
+          Read(file).find("laser_round") == std::string::npos,
+          "reopen inherits laser defaults and preserves prior custom overrides");
+    CloseConfig();
+}
+
 void Persistence(const fs::path& base)
 {
     std::string error;
@@ -389,6 +427,7 @@ int main(int argc, char** argv)
         Check(!fs::exists(base) && fs::create_directory(base), "fresh fixture required");
         Grammar();
         Persistence(base);
+        PreviousCatalog(base);
         std::cout << "checks=" << checks << " failures=0\n";
         return 0;
     }
