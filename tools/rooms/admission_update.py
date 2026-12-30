@@ -135,7 +135,7 @@ def seal(args, files, build):
     return seal_payload(args, files, build, doc, sources, changes, BASE, RELEASE, RELEASE.accepted[managed.UI])
 
 
-def seal_payload(args, files, build, doc, sources, changes, base, version, ui, *, extra_tools=(), fastdl=0):
+def seal_payload(args, files, build, doc, sources, changes, base, version, ui, *, extra_tools=(), fastdl=0, room_protocol=2):
     """Verify the cabinet before applying the room, coin, and rollback installer changes."""
     manifest = (json.dumps(doc, ensure_ascii=False, indent=2) + '\n').encode()
     rows = {row['path']: row for row in doc['files']}
@@ -166,7 +166,7 @@ def seal_payload(args, files, build, doc, sources, changes, base, version, ui, *
     receipt = dict(verified=True, release=version.name, previous=oneclick.SERVER, previousManifest=version.previous,
                    source=args.source, sequence=version.sequence, files=len(rows), unique=len(sources), changes=changes,
                    baseline=len(doc['requiredBaseline']), server=server, host=version.accepted['RoomHost.exe'],
-                   ui=ui, link=version.accepted[managed.LINK], roomProtocol=2,
+                   ui=ui, link=version.accepted[managed.LINK], roomProtocol=room_protocol,
                    resourceClient=core, coinUpgrade=True, parts=0, fastdl=fastdl,
                    sealed={name: managed.sha(data) for name, data in payload.items()},
                    tools={str(p.relative_to(ROOT)): digest(p) for p in tools})
