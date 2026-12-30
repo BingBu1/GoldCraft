@@ -58,8 +58,11 @@ public RequestVote(id)
     {
         new active, pending, maximum, mapId;
         if (csol_scenario_difficulty_info(active, pending, maximum, mapId) &&
-            mapId > 0 && !active && !pending && !maximum)
-            client_print(id, print_chat, "[难度投票] 经典难度由地图决定，无法投票改档。");
+            mapId > 0 && !maximum && active == pending && active >= 0 && active < sizeof g_DifficultyNames)
+        {
+            if (active) client_print(id, print_chat, "[难度投票] 本挑战固定为%s，无法投票改档。", g_DifficultyNames[active]);
+            else client_print(id, print_chat, "[难度投票] 经典难度由地图决定，无法投票改档。");
+        }
         else
             client_print(id, print_chat, "[难度投票] 当前地图的难度尚未就绪。");
     }

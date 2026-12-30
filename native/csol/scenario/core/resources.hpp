@@ -15,7 +15,8 @@ bool ReadMapTriggerResource(std::span<const std::byte> encoded, TriggerVolumes& 
 // encrypted input explicitly; there is no reliable format magic to autodetect.
 // Decode a private copy, trim only terminal NUL padding, then validate the CSV.
 // Failure preserves both the original bytes and the previously loaded table.
-bool ReadWaveResource(std::span<const std::byte> encoded, WaveTable& output, ConfigError& error);
+bool ReadWaveResource(std::span<const std::byte> encoded, WaveTable& output, ConfigError& error,
+    std::string_view mapName = {});
 bool ReadRoundResource(std::span<const std::byte> encoded, RoundTable& output, ConfigError& error);
 // Explicit original service mode for MP1138E0C0's physical row/column layout.
 // It is not the scenario subtype. Keep the named-column entry above unchanged.

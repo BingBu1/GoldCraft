@@ -13,6 +13,14 @@ struct SurvivalMapVariant
     const char* tableName;
     int mapId;
     const char* bsp;
+    // Host challenges retain their own ballot identity. A source table
+    // may be shared without changing the physical map or its other tickets.
+    const char* source{};
+    std::uint8_t grade{}, sourceRounds{}, firstRound{}, rounds{};
+    constexpr const char* Tables() const { return source ? source : tableName; }
+    // The live city wave table has the same rows in the same order, except
+    // for nine rows pointing to absent monster spawns 36 and 37.
+    constexpr const char* Waves() const { return grade && mapId == 74 ? bsp : Tables(); }
 };
 
 inline constexpr SurvivalMapVariant ClassicSurvivalMaps[]{
@@ -32,6 +40,31 @@ inline constexpr SurvivalMapVariant LegacyDifficultyMaps[]{
     {16080, "zs_2gate_hard",    75, "zs_2gate"},
 };
 
+// Modern-only host schedules. firstRound is one-based in the source.
+inline constexpr SurvivalMapVariant ChallengeMaps[]{
+    {60201, "zs_lostcitythirty",     74, "zs_lostcity", "zs_lostcity_classic", 5, 50,  1, 30},
+    {60202, "zs_lostcitythirtyhard", 74, "zs_lostcity", "zs_lostcity_classic", 6, 50, 11, 30},
+    {60203, "zs_2gatehardagain",     75, "zs_2gate",    "zs_2gate_hard",       6, 20,  1, 20},
+    {60204, "zs_trapmax",            76, "zs_trap",     "zs_trap_classic",     4, 50,  1, 50},
+    {60205, "zs_trapagain",          76, "zs_trap",     "zs_trap_classic",     5, 50,  1, 50},
+    {60206, "zs_lastcluemax",        77, "zs_lastclue", "zs_lastclue",         6,  2,  1,  2},
+    {60207, "zs_chaosmax",           85, "zs_chaos",    "zs_chaos",            6,  7,  1,  7},
+    {60208, "zs_deadend_max",        98, "zs_deadend",  "zs_deadend",          6,  2,  1,  2},
+};
+
+constexpr const SurvivalMapVariant* FindChallenge(int ticket)
+{
+    for (const auto& map : ChallengeMaps)
+        if (map.voteId == ticket) return &map;
+    return nullptr;
+}
+
+constexpr std::uint16_t TicketGrade(int ticket, std::uint16_t requested)
+{
+    const auto* challenge = FindChallenge(ticket);
+    return challenge ? challenge->grade : requested;
+}
+
 constexpr bool IsLegacyDifficultyVoteId(int voteId)
 {
     for (const auto& map : LegacyDifficultyMaps)
@@ -45,6 +78,6 @@ constexpr const SurvivalMapVariant* FindSurvivalMapVariant(int voteId)
         if (map.voteId == voteId) return &map;
     for (const auto& map : LegacyDifficultyMaps)
         if (map.voteId == voteId) return &map;
-    return nullptr;
+    return FindChallenge(voteId);
 }
 }

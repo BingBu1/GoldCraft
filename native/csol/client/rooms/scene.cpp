@@ -165,9 +165,9 @@ void Artwork::Prepare(HMODULE module) {
             theme.cardLabel.x!=10 || theme.cardLabel.y!=105 || theme.cardLabel.w!=170 ||
             theme.maps.size()!=maps.size()) throw std::runtime_error("unexpected lobby catalog layout");
 
-        auto names=vote::Resources(theme,vote::EventPresentationResource);
+        auto names=vote::Resources(theme,vote::ChallengePresentationResource);
         std::erase_if(names,[](const auto& name){return !name.ends_with(".tga");});
-        std::array<Picture,68> images{};
+        std::array<Picture,VoteTextures> images{};
         if (names.size()!=images.size()) throw std::runtime_error("incomplete room texture set");
         for (unsigned i=0;i<images.size();++i) images[i]=Upload(DecodeTGA(Resource(module,2200+i)));
         auto find=[&](const MenuTexture& part) {

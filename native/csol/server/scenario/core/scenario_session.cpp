@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_session.h"
+#include "../../../scenario/core/classic_survival.hpp"
 #include "../../game_mode.h"
 #include <cstdlib>
 #include "../special/scp682.h"
@@ -17,6 +18,7 @@
 #include "../../../scenario/core/classic_upgrades.hpp"
 #include "../monsters/scenario_monster_resources.h"
 #include "../../../scenario/bosses/oberon_hint.hpp"
+#include "../bosses/scenario_angra_resources.h"
 #include "../bosses/scenario_oberon_resources.h"
 #include "../bosses/scenario_light_zombie.h"
 #include "../bosses/scenario_light_zombie_bomb.h"
@@ -80,6 +82,7 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     m_error = {};
     m_scope = scope;
     if (!m_map.BeginMap(profile, mapName)) return Fail(m_map.Error());
+    difficulty = csol::scenario::TicketGrade(m_map.LoadedTicket().value_or(0), difficulty);
     const bool classic = profile == csol::scenario::RulesProfile::Classic;
     // NextMapSession: settings edits and replay never repin this map's policy.
     const auto customSettings = CSOL_CustomSettings();
@@ -376,7 +379,13 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
             boomerEffects = true;
             for (const auto* asset : CSOLBoomerEffectAssets) modelPaths.emplace(asset);
         }
-        if (types.rows[row].id == csol::scenario::teddy::TypeId)
+        if (types.rows[row].id == csol::scenario::angra::Record)
+        {
+            for (const auto* path : CSOLAngraAssets) modelPaths.emplace(path);
+            for (const auto* sound : CSOLAngraSounds) modelPaths.emplace(std::string("sound/") + sound);
+        }
+        if (types.rows[row].id == csol::scenario::angra::Record ||
+            types.rows[row].id == csol::scenario::teddy::TypeId)
         {
             for (const auto* model : CSOLTentaclePrecacheModels) modelPaths.emplace(model);
             modelPaths.emplace(CSOLTeddyTentacleModels[3]);
@@ -718,6 +727,7 @@ std::unique_ptr<CCSOLScenarioReplaySettings> CCSOLScenarioSession::PrepareReplay
 {
     error = {};
     const auto* tables = m_map.Tables();
+    difficulty = csol::scenario::TicketGrade(m_map.LoadedTicket().value_or(0), difficulty);
     if (Busy() || !m_map.EntityAccessAllowed() || m_state != CSOLScenarioSessionState::Active ||
         m_scope != CSOLScenarioResourceScope::Combat || !m_players || !m_upgradeServices ||
         !tables || !tables->difficultyLimit || difficulty < 1 || difficulty > *tables->difficultyLimit)

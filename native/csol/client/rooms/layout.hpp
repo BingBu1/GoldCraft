@@ -263,8 +263,10 @@ struct MapPicker {
         if (!active || candidate>=grades.size() || !grades[candidate] ||
             std::find(scroll.order.begin(),scroll.order.begin()+scroll.count,candidate)==scroll.order.begin()+scroll.count)
             return false;
+        const auto next=bing::rooms::SelectGrade(grades,candidate,grade);
+        if (!next) return false;
         map=candidate;
-        grade=std::clamp(grade,1u,unsigned(grades[map]));
+        grade=next;
         active=false;
         return true;
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host.hpp"
 #include "../csol/scenario/core/classic_maps.hpp"
+#include "../csol/scenario/core/map_support.hpp"
 #include "../csol/scenario/core/classic_upgrades.hpp"
 #include "../csol/scenario/core/map_catalog.hpp"
 #include "../csol/scenario/core/classic_survival.hpp"
@@ -91,6 +92,18 @@ Grades Catalog(const fs::path& game,MapMask& classicMaps) {
         if (row && row->fileName==map.bsp && catalog.DifficultyLimit(id,limit,error) &&
             limit>0 && limit<=7 && Plain(file) && fs::is_regular_file(file) && fs::file_size(file))
             grades[i]=Byte(limit);
+        if (grades[i] && (FixedGrade(i) || id==117)) {
+            const auto has=[&](const char* prefix,const char* stem) {
+                return installed((std::string("maps/zbs_")+prefix+stem+".cso").c_str());
+            };
+            const auto* stem=variant?variant->Tables():map.bsp;
+            const bool pursuit=row->scenarioType==1 || row->scenarioType==4;
+            if (limit<int(FixedGrade(i)) || !HasMapGameplay(map.bsp,row->scenarioType) ||
+                !has("",stem) || !has("wave_",variant?variant->Waves():stem) || !has("zt_",stem) ||
+                (pursuit && (!has("trg_",map.bsp) || !has("sk_",map.bsp))) ||
+                (row->scenarioType==4 && !has("rrr_",map.bsp)) ||
+                (id==117 && (!has("sp_",map.bsp) || !has("map_trg_",map.bsp)))) grades[i]=0;
+        }
         const auto* original=FindClassicMap(map.ticket);
         if (classicReady && original && grades[i] && ClassicFilesPresent(*original,installed))
             classicMaps|=MapMask{1}<<i;

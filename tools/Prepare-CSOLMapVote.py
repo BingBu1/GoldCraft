@@ -22,7 +22,25 @@ spec = importlib.util.spec_from_file_location('character_menu_exporter',
 kv_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kv_module)
 
-MAX_CHOICES = 20  # map_vote.hpp
+MAX_CHOICES = 29  # map_vote.hpp
+CHALLENGES = (
+    (60201, 'zs_lostcitythirty', '失落之城·深渊', '本服自定义，固定第 5 档（地狱）。\n失落之城第 1 至 30 关，共 30 关。',
+     '72c56650bc2031d767e6a50185199e35514f70904c83a8058b59baf1719fb471'),
+    (60202, 'zs_lostcitythirtyhard', '失落之城·黑暗深渊', '本服自定义，固定第 6 档（炼狱）。\n失落之城第 11 至 40 关，共 30 关。',
+     '72c56650bc2031d767e6a50185199e35514f70904c83a8058b59baf1719fb471'),
+    (60203, 'zs_2gatehardagain', '黑暗之门·噩梦再临', '本服自定义，固定第 6 档（炼狱）。\n黑暗之门噩梦版，共 20 关。',
+     'e1732c50f9abac967bcee014f20d9445eeabbe4fd3cd131f83ab64f01880a861'),
+    (60204, 'zs_trapmax', '地狱围栏·噩梦', '本服自定义，固定第 4 档（噩梦）。\n地狱围栏长关版，共 50 关。',
+     'f3b29395db1de7bf2d57ad7e50a0b57169f561cc103271350d367f21cfd927eb'),
+    (60205, 'zs_trapagain', '地狱围栏·深渊', '本服自定义，固定第 5 档（地狱）。\n地狱围栏长关版，共 50 关。',
+     'f3b29395db1de7bf2d57ad7e50a0b57169f561cc103271350d367f21cfd927eb'),
+    (60206, 'zs_lastcluemax', '异乱之战·噩梦MAX', '本服自定义，固定第 6 档（炼狱）。\n沿用异乱之战的 2 关追击路线。',
+     '74e9a5490d15dd057a95ca1ff509d87510c1fa51fa651662c676ed93cf6805df'),
+    (60207, 'zs_chaosmax', '生化魔方·噩梦MAX', '本服自定义，固定第 6 档（炼狱）。\n沿用生化魔方的 7 关随机路线。',
+     '1095b476d245ddec82c43c05b5215731d92b4621ce1039b37d00cb6a74db6a28'),
+    (60208, 'zs_deadend_max', '穷途末路·噩梦MAX', '本服自定义，固定第 6 档（炼狱）。\n沿用穷途末路的 2 关追击路线。',
+     '10ebdbd91fa947ad59dc7c61f58813d4c46ddd36cdecefa59d0100d9d25071f1'),
+)
 EVENT_MAPS = (
     (60101, 'zs_nightmare_event', 'cso_nightmare_kr', '泰迪熊'),
     (60102, 'zs_nightmare_lightzombie', 'cso_nightmare_lightzombie', '僵尸少女'),
@@ -60,8 +78,12 @@ def main():
                         help='Optional original GameUI round-panels.json evidence cross-check')
     parser.add_argument('--legacy-difficulty-source', type=Path,
                         help='extracted common directory with the original Easy/Hard map art')
+    parser.add_argument('--challenge-source', type=Path,
+                        help='local CS2024 dstrike folder with eight original gfx/maps previews')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    if args.challenge_source and not args.legacy_difficulty_source:
+        parser.error('challenge cards require the previous three catalog tiers')
     source, output = args.source.resolve(), args.output.resolve()
     if output.exists() or not output.is_relative_to(ROOT/'build'):
         raise ValueError('Require a new workspace build output')
@@ -70,6 +92,7 @@ def main():
     if evidence and evidence['binarySha256'] != GAMEUI:
         raise ValueError('This layout requires the analyzed modern GameUI identity')
     generated, inputs = {}, {}
+    challenges = args.challenge_source.resolve() if args.challenge_source else None
 
     def read(name, origin=None):
         folder = origin or source
@@ -77,7 +100,7 @@ def main():
         if not path.is_relative_to(folder):
             raise ValueError('Input path escapes common')
         data = path.read_bytes()
-        key = 'legacy:' + name if origin else name
+        key = ('challenge:' if origin == challenges else 'legacy:') + name if origin else name
         inputs[key] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
         return data
 
@@ -230,6 +253,29 @@ def main():
             raise ValueError('Nightmare selection conflicts with the vote catalog')
         save_menu('models/csol/mapvote_v3.json', event_cards)
         menu['maps'] = event_cards
+        if challenges:
+            cards = list(event_cards)
+            # Two pairs of the supplied thumbnails are byte-identical. Share
+            # their texture IDs without conflating the selections.
+            artwork = {}
+            for identity, name, label, description, digest in CHALLENGES:
+                original = name.removesuffix('_max')
+                tile = image('gfx/maps/' + original + '2_cso', 'map-' + artwork.setdefault(digest, name),
+                             digest, challenges)
+                cards.append(dict(id=identity, map=name, name=label, description=description,
+                                  thumbnail=tile, detail=tile))
+            row = catalog.get(117)
+            if not row or row[2] != 'zs_angra' or translations.get(row[1].lstrip('#').lower()) != '母巢之战[追击]':
+                raise ValueError('Original Angra map identity changed')
+            tile = image('gfx/maps/zs_angra_cso', 'map-zs_angra',
+                         '8d279c6334b190a68f18c39d9c889af44937e44bd06100f9b4b7045ac5527513')
+            cards.append(dict(id=117, map='zs_angra', name='母巢之战·原版',
+                              description=translations['cso_mapinfo_zs_angra'], thumbnail=tile, detail=tile))
+            if (len(cards) != MAX_CHOICES or len({c['id'] for c in cards}) != MAX_CHOICES
+                    or len({c['map'] for c in cards}) != MAX_CHOICES):
+                raise ValueError('Challenge selection conflicts with the vote catalog')
+            save_menu('models/csol/mapvote_v4.json', cards)
+            menu['maps'] = cards
     output.mkdir(parents=True)
     files = []
     for name, data in generated.items():

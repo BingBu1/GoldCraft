@@ -1477,9 +1477,9 @@ public:
             m_runtime->gameplay->Busy() || m_runtime->session->Busy()) return false;
         const auto session = m_runtime->session;
         const auto* tables = session->Map().Tables();
-        std::uint16_t requested{};
-        if (!tables || !tables->mapId || *tables->mapId != mapId ||
-            !CSOL_RequestedScenarioDifficulty(requested)) return false;
+        if (!tables || !tables->mapId || *tables->mapId != mapId) return false;
+        auto requested = csol::scenario::TicketGrade(session->Map().LoadedTicket().value_or(0), 0);
+        if (!requested && !CSOL_RequestedScenarioDifficulty(requested)) return false;
         csol::scenario::ConfigError error;
         auto settings = session->PrepareReplaySettings(requested, error);
         if (!settings) return false;
@@ -4151,7 +4151,8 @@ public:
         const auto& difficulty = session->Difficulty();
         if (!tables || !tables->mapId || !tables->difficultyLimit ||
             difficulty.State() != csol::scenario::DifficultyState::Ready) return false;
-        const int id = room ? session->Map().LoadedTicket().value_or(*tables->mapId) : *tables->mapId;
+        const int ticket = session->Map().LoadedTicket().value_or(*tables->mapId);
+        const int id = room ? ticket : *tables->mapId;
         if (difficulty.Classic())
         {
             // The room protocol carries a separate mode bit. Pawn uses a
@@ -4166,6 +4167,12 @@ public:
         if (maximum < 1 || maximum > 7 || !difficulty.SelectedRow() || difficulty.SelectedRow() > maximum)
             return false;
         std::uint16_t requested{};
+        if (const auto* challenge = csol::scenario::FindChallenge(ticket))
+        {
+            if (difficulty.SelectedRow() != challenge->grade) return false;
+            output = {id, challenge->grade, challenge->grade, room ? maximum : 0};
+            return true;
+        }
         if (!CSOL_RequestedScenarioDifficulty(requested) || requested > maximum) requested = 0;
         output = {id, difficulty.SelectedRow(), requested, maximum};
         return true;

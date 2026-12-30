@@ -473,7 +473,7 @@ ShowPlayerMenu(id)
     menu_additem(menu, "购买系统", "0");
     EnchantEntryItem(id, menu, balance);
     if (Administrator(id)) menu_additem(menu, "管理员菜单", "2");
-    if (g_BallotState >= 0 && get_xvar_num(g_BallotState) == 0 && !ClassicDifficulty())
+    if (g_BallotState >= 0 && get_xvar_num(g_BallotState) == 0 && AdjustableDifficulty())
         menu_additem(menu, "发起难度投票", "v");
     menu_setprop(menu, MPROP_EXITNAME, "关闭");
     menu_display(id, menu);
@@ -773,7 +773,14 @@ ShowFinishMenu(id)
     menu_additem(menu, "通关后切换目标地图");
     menu_additem(menu, "通关后重新挑战本图");
     menu_additem(menu, "查看目标地图设置命令");
-    if (g_MenuMap[id] && !maximum)
+    if (g_MenuMap[id] && !maximum && active)
+    {
+        new gradeText[96];
+        formatex(gradeText, charsmax(gradeText), "挑战难度（固定为%s）", g_DifficultyNames[active]);
+        menu_additem(menu, gradeText);
+        menu_additem(menu, "立即重玩本图（保持挑战难度）");
+    }
+    else if (g_MenuMap[id] && !maximum)
     {
         menu_additem(menu, "经典难度（由地图决定）");
         menu_additem(menu, "立即重玩本图（经典难度）");
@@ -870,7 +877,7 @@ bool:DifficultyInfo(&active, &requested, &maximum, &mapId)
 {
     if (!ScenarioActive() || !csol_scenario_difficulty_info(active, requested, maximum, mapId) || mapId <= 0)
         return false;
-    if (!maximum) return !active && !requested;
+    if (!maximum) return active == requested && active >= 0 && active < sizeof g_DifficultyNames;
     return maximum >= 1 && maximum < sizeof g_DifficultyNames
         && active >= 1 && active <= maximum && requested >= 0 && requested <= maximum;
 }
@@ -878,7 +885,13 @@ bool:DifficultyInfo(&active, &requested, &maximum, &mapId)
 bool:ClassicDifficulty()
 {
     new active, requested, maximum, mapId;
-    return DifficultyInfo(active, requested, maximum, mapId) && !maximum;
+    return DifficultyInfo(active, requested, maximum, mapId) && !maximum && !active;
+}
+
+bool:AdjustableDifficulty()
+{
+    new active, requested, maximum, mapId;
+    return DifficultyInfo(active, requested, maximum, mapId) && maximum > 0;
 }
 
 ShowDifficultyMenu(id)
@@ -892,7 +905,8 @@ ShowDifficultyMenu(id)
     }
     if (!maximum)
     {
-        client_print(id, print_chat, "[大灾变] 经典难度由地图决定。可在房间设置中切换为现代难度。");
+        if (active) client_print(id, print_chat, "[大灾变] 本挑战固定为%s，无法改档。", g_DifficultyNames[active]);
+        else client_print(id, print_chat, "[大灾变] 经典难度由地图决定。可在房间设置中切换为现代难度。");
         ShowFinishMenu(id);
         return;
     }
@@ -951,7 +965,8 @@ public CommandDifficulty(id, level, cid)
     }
     if (!maximum)
     {
-        console_print(id, "本房间为经典难度，按原地图配置运行，无可调整档位。");
+        if (active) console_print(id, "本挑战固定为%s，无法改档。", g_DifficultyNames[active]);
+        else console_print(id, "本房间为经典难度，按原地图配置运行，无可调整档位。");
         return PLUGIN_HANDLED;
     }
     if (read_argc() == 1)
@@ -979,6 +994,13 @@ SubmitReplay(id, mapId)
     {
         console_print(id, "无法重玩：地图状态已改变、难度资源无效或已有重玩请求。");
         if (id) client_print(id, print_chat, "[大灾变] 重玩请求未接受，请重新打开管理菜单。");
+        return;
+    }
+    new active, requested, maximum, currentMap;
+    if (DifficultyInfo(active, requested, maximum, currentMap) && currentMap == mapId && !maximum && active)
+    {
+        log_amx("管理员 %d 请求按挑战难度 %d 重玩地图 %d", id ? get_user_userid(id) : 0, active, mapId);
+        client_print(0, print_chat, "[大灾变] 管理员已请求按固定难度%s重新挑战本图。", g_DifficultyNames[active]);
         return;
     }
     if (ClassicDifficulty())

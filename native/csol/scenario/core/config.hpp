@@ -78,7 +78,8 @@ struct RoundTable
 // These import decoded CSV. Archive selection/decryption and game-state
 // activation belong to the loader, not to this data layer. On failure the last
 // valid output is unchanged; unsupported or malformed fields are reported.
-bool ReadWaves(std::string_view bytes, WaveTable& output, ConfigError& error);
+bool ReadWaves(std::string_view bytes, WaveTable& output, ConfigError& error,
+    std::string_view mapName = {});
 bool ReadRounds(std::string_view bytes, RoundTable& output, ConfigError& error);
 
 // Original MP1138E0C0 uses physical rows and fixed column1, including for the

@@ -187,7 +187,8 @@ bool ReadCsv(std::string_view bytes, CsvDocument& output, ConfigError& error)
     return true;
 }
 
-bool ReadWaves(std::string_view bytes, WaveTable& output, ConfigError& error)
+bool ReadWaves(std::string_view bytes, WaveTable& output, ConfigError& error,
+    std::string_view mapName)
 {
     WaveTable candidate;
     if (!ReadCsv(bytes, candidate.source, error)) return false;
@@ -210,10 +211,15 @@ bool ReadWaves(std::string_view bytes, WaveTable& output, ConfigError& error)
         WaveRow row;
         row.recordIndex = i;
         int interval;
+        // MP 11390496 -> hw 37C15949 (atoi). In the original zs_angra
+        // wave 51, point 5 has a lone grave accent in the end-time cell.
+        // Interpret only that cell as zero, retaining the unmodified CSV.
+        const auto& end = record.fields[columns[3]];
         if (!Integer(record.fields[columns[0]], row.waveId) ||
             !Integer(record.fields[columns[1]], row.spawnPoint) ||
             !TimeInteger(record.fields[columns[2]], row.startTime) ||
-            !TimeInteger(record.fields[columns[3]], row.endTime) ||
+            (!TimeInteger(end, row.endTime) && !(mapName == "zs_angra" &&
+                row.waveId == 51 && row.spawnPoint == 5 && row.startTime == 10 && end == "\x60")) ||
             !TimeInteger(record.fields[columns[4]], interval))
             return Fail(error, record.byteOffset, "invalid wave ID, spawn point or time");
         if (interval < 0 || interval > std::numeric_limits<std::int16_t>::max())

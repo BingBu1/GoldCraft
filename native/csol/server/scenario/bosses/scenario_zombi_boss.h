@@ -18,6 +18,7 @@ public:
         std::shared_ptr<CCSOLScenarioMonsterServices> ordinary);
     bool OwnerCurrent() const override;
     bool RulesSkillStarted(CSOLMonsterSpawnCall&, csol::scenario::ConfigError&) override;
+    csol::scenario::WaveSchedule* BossWaveSchedule() const override;
     const CCSOLScenarioMessages& BossMessages() const override;
     std::shared_ptr<CCSOLScenarioRuntime> Runtime() const;
     std::shared_ptr<CCSOLScenarioMonsterServices> Ordinary() const;
@@ -75,10 +76,17 @@ protected:
     bool Stop(CSOLMonsterSpawnCall&, const StatePtr&);
     bool FindPath(CSOLMonsterSpawnCall&, const StatePtr&);
     bool Effects(CSOLMonsterSpawnCall&, const StatePtr&, const std::shared_ptr<CCSOLScenarioRuntime>&);
+    bool SetSequence(CSOLMonsterSpawnCall&, const StatePtr&, int sequence, bool resetFrame);
+    bool Shake(CSOLMonsterSpawnCall&, const StatePtr&, float amplitude, float frequency, float duration);
+    bool Dust(CSOLMonsterSpawnCall&, const StatePtr&, const Vector& origin, const Vector& size,
+        const Vector& velocity, int random, int model, int flags, int count, float life);
+    bool ResetSkillMotion(CSOLMonsterSpawnCall&, const StatePtr&);
+    virtual bool AfterSelection(CSOLMonsterSpawnCall& call, const StatePtr& state)
+    { return Current(call, state) != nullptr; }
     bool UpdateBehavior(CSOLMonsterSpawnCall&, const StatePtr&, CCSOLOrdinaryMonsterServices&);
     bool UpdateStatusTick(CSOLMonsterSpawnCall&, bool&);
     bool UpdateAmbientAndEffects(CSOLMonsterSpawnCall&, const StatePtr&, CCSOLOrdinaryMonsterServices&);
-    bool UpdatePosition(CSOLMonsterSpawnCall&, const StatePtr&, CCSOLOrdinaryMonsterServices&);
+    virtual bool UpdatePosition(CSOLMonsterSpawnCall&, const StatePtr&, CCSOLOrdinaryMonsterServices&);
     // Original slots a derived Improv class may replace. Defaults are the
     // CZombiBossImprov functions named on each line.
     virtual CSOLBossBeginResult BeginSkill(CSOLMonsterSpawnCall&, const StatePtr&); // v1B4 113E4A40

@@ -8,6 +8,7 @@ namespace csol::scenario::map_vote {
 inline constexpr char PresentationResource[]="models/csol/mapvote_v1.json";
 inline constexpr char ExpandedPresentationResource[]="models/csol/mapvote_v2.json";
 inline constexpr char EventPresentationResource[]="models/csol/mapvote_v3.json";
+inline constexpr char ChallengePresentationResource[]="models/csol/mapvote_v4.json";
 struct MapArtwork {
     std::uint16_t id{};
     std::string mapName,name,description;

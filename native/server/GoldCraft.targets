@@ -116,7 +116,7 @@
       <ObjectFileName>$(IntDir)csol_map_impl_%(Filename).obj</ObjectFileName>
       <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
-    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_zombi_boss.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_teddy_bear.cpp;$(GoldCraftRoot)\native\csol\scenario\bosses\teddy_bear.cpp">
+    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_zombi_boss.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_angra.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_angra_attacks.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_angra_effects.cpp;$(GoldCraftRoot)\native\csol\server\scenario\bosses\scenario_teddy_bear.cpp;$(GoldCraftRoot)\native\csol\scenario\bosses\teddy_bear.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>

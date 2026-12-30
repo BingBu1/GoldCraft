@@ -456,7 +456,7 @@ class LobbyPanel final:public vgui::EditablePanel,private InventoryPanel<Invento
             map_=next;grade_=1;
         } else {
             if (map_==layout::ClassicTicket(modernMap_,v.classicMaps)) map_=modernMap_;
-            grade_=std::clamp(modernGrade_,1u,std::max(1u,unsigned(v.grades[map_])));
+            grade_=SelectGrade(v.grades,map_,modernGrade_);
         }
         classic_=classic;
         RequestFocus();
@@ -489,7 +489,7 @@ class LobbyPanel final:public vgui::EditablePanel,private InventoryPanel<Invento
             unsigned map=layout::TicketCount;
             for (auto index:layout::BallotOrder) if (v.grades[index]) {map=index;break;}
             if (map>=v.grades.size() || !v.grades[map]) {Notice(L"当前没有可用地图。");return;}
-            map_=map;grade_=1;limit_=10;classic_=false;
+            map_=map;grade_=SelectGrade(v.grades,map,1);limit_=10;classic_=false;
             title_->SetText(L"大灾变小队");
         }
         modernMap_=map_;modernGrade_=grade_;
@@ -722,7 +722,7 @@ class LobbyPanel final:public vgui::EditablePanel,private InventoryPanel<Invento
             RequestFocus();
             if (action==Action::Capacity)
                 choices_.Show(Popup::Limit,std::max(1u,unsigned(v.current.count)),MaxMembers,limit_);
-            else if (!classic_) choices_.Show(Popup::Grade,1,v.grades[map_],grade_);
+            else if (!classic_ && !FixedGrade(map_)) choices_.Show(Popup::Grade,1,v.grades[map_],grade_);
             Position();
             break;
         case Action::Transfer:
@@ -1158,7 +1158,10 @@ class LobbyPanel final:public vgui::EditablePanel,private InventoryPanel<Invento
         swprintf_s(text,L"%u 人",limit_);
         Selector(layout::Capacity,text,Popup::Limit);
         if (classic_) Combo(layout::Difficulty,L"地图原始难度",false,false);
-        else Selector(layout::Difficulty,layout::GradeName(grade_),Popup::Grade);
+        else if (FixedGrade(map_)) {
+            swprintf_s(text,L"%ls（固定）",layout::GradeName(grade_));
+            Combo(layout::Difficulty,text,false,false);
+        } else Selector(layout::Difficulty,layout::GradeName(grade_),Popup::Grade);
         const auto p=layout::Protect;
         Check(p.At(0,2,19,19),protect_,Hot(p));
         Label(p.x+23,p.y+11,73,SmallBallotFace,Hot(p)?white:labelText,L"设置密码");

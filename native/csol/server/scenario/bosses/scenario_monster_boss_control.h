@@ -6,6 +6,7 @@
 #include "../../../scenario/bosses/boss_skills.hpp"
 
 class CCSOLScenarioSession;
+namespace csol::scenario { struct WaveSchedule; }
 
 struct CSOLBossControlState
 {
@@ -37,6 +38,7 @@ public:
     // the already-started skill. Never claim an effect was sent on this path.
     virtual bool RulesSkillStarted(CSOLMonsterSpawnCall& call,
         csol::scenario::ConfigError& error) = 0;
+    virtual csol::scenario::WaveSchedule* BossWaveSchedule() const { return nullptr; }
     virtual const CCSOLScenarioMessages& BossMessages() const = 0;
 };
 

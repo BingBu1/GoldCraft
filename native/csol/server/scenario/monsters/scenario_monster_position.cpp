@@ -24,7 +24,8 @@ CCSOLScenarioMonster* Active(CSOLMonsterSpawnCall& call)
     return entity && entity->pev->deadflag != DEAD_DEAD &&
         entity->Pool()->Borrowed(*entity) ? entity : nullptr;
 }
-bool FacePoint(CCSOLScenarioMonster& monster, const Vector& feet,
+}
+bool CSOL_FaceMonsterPoint(CCSOLScenarioMonster& monster, const Vector& feet,
     CSOLMonsterPositionState& state, float deltaTime)
 {
     #pragma clang fp contract(off)
@@ -46,7 +47,6 @@ bool FacePoint(CCSOLScenarioMonster& monster, const Vector& feet,
     monster.pev->angles.y = state.motion.moveYaw = yaw;
     state.motion.turnSide = side;
     return true;
-}
 }
 
 CSOLMonsterPositionResult CSOL_UpdateOrdinaryMonsterPosition(CSOLMonsterSpawnCall& call,
@@ -131,7 +131,7 @@ CSOLMonsterPositionResult CSOL_UpdateOrdinaryMonsterPosition(CSOLMonsterSpawnCal
 
     const Vector feet = owner->pev->origin + Vector(0, 0, appearance.feetZ);
     if (!Finite(feet) || !Finite(state.destination)) return Result::Failed;
-    if (state.faceRequested && (!Finite(state.faceGoal) || !FacePoint(*owner, feet, state, deltaTime)))
+    if (state.faceRequested && (!Finite(state.faceGoal) || !CSOL_FaceMonsterPoint(*owner, feet, state, deltaTime)))
         return Result::Failed;
     const bool climber = owner->Type()->appearance == "zombieclimber";
     if (!(Square3(feet - state.destination) < 400.0f) || state.follower.HasRoute())

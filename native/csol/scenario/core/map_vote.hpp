@@ -12,13 +12,14 @@
 namespace csol::scenario::map_vote
 {
 // GoldCraft's multiplayer policy; these are not inferred CSO constants.
-inline constexpr std::size_t MaxPlayers = 32, MaxChoices = 20;
+inline constexpr std::size_t MaxPlayers = 32, MaxChoices = 29;
 inline constexpr unsigned MinimumSeconds = 10, MaximumSeconds = 120, DefaultSeconds = 20;
 inline constexpr char MessageName[] = "CSOMapVote";
 inline constexpr char CommandName[] = "csol_scenario_vote";
 inline constexpr char ExpandedVoteCommand[] = "csol_scenario_vote_v2";
 inline constexpr char EventVoteCommand[] = "csol_scenario_vote_v3";
-enum class VoteCatalog : std::uint8_t { Base, Expanded, Events };
+inline constexpr char ChallengeVoteCommand[] = "csol_scenario_vote_v4";
+enum class VoteCatalog : std::uint8_t { Base, Expanded, Events, Challenges };
 VoteCatalog RequiredCatalog(std::uint16_t id);
 enum class Phase : std::uint8_t { Idle, Open, Finished, Cancelled };
 enum class Ballot { Accepted, Unchanged, NotOpen, Stale, Ineligible, InvalidChoice };

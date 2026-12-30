@@ -28,6 +28,9 @@ struct CSOLMonsterPositionState
     int moveFlags{};
 };
 
+// Original vFC (11358670) is also consumed by Angra in flight.
+bool CSOL_FaceMonsterPoint(CCSOLScenarioMonster&, const Vector& feet, CSOLMonsterPositionState&, float deltaTime);
+
 enum class CSOLMonsterPositionResult { Skipped, Applied, Jumping, NavigationExpired, Cancelled, Failed };
 
 // Ordinary F4: host/behavior gates -> area -> jump or face/path -> final speed.

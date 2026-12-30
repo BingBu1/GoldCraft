@@ -33,10 +33,11 @@ bool DecodeResource(std::span<const std::byte> encoded, std::string& plain, Conf
 }
 }
 
-bool ReadWaveResource(std::span<const std::byte> encoded, WaveTable& output, ConfigError& error)
+bool ReadWaveResource(std::span<const std::byte> encoded, WaveTable& output, ConfigError& error,
+    std::string_view mapName)
 {
     std::string plain;
-    return DecodeResource(encoded, plain, error) && ReadWaves(plain, output, error);
+    return DecodeResource(encoded, plain, error) && ReadWaves(plain, output, error, mapName);
 }
 
 bool ReadBossSkillResource(std::span<const std::byte> encoded, BossSkillTable& output, ConfigError& error)

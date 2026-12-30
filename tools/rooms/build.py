@@ -32,8 +32,8 @@ def lobby_art(args):
         return None
     path = default if args.lobby_art == 'AUTO' else Path(args.lobby_art).absolute()
     if (path.resolve() != path or path.suffix.lower() != '.res' or
-            digest(path) != '3fdcd45492729677f2c68332f0d1994169fc3c3776f54fdc537bbe712590b968'):
-        raise ValueError('Unexpected lobby.res. Rebuild with prepare_lobby.py using the verified R14 resources.')
+            digest(path) != 'cdf81d633f188ef2df4ab3812e8257feaa94b8ceeba992a7297b4fb417c4ec78'):
+        raise ValueError('Unexpected lobby.res. Rebuild with prepare_lobby.py using the verified map-vote v4 resources.')
     return path
 
 
@@ -64,10 +64,11 @@ def build(args):
         selected = [*selected, 'layout']
     files = set([cc, ld, Path(__file__), *libs, *ROOMS.glob('*.hpp'), *(prefix/'include/openssl').glob('*.h'),
                  *RAPID.rglob('*.h')])
+    files.update(CORE / name for name in ('classic_maps.hpp', 'classic_survival.hpp'))
     if 'layout' in selected:
         files.add(ROOT/'native/csol/client/rooms/layout.hpp')
     if 'host' in selected:
-        files.update(CORE / name for name in ('classic_maps.hpp', 'classic_upgrades.hpp', 'classic_survival.hpp', 'map_catalog.hpp'))
+        files.update(CORE / name for name in ('classic_upgrades.hpp', 'map_catalog.hpp', 'map_support.hpp'))
     for target in selected:
         files.update(targets[target][1])
     artwork = lobby_art(args) if 'link' in selected else None

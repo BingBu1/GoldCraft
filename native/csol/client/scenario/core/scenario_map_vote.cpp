@@ -130,8 +130,9 @@ bool Load()
                 return true;
             } catch(const std::exception&) { return false; }
         };
-        if(extend(mv::ExpandedPresentationResource,mv::VoteCatalog::Expanded))
-            extend(mv::EventPresentationResource,mv::VoteCatalog::Events);
+        if(extend(mv::ExpandedPresentationResource,mv::VoteCatalog::Expanded) &&
+           extend(mv::EventPresentationResource,mv::VoteCatalog::Events))
+            extend(mv::ChallengePresentationResource,mv::VoteCatalog::Challenges);
         const auto fontBytes=ReadResource(presentation.fontResource.c_str());DWORD count{};
         privateFont=AddFontMemResourceEx(const_cast<std::byte*>(fontBytes.data()),DWORD(fontBytes.size()),nullptr,&count);
         if(!privateFont||!count)throw std::runtime_error("original map-vote font unavailable");
@@ -182,8 +183,8 @@ int Receive(const char*,int size,void* data)
     if(newVote){
         if(voteCatalog!=mv::VoteCatalog::Base) {
             char command[48];
-            const auto* capability=voteCatalog==mv::VoteCatalog::Events ?
-                mv::EventVoteCommand : mv::ExpandedVoteCommand;
+            const auto* capability=voteCatalog==mv::VoteCatalog::Challenges ? mv::ChallengeVoteCommand :
+                voteCatalog==mv::VoteCatalog::Events ? mv::EventVoteCommand : mv::ExpandedVoteCommand;
             std::snprintf(command,sizeof(command),"%s %u\n",capability,state.generation);
             engine.pfnServerCmd(command);
         }

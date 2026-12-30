@@ -5,6 +5,7 @@
 #include "../core/scenario_session.h"
 #include "../../../scenario/monsters/monster_appearances.hpp"
 #include "../../../scenario/bosses/zombi_boss.hpp"
+#include "../../../scenario/bosses/angra.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -99,7 +100,7 @@ bool CCSOLMonsterBossControl::Reset(CSOLMonsterSpawnCall& call, CSOLMonsterSpawn
     // 31500 CLightZombieBoss <- CBaseZombieBossImprov (11806968 / 1181BD68).
     // 30500 also builds CDioneImprov, but its culvert tail is not implemented.
     const bool derived = monster && (monster->TypeId() == 30300 || monster->TypeId() == 30600 ||
-        monster->TypeId() == 31500);
+        monster->TypeId() == 31500 || monster->TypeId() == csol::scenario::angra::Record);
     const bool zombiBoss = monster && monster->Type() && monster->Type()->skill >= 1000 &&
         (derived || csol::scenario::zombi_boss::FactoryDefaultRecord(monster->TypeId()));
     if (!monster || !monster->Behavior() || !gpGlobals || !m_skills || !monster->Type() ||
@@ -264,13 +265,12 @@ CSOLBossBeginResult CCSOLMonsterBossControl::TryBegin(CSOLMonsterSpawnCall& call
     if (!target) return Result::Waiting;
     const auto& row = m_skills->Table().rows[*state->row];
     if (m_kind == CSOLBossControlKind::Oberon ? (row.type < 3 || row.type > 9) :
-        (row.type == 0xA6 || row.type == 0xFA || row.type == 0xFB))
+        (row.type == 0xA6 || (csol::scenario::angra::WaveSkill(row.type) &&
+            monster->TypeId() != csol::scenario::angra::Record)))
     {
-        // 113E4A40 types 0xA6/0xFA/0xFB use manager/region state that is not
-        // reconstructed; never start them without their original branch.
         error.message = m_kind == CSOLBossControlKind::Oberon ?
             "Oberon begin does not implement this SK type" :
-            "CZombiBossImprov begin branch 0xA6/0xFA/0xFB is not implemented";
+            "Unsupported boss region or wave skill for this record";
         return Result::Failed;
     }
     const float distance = Square3(target->pev->origin - monster->pev->origin);
@@ -337,6 +337,13 @@ CSOLBossBeginResult CCSOLMonsterBossControl::TryBegin(CSOLMonsterSpawnCall& call
         state->launchVelocity = Vector(rush[0], rush[1], rush[2]);
         if (!Finite(state->launchVelocity))
         { error.message = "CZombiBossImprov rush velocity is not finite"; return Result::Failed; }
+    }
+    if (csol::scenario::angra::WaveSkill(row.type))
+    {
+        auto* schedule = services->BossWaveSchedule();
+        if (!current()) return Result::Cancelled;
+        if (!schedule || !csol::scenario::angra::SetWaveClock(row.type, gpGlobals->time, *schedule, state->clocks))
+        { error.message = "Angra wave skill has no current schedule"; return Result::Failed; }
     }
     csol::scenario::ConfigError diagnostic;
     const bool notified = services->RulesSkillStarted(call, diagnostic);

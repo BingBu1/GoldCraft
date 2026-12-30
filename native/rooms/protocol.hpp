@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../csol/scenario/core/classic_maps.hpp"
+#include "../csol/scenario/core/classic_survival.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -14,9 +16,8 @@ using Byte=std::uint8_t;
 using Id=std::uint32_t;
 using Bytes=std::span<const Byte>;
 constexpr unsigned MaxRooms=12, MaxMembers=32, ControlLimit=1152, WireLimit=1100;
-// v2 carries a per-room rule family and the host's installed classic catalog.
-// Never let a v1 receiver silently interpret a classic room as modern grade 1.
-constexpr std::uint16_t Version=2;
+// v3 appends nine catalog slots to View. All v2 indices remain stable.
+constexpr std::uint16_t Version=3;
 
 struct Map { int ticket; const char* bsp; const wchar_t* title; };
 // Protocol indices are stable. Variant tickets use their full base BSP.
@@ -30,7 +31,12 @@ inline constexpr Map Maps[]={
     {16075,"zs_2gate",L"黑暗之门 · 20 关"}, {16076,"zs_trap",L"地狱围栏 · 50 关"},
     {16086,"zs_lostcity",L"失落之城 · 入门"}, {16079,"zs_lostcity",L"失落之城 · 噩梦"},
     {16087,"zs_2gate",L"黑暗之门 · 入门"}, {16080,"zs_2gate",L"黑暗之门 · 噩梦"},
-    {60101,"zs_nightmare_event",L"噩梦之末 · 泰迪熊"}, {60102,"zs_nightmare_lightzombie",L"噩梦之末 · 僵尸少女"}
+    {60101,"zs_nightmare_event",L"噩梦之末 · 泰迪熊"}, {60102,"zs_nightmare_lightzombie",L"噩梦之末 · 僵尸少女"},
+    {60201,"zs_lostcity",L"失落之城 · 深渊"}, {60202,"zs_lostcity",L"失落之城 · 黑暗深渊"},
+    {60203,"zs_2gate",L"黑暗之门 · 噩梦再临"}, {60204,"zs_trap",L"地狱围栏 · 噩梦"},
+    {60205,"zs_trap",L"地狱围栏 · 深渊"}, {60206,"zs_lastclue",L"异乱之战 · 噩梦MAX"},
+    {60207,"zs_chaos",L"生化魔方 · 噩梦MAX"}, {60208,"zs_deadend",L"穷途末路 · 噩梦MAX"},
+    {117,"zs_angra",L"母巢之战 · 原版"}
 };
 using Grades=std::array<Byte,std::size(Maps)>;
 using MapMask=std::uint32_t;
@@ -38,10 +44,20 @@ static_assert(std::size(Maps)<32);
 constexpr bool Available(MapMask mask,unsigned map) {
     return map<std::size(Maps) && (mask & (MapMask{1}<<map))!=0;
 }
+constexpr unsigned FixedGrade(unsigned map) {
+    return map<std::size(Maps) ? csol::scenario::TicketGrade(Maps[map].ticket,0) : 0;
+}
+constexpr unsigned SelectGrade(const Grades& grades,unsigned map,unsigned grade) {
+    if (map>=grades.size() || !grades[map]) return 0;
+    const auto fixed=FixedGrade(map);
+    if (fixed) return fixed<=grades[map] ? fixed : 0;
+    return std::clamp(grade,1u,unsigned(grades[map]));
+}
 constexpr bool ValidSelection(const Grades& grades,MapMask installed,unsigned map,unsigned grade,unsigned classic) {
     if (map>=grades.size() || !grades[map] || !grade || classic>1) return false;
     // 1 is the canonical transport value for an ungraded classic map.
-    return classic ? grade==1 && Available(installed,map) : grade<=grades[map];
+    return classic ? grade==1 && Available(installed,map) && csol::scenario::FindClassicMap(Maps[map].ticket) :
+        grade==SelectGrade(grades,map,grade);
 }
 enum class Type:Byte { Request=1,View,Payload };
 enum class Op:Byte { Poll,Create,Join,Ready,Start,Leave,Transfer,Kick,Close,Change };
@@ -94,7 +110,7 @@ struct View {
     std::uint16_t version{Version};
     Id reply{},self{},sequence{};
     Grades grades{};
-    Byte count{},capacity{},reserved[2]{};
+    Byte count{},capacity{},reserved[5]{};
     MapMask classicMaps{};
     Listing current{};
     std::array<Player,MaxMembers> players{};
@@ -105,7 +121,7 @@ struct ClientState { View view{}; std::uint16_t proxyPort{}; Link link{}; bool p
 // cross the network or the DLL boundary.
 static_assert(std::endian::native==std::endian::little);
 static_assert(sizeof(Request)==120 && sizeof(Listing)==56 && sizeof(Player)==32);
-static_assert(offsetof(View,players)==100 && std::is_trivially_copyable_v<View>);
+static_assert(offsetof(View,players)==112 && std::is_trivially_copyable_v<View>);
 static_assert(offsetof(View,players)+MaxMembers*sizeof(Player)<=ControlLimit);
 static_assert(offsetof(View,players)+MaxRooms*sizeof(Listing)<=ControlLimit);
 template<class T> Bytes AsBytes(const T& v) {
@@ -131,7 +147,8 @@ inline bool Decode(Bytes raw,View& out) {
         !v.self || !v.sequence || !v.capacity || v.capacity>MaxRooms) return false;
     if (v.classicMaps>>v.grades.size()) return false;
     for (unsigned i=0;i<v.grades.size();++i)
-        if (v.grades[i]>7 || (!v.grades[i] && Available(v.classicMaps,i))) return false;
+        if (v.grades[i]>7 || (v.grades[i] && v.grades[i]<FixedGrade(i)) ||
+            ((!v.grades[i] || FixedGrade(i)) && Available(v.classicMaps,i))) return false;
     const auto good=[&](const Listing& r) {
         return r.id && r.leader && r.number && r.number<=v.capacity &&
             r.count && r.count<=r.limit && r.limit<=MaxMembers &&

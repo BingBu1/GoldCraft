@@ -20,6 +20,10 @@ bool CSOL_OberonSector(const std::shared_ptr<CCSOLScenarioRuntime>&,
 // and TeddyBear pass 1, which adds 113E7AE0 after each hit's impact messages.
 bool CSOL_BossSector(const std::shared_ptr<CCSOLScenarioRuntime>&, CSOLMonsterSpawnCall&,
     const csol::scenario::BossSkillRow&, bool hitEffect, csol::scenario::ConfigError&);
+// 113B8760 and 113B8A50 share the guarded player and impact path, with
+// their own attack volume, damage bits and ground-dependent disarm.
+bool CSOL_AngraImpact(const std::shared_ptr<CCSOLScenarioRuntime>&, CSOLMonsterSpawnCall&,
+    const csol::scenario::BossSkillRow&, bool quake, csol::scenario::ConfigError&);
 bool CSOL_OberonCylinder(const std::shared_ptr<CCSOLScenarioRuntime>&,
     CSOLMonsterSpawnCall&, const csol::scenario::BossSkillRow&, float launchZ,
     bool landing, csol::scenario::ConfigError&);

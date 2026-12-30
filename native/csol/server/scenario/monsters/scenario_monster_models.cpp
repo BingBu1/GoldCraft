@@ -4,6 +4,7 @@
 #include "scenario_monster_pool.h"
 #include "scenario_monster_resources.h"
 #include "../../../scenario/bosses/oberon_hint.hpp"
+#include "../bosses/scenario_angra_resources.h"
 #include "../bosses/scenario_oberon_resources.h"
 #include "../bosses/scenario_light_zombie.h"
 #include "../bosses/scenario_light_zombie_bomb.h"
@@ -71,6 +72,7 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
     std::array<bool, csol::scenario::MonsterAppearanceCount> needed{};
     bool needsOberon{};
     bool needsLightZombie{};
+    bool needsAngra{};
     bool needsTeddy{};
     // Validate every effective type before the first irreversible engine call.
     for (const auto& [key, row] : types.byId)
@@ -82,6 +84,7 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
         needed[appearance->index] = true;
         needsOberon = needsOberon || types.rows[row].id == CSOLOberonMonsterTypeId;
         needsLightZombie = needsLightZombie || types.rows[row].id == csol::scenario::light_zombie::TypeId;
+        needsAngra = needsAngra || types.rows[row].id == csol::scenario::angra::Record;
         needsTeddy = needsTeddy || types.rows[row].id == csol::scenario::teddy::TypeId;
     }
     if (elite)
@@ -155,7 +158,16 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
             if (!precacheSound(sound))
                 return Fail(error, "Oberon attack sound precache failed");
     }
-    if (needsTeddy) // Teddy 109984F0 also PrecacheOther("tentacle")
+    if (needsAngra)
+    {
+        for (const auto* path : CSOLAngraAssets)
+            if (precacheModel(const_cast<char*>(path)) <= 0)
+                return Fail(error, "Angra effect precache failed");
+        for (const auto* sound : CSOLAngraSounds)
+            if (!precacheSound(sound))
+                return Fail(error, "Angra sound precache failed");
+    }
+    if (needsAngra || needsTeddy) // Teddy 109984F0 also PrecacheOther("tentacle")
     {
         // CTentacle::Precache 113E7C10 (all variants), then its debris model.
         for (const auto* model : CSOLTentaclePrecacheModels)

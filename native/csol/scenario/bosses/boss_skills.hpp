@@ -104,6 +104,13 @@ public:
     // LookupSequence is lazy while State(row)->sequence == -1. Store only its
     // low 16 bits; a failed lookup (-1) is retried on the next activation.
     bool CacheSequence(std::size_t row, int sequence);
+    // 113B59C9: the first Angra bite modifies the selected shared SK record.
+    bool ExtendAngraBite(std::size_t row)
+    {
+        if (row >= table_.rows.size() || table_.rows[row].type != 48) return false;
+        table_.rows[row].damageDistance += 1.5f;
+        return true;
+    }
     // Only the original interruption's shared cooldown write. The Boss
     // behavior separately owns target, animation and other clock cleanup.
     bool Interrupt(std::size_t row, float now, std::int16_t hostSequenceState);

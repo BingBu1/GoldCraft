@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_oberon_attacks.h"
+#include "../../../scenario/bosses/angra.hpp"
+#include <cmath>
 #include "../core/scenario_runtime.h"
 #include "../core/scenario_session.h"
 #include "../core/scenario_player_runtime.h"
@@ -71,7 +73,7 @@ bool ShockDrop(PlayerCall& call, int chance, csol::scenario::ConfigError& error)
 {
     // 113E8C40: rand()%100 >= cylinder argument +18 skips (Oberon 25, ZombiBoss type0 50).
     auto* player = call.Current();
-    if (!player || std::rand() % 100 >= chance) return true;
+    if (!player || (chance >= 0 && std::rand() % 100 >= chance)) return true;
     const auto tables = call.session->Equipment();
     const auto* map = call.session->Map().Tables();
     const auto equipment = call.session->EquipmentState();
@@ -125,7 +127,7 @@ bool ShockDrop(PlayerCall& call, int chance, csol::scenario::ConfigError& error)
     if (player) ClientPrint(player->pev, HUD_PRINTCENTER, "#CSO_ZBS_ShockDrop");
     return true;
 }
-enum class Attack { Sector, Cylinder, Bomb };
+enum class Attack { Sector, Cylinder, Bomb, Quake, Tail };
 bool Apply(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, const CSOLOberonAttackGuard& source,
     Attack kind, int team, int dropChance,
     const std::function<std::optional<csol::scenario::oberon::Hit>(const Vector&)>& calculate,
@@ -163,14 +165,21 @@ bool Apply(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, const CSOLObero
         auto* inflictor = source.Current();
         auto* attacker = source.Attacker();
         if (!attacker) attacker = inflictor;
-        player->TakeDamage(inflictor->pev, attacker->pev, hit->damage, kind == Attack::Bomb ? DMG_BLAST : DMG_BULLET);
+        const float damage = kind == Attack::Quake && player->pev->flags != FL_ONGROUND ?
+            static_cast<float>(double(hit->damage) * 0.1) : hit->damage;
+        const int damageType = kind == Attack::Bomb ? DMG_BLAST : kind == Attack::Tail ? DMG_CLUB : DMG_BULLET;
+        player->TakeDamage(inflictor->pev, attacker->pev, damage, damageType);
         if (!call.OwnerCurrent()) return false;
         if (!call.Current()) continue;
+        // 113B8BF2 calls 114EEFA0 directly for a grounded victim. It has
+        // no outer chance roll. Keep the weapon authorization checks.
+        if (kind == Attack::Quake && (call.Current()->pev->flags & FL_ONGROUND) &&
+            !ShockDrop(call, -1, error)) return false;
         if (kind != Attack::Cylinder && !Impulse(call, *hit, error)) return false;
         if (!call.OwnerCurrent()) return false;
         if (kind == Attack::Cylinder && !ShockDrop(call, dropChance, error)) return false;
         if (!call.OwnerCurrent()) return false;
-        if (!Impact(call, kind == Attack::Cylinder, kind == Attack::Bomb, error)) return false;
+        if (!Impact(call, kind == Attack::Cylinder || kind == Attack::Quake, kind == Attack::Bomb, error)) return false;
         if (!call.OwnerCurrent()) return false;
         // 113E69E3: 113E6670's first argument then calls 113E7AE0(player).
         if (hitEffect)
@@ -210,6 +219,43 @@ bool CSOL_BossSector(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CSOLM
                 current->pev->angles.y, Coordinates(target));
         }, error, hitEffect);
 }
+bool CSOL_AngraImpact(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CSOLMonsterSpawnCall& call,
+    const csol::scenario::BossSkillRow& row, bool quake, csol::scenario::ConfigError& error)
+{
+    using namespace csol::scenario;
+    const auto* monster = call.Current();
+    if (!monster) return false;
+    return Apply(runtime, Guard(call), quake ? Attack::Quake : Attack::Tail, monster->pev->team, 0,
+        [&](const Vector& target) -> std::optional<oberon::Hit>
+        {
+            const auto* m = call.Current();
+            if (!m) return {};
+            const Vector delta = target - m->pev->origin;
+            const float square = delta.y * delta.y + delta.x * delta.x;
+            float nx{}, ny{}, scale{};
+            if (quake)
+            {
+                const float distance = static_cast<float>(std::sqrt(double(square)));
+                if (distance > 0.0f) { nx = delta.x / distance; ny = delta.y / distance; }
+                scale = angra::QuakeFalloff(distance, row.damageDistance);
+            }
+            else
+            {
+                const float low = m->pev->origin.z + m->pev->mins.z;
+                if (!(square > 0 && square <= row.damageDistance * row.damageDistance) ||
+                    target.z < low - 10.0f - 36.0f || target.z > low + row.damageHeight + 36.0f) return {};
+                const float inverse = oberon::InverseLength(square);
+                nx = delta.x * inverse;
+                ny = delta.y * inverse;
+                const auto f = oberon::Forward(m->pev->angles.y - 90.0f);
+                if (!(f[0] * nx + f[1] * ny > row.damageCosine)) return {};
+                scale = 1.0f - (1.0f / inverse) / row.damageDistance;
+            }
+            const float side = scale * row.kickSide;
+            return oberon::Hit{scale * row.damage, {nx * side, ny * side, scale * row.kickUp}};
+        }, error, !quake);
+}
+
 bool CSOL_OberonCylinder(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CSOLMonsterSpawnCall& call,
     const csol::scenario::BossSkillRow& row, float launchZ, bool landing, csol::scenario::ConfigError& error)
 {

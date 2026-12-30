@@ -47,6 +47,10 @@ std::shared_ptr<CCSOLScenarioRuntime> CCSOLZombiBossServices::Runtime() const
 }
 std::shared_ptr<CCSOLScenarioMonsterServices> CCSOLZombiBossServices::Ordinary() const
 { return Runtime() ? m_ordinary.lock() : nullptr; }
+csol::scenario::WaveSchedule* CCSOLZombiBossServices::BossWaveSchedule() const
+{
+    return Runtime() ? &m_session->Map().Round().Schedule() : nullptr;
+}
 bool CCSOLZombiBossServices::OwnerCurrent() const { return Runtime() != nullptr; }
 const CCSOLScenarioMessages& CCSOLZombiBossServices::BossMessages() const { return m_session->Messages(); }
 bool CCSOLZombiBossServices::RulesSkillStarted(CSOLMonsterSpawnCall&, csol::scenario::ConfigError& error)
@@ -143,6 +147,82 @@ bool CCSOLZombiBossBehavior::Stop(CSOLMonsterSpawnCall& call, const StatePtr& st
     state->control->position.motion.moveType = std::min(0, state->control->position.motion.maxMoveType);
     return true;
 }
+bool CCSOLZombiBossBehavior::SetSequence(CSOLMonsterSpawnCall& call, const StatePtr& state, int sequence, bool resetFrame)
+{
+    // 11383350(host, sequence, resetFrame).
+    auto* monster = Current(call, state);
+    if (!monster) return false;
+    struct Context { CCSOLZombiBossBehavior* owner; CSOLMonsterSpawnCall* call; StatePtr state; } context{this, &call, state};
+    const bool set = monster->Animation().SetSequenceGuarded(*monster, sequence, resetFrame, [](void* value)
+        {
+            const auto& c = *static_cast<Context*>(value);
+            return CSOL_ResetMonsterSequenceInfo(*c.call, [](const void* value)
+            { const auto& c = *static_cast<const Context*>(value); return c.owner->Current(*c.call, c.state) != nullptr; }, &c);
+        }, &context);
+    return Step(call, state, set, "Boss sequence change failed");
+}
+
+bool CCSOLZombiBossBehavior::Shake(CSOLMonsterSpawnCall& call, const StatePtr& state,
+    float amplitude, float frequency, float duration)
+{
+    // 11532710(origin, amplitude, frequency, duration): every valid client
+    // with FL_ONGROUND (no distance test) gets MSG_ONE ScreenShake.
+    const auto clamp = [](float value)
+    {
+        int result = static_cast<int>(value);
+        if (result < 0) result = 0;
+        if (result > 0xffff) result = 0xffff;
+        return result;
+    };
+    const int durationShort = clamp(duration * 4096.0f);
+    const int frequencyShort = clamp(frequency * 256.0f);
+    if (!gpGlobals || gmsgShake <= 0) return Step(call, state, false, "Boss shake message is unavailable");
+    for (int slot = 1; slot <= gpGlobals->maxClients && slot <= 32; ++slot)
+    {
+        auto* edict = INDEXENT(slot);
+        if (!Current(call, state)) return false;
+        if (!edict || edict->free || !edict->pvPrivateData) continue;
+        if (!(edict->v.flags & FL_ONGROUND) || amplitude == 0.0f) continue;
+        MESSAGE_BEGIN(MSG_ONE, gmsgShake, nullptr, edict);
+        WRITE_SHORT(clamp(amplitude * 4096.0f));
+        WRITE_SHORT(durationShort);
+        WRITE_SHORT(frequencyShort);
+        MESSAGE_END();
+        if (!Current(call, state)) return false;
+    }
+    return true;
+}
+
+bool CCSOLZombiBossBehavior::Dust(CSOLMonsterSpawnCall& call, const StatePtr& state, const Vector& origin,
+    const Vector& size, const Vector& velocity, int random, int model, int flags, int count, float life)
+{
+    // 113E7810: MSG_PVS TE_BREAKMODEL with the caller's model global.
+    if (model <= 0) return Step(call, state, false, "Boss dust model is not precached");
+    MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, origin);
+    WRITE_BYTE(TE_BREAKMODEL);
+    WRITE_COORD(origin.x); WRITE_COORD(origin.y); WRITE_COORD(origin.z);
+    WRITE_COORD(size.x); WRITE_COORD(size.y); WRITE_COORD(size.z);
+    WRITE_COORD(velocity.x); WRITE_COORD(velocity.y); WRITE_COORD(velocity.z);
+    WRITE_BYTE(random);
+    WRITE_SHORT(model);
+    WRITE_BYTE(count);
+    WRITE_BYTE(static_cast<int>(life * 10.0f));
+    WRITE_BYTE(flags);
+    MESSAGE_END();
+    return Current(call, state) != nullptr;
+}
+
+bool CCSOLZombiBossBehavior::ResetSkillMotion(CSOLMonsterSpawnCall& call, const StatePtr& state)
+{
+    // 11399B00: v78 Stop, destination.x = -99999, +2AC..+2BC = 0.
+    if (!Stop(call, state)) return false;
+    auto& control = *state->control;
+    control.position.destination.x = -99999.0f;
+    control.position.motion.velocity = Vector2D(0, 0);
+    control.deltaX = control.deltaY = control.motionRemainder = 0;
+    return Current(call, state) != nullptr;
+}
+
 bool CCSOLZombiBossBehavior::FindPath(CSOLMonsterSpawnCall& call, const StatePtr& state)
 {
     auto& control = *state->control;
@@ -270,7 +350,7 @@ bool CCSOLZombiBossBehavior::UpdateBehavior(CSOLMonsterSpawnCall& call, const St
         const auto allowed = [](const void* owner, const csol::scenario::BossSkillRow& row)
         { return static_cast<const CCSOLZombiBossBehavior*>(owner)->SkillRowAllowed(row); };
         if (!Step(call, state, m_control->Select(call, state->error, allowed, this),
-            "ZombiBoss skill selection failed")) return false;
+            "ZombiBoss skill selection failed") || !AfterSelection(call, state)) return false;
     }
     if (state->interrupt && !Step(call, state, InterruptSkill(call, state),
         "ZombiBoss interruption failed")) return false;

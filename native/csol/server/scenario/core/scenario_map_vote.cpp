@@ -29,7 +29,7 @@ std::bitset<MaxChoices> availableCards;
 struct Recipient { std::uint32_t token{},revision{};std::uint16_t seconds{};double sentAt{-1};VoteCatalog catalog{}; };
 std::array<Recipient,MaxPlayers> recipients{};
 // Candidates also require a matching presentation card, BSP and scenario tables.
-constexpr std::array<std::pair<std::uint16_t,const char*>,20> voteMaps{{
+constexpr std::array<std::pair<std::uint16_t,const char*>,MaxChoices> voteMaps{{
     {74,"zs_lostcity"},{75,"zs_2gate"},{76,"zs_trap"},{77,"zs_lastclue"},
     {85,"zs_chaos"},{98,"zs_deadend"},{101,"zs_nightmare"},{106,"zs_trace"},{113,"zs_decoy"},
     // Season 5 chapter 1; chapters 2/3 follow through trigger_nextmap.
@@ -42,7 +42,16 @@ constexpr std::array<std::pair<std::uint16_t,const char*>,20> voteMaps{{
     {LegacyDifficultyMaps[2].voteId, LegacyDifficultyMaps[2].tableName},
     {LegacyDifficultyMaps[3].voteId, LegacyDifficultyMaps[3].tableName},
     {HostEventMaps[0].id, HostEventMaps[0].fileName},
-    {HostEventMaps[1].id, HostEventMaps[1].fileName}}};
+    {HostEventMaps[1].id, HostEventMaps[1].fileName},
+    {ChallengeMaps[0].voteId, ChallengeMaps[0].tableName},
+    {ChallengeMaps[1].voteId, ChallengeMaps[1].tableName},
+    {ChallengeMaps[2].voteId, ChallengeMaps[2].tableName},
+    {ChallengeMaps[3].voteId, ChallengeMaps[3].tableName},
+    {ChallengeMaps[4].voteId, ChallengeMaps[4].tableName},
+    {ChallengeMaps[5].voteId, ChallengeMaps[5].tableName},
+    {ChallengeMaps[6].voteId, ChallengeMaps[6].tableName},
+    {ChallengeMaps[7].voteId, ChallengeMaps[7].tableName},
+    {117, "zs_angra"}}};
 static_assert(voteMaps.size() <= MaxChoices);
 
 std::uint32_t Identity(edict_t* entity)
@@ -137,8 +146,9 @@ bool CSOL_PrecacheScenarioMapVote()
                 return true;
             } catch(const std::exception&) { return false; }
         };
-        if(extend(ExpandedPresentationResource,VoteCatalog::Expanded))
-            extend(EventPresentationResource,VoteCatalog::Events);
+        if(extend(ExpandedPresentationResource,VoteCatalog::Expanded) &&
+           extend(EventPresentationResource,VoteCatalog::Events))
+            extend(ChallengePresentationResource,VoteCatalog::Challenges);
     }
     catch(const std::exception&){return false;}
     if(epoch!=startEpoch)return false;
@@ -244,7 +254,7 @@ std::optional<Choice> CSOL_UpdateScenarioMapVote()
         auto* entity=INDEXENT(slot);const auto token=Identity(entity);
         if (epoch!=activeEpoch) return {};
         if (token!=recipient.token) continue;
-        if (Send(entity,recipient.catalog==VoteCatalog::Events?snapshot:LegacyView(snapshot,recipient.catalog)))
+        if (Send(entity,recipient.catalog==VoteCatalog::Challenges?snapshot:LegacyView(snapshot,recipient.catalog)))
         {
             if (epoch!=activeEpoch) return {};
             recipient.revision=snapshot.revision;recipient.seconds=snapshot.seconds;recipient.sentAt=now;
@@ -256,7 +266,8 @@ std::optional<Choice> CSOL_UpdateScenarioMapVote()
 bool CSOL_ScenarioMapVoteCommand(edict_t* entity,const char* command)
 {
     if (!command) return false;
-    const auto requested = !std::strcmp(command,EventVoteCommand) ? VoteCatalog::Events :
+    const auto requested = !std::strcmp(command,ChallengeVoteCommand) ? VoteCatalog::Challenges :
+        !std::strcmp(command,EventVoteCommand) ? VoteCatalog::Events :
         !std::strcmp(command,ExpandedVoteCommand) ? VoteCatalog::Expanded : VoteCatalog::Base;
     const bool negotiation = requested!=VoteCatalog::Base;
     if (!negotiation && std::strcmp(command,CommandName)) return false;

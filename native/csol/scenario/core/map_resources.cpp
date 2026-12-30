@@ -18,6 +18,29 @@ std::string TablePath(bool classic, const char* prefix, const std::string& stem)
     return std::string(classic ? "maps/classic/" : "maps/") + prefix + stem + ".cso";
 }
 
+// Match the MP positional reader and every consumer of physical row 7+n.
+// Trim only the newly loaded tables, preserving the metadata and source cells.
+bool SelectChallengeRounds(RoundTable& table, const SurvivalMapVariant& map)
+{
+    auto& records = table.source.records;
+    auto& rows = table.rows;
+    if (table.headerRecord != 6 || rows.size() != map.sourceRounds ||
+        records.size() != 7 + rows.size() || !map.firstRound || !map.rounds ||
+        map.firstRound - 1 + map.rounds > map.sourceRounds) return false;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        if (rows[i].recordIndex != i + 7) return false;
+    const auto skip = map.firstRound - 1;
+    rows.resize(skip + map.rounds);
+    records.resize(7 + skip + map.rounds);
+    if (skip)
+    {
+        records.erase(records.begin() + 7, records.begin() + 7 + skip);
+        rows.erase(rows.begin(), rows.begin() + skip);
+        for (auto& row : rows) row.recordIndex -= skip;
+    }
+    return true;
+}
+
 bool MapNameValid(std::string_view name)
 {
     return !name.empty() && name.size() <= 63 &&
@@ -250,7 +273,7 @@ bool MapResources::Reload(ResourceFileApi files, ResourceError& error)
         error.detail.message = "no classic rules for the selected map ticket";
         return false;
     }
-    const std::string tableName = original ? original->stem : variant ? variant->tableName : mapName_;
+    const std::string tableName = original ? original->stem : variant ? variant->Tables() : mapName_;
     candidate.mapId = variant ? std::optional<int>(variant->mapId) : mapId_;
     candidate.difficultyLimit = classic ? std::optional<int>{1} : difficultyLimit_;
     candidate.rulesProfile = rulesProfile_;
@@ -264,12 +287,23 @@ bool MapResources::Reload(ResourceFileApi files, ResourceError& error)
         if (!mode) { detail.message = "unsupported original scenario rules profile"; return false; }
         return ReadPositionalRoundResource(encoded, *mode, table, detail);
     };
-    if (!ReadFile(TablePath(classic, "zbs_wave_", tableName), files,
-        candidate.waves, ReadWaveResource, error) ||
+    const std::string waveName = variant && !classic ? variant->Waves() : tableName;
+    const auto readWaves = [&waveName](std::span<const std::byte> encoded,
+        WaveTable& table, ConfigError& detail)
+    { return ReadWaveResource(encoded, table, detail, waveName); };
+    if (!ReadFile(TablePath(classic, "zbs_wave_", waveName), files,
+        candidate.waves, readWaves, error) ||
         !ReadFile(TablePath(classic, "zbs_", tableName), files,
         candidate.rounds, readRounds, error) ||
         !ReadFile(TablePath(classic, "ZBS_ZT_", tableName), files,
         candidate.monsterTypes, ReadMonsterTypeResource, error)) return false;
+    if (variant && variant->grade &&
+        ((difficultyLimit_ && *difficultyLimit_ < variant->grade) ||
+         !SelectChallengeRounds(candidate.rounds, *variant)))
+    {
+        error = {TablePath(false, "zbs_", tableName), {0, "challenge grade or source rounds unavailable"}};
+        return false;
+    }
     if (original && candidate.rounds.rows.size() != original->rounds)
     {
         error.detail.message = "classic round sequence does not match this map";

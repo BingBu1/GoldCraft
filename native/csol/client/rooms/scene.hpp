@@ -30,7 +30,8 @@ using Strip=std::array<Picture,3>;
 // All uploads belong to the lobby, independent of server resource reloads.
 class Artwork final {
     // RoomLink's ballot, the inventory, the desktop and one lobby atlas.
-    std::array<int,68+3> handles_{};
+    static constexpr unsigned VoteTextures=75;
+    std::array<int,VoteTextures+3> handles_{};
     std::size_t used_{};
     HMODULE module_{};
     bool attempted_{},loaded_{},fontFailed_{};

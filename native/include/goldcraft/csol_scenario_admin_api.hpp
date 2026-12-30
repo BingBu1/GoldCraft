@@ -17,6 +17,8 @@ class IScenarioAdminService : public IBaseInterface
 public:
     // Values from one current map snapshot. requested=0 denotes an invalid
     // pending CVAR; active remains the difficulty used by all loaded services.
+    // maximum=0 locks selection. Classic has active=requested=0, while a
+    // modern challenge reports the fixed positive grade in both fields.
     virtual bool DifficultyInfo(ScenarioDifficultyInfo& output) const = 0;
     // Trusted server-plugin call. Pawn must enforce administrator permissions.
     // Checks current map/rows before writing the next replay/map request.

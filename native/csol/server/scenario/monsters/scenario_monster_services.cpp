@@ -5,6 +5,7 @@
 #include "scenario_monster_skills.h"
 #include "../bosses/scenario_oberon.h"
 #include "../bosses/scenario_zombi_boss.h"
+#include "../bosses/scenario_angra.h"
 #include "../bosses/scenario_light_zombie.h"
 #include "../bosses/scenario_teddy_bear.h"
 #include "../../../scenario/bosses/zombi_boss.hpp"
@@ -119,6 +120,36 @@ std::unique_ptr<CCSOLMonsterSpawnBehavior> CCSOLScenarioMonsterServices::CreateB
         auto damage = std::make_shared<CCSOLOrdinaryMonsterDamage>(m_session->Map(), Deaths(),
             players, equipment, weapons, m_damage);
         return std::make_unique<CCSOLZombiBossBehavior>(m_zombiBoss, std::move(damage), skills);
+    }
+    if (recordId == csol::scenario::angra::Record && monster->Type() && monster->Type()->skill >= 1000)
+    {
+        // MP 113E561F routes record 30700 to Angra, constructor 113B3AD0.
+        const auto rewards = m_session->HitRewards();
+        const auto players = m_session->Players();
+        const auto equipment = m_session->EquipmentState();
+        const auto weapons = m_session->Weapons();
+        const auto skills = m_session->BossSkills();
+        if (!m_damage || !rewards || !players || !equipment || !weapons || !skills)
+        { error.message = "Angra requires active damage/reward/player/equipment/weapon/SK services"; return {}; }
+        if (!m_zombiBoss)
+        {
+            m_zombiBoss = std::make_shared<CCSOLZombiBossServices>(runtime, shared_from_this());
+            if (Pin() != runtime || !Current(call)) return {};
+        }
+        if (!m_dioneTentacles)
+        {
+            // Indices only: every model/sound was precached at worldspawn by
+            // CCSOLMonsterModels for a type table containing record 30700.
+            auto tentacles = std::make_shared<CSOLTeddyTentacleResources>();
+            if (!CSOL_PrecacheTeddyTentacleResources(m_session->Map().EntityAccess(), *tentacles, error) ||
+                Pin() != runtime || !Current(call)) return {};
+            m_dioneTentacles = std::move(tentacles);
+            m_dioneTentacleEffects = std::make_shared<CCSOLSessionTentacleEffects>(m_session);
+        }
+        auto damage = std::make_shared<CCSOLOrdinaryMonsterDamage>(m_session->Map(), Deaths(),
+            players, equipment, weapons, m_damage);
+        return std::make_unique<CCSOLAngraBehavior>(m_zombiBoss, std::move(damage), skills,
+            m_dioneTentacleEffects, *m_dioneTentacles);
     }
     if (recordId == csol::scenario::light_zombie::TypeId && monster->Type() &&
         monster->Type()->skill == csol::scenario::light_zombie::SkillKey)

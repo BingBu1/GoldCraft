@@ -82,6 +82,7 @@ bool Decode(std::span<const std::byte> bytes,Snapshot& output)
 
 VoteCatalog RequiredCatalog(std::uint16_t id)
 {
+    if (id == 117 || FindChallenge(id)) return VoteCatalog::Challenges;
     for (const auto& event : HostEventMaps)
         if (event.id == id) return VoteCatalog::Events;
     return IsLegacyDifficultyVoteId(id) ? VoteCatalog::Expanded : VoteCatalog::Base;
