@@ -23,7 +23,7 @@ PREVIOUS = '51de4f1539836144e677e86622167e95329e6a095f666de4ae3fe2d7eb7c130e'
 GAME = '536566f326131f87cd796b7db75777f79a2c43f1b18732f4486ec381ac6d9d75'
 CORE = 'b8f4a81f8b9a180d052dd60f7992fa07a3348e840dc8b1fe6512c45ca18548d3'
 MEDIA = 'e13e7b517424d534cf72b47e1f1078700e6c765b50441c04e1d1a343f3c858e3'
-STOCK = 'ed76d29f6472c9ba5860a73aaa60c92ec0d713f30e19815903db9bd7dac337c4'
+STOCK = '1e0127c3ec5f5cee77698121b92f4db4d73ef2787266839719efc521203037ba'
 TABLES = '5c3348e9193016cac775305b1950a80475a728fa90f97c36e263778bee36d3b4'
 HOST = 'RoomHost.exe'
 BRIDGE = 'cs/cstrike/addons/amxmodx/modules/goldcraft_amxx.dll'
@@ -116,9 +116,11 @@ def inventory(args, public):
         changed[name] = path
     check(args.assets.resolve() == args.assets and args.assets.is_relative_to(ROOT/'sandbox'),
           'Use the isolated scenario assets')
-    # The 67 pre-existing map dependencies predate the compact R16b manifest.
-    # Verify them before a stop. Do not include their bytes or overwrite them.
-    doc['requiredBaseline'].extend(pinned_table(args.stock, STOCK, 67))
+    # The compact R16b manifest omits 67 original nest resources, five
+    # challenge BSPs and 16 existing gameplay tables. Verify the existing
+    # files before stopping the server and never overwrite operator data.
+    original = pinned_table(args.stock, STOCK, 88)
+    doc['requiredBaseline'].extend(original)
     existing = {e['path'].casefold() for e in [*doc['requiredBaseline'], *rows.values()]}
     media = {}
     for row in pinned_table(args.media, MEDIA, 75):
@@ -152,7 +154,7 @@ def inventory(args, public):
     installed = {row['path']: row for row in doc['files'] + doc['requiredBaseline']}
     check(len(changed) == 83 and len(rows) == RELEASE.game_files and
           len({k.casefold() for k in installed}) == len(selected) + len(doc['requiredBaseline']) ==
-          RELEASE.game_files + 876 + (2 if args.delta else 0) and
+          RELEASE.game_files + 809 + len(original) + (2 if args.delta else 0) and
           all(not k.startswith(PUBLIC+'parts/') and k != PUBLIC+'app.json' for k in installed),
           'Wrong inventory, duplicate path or embedded launcher')
     for item in channel['files']:
