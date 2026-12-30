@@ -97,6 +97,7 @@ inline constexpr Motion Motions[] = {
     {1.45f, 1.24f, -.09f, .15f, .11f, -.19f},
     {1.62f, 1.87f, .15f, -.13f, -.16f, .17f},
     {1.82f, 1.22f, -.13f, .13f, .14f, -.10f},
+    {2.58f, .43f, .21f, .03f, -.17f, -.05f},  // laser
 };
 static_assert(std::size(Motions) == wire::Count + 1);
 

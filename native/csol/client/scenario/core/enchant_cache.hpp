@@ -86,7 +86,7 @@ struct EnchantCache
             return;
         }
         // A private audition is never equipment and has no player slot.
-        if (!enabled || packet.kind == Kind::Preview) return;
+        if (!enabled || packet.kind == Kind::Laser || packet.kind == Kind::Preview) return;
         if (packet.kind == Kind::Style) { styles[packet.id] = packet.style; return; }
         if (packet.kind == Kind::Tip) { Notify(packet.tip); return; }
         auto& current = players[packet.player];

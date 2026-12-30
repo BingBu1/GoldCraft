@@ -8,6 +8,7 @@
 
 namespace csol::scenario::enchant
 {
+static_assert(MenuLastId == Count);
 namespace
 {
 int CurrentUser(const CSOLScenarioSdkScope& scope, CBasePlayer& player)
@@ -58,7 +59,7 @@ public:
     }
     const char* Label(int id, int branch) const override
     {
-        if (id < 1 || id > 24 || branch < 0 || branch > 2) return nullptr;
+        if (!ValidId(id) || branch < 0 || branch > 2) return nullptr;
         return branch ? Branch(id, branch) : Name(id);
     }
     void SetListener(EnchantPopupListener listener) override { listener_ = listener; }

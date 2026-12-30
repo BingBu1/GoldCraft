@@ -437,6 +437,7 @@ inline void Dots()
         TickDose(m.bleed,ref,false);
         TickDose(m.poison,ref,false);
         TickDose(m.melt,ref,true);
+        TickDose(m.laserBurn,ref,false);
         if (m.bomb.end && (scene.now>=m.bomb.end || scene.now>=m.bomb.nextBeep))
         {
             Target t;

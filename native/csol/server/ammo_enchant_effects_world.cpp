@@ -6,6 +6,7 @@
 #include "scenario/core/game_rules_gate.h"
 #include "scenario/core/scenario_message_scope.h"
 #include "../scenario/custom/enchant_audio.hpp"
+#include "../scenario/custom/ammo_enchant.hpp"
 #include "../scenario/custom/enchant_stage_files.hpp"
 #include "../scenario/monsters/frozen_smoke.hpp"
 #include <goldcraft/precache_protocol.hpp>
@@ -31,7 +32,7 @@ enum Fragment { Ice, Fleck, Brass, Coin, Stone };
 // Sheet numbers 1..24 match EffectId. The next four are follow-up events.
 // 31 is index-alpha smoke. The other three helpers are for the preview.
 enum FollowUp { BombBlast = 25, Collapse, Ignite, Thunder };
-static_assert(int(Effect::Bomb) == audio::LastId && int(Effect::Bomb) + 1 == BombBlast);
+static_assert(int(Effect::LaserRound) == audio::LastId && int(Effect::Bomb) + 1 == BombBlast);
 static_assert(std::size(stage_files::SpritePaths) == 32 && std::size(stage_files::ModelPaths) == 5);
 static_assert(std::size(stage_files::SpriteFrames) == std::size(stage_files::SpritePaths));
 static_assert(std::size(stage_files::SpriteHeights) == std::size(stage_files::SpritePaths));
@@ -615,6 +616,13 @@ void Precache()
     };
     if (!load(Sprites, pending.sprites) || !load(stage_files::SpritePaths, pending.sheets) ||
         !load(stage_files::ModelPaths, pending.pieces)) return;
+    // The beam uses the client strip renderer, outside the follow-up sheet IDs.
+    if (g_engfuncs.pfnGetFileSize && g_engfuncs.pfnGetFileSize(LaserSprite) > 0)
+    {
+        if (epoch != token || !sdk.Current()) return;
+        PRECACHE_MODEL(LaserSprite);
+    }
+    if (epoch != token || !sdk.Current()) return;
     for (int i = 0; i < audio::SampleCount; ++i)
     {
         pending.sounds[i] = PRECACHE_SOUND(audio::Paths[i]);
@@ -733,6 +741,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     if (radius > 1000) radius = 1000;
     switch (effect)
     {
+    case Effect::LaserRound: return; // Dedicated per-shot message, never follow-up sheet 25.
     case Effect::Arc: // Arc lightning. Entity endpoints follow the actual linked targets.
         if (event == Event::ProcA)
         {

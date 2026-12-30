@@ -767,6 +767,16 @@ struct Demo
         case 22: Beam(); break;
         case 23: Roulette(); break;
         case 24: Bomb(); break;
+        case 25:
+        {
+            const float phase = Cycle(t * 2.f);
+            const float radius = 2 + 2 * std::min(2, int(t * 2.f));
+            const float alpha = 1 - phase;
+            v.Rect(Muzzle.x, Muzzle.y - radius, 275, radius * 2, main, 184 * alpha);
+            v.Rect(Muzzle.x, Muzzle.y - 1, 275, 2, White, 255 * alpha);
+            v.Star(hit, 13 * alpha, accent);
+            break;
+        }
         }
         if (t < .34f)
         {

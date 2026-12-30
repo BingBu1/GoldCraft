@@ -1445,8 +1445,98 @@ inline void CancelWhileDelivering()
         CHECK(sim.count==mode && sim.maximumDepth==mode);
     }
 }
-// The input to Modify is the host's already upgraded and hitgroup-scaled
-// damage. Only the extra part is allowed to depend on the enchantment.
+inline void Laser(int tier)
+{
+    auto src=Start(LaserRound,tier);
+    sim.config=fx::Config{};
+    const float width=tier==1?8.f:tier==2?14.f:20.f;
+    Spawn(1,220);
+    Spawn(2,310,12+width);
+    Spawn(3,70,13+width); // Outside the main beam, before any prism fork.
+    Spawn(4,560);
+    sim.wall=500;
+    const bool prism=tier==4;
+    Shoot(src,0,100,false,9);
+    CHECK(Mob().strikes==1 && Close(Mob().total,700));
+    CHECK(Mob(1).strikes==1 && Mob(2).strikes==1);
+    CHECK(!Mob(3).strikes && !Mob(4).strikes && Player().xp==1);
+    CHECK(sim.visuals==(prism?3:1) && sim.rolls==0);
+    CHECK(!Count(scene.fields) && !scene.jobs.count);
+    // A delayed missile reuses the same source. Its impact cannot fire a second beam.
+    auto saved=gun.src;
+    gun.Begin(saved,Player().hero.at);
+    gun.delayed=true;
+    Deal(0,10);
+    CloseShot();
+    CHECK(Mob().strikes==1 && Close(Mob().total,710));
+    CHECK(sim.visuals==(prism?3:1));
+    ++suites;
+}
+
+inline void LaserSequence()
+{
+    auto src=Start(LaserRound,4);
+    sim.config=fx::Config{};
+    Spawn(1,300,44);
+    Spawn(2,300,-44);
+    Spawn(3,500,88);
+    Spawn(4,510,-90);
+    Spawn(5,135); // All three rays overlap on this target.
+    sim.wall=505;
+    Shoot(src);
+    CHECK(Mob().strikes==1 && Mob(5).strikes==1);
+    CHECK(Close(Mob(1).total,300) && Close(Mob(2).total,300) && Close(Mob(3).total,300));
+    CHECK(!Mob(4).strikes && sim.visuals==3);
+    src=Start(LaserRound,4);
+    Spawn(1,300,44);
+    Shoot(src,0,20000);
+    CHECK(Mob(1).strikes==1 && sim.visuals==3);
+    src=Start(LaserRound,5);
+    sim.config=fx::Config{};
+    Spawn(0,100,0,Kind::Boss,100000);
+    for (int i=0;i<5;++i)
+    {
+        Shoot(src);
+        CHECK(Presentation(src,Player().hero).charge==(i+1)*20);
+        CHECK((StateFor(T().ref).laserBurn.until>scene.now)==(i==4));
+        Wait(.02f);
+    }
+    CHECK(Mob().strikes==5 && Close(Mob().total,605));
+    Wait(.25f);
+    CHECK(Mob().strikes==6 && Close(Mob().total,613.75f));
+    Spawn(1,60);
+    Shoot(src,1);
+    CHECK(Hand(src).stacks==1 && Hand(src).combo==T(1).ref);
+    Spawn(1,60);
+    Shoot(src,1);
+    CHECK(Hand(src).stacks==1);
+    Wait(1.1f);
+    CHECK(!Presentation(src,Player().hero).charge);
+    Shoot(src,1);
+    CHECK(Hand(src).stacks==1);
+    Open(src);
+    Trace(gun,nullptr,{0,500,32},{0,1,0},10,false,true);
+    CloseShot();
+    CHECK(!Hand(src).stacks);
+    src=Start(LaserRound,2);
+    sim.wall=50;
+    src.slot.perShotOnly=true;
+    const auto initial=allocations;
+    for (int i=0;i<60;++i)
+    {
+        Open(src);
+        CloseShot();
+        Wait(.016f);
+    }
+    CHECK(sim.visuals==60 && !sim.count && !Player().xp && allocations==initial);
+    sim.resetOnTrace=true;
+    Open(src);
+    CloseShot();
+    CHECK(sim.visuals==60 && !scene.jobs.count);
+}
+
+// The original 24 enchantments merge an additional component into Modify.
+// Laser damage is tested separately because the ray alone owns it.
 inline void IndependentPower()
 {
     for(int id=Arc;id<=Bomb;++id)
@@ -1711,7 +1801,7 @@ inline void RepeatedImpacts()
     CHECK(Close(amplified,29000) && Close(Final(critical,amplified),amplified));
     CloseShot();
 }
-inline void Stress()
+inline void Stress(bool lasers)
 {
     Reset();
     sim.config=fx::Config{};
@@ -1722,7 +1812,7 @@ inline void Stress()
     {
         Join(i+1);
         auto& src=loadout[i];
-        src=SourceFor(kinds[i%4],4,i+1);
+        src=lasers ? SourceFor(LaserRound,4+i%2,i+1) : SourceFor(kinds[i%4],4,i+1);
         src.slot.perShotOnly=(i%8)>=4;
         src.slot.procMult=src.slot.perShotOnly?1.f:.5f;
         src.slot.powerMult=src.slot.perShotOnly?1.f:.8f;
@@ -1771,13 +1861,16 @@ int main(int argc,char** argv)
     if (argc>2) return 2;
     for (int tier=1;tier<=5;++tier)
     {
-        rig::Core(tier); rig::Elemental(tier); rig::Arsenal(tier);
+        rig::Core(tier); rig::Elemental(tier); rig::Arsenal(tier); rig::Laser(tier);
     }
-    CHECK(rig::suites==120);
+    CHECK(rig::suites==125);
+    rig::LaserSequence();
     rig::IndependentPower(); rig::ResistanceAndSupport(); rig::RetiredPool(); rig::FuryStrike();
     rig::ArmoredWaves(argc==2?argv[1]:nullptr); rig::RepeatedImpacts();
     rig::Boundaries();
-    rig::Stress();
+    rig::Stress(false);
+    std::printf("laser prism/focus ");
+    rig::Stress(true);
     rig::MedicalReplacement(); rig::FogLifecycle();
     rig::OverclockMissile(false); rig::OverclockMissile(true);
     rig::OldEffects(); rig::FlagsAndCooldown(); rig::RageClock();

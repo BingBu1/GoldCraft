@@ -17,6 +17,9 @@ void DrawBeamgunTracers();
 // source-shaded laser and animated Studio materials.
 void QueueWeaponBeam(model_t* sprite, const std::array<float,3>& start,
     const std::array<float,3>& end, float width, float life, float brightness, int fps);
+void QueueLaserBeam(model_t* sprite, const std::array<float,3>& start,
+    const std::array<float,3>& end, float width, bool local);
+void ResetLaserBeams();
 void RegisterWeaponEffect(tempent_s* entity);
 unsigned BeamEffectIdentity(const cl_entity_t* entity);
 void PruneBeamEffects();

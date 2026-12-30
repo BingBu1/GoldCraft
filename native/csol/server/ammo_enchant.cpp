@@ -58,7 +58,8 @@ struct Player
     int slot{}, observing{}, lastTarget{}, weapon{}, viewName{}, heldName{};
     int viewIndex{}, heldIndex{};
     float nextProgress{}, nextHud{}, nextFeedback{}, nextPreview{};
-    bool capable{}, joined{}, ready{}, progressDirty{}, hudDirty{};
+    int remoteRays{};
+    bool capable{}, laser{}, joined{}, ready{}, progressDirty{}, hudDirty{};
 };
 struct Map
 {
@@ -112,6 +113,7 @@ Player* Registration(CBasePlayer& player, bool create)
         // ClientPutInServer can precede registration of the scenario player.
         const bool same = record.entity.Get() == handle.Get();
         const bool declared = same && record.capable;
+        const bool laser = same && record.laser;
         const bool joined = same && record.joined;
         const bool ready = same && record.ready;
         // A new scenario generation can still use the same network channel.
@@ -126,6 +128,7 @@ Player* Registration(CBasePlayer& player, bool create)
         record.revision[0] = Revision();
         record.revision[1] = Revision();
         record.capable = declared;
+        record.laser = laser;
         record.joined = joined;
         record.ready = ready;
         current.members |= std::uint32_t{1} << (index-1);
@@ -178,6 +181,12 @@ void StateTo(Player& recipient, const Player& source, bool full)
     p.weaponmodel = source.last.weaponmodel;
     p.slots[0] = source.last.hands[0];
     p.slots[1] = source.last.hands[1];
+    if (!recipient.laser)
+    {
+        for (auto& slot : p.slots)
+            if (slot.id == LaserId) slot = {};
+        if (p.active && !p.slots[p.active - 1].id) p.active = 0;
+    }
     Send(recipient, p);
 }
 
@@ -199,7 +208,7 @@ void Snapshot(Player& to)
         for (int id = 1; id <= Count; ++id)
         {
             const auto& def = Settings().entries[id];
-            if (!def.enabled || def.style == DefaultStyle(id)) continue;
+            if (!def.enabled || (id == LaserId && !to.laser) || def.style == DefaultStyle(id)) continue;
             Packet style{Kind::Style};
             style.id = id;
             style.style = def.style;
@@ -328,7 +337,11 @@ void CheckCapability(CBasePlayer& player, bool force)
         current.members |= std::uint32_t{1} << (index-1);
     }
     const bool declared = value && value[0] == '1' && !value[1];
-    const bool refresh = declared && (!record.ready || !record.capable);
+    const auto* feature = declared ? GET_KEY_VALUE(info, LaserCapability) : nullptr;
+    if (original != epoch || handle.Get<CBasePlayer>() != &player) return;
+    const bool laser = feature && feature[0] == '1' && !feature[1];
+    const bool refresh = declared && (!record.ready || !record.capable || record.laser != laser);
+    record.laser = laser;
     record.joined = true;
     record.capable = declared;
     if (!declared) record.ready = false;
@@ -543,6 +556,7 @@ bool MenuAction(CBasePlayer& player, const MenuOrder& order)
             return false;
         Packet preview{Kind::Preview};
         preview.id = order.value % 32;
+        if (preview.id == LaserId && !record->laser) return false;
         preview.previewMode = order.value / 32;
         if (!Available(rules, preview.id) || gpGlobals->time < record->nextPreview) return false;
         const auto original = epoch;
@@ -665,6 +679,37 @@ void Restore(CBasePlayer& player, const Carry& state)
 
 namespace fx::Host
 {
+void Laser(int actor, const Vector& from, const Vector& to, float width, bool split)
+{
+    if (!current.enabled || g_scenarioMessageOpen || !messageId || !g_engfuncs.pfnMessageBegin ||
+        !(width > 0 && width <= 60) || Settings().perFrame <= 0 || Settings().perSecond <= 0) return;
+    Packet ray{Kind::Laser};
+    ray.player = actor;
+    ray.width = int(width * 4);
+    ray.split = split;
+    const float coordinates[] = {from.x, from.y, from.z, to.x, to.y, to.z};
+    for (std::size_t i = 0; i < ray.beam.size(); ++i)
+    {
+        if (!std::isfinite(coordinates[i])) return;
+        ray.beam[i] = static_cast<std::int16_t>(std::clamp(coordinates[i] * 2, -32768.f, 32767.f));
+    }
+    const auto body = Encode(ray);
+    // Per-shot visuals use the unreliable stream. Bound other players' traffic
+    // separately so a crowded frame cannot spend the shooter's own beam.
+    const ScenarioMessageScope scope;
+    ForEach([&](Player& viewer, CBasePlayer& player) {
+        if (!viewer.ready || !viewer.laser) return;
+        if (viewer.slot != actor && viewer.observing != actor)
+        {
+            if (viewer.remoteRays >= Settings().perFrame) return;
+            ++viewer.remoteRays;
+        }
+        MESSAGE_BEGIN(MSG_ONE_UNRELIABLE, messageId, nullptr, player.pev);
+        for (const auto value : body.Data()) WRITE_BYTE(std::to_integer<int>(value));
+        MESSAGE_END();
+    });
+}
+
 bool Night()
 {
     if (!current.enabled || !current.runtime || !current.runtime->session) return false;
@@ -841,6 +886,7 @@ void Frame(CCSOLScenarioRuntime& runtime)
     }
     if (!current.enabled || original != epoch) return;
     Bind();
+    for (auto& viewer : current.players) viewer.remoteRays = 0;
     if (current.bound) fx::Frame();
     if (original != epoch) return;
     ForEach([](Player& record, CBasePlayer& player) {

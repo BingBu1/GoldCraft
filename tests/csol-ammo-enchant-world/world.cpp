@@ -55,7 +55,7 @@ const Vector source(-227.4f, 80, 2);
 const Vector dest(200, -100.125f, 6);
 int soundIndex = 555;
 int modelIndex = 17;
-constexpr int legacy = 6, sheetCount = 32, pieceCount = 5, total = legacy + sheetCount + pieceCount;
+constexpr int legacy = 6, sheetCount = 32, pieceCount = 5, total = legacy + sheetCount + pieceCount + 1;
 const char* modelsByIndex[total]{};
 int usage[total]{}, field{-1}, probes{}, extended{}, lastSheet{}, lastScale{}, lastRate{};
 float lastCentre{}, lastAnchor{};
@@ -340,6 +340,7 @@ void Coverage()
     {
         Map();
         CHECK(probes == total && models == total && samples == 28);
+        CHECK(!std::strcmp(modelsByIndex[total - 1], "sprites/goldcraft/ench/ef_laserfist_laserbeam.spr"));
         for (int i = 0; i < sheetCount; ++i)
         {
             char name[48];
@@ -430,7 +431,7 @@ void Coverage()
 void Audio()
 {
     using csol::scenario::enchant::PreviewAudio;
-    static_assert(!PreviewAudio(0).path && !PreviewAudio(-1).path && !PreviewAudio(25).path);
+    static_assert(!PreviewAudio(0).path && !PreviewAudio(-1).path && !PreviewAudio(26).path && PreviewAudio(25).sample == 21);
     static_assert(PreviewAudio(24).pitch == 100);
     // Derive the public names from the specification, not the implementation.
     // Crossing both wire-index cutoffs also catches model/sample mixups.

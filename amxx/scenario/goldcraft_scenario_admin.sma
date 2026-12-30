@@ -283,7 +283,8 @@ new const g_EnchantEffects[][] = {
     "连续命中同一目标加速增伤",
     "停火充能，蓄满发射贯穿光束",
     "附魔伤害随机浮动，偶发核爆",
-    "给敌人装上定时炸弹"
+    "给敌人装上定时炸弹",
+    "每枪发射贯穿激光，升级加宽光束"
 };
 new const g_EnchantA[][] = {
     "",
@@ -310,7 +311,8 @@ new const g_EnchantA[][] = {
     "叠满后有机会不消耗子弹",
     "光束沿途留下灼烧区域",
     "附魔伤害保底提高至一倍",
-    "炸弹可传给附近幸存的普通怪"
+    "炸弹可传给附近幸存的普通怪",
+    "首个敌人处向左右分出两道细激光"
 };
 new const g_EnchantB[][] = {
     "",
@@ -337,7 +339,8 @@ new const g_EnchantB[][] = {
     "叠满后附加穿甲和灼烧伤害",
     "连杀或命中特感返还部分充能",
     "核爆附加范围冲击波",
-    "爆炸对特感和首领造成双倍伤害"
+    "爆炸对特感和首领造成双倍伤害",
+    "连续命中同一目标升温，满热追加灼烧"
 };
 
 
@@ -1514,7 +1517,7 @@ BuildEnchantHome(menu, hand, const data[CsolEnchantState], const balance[])
     menu_additem(menu, "主武器槽详情", "main");
     menu_additem(menu, "副武器槽详情", "side");
     menu_additem(menu, "返回玩家菜单", "player");
-    menu_additem(menu, "预览图鉴    24 种弹药", "gallery");
+    menu_additem(menu, "预览图鉴    25 种弹药", "gallery");
 }
 
 BuildEnchantDetails(menu, hand, const data[CsolEnchantState])
@@ -1701,7 +1704,8 @@ BuildEnchantGallery(menu)
             menu_additem(menu, label, "preview");
         }
         else EnchantItem(menu, "暂不可用", "-", false);
-        if (!(i % GALLERY_ROWS)) menu_additem(menu, "返回弹药附魔", "home");
+        if (!(i % GALLERY_ROWS) || i == sizeof g_EnchantEffects - 1)
+            menu_additem(menu, "返回弹药附魔", "home");
     }
     menu_setprop(menu, MPROP_NEXTNAME, "下一页");
     menu_setprop(menu, MPROP_BACKNAME, "上一页");

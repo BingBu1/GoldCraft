@@ -149,7 +149,8 @@ struct EnchantPresentation
             // Reserve the widest counter on this slot. Crossing 9/10 or
             // 99/100 must not move the entire card while the gun is firing.
             badgeReserve = 0;
-            const wchar_t* widest = s.id == 22 ? L"蓄能 100%" : s.id == 21 ? L"过载 x30" :
+            const wchar_t* widest = s.id == enchant::LaserId && s.branch == 2 ? L"热量 100%" :
+                s.id == 22 ? L"蓄能 100%" : s.id == 21 ? L"过载 x30" :
                 s.id == 6 && s.level >= 3 ? L"专注 x15" : nullptr;
             int tall{};
             if (widest && !v.observing) surface->GetTextSize(font, widest, badgeReserve, tall);
@@ -160,7 +161,8 @@ struct EnchantPresentation
         badge = {};
         if (!v.observing)
         {
-            if (s.id == 22) badge.Set(L"蓄能 %d%%", v.hud.charge);
+            if (s.id == enchant::LaserId && s.branch == 2) badge.Set(L"热量 %d%%", v.hud.charge);
+            else if (s.id == 22) badge.Set(L"蓄能 %d%%", v.hud.charge);
             else if (s.id == 21) badge.Set(L"过载 x%d", v.hud.stacks);
             else if (s.id == 6 && s.level >= 3) badge.Set(L"专注 x%d", v.hud.stacks);
             else if (s.id == 20 && (v.hud.flags & enchant::FinalClip)) badge.Set(L"末段");

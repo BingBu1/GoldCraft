@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../runtime.hpp"
+#include "../../camera.hpp"
+#include "../../weapons/beamgun.hpp"
+#include <event_api.h>
 #include "../../resource_refresh.hpp"
 #include "../../weapons/enchant_prediction.hpp"
 #include "enchant_cache.hpp"
@@ -66,6 +69,55 @@ HGLRC context{};
 GLuint texture{};
 int generation{-1};
 bool attempted{};
+
+model_t* laserSprite{};
+bool laserChecked{};
+
+void PrepareLaser() noexcept
+{
+    if (laserChecked || !engine.pEventAPI || !engine.pEventAPI->EV_FindModelIndex ||
+        !engine.hudGetModelByIndex || !engine.GetEntityByIndex || !ResourceReadsAllowed()) return;
+    const auto* world = engine.GetEntityByIndex(0);
+    if (!world || !world->model) return;
+    laserChecked = true;
+    const int index = engine.pEventAPI->EV_FindModelIndex(wire::LaserSprite);
+    auto* model = index > 0 ? engine.hudGetModelByIndex(index) : nullptr;
+    if (model && model->type == mod_sprite && model->numframes == 20 &&
+        !std::strcmp(model->name, wire::LaserSprite)) laserSprite = model;
+}
+
+void ReceiveLaser(const wire::Packet& ray) noexcept
+{
+    if (!cache.enabled || !laserSprite || !ResourceReadsAllowed()) return;
+    std::array<float, 3> start{}, end{};
+    for (int i = 0; i < 3; ++i)
+    {
+        start[i] = ray.beam[i] * .5f;
+        end[i] = ray.beam[i + 3] * .5f;
+    }
+    const auto* local = engine.GetLocalPlayer ? engine.GetLocalPlayer() : nullptr;
+    const bool own = local && local->index == ray.player;
+    if (!ray.split)
+    {
+        const auto* entity = own && engine.GetViewModel && !CameraIsThirdPerson() ?
+            engine.GetViewModel() : engine.GetEntityByIndex(ray.player);
+        if (entity && entity->model)
+        {
+            const auto& muzzle = entity->attachment[0];
+            const float x = muzzle[0] - start[0], y = muzzle[1] - start[1], z = muzzle[2] - start[2];
+            if ((muzzle[0] || muzzle[1] || muzzle[2]) && x*x + y*y + z*z < 128.f * 128.f)
+                std::copy_n(muzzle, 3, start.begin());
+        }
+    }
+    QueueLaserBeam(laserSprite, start, end, ray.width * .25f, own || cache.owner == ray.player);
+}
+
+void ClearLaser() noexcept
+{
+    laserSprite = nullptr;
+    laserChecked = false;
+    ResetLaserBeams();
+}
 
 void InvalidateModels() noexcept
 {
@@ -143,8 +195,14 @@ int Receive(const char*, int size, void* payload)
     }
     SynchronizeSession();
     ++counts.messages;
+    if (packet.kind == wire::Kind::Laser)
+    {
+        ReceiveLaser(packet);
+        return 1;
+    }
     if (packet.kind == wire::Kind::Reset)
     {
+        ClearLaser();
         Visible(false);
         draws = {};
         audition = {};
@@ -179,9 +237,12 @@ void InitializeAmmoEnchant() noexcept
     if (!engine.pfnHookUserMsg || !engine.pfnRegisterVariable ||
         !engine.pfnGetCvarPointer || !engine.Cvar_SetValue) return;
     engine.pfnHookUserMsg(wire::Message, Receive);
-    auto* key = engine.pfnGetCvarPointer(wire::Capability);
-    if (!key) key = engine.pfnRegisterVariable(wire::Capability, "1", FCVAR_USERINFO);
-    if (key && (key->flags & FCVAR_USERINFO)) engine.Cvar_SetValue(wire::Capability, 1);
+    for (const char* name : {wire::Capability, wire::LaserCapability})
+    {
+        auto* key = engine.pfnGetCvarPointer(name);
+        if (!key) key = engine.pfnRegisterVariable(name, "1", FCVAR_USERINFO);
+        if (key && (key->flags & FCVAR_USERINFO)) engine.Cvar_SetValue(name, 1);
+    }
     if (renderer || !api || !api->GetPluginModuleHandleByBaseFileName) return;
     auto module = api->GetPluginModuleHandleByBaseFileName("Renderer");
     if (!module) module = api->GetPluginModuleHandleByBaseFileName("Renderer_AVX2");
@@ -192,6 +253,7 @@ void InitializeAmmoEnchant() noexcept
 
 void ResetAmmoEnchant() noexcept
 {
+    ClearLaser();
     Visible(false);
     cache = {};
     audition = {};
@@ -205,6 +267,7 @@ void ResetAmmoEnchant() noexcept
 
 void AmmoEnchantVideoInit() noexcept
 {
+    ClearLaser();
     Visible(false);
     // A GL name is meaningful only in the context that created it.
     if (texture && context == wglGetCurrentContext()) glDeleteTextures(1, &texture);
@@ -242,6 +305,7 @@ void ReadLocalAmmoEnchant(const clientdata_t* data) noexcept
 void AmmoEnchantFrame() noexcept
 {
     if (!cache.enabled) return;
+    PrepareLaser();
     const auto now = Clock::now();
     const float dt = lastFrame == Clock::time_point{} ? 0.f : std::chrono::duration<float>(now - lastFrame).count();
     lastFrame = now;

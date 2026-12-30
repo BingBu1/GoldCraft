@@ -802,6 +802,28 @@
         "a_generations": 2,
         "b_siege": 2
       }
+    },
+    "laser_round": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#FF405C",
+        "secondary": "#FFF4DA",
+        "speed": 1.72,
+        "pulse": 12
+      },
+      "parameters": {
+        "lv1_width": 8,
+        "lv2_width": 14,
+        "lv3_width": 20,
+        "damage": 0.06,
+        "a_damage": 0.5,
+        "a_spread": 0.22,
+        "b_hits": 5,
+        "b_timeout": 1,
+        "b_duration": 2,
+        "b_damage": 0.1
+      }
     }
   }
 }

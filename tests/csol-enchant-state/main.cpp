@@ -16,7 +16,7 @@
 namespace
 {
 using namespace csol::scenario::enchant;
-static_assert(Count == 24 && std::is_trivially_copyable_v<Carry>);
+static_assert(Count == 25 && std::is_trivially_copyable_v<Carry>);
 static_assert(std::string_view(Message) == "GCEnchant" && sizeof(Message) <= 15);
 static_assert(std::string_view(Capability) == "_gc_ench");
 unsigned checks{}, draws{}, badPackets{}, views{};
@@ -146,7 +146,7 @@ void PricesAndXp()
 void Pools()
 {
     Config rules;
-    CHECK(PoolSize(rules, 1) == 11 && PoolSize(rules, 2) == 10 && PoolSize(rules, 3) == 3);
+    CHECK(PoolSize(rules, 1) == 11 && PoolSize(rules, 2) == 11 && PoolSize(rules, 3) == 3);
     Carry state;
     for (const int hand : {INT_MIN, -1, 0, 3, INT_MAX})
         Reject(rules, state, Order(Action::Roll, hand, 1, 40));
@@ -435,8 +435,21 @@ void Protocol()
     sample.id = Count;
     sample.previewMode = 3;
     sample.viewmodel = 0x1234;
-    const std::array packets{reset, style, peer, full, hud, notice, sample};
-    constexpr std::array<std::size_t,7> sizes{2, 18, 13, 21, 15, 2, 5};
+    Packet ray{Kind::Laser};
+    ray.player = 32;
+    ray.split = true;
+    ray.beam = {-32768, 56, 700, 32767, 0, -3};
+    ray.width = 80;
+    const auto copy = Wire(ray);
+    CHECK(copy.player == 32 && copy.split && copy.width == 80 && copy.beam == ray.beam);
+    auto badRay = ray;
+    badRay.player = 33;
+    InvalidPacket(badRay);
+    badRay = ray;
+    badRay.width = 0;
+    InvalidPacket(badRay);
+    const std::array packets{reset, style, peer, full, hud, notice, sample, ray};
+    constexpr std::array<std::size_t,8> sizes{2, 18, 13, 21, 15, 2, 5, 15};
     for (std::size_t i = 0; i < packets.size(); ++i)
     {
         const auto encoded = Encode(packets[i]);
@@ -464,7 +477,7 @@ void Protocol()
         CHECK(Wire(notice).tip == code);
     }
     const auto audition = Encode(sample);
-    constexpr unsigned char expectedSample[] = {6,24,3,0x34,0x12};
+    constexpr unsigned char expectedSample[] = {6,25,3,0x34,0x12};
     for (std::size_t i = 0; i < audition.size; ++i)
         CHECK(audition.bytes[i] == std::byte(expectedSample[i]));
     for (sample.id = 0; sample.id <= 255; ++sample.id)
@@ -507,7 +520,7 @@ void Protocol()
         CHECK(!Wire(packet).active);
         for (int hand : {1, 2})
         {
-            for (Slot bad : {Slot{}, Slot{0, 1}, Slot{25, 1}, Slot{1, 0}, Slot{1, 5},
+            for (Slot bad : {Slot{}, Slot{0, 1}, Slot{Count + 1, 1}, Slot{1, 0}, Slot{1, 5},
                              Slot{1, 3, 1, 2, 3}, Slot{1, 4, 3}})
             {
                 packet = base;

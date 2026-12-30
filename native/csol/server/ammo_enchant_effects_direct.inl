@@ -155,6 +155,10 @@ inline Hud Presentation(Source src,const Hero& p)
         if (scene.now-hand.shotAt<=Rules().overclock.timeout) result.stacks=hand.stacks;
         result.shotTime=1.f/(1.f+result.stacks*Rules().overclock.rate[level]);
         break;
+    case LaserRound:
+        if (B(src) && scene.now-hand.shotAt<=Rules().laser.b_timeout)
+            result.charge=100*hand.stacks/int(Rules().laser.b_hits);
+        break;
     case Beam:
         result.charge=Charge(src,hand);
         if (result.charge==100) result.flags|=HudFlags::Charged;
@@ -271,6 +275,10 @@ inline void Begin(Shot& shot,const Hero& user)
         { hand.stacks=0; hand.combo={}; }
         if (A(src) && hand.stacks>=cfg.overclock.stacks[level] && src.consumed>0 &&
             Probability(cfg.overclock.a_chance)) host::Ammo(src.actor,src.consumed,0,src.weapon);
+        break;
+    case LaserRound:
+        // Projectiles may not produce a trace until much later.
+        shot.direction=user.forward;
         break;
     case Beam:
         src.charged=Charge(src,hand)==100;
@@ -430,6 +438,7 @@ inline float Modify(HitPlan& h, Shot* shot, const Packet* secondary,
         if (!shot->direct)
         {
             shot->direction=h.direction; shot->end=h.point;
+            if (src.slot.id==LaserRound) shot->laserVictim=target.ref;
             shot->direct=true;
         }
         // Multiple pellets can flush separate multi-damage transactions.
@@ -442,6 +451,8 @@ inline float Modify(HitPlan& h, Shot* shot, const Packet* secondary,
                 (src.slot.id==Cryo || src.slot.id==Acid);
             return weapon;
         }
+        // The beam owns all additional damage, even on a native direct hit.
+        if (src.slot.id==LaserRound) return weapon;
         strength=Strength(src)*ImpactWeight(src.slot.id);
         auto& user=scene.people[src.actor];
         auto& hand=Hand(src);

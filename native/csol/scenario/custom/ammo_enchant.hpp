@@ -13,7 +13,10 @@ namespace csol::scenario::enchant
 // AmmoEnchantSync / AmmoEnchantHud on one negotiated user message.
 inline constexpr char Message[] = "GCEnchant";
 inline constexpr char Capability[] = "_gc_ench";
-inline constexpr int Count = 24;
+inline constexpr char LaserCapability[] = "_gc_lsr";
+inline constexpr char LaserSprite[] = "sprites/goldcraft/ench/ef_laserfist_laserbeam.spr";
+inline constexpr int LaserId = 25;
+inline constexpr int Count = LaserId;
 
 struct Style
 {
@@ -57,6 +60,7 @@ inline constexpr Descriptor Catalog[] = {
     {"charge_beam", "蓄能光束弹", "灼热激光带", "能量回流", 2, {0x00FFCC,0x80FFFF,.82f,4}},
     {"roulette_gamble", "轮盘狂赌弹", "庄家保底", "筹码核爆", 3, {0xFF00FF,0x00FF88,1.68f,17}},
     {"living_bomb", "活体炸弹", "连锁引信", "定向破甲弹", 3, {0xFF2400,0xFFEE00,1.15f,10}},
+    {"laser_round", "激光弹", "棱镜分光", "熔芯聚焦", 2, {0xFF405C,0xFFF4DA,1.72f,12}},
 };
 static_assert(std::size(Catalog) == Count + 1);
 constexpr bool ValidId(int id) { return id >= 1 && id <= Count; }
@@ -89,7 +93,7 @@ struct Hud
     float shotTime{1}, reloadTime{1};
     constexpr bool operator==(const Hud&) const = default;
 };
-enum class Kind : std::uint8_t { Reset, Style, Peer, Self, Hud, Tip, Preview };
+enum class Kind : std::uint8_t { Reset, Style, Peer, Self, Hud, Tip, Preview, Laser };
 enum Tip : int { Promotion = 1, Awakening, Core, Medical, Blood, Jackpot, Ticket, LastStand, Charged, Cleanse };
 enum HudFlags : int { FinalClip = 1, Frenzy = 2, BeamReady = 4, MarkedRound = 8 };
 struct Packet
@@ -101,6 +105,11 @@ struct Packet
     Slot slots[2]{};
     Hud hud;
     int tip{}, previewMode{};
+    // Half-unit world coordinates and quarter-unit half-width. Split beams
+    // start at the first target, so they never follow a muzzle attachment.
+    std::array<std::int16_t, 6> beam{};
+    int width{};
+    bool split{};
 };
 constexpr std::size_t WireSize(Kind kind)
 {
@@ -113,6 +122,7 @@ constexpr std::size_t WireSize(Kind kind)
         case Kind::Hud: return 15;
         case Kind::Tip: return 2;
         case Kind::Preview: return 5;
+        case Kind::Laser: return 15;
     }
     return 0;
 }
@@ -151,6 +161,11 @@ inline Payload Encode(const Packet& packet)
             put(packet.player); put(packet.hud.stacks); put(packet.hud.charge);
             put(packet.hud.flags); put(packet.hud.weapon, 2);
             real(packet.hud.shotTime); real(packet.hud.reloadTime); break;
+        case Kind::Laser:
+            put(packet.player | (packet.split ? 128 : 0));
+            put(packet.width);
+            for (const auto coordinate : packet.beam) put(coordinate, 2);
+            break;
         case Kind::Tip: put(packet.tip); break;
         case Kind::Preview:
             put(packet.id); put(packet.previewMode); put(packet.viewmodel, 2); break;
@@ -226,6 +241,16 @@ inline bool Decode(std::span<const std::byte> bytes, Packet& output)
             if (!ValidId(packet.id) || packet.previewMode < 1 || packet.previewMode > 3 ||
                 (!(packet.previewMode & 1) && packet.viewmodel)) return false;
             break;
+        case Kind::Laser:
+        {
+            const auto owner = get();
+            packet.player = owner & 127;
+            packet.split = (owner & 128) != 0;
+            packet.width = get();
+            if (packet.player < 1 || packet.player > 32 || !packet.width) return false;
+            for (auto& coordinate : packet.beam) coordinate = static_cast<std::int16_t>(get(2));
+            break;
+        }
         case Kind::Tip:
             packet.tip = get();
             if (packet.tip < Promotion || packet.tip > Cleanse) return false;

@@ -53,7 +53,10 @@ struct ChargedBeam
     float frequency{};
     double lastFrame{-1};
 };
-std::array<ChargedBeam,64> chargedBeams;
+constexpr std::size_t WeaponBeams = 64;
+constexpr std::size_t LaserBeams = 96; // 60 shots/s x 3 rays x 0.5 s, plus one frame of slack.
+std::array<ChargedBeam,WeaponBeams + 2 * LaserBeams> chargedBeams;
+std::array<std::size_t,2> nextLaser{};
 struct OwnedEffect { TEMPENTITY* temp{};model_t* model{};int generation{};float birth{};bool follow{}; };
 std::array<OwnedEffect,256> ownedEffects;
 int ownedGeneration{};
@@ -299,10 +302,28 @@ void QueueWeaponBeam(model_t* sprite, const std::array<float,3>& start,
 {
     if(!sprite || sprite->type!=mod_sprite || sprite->numframes<1 || !engine.GetClientTime)return;
     const double now=engine.GetClientTime();
-    auto slot=std::find_if(chargedBeams.begin(),chargedBeams.end(),[&](const ChargedBeam& beam){
+    const auto limit=chargedBeams.begin()+WeaponBeams;
+    auto slot=std::find_if(chargedBeams.begin(),limit,[&](const ChargedBeam& beam){
         return !beam.sprite || now>=beam.die;
     });
-    if(slot!=chargedBeams.end())*slot={sprite,start,end,float(now),float(now+life),width,brightness,fps};
+    if(slot!=limit)*slot={sprite,start,end,float(now),float(now+life),width,brightness,fps};
+}
+
+void ResetLaserBeams()
+{
+    std::fill(chargedBeams.begin()+WeaponBeams,chargedBeams.end(),ChargedBeam{});
+    nextLaser={};
+}
+
+void QueueLaserBeam(model_t* sprite, const std::array<float,3>& start,
+    const std::array<float,3>& end, float width, bool local)
+{
+    if (!sprite || sprite->type!=mod_sprite || sprite->numframes!=20 || !engine.GetClientTime) return;
+    const float now=float(engine.GetClientTime());
+    auto& next=nextLaser[local];
+    const auto index=WeaponBeams+(local ? LaserBeams : 0)+next;
+    next=(next+1)%LaserBeams;
+    chargedBeams[index]={sprite,start,end,now,now+.5f,width,20,40};
 }
 
 void InitializeBeamgun() { engine.pfnHookUserMsg(BeamEffectMessage, ReceiveEffect); }

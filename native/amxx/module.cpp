@@ -211,7 +211,7 @@ cell AMX_NATIVE_CALL EnchantRead(AMX* amx, cell* p)
 
 cell AMX_NATIVE_CALL EnchantLabel(AMX* amx, cell* p)
 {
-    if (!p || p[0] != 4 * sizeof(cell) || p[1] < 1 || p[1] > 24 || p[2] < 0 || p[2] > 2 ||
+    if (!p || p[0] != 4 * sizeof(cell) || p[1] < 1 || p[1] > csol::scenario::enchant::MenuLastId || p[2] < 0 || p[2] > 2 ||
         p[4] < 1 || p[4] > 127 || !ResolveEnchantMenu()) return 0;
     const auto* label = enchantMenu->Label(p[1], p[2]);
     if (!label || !*label || std::strlen(label) > static_cast<std::size_t>(p[4])) return 0;
@@ -244,7 +244,7 @@ cell AMX_NATIVE_CALL EnchantAction(AMX*, cell* p)
         if (!order.ValidPreview()) return 0;
         break;
     case Action::Select:
-        if (order.value < 1 || order.value > 24 || order.ticket || order.price) return 0;
+        if (order.value < 1 || order.value > csol::scenario::enchant::MenuLastId || order.ticket || order.price) return 0;
         break;
     case Action::Upgrade:
         if (order.value) return 0;
@@ -259,7 +259,7 @@ cell AMX_NATIVE_CALL EnchantAction(AMX*, cell* p)
 
 cell AMX_NATIVE_CALL EnchantDebug(AMX*, cell* p)
 {
-    if (!p || p[0] != 6 * sizeof(cell) || p[3] < 0 || p[3] > 2 || p[4] < 0 || p[4] > 24) return 0;
+    if (!p || p[0] != 6 * sizeof(cell) || p[3] < 0 || p[3] > 2 || p[4] < 0 || p[4] > csol::scenario::enchant::MenuLastId) return 0;
     if (!p[4])
     {
         if (p[5] || p[6]) return 0;

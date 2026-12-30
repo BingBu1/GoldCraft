@@ -141,6 +141,7 @@ void Grammar()
             const float initial = member;
             member = field.minimum;
             if (member == initial || !fx::Valid(loaded.effects)) member = field.maximum;
+            if (!fx::Valid(loaded.effects)) member = initial + 1; // Middle beam width has two neighbours.
             Check(member != initial && fx::Valid(loaded.effects), "distinct legal test value exists");
             Config parsed;
             const auto changed = SerializeConfig(loaded);
@@ -150,7 +151,7 @@ void Grammar()
         }), "registered effect ID");
         Check(branchA && branchB && levels >= 3, "level and both awakening parameter groups present");
     }
-    Check(counts == std::array{0, 11, 10, 3}, "three complete distinct packs");
+    Check(counts == std::array{0, 11, 11, 3}, "three complete distinct packs");
     Check(loaded == defaults, "effect validation restores every field");
     const char* sample = R"({
         "version": 1,

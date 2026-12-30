@@ -11,7 +11,9 @@ namespace
 {
 using namespace csol::client;
 namespace w = csol::scenario::enchant;
-unsigned assertions{}, cleaned{}, modelReads{};
+unsigned assertions{}, cleaned{}, modelReads{}, laserReads{}, laserDraws{};
+float lastStart{}, lastWidth{};
+event_api_t laserEvents{};
 cl_entity_t localView{}, players[33]{};
 model_t models[10]{};
 metahook_api_t host{};
@@ -43,18 +45,18 @@ void Setup()
     engine.pfnGetCvarPointer = [](const char*) -> cvar_t* { return nullptr; };
     engine.pfnRegisterVariable = [](const char* name, const char* text, int flags)
     {
-        Check(!std::strcmp(name, "_gc_ench") && !std::strcmp(text, "1") && flags == FCVAR_USERINFO,
+        Check((!std::strcmp(name, "_gc_ench") || !std::strcmp(name, "_gc_lsr")) && !std::strcmp(text, "1") && flags == FCVAR_USERINFO,
             "version capability");
         capability.flags = flags;
         return &capability;
     };
     engine.Cvar_SetValue = [](const char* key, float value)
-        { Check(!std::strcmp(key, "_gc_ench") && value == 1, "capability set"); };
+        { Check((!std::strcmp(key, "_gc_ench") || !std::strcmp(key, "_gc_lsr")) && value == 1, "capability set"); };
     engine.GetLocalPlayer = [] { return players + 1; };
     engine.GetViewModel = [] { return &localView; };
     engine.GetEntityByIndex = [](int id)
     {
-        Check(id >= 1 && id <= 32, "only valid player indices");
+        Check(id >= 0 && id <= 32, "only valid world and player indices");
         return players + id;
     };
     studio.GetModelByIndex = [](int id)
@@ -71,6 +73,20 @@ void Setup()
         players[i].curstate.weaponmodel = 3;
     }
     localView.model = &models[2];
+    players[0].model = &models[0];
+    models[9].type = mod_sprite;
+    models[9].numframes = 20;
+    std::strcpy(models[9].name, w::LaserSprite);
+    engine.pEventAPI = &laserEvents;
+    laserEvents.EV_FindModelIndex = [](const char* name) {
+        Check(!std::strcmp(name, w::LaserSprite), "laser precache lookup");
+        ++laserReads;
+        return 9;
+    };
+    engine.hudGetModelByIndex = [](int index) {
+        Check(index == 9, "server sprite index");
+        return &models[9];
+    };
 }
 struct CueRecord
 {
@@ -134,7 +150,7 @@ void Timeline(const w::Packet& packet)
         if (!due) continue;
         const auto sample = bomb && played == 5 ? w::audio::Explosion :
             second && played ? second->cue : w::audio::Cues[packet.id];
-        const int file = bomb && played == 5 ? 25 : second && played ? second->sample : packet.id;
+        const int file = bomb && played == 5 ? 25 : second && played ? second->sample : packet.id == w::LaserId ? 22 : packet.id;
         char path[40];
         std::snprintf(path, sizeof(path), "goldcraft/ench/e%02d.wav", file);
         Check(!std::strcmp(cue.path, path) && !std::strcmp(cue.path, w::audio::Paths[sample.sample]) &&
@@ -293,7 +309,7 @@ void Previews(clientdata_t state, const w::Packet& self, const w::Packet& peer, 
     Send(Demo(22, 1));
     PreviewFrame(350);
     Check(heard.count == sounds + 2 && AmmoEnchantHud().previewId == 22, "replacement cancels prior audio");
-    for (auto bad : {Demo(0, 1), Demo(25, 3), Demo(1, 0), Demo(1, 4)})
+    for (auto bad : {Demo(0, 1), Demo(w::Count + 1, 3), Demo(1, 0), Demo(1, 4)})
     {
         auto wire = w::Encode(bad);
         Check(!handler(w::Message, int(wire.size), wire.bytes.data()) && audition.id == 22,
@@ -457,6 +473,19 @@ void Run(GLFWwindow* first, GLFWwindow* second)
     Check(observed == 503, "row length restored");
     glDeleteBuffers(1, &pbo);
     Check(texture && glIsTexture(texture) && ammoEnchantVisible, "ready");
+    w::Packet ray{w::Kind::Laser};
+    ray.player = 1;
+    ray.width = 80;
+    ray.beam = {16, 20, 64, 900, 40, 64};
+    localView.attachment[0][0] = 32;
+    for (int i = 0; i < 60; ++i) Send(ray);
+    Check(laserReads == 1 && laserDraws == 60 && lastStart == 32 && lastWidth == 20,
+          "one cached muzzle beam for every shot");
+    ray.split = true;
+    ray.width = 40;
+    Send(ray);
+    Check(laserDraws == 61 && lastStart == 8 && lastWidth == 10, "split uses server origin");
+    localView.attachment[0][0] = 0;
     glGetTextureLevelParameteriv(texture, 8, GL_TEXTURE_WIDTH, &observed);
     Check(observed == 1, "complete mip chain");
     const auto firstName = texture;
@@ -581,6 +610,16 @@ engine_studio_api_t studio{};
 bool EnsureGraphics() { return true; }
 void SynchronizeSession() {}
 void ClearSirenShockImpact() { ++cleaned; }
+int CameraIsThirdPerson() { return 0; }
+void ResetLaserBeams() {}
+void QueueLaserBeam(model_t* sprite, const std::array<float,3>& start,
+    const std::array<float,3>& end, float width, bool local)
+{
+    Check(sprite == &models[9] && local && end[0] == 450, "correct sprite, endpoint and viewer");
+    ++laserDraws;
+    lastStart = start[0];
+    lastWidth = width;
+}
 }
 
 int main(int argc, char** argv)

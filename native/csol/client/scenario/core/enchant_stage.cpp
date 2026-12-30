@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "enchant_stage.hpp"
+#include "../../../scenario/custom/ammo_enchant.hpp"
 #include "../../../scenario/custom/enchant_stage_files.hpp"
 #include <algorithm>
 #include <array>
@@ -1243,6 +1244,17 @@ struct Scene
             burst(c,t+.038f,primary,21,1.11f,18,.94f,2.52f);
             break;
         case 24: fuses(c); break;
+        case 25:
+        {
+            const auto end=c+(c-muzzle)*1.39f;
+            const float age=t-.5f*std::floor(t*2);
+            const float width=3.f+2.f*std::min(2,int(t*2));
+            const float energy=1.f-age*2;
+            beam(muzzle,end,width,primary*(energy*.88f));
+            beam(muzzle,end,width*.25f,White*(energy*2.1f));
+            glow(c,11,11,secondary*energy);
+            break;
+        }
         }
     }
 
@@ -1272,12 +1284,12 @@ struct Scene
         V p=stance(t);
         const bool bounce=id==16;
         const V left=bounce ? V{-68,44,61} : V{-70,49,43};
-        const bool straight=id==17 || id==22;
+        const bool straight=id==17 || id==22 || id==25;
         const V back=straight ? impact+(impact-muzzle)*1.09f :
                      bounce ? V{87,36,22} : V{87,33,43};
         const float leftTime=id==1?.0f : id==8?.427f : bounce?.154f : -1.f;
         const float backTime=id==1?.072f : id==8?.369f : bounce?.063f :
-                             id==17?.056f : id==22?.023f : id==18?.098f : -1.f;
+                             id==17?.056f : (id==22 || id==25)?.023f : id==18?.098f : -1.f;
         room();
         gong(left,leftTime>=0?pulse(t-leftTime,.29f):0.f);
         gong(back,backTime>=0?pulse(t-backTime,.29f):0.f);
@@ -1297,7 +1309,7 @@ bool Compose(DrawList& out,const Library& media,int id,float seconds,
              unsigned primary,unsigned secondary) noexcept
 {
     out.count=out.solid=0;
-    if (id<1 || id>24 || !(seconds>=0 && seconds<2.4f) ||
+    if (!scenario::enchant::ValidId(id) || !(seconds>=0 && seconds<2.4f) ||
         media.sprites.size()!=std::size(SpriteFrames) ||
         media.models.size()!=std::size(ModelPaths)) return false;
     for (std::size_t i=0;i<std::size(SpriteFrames);++i)

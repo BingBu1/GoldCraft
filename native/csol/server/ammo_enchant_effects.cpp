@@ -280,7 +280,14 @@ void Impulse(Ref ref,Point velocity,bool launch)
 }
 void Effect(const Source& src,Event event,Point from,Point to,int start,int end,float radius,float duration)
 {
-    if (Owner(src)) world::Emit(src.actor,src.slot.id,event,sdk::V(from),sdk::V(to),
+    if (!Owner(src)) return;
+    if (src.slot.id==LaserRound && (event==Event::Hit || event==Event::ProcA))
+    {
+        Host::Laser(src.actor,sdk::V(from),sdk::V(to),radius,event==Event::ProcA);
+        return;
+    }
+    const int effect=src.slot.id==LaserRound && event==Event::Attach ? Fire : src.slot.id;
+    world::Emit(src.actor,effect,event,sdk::V(from),sdk::V(to),
         start,end,radius,duration,src.slot.level,src.slot.branch);
 }
 void Feedback(int index,Cue cue)
@@ -426,7 +433,7 @@ struct Effects
         scope.state_=&shot;
         shot.Begin(src,sdk::P(at));
         shot.delayed=delayed!=nullptr;
-        if (!delayed) battle::Begin(shot,sdk::Describe(*player,src.actor));
+        if (!delayed) battle::Begin(shot,sdk::Describe(*player,src.actor,src.slot.id==battle::LaserRound));
     }
     static bool TeammateShot(const entvars_t* attacker)
     {

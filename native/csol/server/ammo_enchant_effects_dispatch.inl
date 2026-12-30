@@ -216,7 +216,7 @@ inline void HitEffects(Shot& shot,const HitPlan& hit,float dealt,bool dead)
             earned=true;
         }
         break;
-    case Pierce: case Beam: break; // Dispatched once, after native penetration and pellets.
+    case Pierce: case Beam: case LaserRound: break; // Dispatched once, after native penetration and pellets.
     case Midas: case Plague: case Nano: break; // Killed or allied Trace only.
     }
     if (earned && (!src.slot.perShotOnly || !shot.rewarded))
@@ -461,11 +461,109 @@ inline void Through(Shot& shot,float power)
         Field(src,FieldKind::Plasma,from,end,cfg.pierce.a_duration,cfg.pierce.a_radius,power*cfg.pierce.a_damage);
     if (rank>1) Gain(src);
 }
+struct LaserContact
+{
+    Ref target{};
+    Point at{};
+    float depth{};
+};
+
+// One pass over the frame's live list per ray. The same monster may overlap
+// both forks or the main beam, but receives only one laser packet per shot.
+inline LaserContact LaserRay(Shot& shot, Point from, Point direction, float width, float power, bool split)
+{
+    const auto& src=shot.src;
+    const Point end=host::Stop(from,from+direction*16384.f);
+    if (!Matches(src) || !end.Finite()) return {};
+    const float length=(end-from).Dot(direction);
+    if (!(length>0)) return {};
+    LaserContact first;
+    // A native bullet can kill the first target before the shot closes.
+    // Preserve its intersection for the prism even if its lease just ended.
+    if (!split && shot.laserVictim)
+    {
+        const float depth=(shot.end-from).Dot(direction);
+        if (depth>=0 && depth<=length)
+            first={shot.laserVictim,from+direction*depth,depth};
+    }
+    Query();
+    for (std::size_t n=0; n<scene.liveCount && Session(src.epoch); ++n)
+    {
+        const auto& sample=scene.live[n];
+        if (shot.processed[sample.ref.index]) continue;
+        const float depth=(sample.at-from).Dot(direction);
+        if (depth<0 || depth>length) continue;
+        const auto point=from+direction*depth;
+        if ((sample.Nearest(point)-point).Squared()>Square(width)) continue;
+        Target target;
+        if (!host::Current(sample.ref,target) || !host::Visible(from,target.at)) continue;
+        if (!Matches(src)) return {};
+        shot.processed.set(target.ref.index);
+        Queue(src,target.ref,power);
+        if (!first.target || depth<first.depth)
+            first={target.ref,point,depth};
+    }
+    if (Matches(src))
+        Visual(src,split?Event::ProcA:Event::Hit,from,end,split?0:src.actor,0,width);
+    return first;
+}
+
+inline void FireLaser(Shot& shot)
+{
+    const auto& src=shot.src;
+    if (shot.delayed || !Owner(src,true) || !shot.origin.Finite()) return;
+    const auto direction=shot.direction.Unit();
+    if (!(direction.Squared()>.99f)) return;
+    const auto& cfg=Rules().laser;
+    const float width=cfg.width[Lv(src)];
+    const float power=cfg.damage*src.slot.powerMult;
+    const auto first=LaserRay(shot,shot.origin,direction,width,power,false);
+    if (!Matches(src)) return;
+    if (first.target && A(src))
+    {
+        Point side=Point{-direction.y,direction.x,0}.Unit();
+        if (side.Squared()<.99f) side={1,0,0};
+        for (float sign : {-1.f,1.f})
+        {
+            const Point fork=(direction+side*(sign*cfg.a_spread)).Unit();
+            LaserRay(shot,first.at,fork,width*.5f,power*cfg.a_damage,true);
+            if (!Matches(src)) return;
+        }
+    }
+    if (B(src))
+    {
+        auto& hand=Hand(src);
+        Target target;
+        const bool live=first.target && host::Current(first.target,target);
+        if (!Matches(src)) return;
+        if (!live || hand.combo!=first.target || scene.now-shot.previousFire>cfg.b_timeout)
+            hand.stacks=0;
+        hand.combo=live?first.target:Ref{};
+        if (live)
+        {
+            hand.stacks=std::min(hand.stacks+1,int(cfg.b_hits));
+            if (hand.stacks==int(cfg.b_hits))
+            {
+                auto& burn=StateFor(target.ref).laserBurn;
+                const bool ignite=burn.until<=scene.now;
+                SetDose(burn,src,cfg.b_duration,cfg.b_damage*src.slot.powerMult);
+                if (ignite) Visual(src,Event::Attach,target.at,target.at,0,target.entity,0,cfg.b_duration);
+            }
+        }
+    }
+    if (first.target) Gain(src);
+}
 inline void End(Shot& shot)
 {
     const auto& src=shot.src;
-    if (!shot.eligible || !Matches(src) || (!shot.impact && !shot.direct)) return;
+    if (!shot.eligible || !Matches(src)) return;
     shot.eligible=false;
+    if (src.slot.id==LaserRound)
+    {
+        FireLaser(shot);
+        return;
+    }
+    if (!shot.impact && !shot.direct) return;
     const auto& cfg=Rules();
     const int level=Lv(src);
     const float power=Strength(src);
@@ -500,7 +598,7 @@ inline void End(Shot& shot)
 inline void ReloadStart(const Source& src)
 {
     auto& h=Hand(src);
-    if (src.slot.id==Overclock) { h.combo={}; h.stacks=0; }
+    if (src.slot.id==Overclock || src.slot.id==LaserRound) { h.combo={}; h.stacks=0; }
 }
 inline void ReloadFinish(const Source& src,const Hero& player)
 {

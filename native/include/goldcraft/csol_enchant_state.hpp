@@ -4,6 +4,8 @@
 
 namespace csol::scenario::enchant
 {
+inline constexpr int MenuLastId = 25;
+
 // All IDs use the server's 1-based catalog. A paid quotation belongs to
 // this player and hand and must be verified again before delivery.
 struct MenuState
@@ -30,7 +32,7 @@ struct MenuOrder
     {
         const int mode = value / 32, id = value % 32;
         return action == Action::Preview && (hand == 1 || hand == 2) && !price && !ticket &&
-            mode >= 1 && mode <= 3 && id >= 1 && id <= 24;
+            mode >= 1 && mode <= 3 && id >= 1 && id <= MenuLastId;
     }
 };
 

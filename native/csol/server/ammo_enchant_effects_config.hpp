@@ -316,6 +316,16 @@ struct Levels
     P(a_generations, 2, 0, 2, true) \
     P(b_siege, 2, 1, 5, false)
 
+#define GC_FX_LASER(L,P) \
+    L(width, 8, 14, 20, 1, 60, true) \
+    P(damage, .06f, .001f, .3f, false) \
+    P(a_damage, .5f, .01f, 1, false) \
+    P(a_spread, .22f, .05f, 1, false) \
+    P(b_hits, 5, 2, 30, true) \
+    P(b_timeout, 1, .1f, 10, false) \
+    P(b_duration, 2, .25f, 10, false) \
+    P(b_damage, .10f, .001f, 1, false)
+
 #define GC_FX_REGISTRY(X) \
     X(1, Arc, arc, GC_FX_ARC) \
     X(2, Cryo, cryo, GC_FX_CRYO) \
@@ -340,7 +350,8 @@ struct Levels
     X(21, Overclock, overclock, GC_FX_OVERCLOCK) \
     X(22, Beam, beam, GC_FX_BEAM) \
     X(23, Roulette, roulette, GC_FX_ROULETTE) \
-    X(24, Bomb, bomb, GC_FX_BOMB)
+    X(24, Bomb, bomb, GC_FX_BOMB) \
+    X(25, LaserRound, laser, GC_FX_LASER)
 
 #define GC_FX_LEVEL(name, l1, l2, l3, lo, hi, integral) Levels name{l1,l2,l3};
 #define GC_FX_PARAM(name, value, lo, hi, integral) float name{value};
@@ -418,17 +429,20 @@ enum class EffectId : int
 #undef GC_FX_BEAM
 #undef GC_FX_ROULETTE
 #undef GC_FX_BOMB
+#undef GC_FX_LASER
 
 inline bool Valid(const Config& config)
 {
-    for (int id = 1; id <= 24; ++id)
+    for (int id = 1; id <= int(EffectId::LaserRound); ++id)
         if (!Visit(config, id, [](const Field& field, float value)
             {
                 return std::isfinite(value) && value >= field.minimum && value <= field.maximum &&
                     (!field.integer || std::trunc(value) == value);
             })) return false;
     const auto& p=config.power;
-    return p.first<=p.second && p.second<=p.third && p.third<=p.awakened &&
+    return config.laser.width.first < config.laser.width.second &&
+        config.laser.width.second < config.laser.width.third &&
+        p.first<=p.second && p.second<=p.third && p.third<=p.awakened &&
         config.roulette.a_floor <= config.roulette.ceiling.third &&
         config.behead.b_focus <= config.behead.stacks && config.pact.a_duration <= config.pact.a_cooldown;
 }

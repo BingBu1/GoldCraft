@@ -17,7 +17,7 @@ int main()
     fx::Config cfg{};
     const fx::Config original{};
     check(fx::Valid(cfg));
-    for (int id = 1; id <= 24; ++id)
+    for (int id = 1; id <= 25; ++id)
     {
         std::set<std::string_view> keys;
         bool lv1{}, lv2{}, lv3{}, a{}, b{};
@@ -50,11 +50,14 @@ int main()
         int calls{};
         check(!fx::Visit(original,id,[&](const fx::Field&,const float&) { ++calls; return false; }) && calls==1,id);
     }
-    for(int id: {0,25,-1}) check(!fx::Visit(original,id,[](const auto&,float) { return true; }));
+    for(int id: {0,26,-1}) check(!fx::Visit(original,id,[](const auto&,float) { return true; }));
     check(original.midas.coins[4] == 1.15f && original.bomb.a_generations == 2);
     check(original.pierce.distance == 600 && original.roulette.damage[4] == 10);
+    cfg.laser.width.second=cfg.laser.width.first;
+    check(!fx::Valid(cfg));
+    cfg=original;
     cfg.pact.a_duration=10; cfg.pact.a_cooldown=5;
     check(!fx::Valid(cfg));
-    std::printf("effects schema: 24 ids, %d fields, %d checks, %d failed\n", fields,checks,failures);
+    std::printf("effects schema: 25 ids, %d fields, %d checks, %d failed\n", fields,checks,failures);
     return failures ? 1 : 0;
 }

@@ -22,7 +22,8 @@ constexpr std::size_t Capacity = WaveMonsterCapacity + 2;
 constexpr int Players = 32;
 constexpr int Arc=1, Cryo=2, Acid=3, Blast=4, Gravity=5, Behead=6, Fury=7, Pact=8,
     Fire=9, Plague=10, Holy=11, Midas=12, Nano=13, Mark=14, Shock=15, Bounce=16,
-    Pierce=17, Split=18, Execute=19, Finale=20, Overclock=21, Beam=22, Roulette=23, Bomb=24;
+    Pierce=17, Split=18, Execute=19, Finale=20, Overclock=21, Beam=22, Roulette=23, Bomb=24,
+    LaserRound=int(EffectId::LaserRound);
 constexpr float Step=.25f;
 using Source = Projectile;
 using Stamp = std::uint64_t;
@@ -188,7 +189,7 @@ struct Monster
     Source frostOwner, coilOwner, poisonZone;
     float shatter{}, coilDamage{}, zoneBase{};
     Stamp zoneStamp{};
-    Pulse fire, bleed, poison, melt;
+    Pulse fire, bleed, poison, melt, laserBurn;
     Push push;
     TimedBomb bomb;
     Lethal death;
@@ -206,6 +207,7 @@ struct Shot
 {
     Source src;
     Point origin, direction, end;
+    Ref laserVictim{};
     float previousFire{};
     int passed{};
     bool impact{}, direct{}, wall{}, emitted{}, eligible{}, attempted{}, sweep{}, delayed{}, rewarded{};
@@ -215,7 +217,7 @@ struct Shot
     // when a shotgun is followed by a burst or a delayed rocket callback.
     void Begin(Source source, Point from)
     {
-        src=source; origin=from; direction={}; end={}; previousFire=0; passed=0;
+        src=source; origin=from; laserVictim={}; direction={}; end={}; previousFire=0; passed=0;
         impact=direct=wall=emitted=attempted=sweep=delayed=rewarded=false;
         eligible=true; traced.reset(); processed.reset();
     }
