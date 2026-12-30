@@ -296,6 +296,7 @@ struct CSOLScenarioPlayerRuntimeState
     std::uint64_t monsterLifeSerial{};
     // Spawn-entry cancellation identity; death alone does not change it.
     std::uint64_t nativeSpawnSerial{};
+    std::uint64_t spawnProtectionToken{}; // Also marks this Spawn as already equipped after expiry.
     // MP +3538/+3540/+3548: player-owned kind15 protection. Death/Spawn do
     // not clear these; the normal updater expires the double deadline.
     double zombieBombProtectionUntil{}, zombieBombProtectionRatio{1.0};
@@ -479,6 +480,7 @@ public:
         int damageType, float& damage) const;
     bool UpdatePlayerBuffs(CBasePlayer& player, float now);
     void PlayerSpawnStarted(const EHANDLE& player);
+    bool FinishSpawnProtection(const EHANDLE& player, std::uint64_t serial);
     // MP 107D0820: Ver2 rules v408 (10611E60) returns true, then 107D2FF0
     // accepts any unexpired StatBuff with +21 protection. Masks are ignored.
     bool AnyProtectionActive(const EHANDLE& player, float now) const;

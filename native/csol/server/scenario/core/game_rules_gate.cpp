@@ -4421,8 +4421,24 @@ void CSOL_ScenarioFinishDefaultEquipment(CBasePlayer& player)
     // prepares the CoF owner in CBasePlayer::Spawn before entering this tail.
     if (!sdk.Current() || handle.Get<CBasePlayer>() != &player || player.m_iNumSpawns != spawns ||
         player.m_bJustConnected || player.has_disconnected || player.m_iTeam != CT || !player.IsAlive()) return;
-    if (const auto runtime = rules->Runtime())
-        CSOL_ChapterCarryRestore(*runtime, player, rules->IsGameStarted());
+    const auto runtime = rules->Runtime();
+    if (!runtime || !runtime->players || !runtime->session) return;
+    const auto players = runtime->players;
+    const auto state = players->Find(handle);
+    const auto serial = state ? state->nativeSpawnSerial : 0;
+    const auto round = runtime->session->Map().RoundGeneration();
+    CSOL_ChapterCarryRestore(*runtime, player, rules->IsGameStarted());
+
+    // MP 114F1789 restores chapter equipment before 114F1B86 grants
+    // protection. Equipment callbacks may have replaced the life or map.
+    if (!sdk.Current() || runtime->Closing() || rules->Runtime() != runtime ||
+        runtime->players != players || !runtime->session ||
+        runtime->session->Map().RoundGeneration() != round || !state ||
+        handle.Get<CBasePlayer>() != &player || player.m_iNumSpawns != spawns ||
+        players->Find(handle) != state || state->nativeSpawnSerial != serial) return;
+    if (!players->FinishSpawnProtection(handle, serial) && !players->Error().message.empty() &&
+        g_engfuncs.pfnAlertMessage)
+        ALERT(at_console, "[CSOL] Spawn protection: %s\n", players->Error().message.c_str());
 }
 
 CSOLScenarioDefaultPrimary CSOL_ScenarioGiveDefaultPrimary(CBasePlayer& player)

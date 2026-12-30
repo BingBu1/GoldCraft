@@ -161,6 +161,74 @@ std::vector<std::uint8_t> AddPacket(std::int32_t id)
 std::vector<std::uint8_t> RemovePacket(std::int32_t id)
 {std::vector<std::uint8_t> out{0x40,1};AppendLong(out,id);return out;}
 
+void SpawnProtection(Engine& e)
+{
+    Fixture f(e);
+    auto* player=f.Player(1);
+    auto* peer=f.Player(2);
+    auto* spectator=f.Player(3,SPECTATOR);
+    const EHANDLE handle(player);
+    const auto state=f.players->Find(handle);
+    Require(state&&state->buffs.empty(),"spawn starts without protection");
+    PacketCapture wire(e);
+    e.globals.time=12.5f;
+    CSOL_ScenarioPlayerSpawnStarted(*player);
+    CSOL_ScenarioFinishDefaultEquipment(*player);
+    Require(state->buffs.size()==1&&state->labels.size()==1,"equipment tail grants one owned spawn buff");
+    const auto serial=state->nativeSpawnSerial;
+    const auto token=state->spawnProtectionToken;
+    const auto id=state->labels.front().id;
+    const auto& buff=state->buffs.front();
+    Check(token&&buff.token==token&&buff.group==2&&buff.source==0&&buff.subsource==0&&buff.mask==8&&
+        buff.protection&&buff.renderHeld&&buff.expires==17.5f&&buff.labels.front()==id,
+        "Ver2 group two mask eight expires exactly five seconds from Spawn");
+    Check(state->labels.front().type==7&&!state->labels.front().group&&
+        state->labels.front().deadline==17.5f&&player->pev->renderfx==kRenderFxGlowShell&&
+        player->pev->rendercolor==Vector(201,201,201),"spawn publishes the finite type-seven white shell");
+    CSOL_ScenarioFinishDefaultEquipment(*spectator);
+    Check(!f.players->ProtectionBlocksDamage(EHANDLE(spectator),12.5f)&&
+        !f.players->ProtectionBlocksDamage(EHANDLE(peer),12.5f),"unspawned peers and spectators are unaffected");
+    Require(f.players->UpdatePlayerBuffs(*player,12.5f),"spawn label is published at the next update");
+    auto packet=AddPacket(id);
+    packet.resize(packet.size()-4);
+    AppendLong(packet,std::bit_cast<std::int32_t>(5.0f));
+    Check(wire.Last().bytes==packet&&wire.Last().recipient==1,"owner alone sees the five second protection label");
+    e.globals.time=13.673f;
+    float amount=96.2f;
+    Check(f.players->ProtectionBlocksDamage(handle,e.globals.time)&&
+        !f.players->ApplyProtectionDamage(handle,e.globals.time,DMG_FALL,amount)&&player->pev->health==100,
+        "Angra entrance fall is blocked at its recorded impact time");
+    CSOL_ScenarioFinishDefaultEquipment(*player);
+    Check(state->buffs.size()==1&&state->buffs.front().expires==17.5f&&state->spawnProtectionToken==token,
+        "a repeated equipment tail cannot refresh the five second clock");
+    Check(f.players->ProtectionBlocksDamage(handle,std::nextafter(17.5f,0.0f))&&
+        !f.players->ProtectionBlocksDamage(handle,17.5f)&&f.players->ApplyProtectionDamage(handle,17.5f,DMG_FALL,amount)&&
+        amount==96.2f,"the same fall is accepted exactly at the boundary before the cleanup tick");
+    e.globals.time=17.5f;
+    Require(f.players->UpdatePlayerBuffs(*player,17.5f),"expired spawn token removed by real update");
+    Check(state->buffs.empty()&&state->labels.empty()&&state->publishedLabels.empty()&&player->pev->renderfx==kRenderFxNone,
+        "expiry removes the owned label and white shell");
+    CSOL_ScenarioFinishDefaultEquipment(*player);
+    Check(state->buffs.empty(),"late duplicate cannot re-arm protection after expiration");
+    CSOL_ScenarioPlayerSpawnStarted(*player);
+    Check(!f.players->FinishSpawnProtection(handle,serial),"stale life serial cannot claim a later Spawn");
+    CSOL_ScenarioFinishDefaultEquipment(*player);
+    Require(state->buffs.size()==1&&state->spawnProtectionToken!=token,"a fresh life is protected again");
+    Require(f.players->SetPlayerClearPointProtection(true),"clear point protection overlaps the new spawn");
+    e.globals.time=18.0f;
+    CSOL_ScenarioPlayerSpawnStarted(*player);
+    Check(state->buffs.size()==1&&state->buffs.front().source==3&&state->labels.size()==1&&!state->spawnProtectionToken&&
+        player->pev->renderfx==kRenderFxGlowShell,"early respawn retires just its own old protection");
+    CSOL_ScenarioFinishDefaultEquipment(*player);
+    Require(f.players->SetPlayerClearPointProtection(false),"the clear point owner retires independently");
+    Check(state->buffs.size()==1&&state->buffs.front().expires==23.0f&&state->labels.size()==1&&
+        f.players->ProtectionBlocksDamage(handle,22.9f),"source-three removal leaves current life protected");
+    CSOL_ScenarioPlayerSpawnStarted(*player);
+    player->pev->deadflag=DEAD_DEAD;
+    CSOL_ScenarioFinishDefaultEquipment(*player);
+    Check(state->buffs.empty()&&state->labels.empty(),"dead players never acquire the post-equipment buff");
+}
+
 void GrantAndPublish(Engine& e)
 {
     Fixture f(e);auto* alive=f.Player(1);auto* dead=f.Player(2);dead->pev->deadflag=DEAD_DEAD;
@@ -672,6 +740,7 @@ void MapDeathProgress(Engine& e)
 
 void ScenarioProtectionCases(sdk_test::Engine& engine)
 {
+    SpawnProtection(engine);
     GrantAndPublish(engine);
     ActualDamageEntries(engine);
     CallbackAndLifecycle(engine);

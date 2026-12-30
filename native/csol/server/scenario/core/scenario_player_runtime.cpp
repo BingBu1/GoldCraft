@@ -181,6 +181,7 @@ std::vector<CSOLScenarioStatBuff> ReleaseProtection(CSOLScenarioPlayerRuntimeSta
         buff.renderHeld = false;
     }
     if (player && held) UpdateProtectionRender(state, *player, true);
+    state.spawnProtectionToken = 0;
     auto retired = std::move(state.buffs);
     state.buffs = {};
     state.labels.clear();
@@ -1431,11 +1432,46 @@ void CCSOLScenarioPlayerRuntime::PlayerSpawnStarted(const EHANDLE& handle)
     const auto state = Resolve(handle);
     if (!state) return;
     ++state->nativeSpawnSerial;
+    // MP 114EF0D7 -> 107D1D00. Remove only our prior life here. A skill
+    // or clear-point protection sharing group 2 has its own owner.
+    if (const auto token = std::exchange(state->spawnProtectionToken, 0))
+        RemoveStatBuff(handle, token); // Already gone after normal expiration.
     // CBasePlayer::Spawn 114EF5E7..114EF611 and 114EF712: with Ver2 v184
     // (10825F20) false and no engine state 4, remove the +2014 status entries
     // and clear +200F/+2010, +3034/+3035 and +3036. Death does not clear them.
     RemovePoisonLabels(*state);
     state->poison = {};
+}
+
+bool CCSOLScenarioPlayerRuntime::FinishSpawnProtection(const EHANDLE& handle, std::uint64_t serial)
+{
+    const auto state = Resolve(handle);
+    auto* player = state ? handle.Get<CBasePlayer>() : nullptr;
+    if (!player || state->nativeSpawnSerial != serial || !gpGlobals ||
+        player->m_bJustConnected || player->has_disconnected || player->m_iTeam != CT ||
+        !player->IsAlive() || (player->pev->flags & FL_DORMANT)) return false;
+    if (state->spawnProtectionToken) return true;
+
+    // Active server (HW 3792205C..37922072). MP 114F1B86..114F1D21
+    // passes mode 15 through 107D0870, then Ver2 vBC 10720730 and
+    // 107D1E30. The source stays zero, unlike clear-point source 3.
+    CSOLScenarioStatBuff buff;
+    buff.group = 2;
+    buff.protection = true;
+    buff.mask = 8;
+    buff.expires = gpGlobals->time + 5.0f;
+    if (!std::isfinite(buff.expires) || buff.expires <= gpGlobals->time)
+        return Fail("scenario spawn protection requires a valid game clock");
+    const auto token = InstallStatBuff(handle, std::move(buff));
+    if (!token) return Fail("scenario spawn protection could not be installed");
+    csol::scenario::ConfigError error;
+    if (!HoldSkillProtectionRender(handle, token, error))
+    {
+        RemoveStatBuff(handle, token);
+        return Fail("scenario spawn protection label could not be installed");
+    }
+    state->spawnProtectionToken = token;
+    return true;
 }
 
 bool CCSOLScenarioPlayerRuntime::UpdatePlayerBuffs(CBasePlayer& player, float now)
