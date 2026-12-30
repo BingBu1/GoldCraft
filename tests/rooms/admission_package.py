@@ -15,7 +15,7 @@ from package import DIRECTORY, MANIFEST, MP, digest, system, utf
 from soul_update import check, read
 
 
-def check_script(archive, receipt, sealed):
+def check_script(archive, receipt, sealed, target):
     # The sealed script is the input to the one-click wrapper. Reconstruct
     # that exact stage and then verify the actual post-integration bytes.
     base = ROOT/'server-packages/r14-20261225/BingSang-CS-R14-20261225.zip'
@@ -24,24 +24,42 @@ def check_script(archive, receipt, sealed):
         files = {key: original.read(DIRECTORY+'/'+key)
                  for key in ('Update-Server.ps1', 'update-manifest.json', 'data.cab')}
     template = release.package.installer(files, archive.read('update-manifest.json'), archive.read('data.cab'),
-                                         sealed['server'], release.RELEASE, map_coins=True)
+                                         sealed['server'], target, map_coins=True)
     check(managed.sha(template) == sealed['sealed']['Update-Server.ps1'], 'Unexpected updater template')
     integrated = release.oneclick.integrate(template.decode('utf-8-sig').replace('\r\n', '\n'), receipt['setup'])
     expected = utf(release.oneclick.payment_upgrade(integrated, receipt['setup']))
     check(archive.read('Update-Server.ps1') == expected, 'Unexpected one-click updater')
 
 
-def verify(app, build, previous, scratch):
+def check_admission(rows, required, original, sealed, delta):
+    combined = rows | required
+    blob = 'cs/launcher-public/blobs/'+sealed['resourceClient']+'/GoldCraft.dll'
+    retired = 'cs/launcher-public/blobs/'+release.OLD_CLIENT+'/GoldCraft.dll'
+    check(set(combined) == (set(original) | {blob}) - (set() if delta else {retired}) and
+          set(sealed['changes']) == {MP, MANIFEST, blob} <= rows.keys() and
+          all(combined[k]['sha256'] == original[k]['sha256'] and combined[k]['bytes'] == original[k]['bytes']
+              for k in combined.keys() - {MP, MANIFEST, blob}), 'Unexpected deployment change')
+    for k in (MP, MANIFEST):
+        accepted = {original[k]['sha256']}
+        if not delta:
+            accepted.update(original[k]['priorSha256'])
+        check(set(rows[k]['priorSha256']) == accepted, 'Wrong predecessor hashes')
+    check(not rows[blob]['priorSha256'] and rows[MP]['sha256'] == sealed['server'] and
+          rows[blob]['sha256'] == sealed['resourceClient'], 'Native artifact mismatch')
+
+
+def verify(app, build, previous, scratch, *, base=release.BASE, target=release.RELEASE,
+           check_content=check_admission, delta_count=3):
     for path in (app, build, previous, scratch):
         check(path.resolve() == path and path.is_relative_to(ROOT), 'Expected plain workspace paths')
     check(scratch.is_relative_to(ROOT/'build') and scratch.is_dir(), 'Use an existing build scratch folder')
     receipt, sealed = read(build/'verified.json'), read(build/'sealed.json')
     check(receipt['verified'] and sealed['verified'] and receipt['sha256'] == digest(app) and
-          receipt['bytes'] == app.stat().st_size and sealed['previousManifest'] == digest(previous) == release.PREVIOUS,
+          receipt['bytes'] == app.stat().st_size and sealed['previousManifest'] == digest(previous) == target.previous,
           'Unrecognized release inputs')
     old = read(previous)
     original = {r['path']: r for r in old['files'] + old['requiredBaseline']}
-    check(len(original) == 1621 and sealed['parts'] == 0 and sealed['coinUpgrade'] and
+    check(len(original) == base.game_files + 809 and sealed['parts'] == 0 and sealed['coinUpgrade'] and
           all(digest(ROOT/p) == sha for p, sha in receipt['inputs'].items()), 'Issuer input mismatch')
     with embedded(app, receipt['package']) as archive:
         names = archive.namelist()
@@ -64,7 +82,7 @@ def verify(app, build, previous, scratch):
         check(archive.read('CoinUpgrade.ps1') == utf((ROOT/'tools/rooms/CoinUpgrade.ps1').read_text('utf-8-sig')) and
               archive.read('Lifecycle.ps1') == (ROOT/'tools/server-update-lifecycle/Lifecycle.ps1').read_bytes() and
               b'one_coin_refund_per_debit' in archive.read('CoinSetup.exe'), 'Missing payment or lifecycle support')
-        check_script(archive, receipt, sealed)
+        check_script(archive, receipt, sealed, target)
         script = archive.read('Update-Server.ps1').decode('utf-8-sig')
         helper = archive.read('CoinUpgrade.ps1').decode('utf-8-sig')
         check(script.count('Invoke-CoinSetup -Options $coinArgs') == 1 and '& $coinSetup' not in script and
@@ -82,31 +100,21 @@ def verify(app, build, previous, scratch):
               'Unsafe payment upgrade order')
         doc = json.loads(archive.read('update-manifest.json'))
         delta = 'deltaBase' in doc
-        check(doc['managedSequence'] == release.RELEASE.sequence == sealed['sequence'] and
-              doc['release'] == release.RELEASE.name == sealed['release'] == receipt['release'] and
+        check(doc['managedSequence'] == target.sequence == sealed['sequence'] and
+              doc['release'] == target.name == sealed['release'] == receipt['release'] and
               doc['sourceRevision'] == sealed['source'] and doc['serverBaseRevision'] == old['sourceRevision'] and
               doc['launcherPolicy'] == 'preserve' and 'launcherSha256' not in doc and
-              doc.get('deltaBase') == sealed.get('deltaBase') == (release.BASE.name if delta else None),
+              doc.get('deltaBase') == sealed.get('deltaBase') == (base.name if delta else None),
               'Wrong game lineage')
         rows = {r['path']: r for r in doc['files']}
         required = {r['path']: r for r in doc['requiredBaseline']}
         combined = rows | required
-        check(len(rows) == len(doc['files']) == sealed['files'] == (3 if delta else 812) and
-              len(required) == len(doc['requiredBaseline']) == sealed['baseline'] == (1619 if delta else 809) and
+        expected = delta_count if delta else target.game_files
+        inventory_size = target.game_files + 809 + int(delta)
+        check(len(rows) == len(doc['files']) == sealed['files'] == expected and
+              len(required) == len(doc['requiredBaseline']) == sealed['baseline'] == inventory_size - expected and
               len({name.casefold() for name in combined}) == len(rows)+len(required), 'Inventory mismatch')
-        blob = 'cs/launcher-public/blobs/'+sealed['resourceClient']+'/GoldCraft.dll'
-        retired = 'cs/launcher-public/blobs/'+release.OLD_CLIENT+'/GoldCraft.dll'
-        check(set(combined) == (set(original) | {blob}) - (set() if delta else {retired}) and
-              set(sealed['changes']) == {MP, MANIFEST, blob} <= rows.keys() and
-              all(combined[k]['sha256'] == original[k]['sha256'] and combined[k]['bytes'] == original[k]['bytes']
-                  for k in combined.keys() - {MP, MANIFEST, blob}), 'Unexpected deployment change')
-        for k in (MP, MANIFEST):
-            accepted = {original[k]['sha256']}
-            if not delta:
-                accepted.update(original[k]['priorSha256'])
-            check(set(rows[k]['priorSha256']) == accepted, 'Wrong predecessor hashes')
-        check(not rows[blob]['priorSha256'] and rows[MP]['sha256'] == sealed['server'] and
-              rows[blob]['sha256'] == sealed['resourceClient'], 'Native artifact mismatch')
+        check_content(rows, required, original, sealed, delta)
         public = managed.public_key(archive.read('release-public-key.xml'))
         with tempfile.TemporaryDirectory(dir=scratch) as folder:
             temp = Path(folder)
@@ -122,7 +130,7 @@ def verify(app, build, previous, scratch):
                 managed.checked(payload/(row['sha256']+'.bin'), row)
             signed = payload/(rows[MANIFEST]['sha256']+'.bin')
             game = managed.verify(signed.read_bytes(), public)
-            check(game['sequence'] == doc['managedSequence'] and game['version'] == release.RELEASE.version and
+            check(game['sequence'] == doc['managedSequence'] and game['version'] == target.version and
                   game['bundleId'] == doc['bundleId'] == old['bundleId'] and
                   (len(game['files']), len(game['resources']), len(game['plugins'])) == (21, 266, 12),
                   'Invalid managed client publication')

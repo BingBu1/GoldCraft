@@ -149,7 +149,8 @@ def seal_payload(args, files, build, doc, sources, changes, base, version, ui, *
         check(digest(verify/(key+'.bin')) == key == digest(path), 'Cabinet round trip failed')
     here = Path(__file__).resolve().parent
     helper = here/'LauncherChannel.ps1'
-    server = rows[MP]['sha256']
+    installed = {row['path']: row for row in doc['files'] + doc['requiredBaseline']}
+    server = installed[MP]['sha256']
     payload = {'data.cab': cab, 'update-manifest.json': manifest,
                'LauncherChannel.ps1': utf(helper.read_text('utf-8-sig')),
                'Update-Server.ps1': package.installer(files, manifest, cab, server, version, map_coins=True)}
@@ -158,7 +159,6 @@ def seal_payload(args, files, build, doc, sources, changes, base, version, ui, *
              here/'soul_update.py', ROOT/'tools/client-launcher/managed_release.py', ROOT/'tools/coin-store/schema.py',
              ROOT/'native/csol/server/persistence/sql/002_coin_debit.sql']
     tools.extend(extra_tools)
-    installed = {row['path']: row for row in doc['files'] + doc['requiredBaseline']}
     core, = [row['sha256'] for path, row in installed.items() if path.endswith('/GoldCraft.dll')]
     receipt = dict(verified=True, release=version.name, previous=oneclick.SERVER, previousManifest=version.previous,
                    source=args.source, sequence=version.sequence, files=len(rows), unique=len(sources), changes=changes,

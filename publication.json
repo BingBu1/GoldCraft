@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "tools/rooms/warehouse_update.py",
     "tools/rooms/watergun_update.py",
     "docs/release-20261229-r15a.md",
     "tools/rooms/CoinUpgrade.ps1",

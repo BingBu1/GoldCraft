@@ -117,7 +117,7 @@ def inventory(args, public):
     return doc, sources, sorted(changes), installed, media, digest(ui)
 
 
-def fastdl(args, build, installed, media):
+def fastdl(args, build, installed, media, *, version=RELEASE):
     def row(name):
         return [name.removeprefix('cs/cstrike/'), name, str(installed[name]['bytes']), installed[name]['sha256']]
 
@@ -137,9 +137,9 @@ def fastdl(args, build, installed, media):
                   and entry == row(name), 'Invalid download')
         out = io.StringIO(newline='')
         writer = csv.writer(out, lineterminator='\r\n')
-        writer.writerow(['游戏相对路径', '服根来源', '字节', RELEASE.label + ' SHA-256'])
+        writer.writerow(['游戏相对路径', '服根来源', '字节', version.label + ' SHA-256'])
         writer.writerows(table)
-        put(build/f'FastDL-{base}-to-{RELEASE.label}.csv', out.getvalue().encode('utf-8-sig'))
+        put(build/f'FastDL-{base}-to-{version.label}.csv', out.getvalue().encode('utf-8-sig'))
 
 
 def seal(args, files, build):
