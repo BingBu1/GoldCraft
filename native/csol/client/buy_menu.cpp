@@ -39,6 +39,7 @@
 #ifdef max
 #undef max
 #endif
+#include "warehouse_store.hpp"
 
 namespace csol::client {
 namespace {
@@ -230,6 +231,9 @@ void OpenMenu(bool fallback)
     if(clientUI)clientUI->HideAllVGUIMenu();
     ClearNativeWeaponSelection();
     if(oldShowMenu){unsigned char clear[5]{};oldShowMenu("ShowMenu",sizeof(clear),clear);}
+    if (engine.pfnGetCvarString)
+        warehouse::Profiles().Select(warehouse::LocalPlayer(engine.pfnGetCvarString("name")));
+    warehouse::Profiles().Poll();
     visible=true;restoreMouse=false;detailItem=0;category=-1;page=0;hover=-1;rowsCategory=-2;query.clear();status=L"正在获取商品与余额…";LoadFavorites();
     if(!searchEntry&&g_pVGuiInput2&&g_pVGuiSurface2&&g_pVGui&&g_pVGuiPanel){
         searchEntry=new vgui::TextEntry(nullptr,"CSOLBuySearch");searchEntry->SetParent(surface->GetEmbeddedPanel());
@@ -256,11 +260,32 @@ void Open()
 void Cancel(){if(visible)Close();else if(oldCancel)oldCancel();}
 const std::vector<const Item*>& Rows()
 {
-    if(rowsCategory!=category){visibleRows.clear();visibleRows.reserve(Catalog().size());rowsCategory=category;
+    if(rowsCategory!=category){visibleRows.clear();visibleRows.reserve(Catalog().size()+warehouse::PageSize);rowsCategory=category;
         auto needle=query;std::transform(needle.begin(),needle.end(),needle.begin(),std::towlower);
-        for(const auto& item:Catalog())if(IsDirectPurchaseItem(item) && (item.source != WeaponSource::Csol || offers.contains(item.id)) && (arsenalCatalog || !guest::cof::arsenal::Find(item.id)) && (equipmentCatalog || !guest::cof::light::Find(item.id)) && InTeamList(item,team)&&!IsAmmunition(item.id)&&(query.empty()?item.category==category:true)){
-            if(needle.empty()||searchNames.at(item.id).find(needle)!=std::wstring::npos)visibleRows.push_back(&item);
-        }}
+        for (const auto& item:Catalog()) {
+            if ((!query.empty() || item.category==category) && warehouse::Eligible(item) &&
+                (item.source!=WeaponSource::Csol || offers.contains(item.id)) &&
+                (arsenalCatalog || !guest::cof::arsenal::Find(item.id)) &&
+                (equipmentCatalog || !guest::cof::light::Find(item.id)) && InTeamList(item,team) &&
+                (needle.empty() || searchNames.at(item.id).find(needle)!=std::wstring::npos))
+                visibleRows.push_back(&item);
+        }
+        // Only remap rows already admitted by this menu revision, team and
+        // quote. Leave unassigned shortcuts empty. Keep the original search
+        // and offer order for everything that did not fit on the first page.
+        if (query.empty()) if (const auto* slots=warehouse::Profiles().Current().order.Edited(team,category)) {
+            std::array<const Item*,warehouse::PageSize> first{};
+            std::erase_if(visibleRows,[&](const Item* item) {
+                bool pinned=false;
+                for (int i=0;i<warehouse::PageSize;++i) if ((*slots)[i]==item->id) {
+                    first[i]=item;
+                    pinned=true;
+                }
+                return pinned;
+            });
+            visibleRows.insert(visibleRows.begin(),first.begin(),first.end());
+        }
+    }
     return visibleRows;
 }
 void Purchase(const Item& item)
@@ -330,7 +355,7 @@ void Select(int row)
     if(row<0||row>=10)return;
     if(row==9){if(category<0&&query.empty())Close();else{category=-1;query.clear();if(searchEntry)searchEntry->SetText(L"");page=0;rowsCategory=-2;}return;}
     if(category<0&&query.empty()){if(row==5||row==6){const auto* item=Find(row==5?2001:2002);if(item)Purchase(*item);}else{category=row+1;page=0;hover=-1;}return;}
-    const auto& rows=Rows();const int index=page*9+row;if(index<int(rows.size()))Purchase(*rows[index]);
+    const auto& rows=Rows();const int index=page*9+row;if(index<int(rows.size())&&rows[index])Purchase(*rows[index]);
 }
 void StartRebuy()
 {
@@ -639,7 +664,7 @@ void EditFavorite(int hit){
     if (ClassicPanel()) return;
     if(hit>=30&&hit<38){favorites[hit-30]=0;SaveFavorites();return;}
     if(hit<0||hit>=9||(category<0&&query.empty()))return;
-    const auto& rows=Rows();if(page*9+hit>=int(rows.size()))return;const auto id=rows[page*9+hit]->id;
+    const auto& rows=Rows();if(page*9+hit>=int(rows.size())||!rows[page*9+hit])return;const auto id=rows[page*9+hit]->id;
     const auto found=std::find(favorites.begin(),favorites.end(),id);
     if(found!=favorites.end()){*found=0;status=L"已取消收藏";}
     else if(auto empty=std::find(favorites.begin(),favorites.end(),0);empty!=favorites.end()){*empty=id;status=L"已加入收藏";}
@@ -865,7 +890,7 @@ void PrepareDetailControls()
 void UpdateDetail()
 {
     const auto& rows=Rows();
-    if((category>=0||!query.empty())&&hover>=0&&hover<9&&page*9+hover<int(rows.size()))detailItem=rows[page*9+hover]->id;
+    if((category>=0||!query.empty())&&hover>=0&&hover<9&&page*9+hover<int(rows.size()))detailItem=rows[page*9+hover]?rows[page*9+hover]->id:0;
     else if(hover>=30&&hover<38 && !ClassicPanel() && Find(favorites[hover-30]))detailItem=favorites[hover-30];
     if(!menuLayer)return;
     menuLayer->SetVisible(visible);
@@ -999,7 +1024,7 @@ void Paint()
     for(int i=0;i<10;++i){
         if(category<0&&query.empty())Slot(presentation.slots[i],categories[i],i,i==9||catalogReady);
         else if(i==9)Slot(presentation.slots[i],L"返回武器分类",i);
-        else if(page*9+i<int(rows.size())){const auto* item=rows[page*9+i];Slot(presentation.slots[i],itemNames.at(item->id),i,CanPurchase(*item),item);}
+        else if(page*9+i<int(rows.size())&&rows[page*9+i]){const auto* item=rows[page*9+i];Slot(presentation.slots[i],itemNames.at(item->id),i,CanPurchase(*item),item);}
     }
     if(category>=0||!query.empty()){if(page>0)Button(presentation.previous,L"上一页",10);if((page+1)*9<int(rows.size()))Button(presentation.next,L"下一页",11);if(rows.empty())Text(presentation.info.x,presentation.info.y,L"暂无可用武器","labeldimtext");}
     const Item* selected=nullptr;if((category>=0||!query.empty())&&hover>=0&&hover<9&&page*9+hover<int(rows.size()))selected=rows[page*9+hover];
@@ -1111,6 +1136,7 @@ bool callbacksRegistered{};
 }
 void InitializeBuyMenu()
 {
+    warehouse::Profiles().Select(warehouse::LocalPlayer(engine.pfnGetCvarString?engine.pfnGetCvarString("name"):nullptr));
     favoriteCvars[0]=engine.pfnRegisterVariable("csol_buy_favorites_t","0,0,0,0,0,0,0,0",FCVAR_ARCHIVE);
     favoriteCvars[1]=engine.pfnRegisterVariable("csol_buy_favorites_ct","0,0,0,0,0,0,0,0",FCVAR_ARCHIVE);
     engine.pfnHookUserMsg(csol::buy::Message,Receive);
@@ -1157,6 +1183,7 @@ void PrepareBuyResourceFonts(ResourceFontPreparation& output)
 }
 void ShutdownBuyMenu()
 {
+    warehouse::Profiles().Shutdown();
     ReleaseBuyVgui();
     if(extension&&callbacksRegistered){
         extension->UnregisterClientVGUICallbacks(&buyClientLifetime);
@@ -1168,7 +1195,8 @@ void ShutdownBuyMenu()
 }
 void BuyMenuFrame()
 {
-    if(!visible)return;
+    // Never swap a player's row mapping while the menu owns input.
+    if (!visible) {warehouse::Profiles().Poll();return;}
     if(view.health<=0||view.spectator){Close();return;}
     const bool requestExpired=ExpireRequest();
     // The shop is still drawn while unfocused. Synchronize the labels

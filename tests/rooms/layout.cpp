@@ -16,7 +16,7 @@ int main() {
     };
     for (auto [w,h]:sizes) {
         Canvas c;
-        c.Resize(w,h);
+        c.ResizeDesktop(w,h);
         for (int x=0;x<w;++x) {
             auto local=c.LocalX(x);
             CHECK(c.X(local)<=x && c.X(local+1)>x);
@@ -32,6 +32,69 @@ int main() {
             CHECK(!r.Contains(c.LocalX(c.X(r.Right())),c.LocalY(c.Y(r.Bottom()))));
         }
         CHECK(std::abs(c.X(Sheet.x)+c.X(Sheet.Right())-w)<=2+c.Pixels(1));
+    }
+    // The original desktop uses a capped taskbar span and its own height
+    // break. All child windows use that same desktop projection.
+    for (auto [w,h]:sizes) {
+        Canvas c;
+        c.ResizeDesktop(w,h);
+        auto projected=[&](Rect r) {
+            const int x0=c.X(r.x),x1=c.X(r.Right()),y0=c.Y(r.y),y1=c.Y(r.Bottom());
+            if (x0<0 || y0<0 || x1>w || y1>h || x0>=x1 || y0>=y1) return false;
+            for (int x:{x0,x1-1}) for (int y:{y0,y1-1})
+                if (!r.Contains(c.LocalX(x),c.LocalY(y))) return false;
+            return !r.Contains(c.LocalX(x1),c.LocalY(y0)) && !r.Contains(c.LocalX(x0),c.LocalY(y1));
+        };
+        const Desktop home(c,false),list(c,true);
+        CHECK(home.top==c.LocalY(0) && home.extension==0);
+        CHECK(home.first+682==1280-home.barLeft && home.barLeft>=60 && home.barLeft<=128);
+        for (int i=0;i<11;++i) {
+            const auto button=home.Task(i);
+            CHECK(button.w==62 && button.h==64 && projected(button));
+            CHECK(button.x==list.Task(i).x && (!i || home.Task(i-1).Right()==button.x));
+            CHECK(home.InventoryExit(button.x+30,home.top+52)==(i==0 || i==4));
+            CHECK(!home.InventoryExit(button.x+30,home.top+53));
+        }
+        for (int i=0;i<4;++i) {
+            const auto card=home.Card(i);
+            CHECK(projected(card) && card.x==202+i*222 && card.y==home.lobby.y+38);
+            CHECK(card.Bottom()<=home.lobby.Bottom() && card.y>=home.Task(0).Bottom());
+            CHECK(!i || home.Card(i-1).Right()+12==card.x);
+        }
+        for (const Desktop& desk:{home,list}) {
+            CHECK(desk.users.y>=desk.directory.Bottom() && desk.chat.y==desk.users.y);
+            CHECK(desk.chat.x>=desk.users.Right() && desk.season.x>=desk.chat.Right());
+            CHECK(desk.season.y==desk.chat.y+1 && desk.users.h>=230);
+            CHECK(projected(desk.users) && projected(desk.chat));
+            // The original right edge includes ten transparent pixels.
+            CHECK(projected(desk.season.At(0,0,desk.season.w-10,desk.season.h)));
+        }
+        for (const Rect r:{Sheet,RoomName,Confirm,Cancel,Grid,Team,Options,Dialog,Gallery,AcceptMap,
+                           Protect,Difficulty,Family(0),Family(1),Preview}) CHECK(projected(r));
+        auto table=list.Table();
+        const int rows=int(ListRows)+list.extension/27;
+        CHECK(rows==(c.LocalY(h)-c.LocalY(0)>=1079?20:10));
+        CHECK(projected(table) && table.h==300+list.extension);
+        CHECK(table.Bottom()<=list.Command(0).y && 23+27*rows<=table.h);
+        for (int i=0;i<rows;++i) CHECK(projected(table.At(0,23+i*27,table.w,27)));
+        for (int i=0;i<5;++i) {
+            auto r=list.Command(i);
+            CHECK(projected(r) && r.Bottom()<=list.directory.Bottom());
+            // Each three-slice has a 3px noninteractive edge on both sides.
+            if (i) CHECK(r.x+3>=list.Command(i-1).Right()-3);
+        }
+        if (w==1280 && h==720) {
+            CHECK(home.Task(4).x==786 && home.Task(4).y==home.top && home.Card(0).y==home.top+98);
+            CHECK(list.Table().y==home.top+107 && list.Command(2).y==home.top+426 && home.users.y==home.top+487);
+        }
+    }
+    for (int h:{1078,1079,1080}) {
+        Canvas c;
+        c.ResizeDesktop(1920,h);
+        const Desktop list(c,true);
+        CHECK(list.extension==(h>=1079?278:0));
+        CHECK(c.Y(list.directory.y)==60 && c.Y(list.users.y)==(h>=1079?764:487));
+        CHECK(c.Y(list.season.y)==c.Y(list.users.y)+1);
     }
     static_assert(Hub.w==1004 && Hub.h==413 && Table.w==945 && Table.h==300);
     static_assert(Sheet.w==359 && Sheet.h==526 && Preview.w==270 && Preview.h==131);

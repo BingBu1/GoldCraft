@@ -21,6 +21,8 @@ static DWORD BuyFixtureWindowProcess(HWND,DWORD* process){*process=buyFixtureFoc
 #include <type_traits>
 #include "native_panel.hpp"
 #include <vgui_controls/EditablePanel.h>
+#include "native/csol/client/warehouse_editor.hpp"
+#include "native/csol/client/rooms/warehouse_layout.hpp"
 
 vgui::IInput2* g_pVGuiInput2{};
 vgui::ISurface2* g_pVGuiSurface2{};
@@ -283,8 +285,10 @@ void QuoteLifecycle()
   {23,R13EquipmentPresentationResource,true,false}, {24,R13ArsenalPresentationResource,true,true},
   {25,R14PresentationResource,false,false}, {26,R14EquipmentPresentationResource,true,false},
   {27,R14ArsenalPresentationResource,true,true},
-  {28,PresentationResource,false,false}, {29,EquipmentPresentationResource,true,false},
-  {30,ArsenalPresentationResource,true,true},
+  {28,R15PresentationResource,false,false}, {29,R15EquipmentPresentationResource,true,false},
+  {30,R15ArsenalPresentationResource,true,true},
+  {31,PresentationResource,false,false}, {32,EquipmentPresentationResource,true,false},
+  {33,ArsenalPresentationResource,true,true},
   {65535,LegacyPresentationResource,false,false}
  };
  for(auto [id,file,gear,arsenal]:choices){
@@ -405,7 +409,7 @@ void GradeRows()
          "key cap foreground is independent of the item grade");
   }
  };
- for(int revision:{16,17,18,22,23,24,25,26,27,28,29,30}){
+ for(int revision:{16,17,18,22,23,24,25,26,27,28,29,30,31,32,33}){
   if(legacyOnly && revision>=22)continue;
   Deliver(Kind::Capability,revision);Check(Load(),"grade test uses negotiated catalogue");
   Fresh();font=11;titleFont=12;tabFont=13;closeFont=14;Layout();
@@ -436,6 +440,7 @@ void GradeRows()
  Fresh();
 }
 
+#include "../csol-warehouse/direct.hpp"
 void StateTests(){
  Fresh();visible=false;capability=false;oldBuy=[](){++nativeBuys;};const auto nativeBefore=nativeBuys;OpenMenu(true);Check(!visible&&nativeBuys==nativeBefore+1,"ordinary server falls back through chained native buy");
  Deliver(Kind::Capability);OpenMenu(false);Check(visible&&!catalogReady&&request==8&&commands.size()==1,"capable open requests authoritative catalog");OpenMenu(false);Check(!visible,"buy toggle closes visible menu");
@@ -1088,7 +1093,7 @@ int main(int argc,char** argv){
   else fixture::resourceOverlay=argv[2];
  }
  fixture::Setup();
- try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::MeleeCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::ClassicShopTests();fixture::ClassicShortcutTests();fixture::NativeControls();fixture::SearchFocus();}
+ try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::MeleeCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::WarehouseTests();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::ClassicShopTests();fixture::ClassicShortcutTests();fixture::NativeControls();fixture::SearchFocus();}
  catch(const std::exception& e){++fixture::failures;std::cerr<<"EXCEPTION "<<e.what()<<'\n';}
  csol::client::extension=nullptr;csol::client::ResetBuyMenu();std::cout<<"checks="<<fixture::checks<<" failures="<<fixture::failures<<'\n';return fixture::failures?1:0;
 }

@@ -5,6 +5,9 @@
 #include "scene.hpp"
 #include <vgui_controls/Controls.h>
 #include <wincodec.h>
+#include <mmsystem.h>
+#include <cstring>
+#include <future>
 #include <wrl/client.h>
 #include <stdexcept>
 #include <string_view>
@@ -26,8 +29,14 @@ Bytes Resource(HMODULE module,unsigned id) {
 }
 
 Image DecodePhoto(Bytes bytes,unsigned width,unsigned height) {
-    auto check=[](HRESULT result) {
-        if (FAILED(result)) throw std::runtime_error("lobby JPEG decode failed");
+    unsigned step{};
+    auto check=[&](HRESULT result) {
+        ++step;
+        if (FAILED(result)) {
+            char message[76]{};
+            sprintf_s(message,"lobby image decode failed at step %u (0x%08lX)",step,static_cast<unsigned long>(result));
+            throw std::runtime_error(message);
+        }
     };
     if (bytes.empty() || bytes.size()>4*1024*1024) throw std::runtime_error("invalid lobby backdrop");
     auto co=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
@@ -55,6 +64,10 @@ Image DecodePhoto(Bytes bytes,unsigned width,unsigned height) {
 }
 }
 
+Image InventoryPhoto(std::span<const std::byte> bytes,unsigned width,unsigned height) {
+    return DecodePhoto(bytes,width,height);
+}
+
 Picture Artwork::Upload(const Image& image) {
     if (used_==handles_.size() || image.RGBA.empty()) throw std::runtime_error("invalid room texture");
     auto* s=vgui::surface();
@@ -65,10 +78,73 @@ Picture Artwork::Upload(const Image& image) {
     return {id,int(image.Width),int(image.Height)};
 }
 
+void Artwork::PrepareInventory() {
+    // This resource belongs to CSOLSupport itself. The adjacent RoomLink
+    // component is not replaced, probed for new files or required to change.
+    HMODULE owner{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&embeddedFont),&owner)) return;
+    const auto data=Resource(owner,2301);
+    if (data.empty()) return;
+    auto check=[](bool valid) {
+        if (!valid) throw std::runtime_error("invalid local inventory artwork");
+    };
+    check(data.size()>=24 && data.size()<=4*1024*1024 && !std::memcmp(data.data(),"CSOINV01",8));
+    auto u16=[&](std::size_t offset) {
+        std::uint16_t n;
+        std::memcpy(&n,data.data()+offset,sizeof(n));
+        return n;
+    };
+    const auto width=u16(8),height=u16(10),count=u16(12),weapons=u16(14);
+    const auto size=std::uint32_t(u16(16))|(std::uint32_t(u16(18))<<16);
+    const auto click=u16(20),tab=u16(22);
+    const auto start=24u+10u*count;
+    check(width==2048 && height==2048 && count==213 && weapons==81 && size>0 &&
+        start<=data.size() && size<=data.size()-start && click>44 && tab>44 &&
+        start+size+click+tab==data.size());
+    unsigned cards{};
+    for (unsigned pos=24;pos<start;pos+=10) {
+        const auto index=u16(pos);
+        check(index<inventory.parts.size() && !inventory.parts[index].w);
+        const InventoryArt::Region region{u16(pos+2),u16(pos+4),u16(pos+6),u16(pos+8)};
+        check(region.w && region.h && region.x+region.w<=width && region.y+region.h<=height);
+        inventory.parts[index]=region;
+        cards+=index>=InventoryArt::FirstWeapon;
+    }
+    check(cards==weapons);
+    inventory.sounds[0]=data.subspan(start+size,click);
+    inventory.sounds[1]=data.subspan(start+size+click,tab);
+    for (auto sound:inventory.sounds)
+        check(!std::memcmp(sound.data(),"RIFF",4) && !std::memcmp(sound.data()+8,"WAVE",4));
+    inventory.texture=Upload(DecodePhoto(data.subspan(start,size),width,height));
+}
+
+void InventoryArt::Play(bool tab) {
+    // Both WAVs remain owned by the loaded module until Artwork::Release.
+    if (!Ready()) return;
+    const auto wave=reinterpret_cast<LPCWSTR>(sounds[tab?1:0].data());
+    if (PlaySoundW(wave,nullptr,SND_MEMORY|SND_ASYNC|SND_NODEFAULT|SND_NOSTOP))
+        soundPlaying=true;
+}
+
 void Artwork::Prepare(HMODULE module) {
     if (attempted_) return;
     attempted_=true;
     try {
+        HMODULE owner{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&embeddedFont),&owner);
+        // The worker owns only its local buffers and reads from a mapped,
+        // immutable resource. Join it here, including on exceptions. VGUI,
+        // WIC, font registration and the engine stay on the UI thread.
+        const auto hub=Resource(owner,2303);
+        std::future<std::unique_ptr<lobby::Media>> unpack;
+        if (!hub.empty())
+            unpack=std::async(std::launch::async,[hub] {
+                auto result=std::make_unique<lobby::Media>();
+                result->Load(hub);
+                return result;
+            });
         // R14 can show GameUI before ANY connection or cache mount. A supplied
         // .res belongs to the already verified, adjacent RoomLink component.
         // Neither server downloads nor the current map supply this artwork.
@@ -134,22 +210,15 @@ void Artwork::Prepare(HMODULE module) {
             }
             if (!remaining.empty()) throw std::runtime_error("unexpected map description length");
         }
-        background=Upload(DecodePhoto(Resource(module,2101),1920,1080));
-        badge=Upload(DecodeTGA(Resource(module,2102)));
-        constexpr unsigned ids[]{2112,2110,2111,2113};
-        for (unsigned i=0;i<entrances.size();++i)
-            entrances[i]=Upload(DecodePhoto(Resource(module,ids[i]),630,1065));
-        mark=Upload(DecodeTGA(Resource(module,2114)));
-        header=Upload(DecodeTGA(Resource(module,2115)));
-        for (unsigned i=0;i<glyphs.size();++i)
-            glyphs[i]=Upload(DecodeTGA(Resource(module,2120+i)));
-        // Surface2 implements textured rectangles but its DrawFilledRectFade
-        // is empty. Two small alpha ramps cover all headers and screen edges.
-        Image ramp{2,64,std::vector<std::uint8_t>(2*64*4,255)};
-        for (unsigned i=0;i<128;++i) ramp.RGBA[i*4+3]=std::uint8_t((i/2)*255/63);
-        shadeBottom=Upload(ramp);
-        for (unsigned i=0;i<128;++i) ramp.RGBA[i*4+3]=255-ramp.RGBA[i*4+3];
-        shadeTop=Upload(ramp);
+        if (unpack.valid()) {
+            media=unpack.get();
+            artwork=Upload(DecodePhoto(media->png,lobby::ArtWidth,lobby::ArtHeight));
+            background=Upload(media->movie.image);
+            media->movie.Start(GetTickCount64());
+        } else {
+            // Compatibility with local builds without the optional pack.
+            background=Upload(DecodePhoto(Resource(module,2101),1920,1080));
+        }
         module_=module;
         loaded_=true;
         RestoreFont();
@@ -157,6 +226,24 @@ void Artwork::Prepare(HMODULE module) {
         Release();
         engine.Con_Printf("[Rooms] %s\n",e.what());
     }
+    try {PrepareInventory();}
+    catch (const std::exception& e) {
+        engine.Con_Printf("[Rooms] Inventory unavailable: %s\n",e.what());
+    }
+}
+
+bool Artwork::AdvanceDesktop(std::uint64_t now) {
+    if (!HasLobby() || !media->movie.Advance(now)) return false;
+    auto& image=media->movie.image;
+    vgui::surface()->DrawSetTextureRGBA(background.id,image.RGBA.data(),int(image.Width),int(image.Height),1,true);
+    return true;
+}
+
+void Artwork::Hover() {
+    if (!HasLobby()) return;
+    if (PlaySoundW(reinterpret_cast<LPCWSTR>(media->hover.data()),nullptr,
+                   SND_MEMORY|SND_ASYNC|SND_NODEFAULT|SND_NOSTOP))
+        inventory.soundPlaying=true;
 }
 
 bool Artwork::HasFont() const {return loaded_ && embeddedFont;}
@@ -179,6 +266,10 @@ bool Artwork::RestoreFont() {
 void Artwork::Release() {
     loaded_=false;
     module_=nullptr;
+    if (inventory.soundPlaying) PlaySoundW(nullptr,nullptr,0);
+    inventory={};
+    media.reset();
+    background=artwork={};
     while (used_) vgui::surface()->DeleteTextureByID(handles_[--used_]);
     if (embeddedFont) {
         RemoveFontMemResourceEx(embeddedFont);

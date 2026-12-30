@@ -59,10 +59,10 @@ public:
 
     void Reset()
     {
-        if (++epoch_ == 0)
+        if (++epochIndex_ == UINT32_MAX)
         {
             stamps_.fill(0);
-            epoch_ = 1;
+            epochIndex_ = 0;
         }
     }
 
@@ -70,7 +70,7 @@ public:
     {
         const auto begin = First(key);
         for (auto i = begin; i < begin + ways; ++i)
-            if (stamps_[i] == epoch_ && keys_[i] == key) return &values_[i];
+            if (stamps_[i] == Epoch() && keys_[i] == key) return &values_[i];
         return nullptr;
     }
 
@@ -148,7 +148,7 @@ public:
         if (!valid || error || x87Before != x87After || ((observed ^ previousFlags) & ~0x3fu))
             return nullptr;
         keys_[slot] = key;
-        stamps_[slot] = epoch_;
+        stamps_[slot] = Epoch();
         return &pose;
     }
 
@@ -181,7 +181,10 @@ private:
     std::array<Key, capacity> keys_{};
     std::array<std::uint32_t, capacity> stamps_{};
     std::array<std::uint8_t, sets> next_{};
-    std::uint32_t epoch_{1};
+    // Keep the static pose pool in zero-fill storage. The on-slot stamp
+    // remains one-based, so zero always denotes an unpublished pose.
+    std::uint32_t epochIndex_{};
+    std::uint32_t Epoch() const { return epochIndex_ + 1u; }
     std::array<Pose, capacity> values_{};
 
     static std::size_t First(const Key& key)

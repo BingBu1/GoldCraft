@@ -11,13 +11,15 @@ using Rect=layout::Rect;
 struct Ink {int r,g,b,a{255};};
 inline constexpr Ink ballotWhite{255,255,255},white{246,247,247},muted{178,194,205},gold{255,198,111},mint{143,220,190},
     dim{136,152,164},edge{76,92,104},red{255,146,119},black{7,12,16},silver{218,226,232};
-inline constexpr unsigned BallotFace=6,CompactFace=7,SmallBallotFace=8,FaceCount=9;
+inline constexpr unsigned BallotFace=6,CompactFace=7,SmallBallotFace=8,
+    Normal24=9,DefaultMiddle2=10,DefaultTitle=11,FaceCount=12;
+inline constexpr Ink labelText{220,220,220},helpText{168,168,168},fieldText{0,0,0},inactiveText{119,119,119};
 
 class Painter {
     int originX_{},originY_{};
     // VGUI owns the font handles and accepts a single glyph set per handle.
     // Reusing the same height after a resolution switch must not add it twice.
-    std::array<std::array<vgui::HFont,3>,129> byHeight_{};
+    std::array<std::array<vgui::HFont,4>,129> byHeight_{};
     std::array<int,FaceCount> heights_{};
 protected:
     layout::Canvas canvas_;
@@ -48,36 +50,57 @@ protected:
         InkColor(c);
         vgui::surface()->DrawLine(X(x),Y(y),X(endX),Y(endY));
     }
-    void Gradient(int x,int y,int x1,int y1,Ink c,int start,int end) {
+    void ArtQuad(unsigned key,int x0,int y0,int x1,int y1,int alpha=255,int crop=0) {
+        if (!art_.HasLobby() || x1<=x0 || y1<=y0 || key>=art_.media->parts.size()) return;
+        const auto& part=art_.media->parts[key];
+        if (!part.w || !part.h) return;
+        const float u0=float(part.x)/lobby::ArtWidth,u1=float(part.x+part.w)/lobby::ArtWidth;
+        const float v0=float(part.y)/lobby::ArtHeight;
+        const float v1=float(part.y+(crop>0?std::min(crop,int(part.h)):part.h))/lobby::ArtHeight;
         auto* s=vgui::surface();
-        const int base=art_.Ready()?std::min(start,end):(start+end)/2;
-        if (base) {
-            s->DrawSetColor(c.r,c.g,c.b,base);
-            s->DrawFilledRect(x,y,x1,y1);
-        }
-        if (!art_.Ready() || start==end) return;
-        s->DrawSetColor(c.r,c.g,c.b,std::abs(start-end)*255/(255-base));
-        s->DrawSetTexture((start>end?art_.shadeTop:art_.shadeBottom).id);
-        s->DrawTexturedRect(x,y,x1,y1);
+        s->DrawSetColor(255,255,255,alpha);
+        s->DrawSetTexture(art_.artwork.id);
+        vgui::Vertex_t vertices[4];
+        vertices[0].Init({float(x0),float(y0)},{u0,v0});
+        vertices[1].Init({float(x1),float(y0)},{u1,v0});
+        vertices[2].Init({float(x1),float(y1)},{u1,v1});
+        vertices[3].Init({float(x0),float(y1)},{u0,v1});
+        s->DrawTexturedPolygon(4,vertices);
     }
-    void Fade(Rect r,Ink c,int start,int end) {
-        Gradient(X(r.x),Y(r.y),X(r.Right()),Y(r.Bottom()),c,start,end);
+    void Art(unsigned key,Rect r,int alpha=255,int crop=0) {
+        ArtQuad(key,X(r.x),Y(r.y),X(r.Right()),Y(r.Bottom()),alpha,crop);
+    }
+    void Window(unsigned key,Rect r) {
+        if (!art_.HasLobby()) {
+            Fill(r,key==100?Ink{235,236,237}:Ink{20,20,20,237});
+            Border(r,edge);
+            return;
+        }
+        const auto p=art_.media->parts[key];
+        const int dx=std::min<int>(p.w,r.w/2),dy=std::min<int>(p.h,r.h/2);
+        const int xs[]{0,dx,r.w-dx,r.w},ys[]{0,dy,r.h-dy,r.h};
+        for (int row=0;row<3;++row) for (int col=0;col<3;++col)
+            Art(key+3*row+col,r.At(xs[col],ys[row],xs[col+1]-xs[col],ys[row+1]-ys[row]));
+    }
+    void Ribbon(unsigned key,Rect r,int alpha=255) {
+        if (!art_.HasLobby()) {Fill(r,{43,45,47,alpha});Border(r,edge);return;}
+        int left=std::min(int(art_.media->parts[key].w),r.w/2);
+        int right=std::min(int(art_.media->parts[key+2].w),r.w/2);
+        Art(key,r.At(0,0,left,r.h),alpha);
+        Art(key+1,r.At(left,0,r.w-left-right,r.h),alpha);
+        Art(key+2,r.At(r.w-right,0,right,r.h),alpha);
     }
     void Backdrop() {
         auto* s=vgui::surface();
-        int w=canvas_.width,h=canvas_.height;
+        const int w=canvas_.width,h=canvas_.height;
         if (art_.Ready()) {
-            auto& p=art_.background;
-            int wide=std::max(w,(h*p.w+p.h-1)/p.h);
-            int tall=std::max(h,(w*p.h+p.w-1)/p.w);
-            int left=(w-wide)/2,top=(h-tall)/2;
             s->DrawSetColor(255,255,255,255);
-            s->DrawSetTexture(p.id);
-            s->DrawTexturedRect(left,top,left+wide,top+tall);
+            s->DrawSetTexture(art_.background.id);
+            s->DrawTexturedRect(0,0,w,h);
+            ArtQuad(4,0,0,w,Px(512));
         } else {
             s->DrawSetColor(27,33,39,255);s->DrawFilledRect(0,0,w,h);
         }
-        Gradient(0,h*3/4,w,h,{4,7,12},0,78);
     }
     void SurfaceShade(int opacity) {
         InkColor({1,3,6,opacity});
@@ -90,23 +113,7 @@ protected:
         s->DrawSetTexture(img.id);
         s->DrawTexturedRect(X(r.x),Y(r.y),X(r.Right()),Y(r.Bottom()));
     }
-    void Icon(Glyph glyph,Rect r,Ink tint) {
-        if (!art_.Ready()) return;
-        InkColor(tint);
-        auto* s=vgui::surface();
-        s->DrawSetTexture(art_.glyphs[unsigned(glyph)].id);
-        s->DrawTexturedRect(X(r.x),Y(r.y),X(r.Right()),Y(r.Bottom()));
-    }
-    void PanelBase(Rect r,bool modal=false) {
-        if (modal) {
-            Fill(r.At(-6,-3,r.w+12,r.h+11),{0,0,0,76});
-            Fill(r.At(-2,-1,r.w+4,r.h+5),{0,0,0,104});
-        }
-        Fill(r,modal?Ink{17,26,34,253}:Ink{9,16,23,216});
-        Fade(r.At(0,0,r.w,modal?77:48),{90,115,134},modal?79:53,0);
-        Border(r,modal?Ink{93,111,124}:Ink{99,123,141,88});
-        Fill(r.At(1,1,r.w-2,1),{194,220,231,35});
-    }
+    void PanelBase(Rect r,bool modal=false) {Window(modal?60:70,r);}
     void Nine(const FrameSkin& skin,Rect r) {
         if (!art_.Ready()) {Fill(r,{25,26,28,248});Border(r,edge);return;}
         int x=std::min(skin[0].w,r.w/2),y=std::min(skin[0].h,r.h/2);
@@ -152,23 +159,23 @@ protected:
         originX_=originY_=0;
     }
     void Fonts(vgui::HScheme scheme) {
-        constexpr int sizes[]{19,20,22,24,28,32,16,17,14};
+        constexpr int sizes[]{19,20,22,24,28,32,16,17,14,24,13,16};
         static_assert(std::size(sizes)==FaceCount);
         auto* s=vgui::surface();
         for(unsigned i=0;i<fonts_.size();++i) {
             const bool isSmall=i==SmallBallotFace;
-            const bool vote=i==BallotFace || isSmall;
+            const bool vote=i==BallotFace || isSmall || i>=Normal24;
             const bool ballot=vote && art_.HasFont();
             const int size=vote && !ballot?(isSmall?17:20):sizes[i];
             int height=std::clamp(Px(size),isSmall?11:(ballot || i==CompactFace?12:15),127);
-            const int style=ballot?2:(i>=2 && i<BallotFace?1:0);
+            const int style=ballot?(i==DefaultTitle?3:2):(i>=2 && i<BallotFace?1:0);
             auto& face=byHeight_[height][style];
             if (!face) face=s->CreateFont();
             // CommitRemoval leaves the original handle empty when its private
             // family is gone. Refill that handle once, after re-registration.
             if (face && s->GetFontTall(face)<=0)
                 s->AddGlyphSetToFont(face,ballot?"DFYuanW9-GB":"Microsoft YaHei",
-                        height,ballot?0:style?700:400,0,0,vgui::ISurface2::FONTFLAG_ANTIALIAS);
+                        height,ballot?(i==DefaultTitle?500:0):style?700:400,0,0,vgui::ISurface2::FONTFLAG_ANTIALIAS);
             fonts_[i]=face && s->GetFontTall(face)>0?face:
                 vgui::scheme()->GetIScheme(scheme)->GetFont("Default",false);
             heights_[i]=s->GetFontTall(fonts_[i]);
@@ -260,13 +267,10 @@ protected:
         Fill({x+5,y+7,2,4},black);
     }
     void Check(Rect r,bool checked,bool hot) {
-        Inset(r);
-        if (hot) Border(r,gold);
-        if (checked) {
-            for(int d=0;d<2;++d) {
-                Line(r.x+3,r.y+7+d,r.x+6,r.y+10+d,gold);
-                Line(r.x+6,r.y+10+d,r.x+13,r.y+3+d,gold);
-            }
+        if (art_.HasLobby()) Art(checked?9:8,r,hot?255:232);
+        else {
+            Border(r,hot?white:muted);
+            if (checked) Fill(r.At(4,4,r.w-8,r.h-8),white);
         }
     }
 };

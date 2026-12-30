@@ -34,11 +34,12 @@ struct Canvas {
     }
     int LocalX(int x) const {return Local(x-left);}
     int LocalY(int y) const {return Local(y-top);}
-    void Resize(int w,int h) {
+    void ResizeDesktop(int w,int h) {
         width=w;height=h;
-        const bool narrow=w*720<h*1024;
-        units=narrow?1024:720;
-        pixels=std::max(1,narrow?w:h);
+        units=std::clamp(h,768,1080);
+        pixels=h;
+        if (w*units<1024*h) {units=1024;pixels=w;}
+        pixels=std::max(1,pixels);
         left=(w-Pixels(1280))/2;
         top=(h-Pixels(720))/2;
     }
@@ -57,6 +58,43 @@ struct EntranceFocus {
     }
     void Step(bool forward) {
         index=(index+(forward?1:EntranceCount-1))%EntranceCount;
+    }
+};
+// The taskbar, match container and its child have different origins. Share
+// the same projection for input and painting, including the narrow gesture
+// regions at either end of the eleven 62-pixel slots.
+struct Desktop {
+    int top{},barLeft{},first{},shift{},extension{};
+    Rect lobby{},directory{},users{},chat{},season{};
+    explicit Desktop(const Canvas& c,bool list) {
+        top=c.LocalY(0);
+        const int wide=c.LocalX(c.width)-c.LocalX(0);
+        const int tall=c.LocalY(c.height)-top;
+        barLeft=(1280-std::clamp(wide,1024,1160))/2;
+        first=1280-barLeft-682;
+        extension=list && tall>=1079?278:0;
+        // No advertising webview. Collapse the absent strip on the home
+        // screen and keep the two sections together on a tall desktop.
+        const int inset=list?0:std::max(0,(tall-768)/2);
+        const int y=top+60+inset;
+        shift=y-Hub.y;
+        lobby={134,y,1021,424};
+        directory={134,y,1021,424+extension};
+        const int bottom=y+427+(extension?277:0);
+        const int height=std::min(264,top+tall-bottom-3);
+        users={134,bottom,292,height};
+        chat={428,bottom,508,height};
+        season={937,bottom+1,218,height-2};
+    }
+    Rect Task(int i) const {return {first+62*i,top,62,64};}
+    bool InventoryExit(int x,int y) const {
+        return y<top+53 && (Task(0).Contains(x,y) || Task(4).Contains(x,y));
+    }
+    Rect Card(unsigned i) const {return Entrance(i).At(0,shift,210,355);}
+    Rect Table() const {return directory.At(39,47,945,300+extension);}
+    Rect Command(unsigned index) const {
+        constexpr int left[]{37,487,607,727,847};
+        return directory.At(left[index],366+extension,124,32);
     }
 };
 inline constexpr Rect Table=Directory.At(39,47,945,300);
