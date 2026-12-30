@@ -36,6 +36,9 @@ if(CSOL_MAP_VOTE_RESOURCES)
     target_compile_options(csol_map_vote_presentation PRIVATE /utf-8)
   endif()
   target_include_directories(csol_map_vote_presentation PRIVATE "${RAPIDJSON_INCLUDE_DIR}")
+  if(EXISTS "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v4.json")
+    add_test(NAME map_vote_challenge_assets COMMAND csol_map_vote_presentation "${CSOL_MAP_VOTE_RESOURCES}" --challenges)
+  endif()
   add_test(NAME map_vote_original_assets COMMAND csol_map_vote_presentation "${CSOL_MAP_VOTE_RESOURCES}")
   if(EXISTS "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v3.json")
     add_test(NAME map_vote_event_assets COMMAND csol_map_vote_presentation "${CSOL_MAP_VOTE_RESOURCES}" --events)
@@ -64,6 +67,9 @@ if(CSOL_MAP_VOTE_RESOURCES)
     endif()
     target_include_directories(csol_map_vote_client PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${RAPIDJSON_INCLUDE_DIR}"
       "${CMAKE_CURRENT_SOURCE_DIR}/../../external/MetaHookSv-20261007/MetaHook/thirdparty/sdl2-compat-fork/include")
+    if(EXISTS "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v4.json")
+      add_test(NAME map_vote_challenge_ui COMMAND csol_map_vote_client "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v4.json")
+    endif()
     add_test(NAME map_vote_controlled_ui COMMAND csol_map_vote_client "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v1.json")
     if(EXISTS "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v3.json")
       add_test(NAME map_vote_event_ui COMMAND csol_map_vote_client "${CSOL_MAP_VOTE_RESOURCES}/models/csol/mapvote_v3.json")
@@ -75,7 +81,7 @@ if(CSOL_MAP_VOTE_RESOURCES)
 endif()
 
 # Optional checks for the local full-size BSPs and the installed variant tables.
-option(CSOL_SURVIVAL_AUDIT "Build the seven-map offline survival auditor" OFF)
+option(CSOL_SURVIVAL_AUDIT "Build the offline survival auditor" OFF)
 if(CSOL_SURVIVAL_AUDIT)
   set(scenario "${CMAKE_CURRENT_SOURCE_DIR}/../../native/csol/scenario")
   set(bindings "${CMAKE_CURRENT_BINARY_DIR}/survival_outcome.inc"
@@ -87,7 +93,7 @@ if(CSOL_SURVIVAL_AUDIT)
       "${scenario}/../server/scenario/core/game_rules_gate.cpp"
       "${scenario}/../server/scenario/monsters/scenario_monster_attack.h"
       "${scenario}/../server/scenario/monsters/scenario_monster_ordinary.h" VERBATIM)
-  add_executable(csol_survival_audit survival.cpp ${bindings}
+  add_library(csol_map_vote_tables STATIC
     "${scenario}/bosses/boss_skills.cpp" "${scenario}/monsters/difficulty_monsters.cpp"
     "${scenario}/core/upgrade_tables.cpp" "${scenario}/core/difficulty.cpp"
     "${scenario}/core/chaos_routes.cpp" "${scenario}/core/config.cpp"
@@ -98,12 +104,44 @@ if(CSOL_SURVIVAL_AUDIT)
     "${scenario}/core/trigger_round.cpp" "${scenario}/core/trigger_rules.cpp"
     "${scenario}/core/trigger_wave_actions.cpp" "${scenario}/core/wave_events.cpp"
     "${scenario}/core/waves.cpp" "${scenario}/monsters/monster_types.cpp")
-  target_compile_features(csol_survival_audit PRIVATE cxx_std_20)
+  target_compile_features(csol_map_vote_tables PUBLIC cxx_std_20)
+  add_executable(csol_survival_audit survival.cpp ${bindings})
+  target_link_libraries(csol_survival_audit PRIVATE csol_map_vote_tables)
+  if(CSOL_MAP_VOTE_RESOURCES)
+    set(startup "${CMAKE_CURRENT_BINARY_DIR}/startup")
+    set(host "${scenario}/../server/scenario/core")
+    add_custom_command(OUTPUT "${startup}/actual_startup.inc" "${startup}/actual_support.inc"
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/extract_startup.py"
+        "${host}/scenario_map_vote.cpp" "${host}/scenario_gameplay.h" "${startup}"
+      DEPENDS extract_startup.py extract_client.py "${host}/scenario_map_vote.cpp" "${host}/scenario_gameplay.h"
+      BYPRODUCTS "${startup}/extracted.json" VERBATIM)
+    add_executable(csol_map_vote_startup startup.cpp angra.cpp
+      "${startup}/actual_startup.inc" "${startup}/actual_support.inc"
+      "${scenario}/core/map_vote.cpp" "${scenario}/core/map_vote_presentation.cpp")
+    target_link_libraries(csol_map_vote_startup PRIVATE csol_map_vote_tables)
+    target_include_directories(csol_map_vote_startup PRIVATE "${startup}" "${RAPIDJSON_INCLUDE_DIR}")
+    if(MSVC)
+      target_compile_options(csol_map_vote_startup PRIVATE /utf-8 /fp:precise)
+    endif()
+    set(CSOL_COMPLETE_MAP_GAME "" CACHE PATH "Modern 29-ticket and classic 11-ticket installation")
+    set(CSOL_COMPLETE_MAP_OVERLAY "" CACHE FILEPATH "Optional read-only asset path list, relative tab absolute")
+    if(CSOL_COMPLETE_MAP_GAME)
+      add_test(NAME map_vote_nine_tickets COMMAND csol_map_vote_startup
+        "${CSOL_COMPLETE_MAP_GAME}" --nine-maps "${CSOL_MAP_VOTE_RESOURCES}" ${CSOL_COMPLETE_MAP_OVERLAY})
+      add_test(NAME map_vote_complete_installation COMMAND csol_map_vote_startup
+        "${CSOL_COMPLETE_MAP_GAME}" --all-maps "${CSOL_MAP_VOTE_RESOURCES}" ${CSOL_COMPLETE_MAP_OVERLAY})
+    endif()
+  endif()
   target_include_directories(csol_survival_audit PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  set(CSOL_CHALLENGE_GAME "" CACHE PATH "Installed scenario cstrike with host challenge tables")
+  if(CSOL_CHALLENGE_GAME)
+    add_test(NAME map_challenge_installed_tables COMMAND csol_survival_audit "${CSOL_CHALLENGE_GAME}" --challenges)
+  endif()
   add_test(NAME survival_audit_rejects_invalid_inputs
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_survival.py"
             "$<TARGET_FILE:csol_survival_audit>")
   if(MSVC)
+    target_compile_options(csol_map_vote_tables PRIVATE /utf-8 /fp:precise)
     target_compile_options(csol_survival_audit PRIVATE /utf-8 /fp:precise)
   endif()
 endif()

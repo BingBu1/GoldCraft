@@ -117,7 +117,8 @@ int main() {
     CHECK(focus.index==2);
     focus.Point(1155,455);
     CHECK(focus.index==2);
-    constexpr int tickets[]{74,75,76,77,85,98,101,106,113,146,255,16074,16075,16076,16086,16079,16087,16080,60101,60102};
+    constexpr int tickets[]{74,75,76,77,85,98,101,106,113,146,255,16074,16075,16076,16086,16079,16087,16080,60101,60102,
+        60201,60202,60203,60204,60205,60206,60207,60208,117};
     static_assert(std::size(tickets)==TicketCount);
     Scroll scroll;
     for (int i=0;i<TicketCount;++i) {
@@ -158,6 +159,30 @@ int main() {
 
     MapPicker picker;
     Grades grades{};
+    grades.fill(6);
+    for (const auto& c:csol::scenario::ChallengeMaps) {
+        const auto i=BallotOrder[20+c.voteId-60201];
+        CHECK(Maps[i].ticket==c.voteId && std::string_view(Maps[i].bsp)==c.bsp);
+        CHECK(FixedGrade(i)==c.grade && SelectGrade(grades,i,1)==c.grade);
+        for (unsigned n=0;n<=7;++n) {
+            CHECK(ValidSelection(grades,0,i,n,0)==(n==c.grade));
+            CHECK(!ValidSelection(grades,~0u,i,n,1));
+        }
+        unsigned before=0,requested=1;
+        picker.Open(before);
+        picker.Select(i);
+        grades[i]=c.grade-1;
+        CHECK(!picker.Apply(grades,before,requested) && before==0 && requested==1);
+        grades[i]=6;
+        CHECK(picker.Apply(grades,before,requested) && before==i && requested==c.grade);
+    }
+    for (unsigned n=1;n<=6;++n) CHECK(ValidSelection(grades,0,BallotOrder.back(),n,0));
+    CHECK(!ValidSelection(grades,~0u,BallotOrder.back(),1,1));
+    CHECK(!ValidSelection(grades,~0u,BallotOrder.back(),7,0));
+    unsigned classicCount=0;
+    for (unsigned i=0;i<grades.size();++i)
+        if (ValidSelection(grades,~0u,i,1,1)) ++classicCount;
+    CHECK(classicCount==11);
     grades.fill(5);
     unsigned map=BallotOrder.front(),grade=4;
     picker.Open(map);

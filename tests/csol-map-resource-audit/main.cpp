@@ -11,6 +11,7 @@
 #include "../../native/csol/scenario/bosses/boss_skills.hpp"
 #include "../../native/csol/dependencies.hpp"
 // Same engine-independent lists the server session requires (scenario_session.cpp).
+#include "../../native/csol/server/scenario/bosses/scenario_angra_resources.h"
 #include "../../native/csol/server/scenario/bosses/scenario_tentacle_resources.h"
 #include "../../native/csol/server/scenario/bosses/scenario_oberon_resources.h"
 #include "../../native/csol/server/scenario/bosses/scenario_teddy_resources.h"
@@ -108,7 +109,11 @@ int wmain(int argc,wchar_t** argv) {
         const auto& x=t.monsterTypes.rows[index];
         if(x.skill==11||x.skill==13)
             for(const auto* a:CSOLBoomerEffectAssets)asset(a);
-        if(x.id==csol::scenario::teddy::TypeId){
+        if(x.id==csol::scenario::angra::Record){
+            for(const auto* a:CSOLAngraAssets)asset(a);
+            for(const auto* a:CSOLAngraSounds)asset("sound/"+std::string(a));
+        }
+        if(x.id==csol::scenario::angra::Record||x.id==csol::scenario::teddy::TypeId){
             for(const auto* a:CSOLTentaclePrecacheModels)asset(a);
             asset(CSOLTeddyTentacleModels[3]);
             for(const auto* a:CSOLTentacleSounds)asset("sound/"+std::string(a));

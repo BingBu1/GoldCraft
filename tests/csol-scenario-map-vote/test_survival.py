@@ -17,7 +17,7 @@ def lump(body):
 def stages():
     for vote, count in survival.ROUNDS.items():
         for number in range(1, count + 1):
-            time = 120 if vote == 16076 else 180
+            time = 120 if vote in (16076, 60204, 60205) else 180
             pairs = 0 if number == 1 else 1
             yield f'stage {vote} {number} {time} 1 1 2 0 0 1 0 1 2 0 7 - 2700 - 0 {pairs} 0'
 
@@ -37,7 +37,7 @@ class Audit(unittest.TestCase):
 
     def test_report(self):
         data = list(stages())
-        self.assertEqual(len(survival.parse('\n'.join(data))), 200)
+        self.assertEqual(len(survival.parse('\n'.join(data))), 380)
         for malformed in [data[:-1], data + data[-1:], data[:1] + data, data[::-1]]:
             with self.assertRaises(ValueError):
                 survival.parse('\n'.join(malformed))

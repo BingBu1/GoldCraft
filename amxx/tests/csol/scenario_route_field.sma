@@ -4,7 +4,7 @@
 #include <csol_scenario_admin>
 
 new stage, total, updates;
-new candidates[20], choiceCount;
+new candidates[29], choiceCount;
 
 public plugin_init()
 {
@@ -15,7 +15,8 @@ public plugin_init()
     if (!is_dedicated_server() || !equal(ip, "127.0.0.1") ||
         (!equal(map, "zs_chaos") && !equal(map, "zs_nightmare") &&
          !equal(map, "zs_nightmare_event") && !equal(map, "zs_nightmare_lightzombie") &&
-         !equal(map, "zs_lostcity") && !equal(map, "zs_2gate") && !equal(map, "zs_trap"))) return;
+         !equal(map, "zs_lostcity") && !equal(map, "zs_2gate") && !equal(map, "zs_trap") &&
+         !equal(map, "zs_angra") && !equal(map, "zs_lastclue") && !equal(map, "zs_deadend"))) return;
     register_srvcmd("gc_route_state", "StateReport");
     register_srvcmd("gc_route_vote", "VoteReport");
     register_srvcmd("gc_route_select", "SelectCharacter");
@@ -59,7 +60,7 @@ public VoteMessage(msg, destination, recipient)
 
 public VoteReport()
 {
-    new line[150], used;
+    new line[192], used;
     for (new i = 0; i < choiceCount; ++i)
         used += formatex(line[used], charsmax(line) - used, " %d", candidates[i]);
     server_print("GC_CHOICES %d%s", choiceCount, line);

@@ -41,7 +41,8 @@ MAPS = {
     'zs_2gate': (75, 15, 'bd2d95e5f3496cd60306eea42b88096eb4dd6474bea4c346888adbcfe13f32cc'),
     'zs_trap': (60, 12, 'f7372023653c79a17c095eeaf9db215318591dc603da00fa8ba66efb4a869d34'),
 }
-ROUNDS = {16074: 50, 16075: 20, 16076: 50, 16086: 20, 16079: 20, 16087: 20, 16080: 20}
+ROUNDS = {16074: 50, 16075: 20, 16076: 50, 16086: 20, 16079: 20, 16087: 20, 16080: 20,
+          60201: 30, 60202: 30, 60203: 20, 60204: 50, 60205: 50}
 
 
 def entities(raw):
@@ -139,7 +140,7 @@ def parse(stdout):
                 row['has2600'] != int(2600 in row['types']) or
                 bool(row['skipped']) != bool(row['missingPoints']) or
                 row['attackTypes'] + row['disabledTypes'] != len(row['types']) or
-                row['seconds'] != (120 if row['vote'] == 16076 else 180) or
+                row['seconds'] != (120 if row['vote'] in (16076, 60204, 60205) else 180) or
                 row['leasePairs'] != pairs or row['leaseRecoveries'] > pairs):
             raise ValueError(f'Inconsistent counters at {key}')
         stages.append(row)

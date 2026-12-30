@@ -12,6 +12,8 @@
 #include <rapidjson/writer.h>
 #include <algorithm>
 #include <bitset>
+#include <set>
+#include "../../native/csol/scenario/core/classic_maps.hpp"
 #include <climits>
 #include <cstdlib>
 #include <cstring>
@@ -27,6 +29,7 @@
 #include <vector>
 using namespace csol::scenario;
 using namespace csol::scenario::map_vote;
+void AngraChecks(ResourceFileApi files, void (*check)(bool, const char*));
 
 unsigned checks{}, failures{}, allocations{}, releases{}, registrations{};
 void Check(bool ok, const char* label)
@@ -92,11 +95,18 @@ int Register(const char* name,int size)
     Check(!std::strcmp(name,MessageName)&&size==-1,"actual message registration contract");
     ++registrations;return registration;
 }
+int FileSize(const char* path)
+{
+    int size{};
+    if (auto* bytes=Load(path,&size)) Release(bytes);
+    return size;
+}
 int MapValid(char* name)
 {
     if (validHook) { auto hook=std::move(validHook);hook(); }
     return blockedMap!=name&&(onlyMap.empty()||onlyMap==name)&&
-        std::filesystem::is_regular_file(root/"maps"/(std::string(name)+".bsp"));
+        (std::filesystem::is_regular_file(root/"maps"/(std::string(name)+".bsp")) ||
+         originals.contains(AssetName(std::string("maps/")+name+".bsp")));
 }
 struct Engine {
     unsigned char* (*pfnLoadFileForMe)(const char*,int*){Load};
@@ -104,6 +114,7 @@ struct Engine {
     int (*pfnPrecacheGeneric)(char*){Precache};
     int (*pfnRegUserMsg)(const char*,int){Register};
     int (*pfnIsMapValid)(char*){MapValid};
+    int (*pfnGetFileSize)(const char*){FileSize};
 } g_engfuncs;
 struct Globals { float time{10};const char* mapname{}; } globals,*gpGlobals=&globals;
 #define PRECACHE_GENERIC(path) g_engfuncs.pfnPrecacheGeneric(path)
@@ -390,6 +401,124 @@ void LegacyDifficulty()
         }
     }
 }
+// Exercise each new ticket independently, including failure at the BSP gate.
+// The complete catalog test below also checks every previously issued ticket.
+void NineTickets()
+{
+    const auto collect = [](const char* current, RulesProfile profile, const char* blocked = "")
+    {
+        Reset(current);
+        blockedMap = blocked;
+        Check(CSOL_PrecacheScenarioMapVote(), "nine-ticket assets");
+        Check(CSOL_StartScenarioMapVote(profile, DefaultSeconds), "nine-ticket production ballot");
+        return vote.View(0, 0, globals.time);
+    };
+    const auto modern = RulesProfile::StandardVer2;
+    const auto classic = collect("zs_chaos", RulesProfile::Classic);
+    Check(!HasChoice(classic,117), "classic excludes the modern mother nest ballot");
+    const auto visible = collect("zs_angra", modern);
+    Check(HasChoice(visible,117) && advertised.size() == 80, "mother nest and tier four resources");
+    const int grades[]{5,6,6,4,5,6,6,6}, rounds[]{30,30,20,50,50,2,7,2};
+    for (int i = 0; i < 8; ++i)
+    {
+        const auto id = static_cast<std::uint16_t>(60201+i);
+        const auto* entry = FindChallenge(id);
+        Check(entry && HasChoice(visible,id) && !HasChoice(classic,id), "modern challenge only");
+        if (!entry) continue;
+        MapResources map;
+        ResourceError error;
+        const ResourceFileApi files{Load, Release};
+        if (!map.BeginMapFromCatalog(modern, entry->bsp, files, error, id))
+        {
+            std::cerr << "ticket=" << id << " " << error.path << " " << error.detail.message << '\n';
+            Check(false, "load challenge tables");
+            continue;
+        }
+        Check(map.Tables() && map.Tables()->mapId == entry->mapId &&
+            map.Tables()->rounds.rows.size() == static_cast<std::size_t>(rounds[i]), "challenge stage count");
+        Check(map.Reload(files, error) && map.Tables() &&
+            map.Tables()->rounds.rows.size() == static_cast<std::size_t>(rounds[i]), "challenge reload");
+        for (int requested = 0; requested <= 7; ++requested)
+            Check(TicketGrade(id,requested)==grades[i] && TicketGrade(117,requested)==requested,
+                "override applies to the challenge alone");
+        const auto voteWithoutMap = collect("zs_angra", modern, entry->bsp);
+        Check(!HasChoice(voteWithoutMap,id) && HasChoice(voteWithoutMap,117), "no placeholder BSP");
+        const auto ballot = collect(entry->bsp, modern);
+        Check(HasChoice(ballot,id) && vote.Connect(32,142) &&
+            vote.Cast(32,142,generation,id,globals.time)==Ballot::Accepted, "challenge ballot");
+        const auto winner=vote.Finish(globals.time+DefaultSeconds,0);
+        Check(winner && winner->id==id && winner->mapName==entry->tableName, "same-map vote identity");
+    }
+    const auto noNest = collect("zs_lostcity",modern,"zs_angra");
+    Check(!HasChoice(noNest,117) && HasChoice(noNest,60201), "independent original BSP gate");
+    const auto ballot = collect("zs_angra",modern);
+    Check(HasChoice(ballot,117) && vote.Connect(32,142) &&
+        vote.Cast(32,142,generation,117,globals.time)==Ballot::Accepted, "mother nest ballot");
+    const auto winner=vote.Finish(globals.time+DefaultSeconds,0);
+    Check(winner && winner->id==117 && winner->mapName=="zs_angra", "mother nest vote destination");
+    AngraChecks({Load,Release},Check);
+}
+
+void FullInstallation()
+{
+    const auto open = [](const char* current, RulesProfile profile = RulesProfile::StandardVer2)
+    {
+        Reset(current);
+        Check(CSOL_PrecacheScenarioMapVote(), "production catalog precache");
+        Check(CSOL_StartScenarioMapVote(profile, DefaultSeconds), "production candidate collection");
+        return vote.View(0,0,globals.time);
+    };
+    const auto all = open("zs_angra");
+    std::cout << "modern=" << unsigned(all.count) << " resources=" << advertised.size() << '\n';
+    for (const auto& [id, name] : voteMaps) {
+        if (!HasChoice(all,id)) std::cerr << "missing " << id << ' ' << name << '\n';
+        Check(HasChoice(all,id), "every installed candidate present");
+    }
+    Check(all.count == 29 && advertised.size() == 80, "modern catalog and downloaded asset count");
+    Check(std::set<std::string>(advertised.begin(), advertised.end()).size()==advertised.size(),
+        "no repeated precache when tiers share assets");
+    for (const auto& [id, name] : voteMaps) {
+        if (RequiredCatalog(id) != VoteCatalog::Challenges) continue;
+        const auto* variant = FindChallenge(id);
+        const auto ballot = open(variant ? variant->bsp : name);
+        Check(HasChoice(ballot,id) && vote.Connect(32,142) &&
+            vote.Cast(32,142,generation,id,globals.time)==Ballot::Accepted, "new ticket accepts real vote");
+        const auto winner=vote.Finish(globals.time+DefaultSeconds,0);
+        Check(winner && winner->id==id && winner->mapName==name, "same BSP retains winning ticket");
+    }
+    const auto classics=open("zs_chaos",RulesProfile::Classic);
+    std::cout << "classic=" << unsigned(classics.count) << '\n';
+    Check(classics.count==11,"classic catalog remains unchanged");
+    for (const auto& [id, name] : voteMaps)
+        Check(HasChoice(classics,id)==bool(FindClassicMap(id)), "classic whitelist and real file check");
+    for (const auto& [asset,size] : std::array{
+        std::pair{ChallengePresentationResource,20},std::pair{EventPresentationResource,18},
+        std::pair{ExpandedPresentationResource,14}})
+    {
+        Reset("zs_chaos");
+        missingFile=asset;
+        Check(CSOL_PrecacheScenarioMapVote() && Start(), "lower tier remains playable");
+        const auto lower=vote.View(0,0,globals.time);
+        Check(lower.count==size && !HasChoice(lower,117) && !HasChoice(lower,60208), "missing tier excluded");
+    }
+    Reset("zs_chaos");
+    blockedMap="zs_angra";
+    Check(CSOL_PrecacheScenarioMapVote() && Start() && vote.View(0,0,globals.time).count==28,
+        "missing mother nest BSP only excludes the original ticket");
+    Reset("zs_chaos");
+    missingFile="maps/zbs_wave_zs_angra.cso";
+    Check(CSOL_PrecacheScenarioMapVote() && Start() && !HasChoice(vote.View(0,0,globals.time),117),
+        "missing mother nest table excluded");
+    Reset("zs_chaos");
+    blockedMap="zs_trap";
+    Check(CSOL_PrecacheScenarioMapVote() && Start(),"remaining maps can be played");
+    const auto partial=vote.View(0,0,globals.time);
+    Check(!HasChoice(partial,60204) && !HasChoice(partial,60205) && !HasChoice(partial,76) &&
+        !HasChoice(partial,16076) && HasChoice(partial,117), "shared BSP gate");
+    Reset("zs_angra");
+    AngraChecks({Load,Release},Check);
+}
+
 void SingleCurrentMap()
 {
     Reset("zs_deadend");onlyMap="zs_deadend";
@@ -419,16 +548,20 @@ int main(int argc,char** argv)
     if (argc < 2 || argc > 5) return 2;
     root = argv[1];
     const auto mode = argc >= 3 ? std::string_view(argv[2]) : std::string_view{};
+    const bool nine = mode == "--nine-maps";
+    const bool full = mode == "--all-maps";
     const bool cardsOnly = mode == "--cards-only";
     const bool classic = mode == "--classic";
     const bool legacy = mode == "--legacy-difficulty";
-    if (legacy != (argc >= 4) || (argc >= 3 && !legacy && !classic && !cardsOnly)) return 2;
-    if (legacy) variantResources = argv[3];
+    if ((legacy || full || nine) != (argc >= 4) || (argc >= 3 && !legacy && !classic && !cardsOnly && !full && !nine)) return 2;
+    if (legacy || full || nine) variantResources = argv[3];
     if (argc == 5 && !ReadOriginals(argv[4])) return 2;
-    CardClosure(std::filesystem::is_regular_file(root / "maps/zbs_zs_lostcity_classic.cso"));
+    if (nine) NineTickets();
+    else if (full) FullInstallation();
+    else CardClosure(std::filesystem::is_regular_file(root / "maps/zbs_zs_lostcity_classic.cso"));
     if (legacy) { LegacyDifficulty(); ClassicSurvival(); SingleCurrentMap(); }
     else if (classic) ClassicSurvival();
-    else if (!cardsOnly) { RealFiles(); Failures(); SingleCurrentMap(); }
+    else if (!cardsOnly && !full && !nine) { RealFiles(); Failures(); SingleCurrentMap(); }
     Check(allocations == releases, "last actual resource loads released");
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;

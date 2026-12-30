@@ -149,6 +149,21 @@ void WaveTests()
 
 void TimeAndShortRowTests()
 {
+    {
+        const auto raw = WaveHeader + "51,5,10,\x60,5,41,1,\n";
+        WaveTable rows;
+        ConfigError problem;
+        Check(ReadWaves(raw, rows, problem, "zs_angra") && rows.rows.size() == 1 &&
+            rows.rows[0].endTime == 0 && rows.source.sourceBytes == raw, "Angra original end time");
+        const auto saved = rows;
+        Check(!ReadWaves(raw, rows, problem) && !ReadWaves(raw, rows, problem, "zs_trace"),
+            "other wave readers retain strict time validation");
+        for (const char* line : {"51,5,10,?,5,41,1,", "51,5,10,\x60x,5,41,1,",
+            "51,5,\x60,10,5,41,1,", "51,5,10,0,\x60,41,1,", "50,5,10,\x60,5,41,1,",
+            "51,4,10,\x60,5,41,1,", "51,5,11,\x60,5,41,1,", "51,5,10,9999999999,5,41,1,"})
+            Check(!ReadWaves(WaveHeader + line, rows, problem, "zs_angra") && Same(rows, saved),
+                "Angra rejects unrelated invalid times without replacing the valid table");
+    }
     ConfigError error; WaveTable table;
     const std::string source = WaveHeader + "1,2,5.5,10.6, ,40,1\n"
         "2,9999,0.1,0,0,9999,1,49\n"

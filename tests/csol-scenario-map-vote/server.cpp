@@ -188,4 +188,28 @@ void EventClients()
           Last(3).winner==60101 && Last(4).winner==60101,
           "event winner is authoritative with older catalogs closed");
 }
-int main(){Network();Completion();InvalidCommands();MixedClients();EventClients();Check(transportViolations==0,"all32 recipients and callback reset preserve message boundaries");std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}
+void ChallengeClients()
+{
+    const std::array slate{choices[0],Choice{60102,"zs_nightmare_lightzombie"},
+                           Choice{60208,"zs_deadend_max"},Choice{117,"zs_angra"}};
+    Reset(4,slate);CSOL_UpdateScenarioMapVote();
+    auto negotiate=[](unsigned slot,const char* command,std::uint32_t nonce) {
+        arguments={command,std::to_string(nonce)};
+        Check(CSOL_ScenarioMapVoteCommand(&entities[slot],command),"catalog handshake consumed");
+    };
+    negotiate(1,EventVoteCommand,generation);
+    negotiate(2,ChallengeVoteCommand,generation-1);
+    negotiate(3,ChallengeVoteCommand,generation);
+    negotiate(4,ChallengeVoteCommand,generation);
+    Command(1,117);Command(2,60208);Command(3,60208);Command(4,117);
+    globals.time=.25f;CSOL_UpdateScenarioMapVote();
+    Check(Last(1).count==2 && Last(2).count==1 && !Last(1).selection && !Last(2).selection,
+          "v3 and stale v4 requests cannot vote on hidden maps");
+    Check(Last(3).selection==60208 && Last(4).selection==117 && Last(4).count==4 &&
+          Last(4).choices[2].votes==1 && Last(4).choices[3].votes==1,"v4 sees the two new kinds of ticket");
+    Command(3,117);
+    globals.time=10;const auto winner=CSOL_UpdateScenarioMapVote();
+    Check(winner && winner->id==117 && Last(1).phase==Phase::Cancelled && Last(3).winner==117,
+          "only v4 sees an Angra winner");
+}
+int main(){Network();Completion();InvalidCommands();MixedClients();EventClients();ChallengeClients();Check(transportViolations==0,"all32 recipients and callback reset preserve message boundaries");std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}

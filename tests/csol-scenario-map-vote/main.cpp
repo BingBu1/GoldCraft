@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../native/csol/scenario/core/map_vote.hpp"
+#include "../../native/csol/scenario/core/classic_survival.hpp"
 #include <array>
 #include <iostream>
 #include <limits>
@@ -122,16 +123,23 @@ void MixedWire()
     slate[14]={16086,"zs_lostcity_easy"};slate[15]={16079,"zs_lostcity_hard"};
     slate[16]={16087,"zs_2gate_easy"};slate[17]={16080,"zs_2gate_hard"};
     slate[18]={60101,"zs_nightmare_event"};slate[19]={60102,"zs_nightmare_lightzombie"};
+    unsigned i=20;
+    for (const auto& c : csol::scenario::ChallengeMaps)
+        slate[i++]={c.voteId,c.tableName};
+    slate[i]={117,"zs_angra"};
     Vote vote;
-    Check(vote.Begin(1,slate,"zs_lostcity",0,10),"all twenty cards fit in one ballot");
+    Check(vote.Begin(1,slate,"zs_lostcity",0,10),"all 29 cards fit in one ballot");
     vote.Connect(1,101);vote.Connect(2,102);vote.Connect(3,103);
     vote.Cast(1,101,1,16080,1);vote.Cast(2,102,1,16080,1);vote.Cast(3,103,1,200,1);
     const auto full=vote.View(1,101,2);
     const auto legacy=LegacyView(full);
     Snapshot decoded;
     const auto packet=Encode(full), base=Encode(legacy);
-    Check(packet.size()==78 && Decode(packet,decoded) && decoded==full &&
-          decoded.choices[19].id==60102,"full slate preserves the last unsigned ID");
+    Check(packet.size()==105 && Decode(packet,decoded) && decoded==full &&
+          decoded.choices[27].id==60208 && decoded.choices[28].id==117,"full slate retains the final two IDs");
+    const auto events=LegacyView(full,VoteCatalog::Events);
+    Check(events.count==20 && events.choices[19].id==60102 && Encode(events).size()==78 &&
+          Decode(Encode(events),decoded) && decoded==events,"v3 sees exactly the existing twenty cards");
     const auto expanded=LegacyView(full,VoteCatalog::Expanded);
     Check(expanded.count==18 && expanded.selection==16080 && Encode(expanded).size()==72 &&
           Decode(Encode(expanded),decoded) && decoded==expanded,"v2 preserves all four difficulty cards");

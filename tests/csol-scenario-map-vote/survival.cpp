@@ -2,6 +2,8 @@
 // Offline audit of the selected survival tables through the gameplay scheduler.
 // Feed the actual BSP monster points on stdin, one map at a time (see survival.py).
 #include "../../native/csol/scenario/core/classic_survival.hpp"
+#include "../../native/csol/scenario/core/difficulty.hpp"
+#include "../../native/csol/scenario/core/classic_maps.hpp"
 #include "../../native/csol/scenario/core/map_resources.hpp"
 #include "../../native/csol/scenario/core/round_clock.hpp"
 #include "../../native/csol/scenario/core/round_settings.hpp"
@@ -323,10 +325,69 @@ void Print(const std::set<int>& values)
     }
 }
 
+void Challenges()
+{
+    constexpr ResourceFileApi files{Load,Release};
+    ResourceError error;
+    ConfigError detail;
+    MapResources map;
+    unsigned rounds{}, checks{};
+    for (const auto& c : ChallengeMaps)
+    {
+        Require(!FindClassicMap(c.voteId) && !map.BeginMapFromCatalog(RulesProfile::Classic,
+            c.bsp, files, error, c.voteId), "challenge entered classic rules");
+        if (!map.BeginMapFromCatalog(RulesProfile::StandardVer2, c.bsp, files, error, c.voteId))
+            throw std::runtime_error(error.path + " " + error.detail.message);
+        auto verify = [&]() {
+            const auto& t = *map.Tables();
+            Require(map.LoadedTicket() == c.voteId && t.mapName == c.bsp && t.mapId == c.mapId &&
+                t.rounds.rows.size() == c.rounds && t.rounds.source.records.size() == 7u+c.rounds &&
+                t.difficultyLimit && *t.difficultyLimit >= c.grade, "wrong identity, grade or schedule");
+            Require(t.triggerRules.has_value() == (c.mapId > 76) &&
+                t.chaosRoutes.has_value() == (c.mapId == 85) &&
+                (!t.chaosRoutes || !t.chaosRoutes->routes.empty()), "pursuit and chaos routing");
+            for (unsigned i=0; i<c.rounds; ++i)
+            {
+                RoundSettings settings;
+                Require(ReadRoundSettings(t.rounds,i,settings,detail) &&
+                    t.rounds.source.records.at(i+7).fields.at(0) == std::to_string(i+c.firstRound),
+                    "source physical round changed");
+            }
+        };
+        verify();
+        for (unsigned request=0; request<=7; ++request)
+        {
+            const auto selected = TicketGrade(*map.LoadedTicket(),request);
+            DifficultyResources difficulty, replay;
+            Require(selected == c.grade && difficulty.BeginMap(c.bsp,selected,files,error) &&
+                map.ApplyDifficulty(difficulty,detail) && map.AppliedDifficulty()==selected &&
+                difficulty.PrepareSelection(selected,replay,detail) && map.CheckDifficulty(replay,detail),
+                "new game or replay did not use the fixed row");
+            const auto& types = map.Tables()->monsterTypes.rows;
+            const auto before = types;
+            Require(!before.empty() && map.ApplyDifficulty(replay,detail),"reapply grade");
+            for (std::size_t i=0; i<types.size(); ++i)
+                Require(types[i].health==before[i].health && types[i].speed==before[i].speed,
+                    "replay multiplied difficulty twice");
+            ++checks;
+        }
+        Require(map.Reload(files,error) && !map.AppliedDifficulty(), "reload selection");
+        verify();
+        Require(map.BeginMapFromCatalog(RulesProfile::StandardVer2, c.bsp, files, error,c.mapId) &&
+            map.LoadedTicket()==c.mapId && TicketGrade(*map.LoadedTicket(),2)==2 &&
+            map.Tables()->rounds.rows.size()==(c.mapId<=76?5:c.rounds), "base map inherited challenge");
+        rounds+=c.rounds;
+        std::cout << c.voteId << ' ' << c.bsp << " first=" << int(c.firstRound)
+            << " rounds=" << int(c.rounds) << " grade=" << int(c.grade) << std::endl;
+    }
+    Require(rounds==191 && checks==64,"challenge coverage");
+}
+
 void Audit(const SurvivalMapVariant& map)
 {
     auto& points = maps.at(map.bsp);
-    const int count = map.voteId == 16074 || map.voteId == 16076 ? 50 : 20;
+    const int count = map.rounds ? map.rounds : (map.voteId == 16074 || map.voteId == 16076 ? 50 : 20);
+    const int offset = map.firstRound ? map.firstRound - 1 : 0;
     MapResources resources;
     ResourceError error;
     constexpr ResourceFileApi files{Load,Release};
@@ -337,7 +398,7 @@ void Audit(const SurvivalMapVariant& map)
         !t.triggerRules && t.rounds.rows.size() == count, "survival variant");
     ConfigError problem;
     std::int32_t seconds{}, reward{};
-    Require(ReadRoundTime(t.rounds,seconds,problem) && seconds == (map.voteId == 16076 ? 120 : 180),
+    Require(ReadRoundTime(t.rounds,seconds,problem) && seconds == (map.mapId == 76 ? 120 : 180),
         "round time");
     Require(ReadRewardRound(t.rounds,reward,problem) && reward == 0, "reward metadata");
     TriggerRound round;
@@ -356,7 +417,7 @@ void Audit(const SurvivalMapVariant& map)
         const auto& row = t.rounds.rows.at(i);
         RoundSettings settings;
         Require(ReadRoundSettings(t.rounds,i,settings,problem) &&
-            t.rounds.source.records.at(row.recordIndex).fields.at(0) == std::to_string(number),
+            t.rounds.source.records.at(row.recordIndex).fields.at(0) == std::to_string(number + offset),
             "round ordinal");
         Require(clock.BeginRound(i,count,now,i==0), "round clock");
         bool committed{};
@@ -396,7 +457,7 @@ void Audit(const SurvivalMapVariant& map)
         std::cout << ' ';
         Print(missingIds);
         Require(stage.attempts > stage.skipped && !stage.monsters.empty(), "no usable monster rows");
-        if (map.voteId == 16076)
+        if (map.mapId == 76)
         {
             const bool rewardOnly = number == 11 || number == 21 || number == 31 || number == 41;
             Require((stage.bonus != 0) == (rewardOnly || number == 49), "trap reward roster");
@@ -443,10 +504,12 @@ void Audit(const SurvivalMapVariant& map)
 
 int main(int argc, char** argv)
 {
-    if (argc != 2) return 2;
+    const bool challenges = argc == 3 && std::string_view(argv[2]) == "--challenges";
+    if (argc != 2 && !challenges) return 2;
     try
     {
         game = argv[1];
+        if (challenges) { Challenges(); return 0; }
         const std::map<std::string, std::size_t> sizes{{"zs_lostcity",58}, {"zs_2gate",75}, {"zs_trap",60}};
         std::map<std::string, int> lastIndex;
         for (std::string line; std::getline(std::cin, line);)
@@ -468,6 +531,8 @@ int main(int argc, char** argv)
             Require(maps.at(name).Monsters().size() == count, "incomplete monster points for " + name);
         for (const auto& map : ClassicSurvivalMaps) Audit(map);
         for (const auto& map : LegacyDifficultyMaps) Audit(map);
+        for (const auto& map : ChallengeMaps)
+            if (map.mapId >= 74 && map.mapId <= 76) Audit(map);
         if (unresolvedStages)
         {
             std::cerr << unresolvedStages << " stages with unresolved references\n";

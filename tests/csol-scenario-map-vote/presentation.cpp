@@ -16,10 +16,11 @@ void Check(bool pass,const char* label){++checks;if(!pass){++failures;std::cerr<
 std::string Read(const std::filesystem::path& path){std::ifstream in(path,std::ios::binary);return {std::istreambuf_iterator<char>(in),{}};}
 int main(int argc,char** argv)
 {
-    const bool events=argc==3 && std::string_view(argv[2])=="--events";
+    const bool challenges=argc==3 && std::string_view(argv[2])=="--challenges";
+    const bool events=challenges || (argc==3 && std::string_view(argv[2])=="--events");
     if(argc!=2 && !events && !(argc==3 && std::string_view(argv[2])=="--expanded"))return 2;
     const bool expanded=argc==3;
-    const auto* descriptor=events?mv::EventPresentationResource:
+    const auto* descriptor=challenges?mv::ChallengePresentationResource:events?mv::EventPresentationResource:
         expanded?mv::ExpandedPresentationResource:mv::PresentationResource;
     const std::filesystem::path root=argv[1];const auto text=Read(root/descriptor);
     const auto p=mv::ParsePresentation(text);
@@ -38,8 +39,8 @@ int main(int argc,char** argv)
     const bool later=p.maps.size()>10;
     static_assert(HasMapGameplay("zs_nightmare_event",1) && HasMapGameplay("zs_nightmare_lightzombie",1));
     static_assert(!HasMapGameplay("zs_nightmare_event",4) && !HasMapGameplay("zs_nightmare_lightzombie",0));
-    Check(expanded?p.maps.size()==(events?20u:18u):(p.maps.size()==7||p.maps.size()==10||p.maps.size()==14),
-        "base catalog stays within the old client limit, expansions add four then two cards");
+    Check(expanded?p.maps.size()==(challenges?29u:events?20u:18u):(p.maps.size()==7||p.maps.size()==10||p.maps.size()==14),
+        "base catalog stays within the old client limit, expansions append four, two and nine cards");
     constexpr std::pair<int,const char*> maps[]{
         {74,"zs_lostcity"},{75,"zs_2gate"},{76,"zs_trap"},{77,"zs_lastclue"},
         {85,"zs_chaos"},{98,"zs_deadend"},{101,"zs_nightmare"},{106,"zs_trace"},
@@ -78,7 +79,7 @@ int main(int argc,char** argv)
                     "legacy detail shows the matching original tier");
         }
         const auto base=mv::ParsePresentation(Read(root/mv::PresentationResource));
-        Check(base.maps.size()+std::size(LegacyDifficultyMaps)+(events?2:0)==p.maps.size(),"extensions preserve a complete base");
+        Check(base.maps.size()+std::size(LegacyDifficultyMaps)+(challenges?11:events?2:0)==p.maps.size(),"extensions preserve a complete base");
         if(events) {
             const auto v2=mv::ParsePresentation(Read(root/mv::ExpandedPresentationResource));
             Check(mv::ExtendsPresentation(v2,p),"event menu preserves every earlier identifier");
@@ -100,8 +101,21 @@ int main(int argc,char** argv)
                 "v2 preserves the base ID, label and images");
         }
     }
+    if(challenges) {
+        Check(mv::ExtendsPresentation(mv::ParsePresentation(Read(root/mv::EventPresentationResource)),p),
+              "v4 preserves every v3 identifier");
+        for(const auto& c:ChallengeMaps) {
+            const auto* card=p.Find(c.voteId);
+            Check(card && card->mapName==c.tableName && card->description.find("本服自定义")!=std::string::npos &&
+                card->description.find("第 "+std::to_string(c.grade)+" 档")!=std::string::npos,
+                "challenge preview identifies the local grade");
+        }
+        const auto* card=p.Find(117);
+        Check(card && card->mapName=="zs_angra" && card->name=="母巢之战·原版" &&
+            card->description.find("追击安格拉")!=std::string::npos,"original map 117 localization");
+    }
     const auto resources=mv::Resources(p,descriptor);
-    Check(resources.size()==(events?70u:expanded?68u:later?64u:60u),"deduplicated download closure");
+    Check(resources.size()==(challenges?77u:events?70u:expanded?68u:later?64u:60u),"deduplicated download closure");
     Check(std::count(resources.begin(),resources.end(),descriptor)==1 &&
         std::find(resources.begin(),resources.end(),expanded?mv::PresentationResource:mv::ExpandedPresentationResource)==resources.end(),
         "download list includes only the requested descriptor");

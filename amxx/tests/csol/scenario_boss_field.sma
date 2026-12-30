@@ -13,21 +13,23 @@ new actor, userid, serial, stage, total, births, kills, seen, lastHp, hitCount, 
 new hpInit, hpUpdate, voteCount, totalWaves, lastSequence, lastEntity, observedKind, stateStamp;
 new Float:nextMove, Float:nextSample, Float:nextShot, Float:appeared, Float:delayFire;
 new bool:botActor, bool:survival, bool:armed, bool:pendingHealth, bool:closing, bool:hooked;
-new shots, shotPower, lastKind;
+new shots, shotPower, lastKind, stopAtHp, lastHint;
 new const models[][] = {
     "", "models/monster/zbs_bossS_jun00.mdl", "models/monster/zbs_bossS_jun01.mdl",
     "models/monster/zbs_bossL_big00.mdl", "models/monster/zbs_bossL_big01.mdl",
     "models/monster/zbs_bossL_big02.mdl", "models/monster/bearboss.mdl",
-    "models/monster/lightzombieboss.mdl"
+    "models/monster/lightzombieboss.mdl", "models/monster/zbs_bossL_big06.mdl"
 };
 public plugin_init()
 {
-    register_plugin("Scenario map field checks", "16", "GoldCraft contributors");
+    register_plugin("Scenario map field checks", "17", "GoldCraft contributors");
     new ip[32], level[32];
     get_cvar_string("ip", ip, charsmax(ip)); get_mapname(level, charsmax(level));
     if (!is_dedicated_server() || !equal(ip,"127.0.0.1") ||
         (!equal(level,"zs_chaos") && !equal(level,"zs_nightmare") &&
-         !equal(level,"zs_nightmare_event") && !equal(level,"zs_nightmare_lightzombie"))) return;
+         !equal(level,"zs_nightmare_event") && !equal(level,"zs_nightmare_lightzombie") &&
+         !equal(level,"zs_lostcity") && !equal(level,"zs_2gate") && !equal(level,"zs_trap") &&
+         !equal(level,"zs_lastclue") && !equal(level,"zs_deadend") && !equal(level,"zs_angra"))) return;
     register_srvcmd("gc_field_begin","Begin");
     register_srvcmd("gc_field_status","Status");
     register_srvcmd("gc_field_peer","Peer");
@@ -46,6 +48,11 @@ public plugin_init()
     register_srvcmd("gc_field_drop","Drop");
     RegisterHookChain(RG_CBasePlayer_Spawn,"Spawned",true);
     register_forward(FM_StartFrame,"Frame",false);
+    if(equal(level,"zs_angra"))
+    {
+        register_forward(FM_SetModel,"AngraModel",true);
+        register_srvcmd("gc_field_switch","AngraSwitch");
+    }
     if(equal(level,"zs_nightmare_lightzombie"))
     {
         register_forward(FM_SetModel,"BombModel",true);
@@ -184,6 +191,11 @@ public Message(msg,dest,recipient)
         Emit("outcome stage=%d success=%d",stage,get_msg_arg_int(2)==8);
     if(get_msg_arg_int(1)!=27)return PLUGIN_CONTINUE;
     new t=get_msg_arg_int(2);
+    if(t==7 && get_msg_args()==3 && get_msg_argtype(3)==ARG_SHORT)
+    {
+        lastHint=get_msg_arg_int(3);
+        Emit("skill hint=%d stage=%d",lastHint,stage);
+    }
     if(t==3 && get_msg_args()==5)
     {
         new s=get_msg_arg_int(3);total=get_msg_arg_int(4);
@@ -212,6 +224,18 @@ public Ballot(msg,dest,recipient)
         Emit("vote choices=%d",voteCount);
     }
     return PLUGIN_CONTINUE;
+}
+// The post-hook only observes actual entity creation, independent of the
+// sample interval. Distinguish each airborne projectile from its visual sprite.
+public AngraModel(id,const model[])
+{
+    if(!actor || id<=MaxClients || pev_valid(id)!=2 || !Owned() || !Single())return FMRES_IGNORED;
+    if(!equal(model,"models/ef_quake.mdl") && !equal(model,"models/ef_poison03.mdl") &&
+        !equal(model,"models/shell_svdex.mdl"))return FMRES_IGNORED;
+    new cls[32];get_entvar(id,var_classname,cls,charsmax(cls));
+    if(equal(cls,"sen_airstrike_rocket") || equal(cls,"poisonbreath") || equal(cls,"quakeeffect"))
+        Emit("effect=%s entity=%d owner=%d stage=%d",cls,id,get_entvar(id,var_owner),stage);
+    return FMRES_IGNORED;
 }
 // The bomb sets both HP fields before SET_MODEL. Watch that specific call so
 // a short-lived projectile cannot disappear in between sampling intervals.
@@ -590,11 +614,45 @@ FireAt(id)
     if(survival && Owned() && is_user_alive(actor) && Float:get_entvar(actor,var_health)<100000.0)
         set_entvar(actor,var_health,200000.0);
 }
+// Only exercise the two original BSP buttons in this loopback fixture.
+// DispatchUse -> ButtonUse -> TriggerAndWait -> SUB_UseTargets. Do not
+// invoke the detector or write the indicator, attack phase or boss HP.
+public AngraSwitch()
+{
+    if(!survival || !botActor || !Owned() || !Single() || !is_user_alive(actor) ||
+        stage!=2 || lastKind!=8 || !lastEntity || !Monster(lastEntity) ||
+        get_member_game(m_bRoundTerminating) || get_member_game(m_bFreezePeriod))
+        return PLUGIN_HANDLED;
+    new press=read_argv_int(1),lights,buttons[2];
+    if(press<0 || press>2)return PLUGIN_HANDLED;
+    for(new i=0;i<2;i++){
+        new name[32],classname[32],target[32];
+        formatex(name,charsmax(name),"boss_button%d",i+1);
+        new button=engfunc(EngFunc_FindEntityByString,0,"targetname",name);
+        if(button<=MaxClients || pev_valid(button)!=2)return PLUGIN_HANDLED;
+        get_entvar(button,var_classname,classname,charsmax(classname));
+        get_entvar(button,var_target,target,charsmax(target));
+        if(!equal(classname,"func_button") || !equal(target,"boss_detect"))return PLUGIN_HANDLED;
+        buttons[i]=button;
+        formatex(name,charsmax(name),"boss_use%d",i+1);
+        new indicator=engfunc(EngFunc_FindEntityByString,0,"targetname",name);
+        if(indicator<=MaxClients || !pev_valid(indicator))return PLUGIN_HANDLED;
+        if(Float:get_entvar(indicator,var_renderamt)>0.0)lights|=1<<i;
+    }
+    if(press){
+        if(!(lights & (1<<(press-1))))return PLUGIN_HANDLED;
+        Emit("switch request=%d entity=%d lights=%d",press,buttons[press-1],lights);
+        dllfunc(DLLFunc_Use,buttons[press-1],actor);
+    }
+    server_print("GC_ANGRA %d %d %d %d",lights,lastHint,buttons[0],buttons[1]);
+    return PLUGIN_HANDLED;
+}
 public Fire()
 {
     if(!survival || !Owned() || !Single())return PLUGIN_HANDLED;
     shotPower=clamp(read_argv_int(1),0,50000);delayFire=float(clamp(read_argv_int(2),0,180));
-    armed=shotPower!=0;Emit("controlled shots shotPower=%d delay=%.1f",shotPower,delayFire);
+    stopAtHp=read_argc()==4?max(0,read_argv_int(3)):0;
+    armed=shotPower!=0;Emit("controlled shots shotPower=%d delay=%.1f threshold=%d",shotPower,delayFire,stopAtHp);
     return Status();
 }
 public Place()
@@ -630,7 +688,10 @@ public Frame()
     }
     if(now>=nextSample){nextSample=now+0.2;Sample();}
     if(armed && lastEntity && now>=appeared+delayFire && now>=nextShot){
-        nextShot=now+0.125;FireAt(lastEntity);
+        nextShot=now+0.125;
+        if(stopAtHp && Monster(lastEntity) && Float:get_entvar(lastEntity,var_health)<=float(stopAtHp))
+            armed=false;
+        else FireAt(lastEntity);
     }
     return FMRES_IGNORED;
 }

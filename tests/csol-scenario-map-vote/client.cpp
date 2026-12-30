@@ -151,6 +151,7 @@ void ResetBuyMenu(){}
 void ResetDamageDisplay(){}
 void ResetSpray(){}
 void ResetScenarioKill(){}
+void ResetScenarioLootMarkers(){}
 void ResetSirenWave(){}
 void ResetScenarioEffects(){}
 void ResetCharacterSkillEffects(){}
@@ -166,6 +167,8 @@ void ResetRenderSettings(){}
 void ResetChallengeEnvironment(){}
 void ResetChallengePhase(){}
 void ResetHumanKick(){}
+void ResetMountWeapon(){}
+void ResetZeCounterHud(){}
 void ResetBodyStains(){}
 void ResetMonsterStains(){}
 void ResetCofMovementInput(){}
@@ -174,7 +177,16 @@ void ResetStaminaAudio(){}
 void ResetStaminaHud(){}
 void BodyStainsFrame(){}
 void PrepareCofLightEquipment(){}
+// Adjacent session callbacks outside the ballot adapter.
+bool newMotionFrame{};
+void* renderMotion{};
+void ResetAmmoEnchant(){}
+void AmmoEnchantFrame(){}
+bool ScenarioItemHudActive(){return false;}
+void PrepareScenarioHudSprites(){}
+void SoulFrame(){}
 void PrepareScenarioRadar(){}
+void PrepareScenarioLootMarker(){}
 void GuestCofAudioFrame(){}
 void HumanKickFrame(){}
 void ChallengePhaseFrame(){}
@@ -205,6 +217,7 @@ bool ResourceReadsAllowed(){return true;}
 void BossImpactCreateMove(int){}
 void CharacterCreateMove(float,usercmd_t*,int){}
 void BuyMenuCreateMove(usercmd_t*,int){}
+void MountWeaponCreateMove(usercmd_t*,int){}
 void GuestCofCreateMove(usercmd_t*,int,bool){}
 bool GuestCofAdmitted(int){return false;}
 struct TestWeapon {int id{};};
@@ -437,7 +450,7 @@ void LegacyDifficultyCards()
 
 void EventCards()
 {
-    if(!original.Find(60101))return;
+    if(!original.Find(60101) || original.Find(117))return;
     for(const auto [width,height]:std::array{std::pair{1920,1080},std::pair{1280,720},
                                              std::pair{800,600},std::pair{640,480}})
     {
@@ -476,11 +489,12 @@ void EventCards()
 // At twenty entries, scrolling straight to the bottom hides the first classic card.
 void FullBallotCards(bool reverseCatalog)
 {
-    constexpr std::array<std::uint16_t,20> ids{
-        74,75,76,77,85,98,101,106,113,146,255,16074,16075,16076,16086,16079,16087,16080,60101,60102};
+    constexpr std::array<std::uint16_t,mv::MaxChoices> ids{
+        74,75,76,77,85,98,101,106,113,146,255,16074,16075,16076,16086,16079,16087,16080,60101,60102,
+        60201,60202,60203,60204,60205,60206,60207,60208,117};
     const auto count=original.maps.size();
     if(count<14)return; // Historical seven- and ten-card descriptors.
-    Check(count==14||count==18||count==20,"complete server ballot has a known catalog size");
+    Check(count==14||count==18||count==20||count==29,"complete server ballot has a known catalog size");
     if(failures)return;
     for(const auto [width,height]:std::array{std::pair{1920,1080},std::pair{1280,720},
                                              std::pair{800,600},std::pair{640,480}}) {
@@ -491,8 +505,11 @@ void FullBallotCards(bool reverseCatalog)
         ++vote.generation;
         vote.eligible=1;
         for(unsigned i=0;i<vote.count;++i)vote.choices[i]={ids[i],0};
-        voteCatalog=count==14?mv::VoteCatalog::Base:count==18?mv::VoteCatalog::Expanded:mv::VoteCatalog::Events;
+        voteCatalog=count==14?mv::VoteCatalog::Base:count==18?mv::VoteCatalog::Expanded:
+            count==20?mv::VoteCatalog::Events:mv::VoteCatalog::Challenges;
         Deliver(vote);
+        if (count==29) Check(commands.size()==1 && commands[0]==std::string(mv::ChallengeVoteCommand)+" "+
+            std::to_string(vote.generation)+"\n","29-card negotiation uses the current generation");
         while(vote.count<count) {
             const auto i=vote.count++;
             vote.choices[i]={ids[i],0};
