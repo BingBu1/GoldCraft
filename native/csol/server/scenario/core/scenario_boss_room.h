@@ -5,7 +5,9 @@
 #include "scenario_entity_access.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <utility>
 
 // MP 39f962f3..., factory 113EB060, Spawn 108F2260, KeyValue 107DCE30.
 // The brush retains engine absmin/absmax for the shared boss-room lookup.
@@ -30,8 +32,13 @@ public:
     // 113E4940 resets the id/minimum only; cached maximum survives that reset.
     bool ControllerConstructed(std::shared_ptr<const CSOLScenarioEntityAccess> access);
     CSOLBossRoomResult Bounds(int id, Vector& minimum, Vector& maximum);
+    // 113E6CB0(id, origin, angles): 113EA290 fills the shared id map from
+    // every boss_action only while it is empty (later duplicates overwrite);
+    // 113E4940 (ControllerConstructed) clears it at 113E499E.
+    CSOLBossRoomResult Action(int id, Vector& origin, Vector& angles);
 
 private:
+    std::map<int, std::pair<Vector, Vector>> m_actions;
     std::shared_ptr<const CSOLScenarioEntityAccess> m_access;
     std::uint64_t m_generation{};
     int m_id{-1};

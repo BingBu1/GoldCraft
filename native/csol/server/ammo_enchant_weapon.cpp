@@ -12,6 +12,7 @@
 #include "../weapons/cannon.hpp"
 #include "../weapons/chainsaw.hpp"
 #include "../weapons/k3.hpp"
+#include "../weapons/mountgun.hpp"
 #include "../weapons/m249ex.hpp"
 #include "../weapons/machineguns.hpp"
 #include "../weapons/scenario_arms.hpp"
@@ -50,7 +51,7 @@ constexpr int PrimaryCategory(int id)
     case WEAPON_M3: case WEAPON_XM1014: case balrog11::Id: case cannon::Id:
     case Guest(Firearm::Shotgun):
         return Shotgun;
-    case WEAPON_M249: case k3::Id: case m249ex::Id:
+    case WEAPON_M249: case k3::Id: case m249ex::Id: case mountgun::Id:
     case balrog::gun7::Id: case balrog::gun7::BId: case BeamgunId: case BeamgunLEId:
         return Mg;
     default:

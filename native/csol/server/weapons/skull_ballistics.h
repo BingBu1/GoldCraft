@@ -14,6 +14,11 @@ Vector CSOL_Fire556AZ(CBasePlayer& player, const Vector& source, const Vector& f
 // supplies the maximum trace count and distance (SKULL-5: 8, SKULL-7: 7).
 Vector CSOL_Fire556AZ(CBasePlayer& player, const Vector& source, const Vector& forward,
     float spread, float distance, int penetration, int damage, float rangeModifier, unsigned seed);
+// MP1141E6D0 bullet32 (mountgun) shares bullet19's switch case 1141E885
+// (power45, distance8000) but not 1141F97E: after a non-brush hit it keeps
+// int(double(hitDamage) * 0.75) instead of the float 0.9 continuation.
+Vector CSOL_FireBullet32(CBasePlayer& player, const Vector& source, const Vector& forward,
+    float spread, float distance, int penetration, int damage, float rangeModifier, unsigned seed);
 
 void CSOL_FireSoulBullet(CBasePlayer& player, const Vector& source, const Vector& forward, int damage);
 

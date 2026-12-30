@@ -2,6 +2,7 @@
 #include "../../runtime.hpp"
 #include "../../user_message_chain.hpp"
 #include "particle_effects.hpp"
+#include "map_particles.hpp"
 #include "precise_trigonometry.hpp"
 #include "../../../scenario/bosses/teddy_spark_particle.hpp"
 #include "../../../scenario/bosses/teddy_blackhole_smoke.hpp"
@@ -634,9 +635,11 @@ void ResetParticleEffects()
     // Retain existing ClearScene/HudShutdown host cleanup. This does not
     // establish a new original disconnect or ResetHUD clearing policy.
     ++epoch;
+    InitializeMapParticles();
     particlePool.Clear();
     emitters.ResetVideoRecords();
     burnSprites={};burnPrepared=false;
+    ResetMapParticles();
 }
 void ShutdownParticleEffects()
 {
@@ -652,6 +655,7 @@ void CacheParticleClientData(const client_data_s& data)
 }
 void UpdateParticleEmitters()
 {
+    UpdateMapParticleEmitters();
     if (busy || !engine.GetClientTime || !engine.pfnRandomFloat) return;
     Operation operation;
     EmitHost host{epoch};
@@ -681,7 +685,16 @@ void DrawParticleEffects()
     if (generation != epoch) return;
     frustum = particles::GenerateFrustum(projection, model);
     ParticleHost host{generation};
-    try { particlePool.Frame(host); }
+    try
+    {
+        particlePool.Frame(host);
+        // BSP particle_emitter payloads: same frustum and camera getter.
+        if (generation == epoch)
+        {
+            const auto camera = Camera{generation}();
+            DrawMapParticles(frustum, camera, view.movevars->gravity);
+        }
+    }
     catch (const Cancelled&) {}
 }
 void ParticleEffectsDiagnostics(std::ostream& out)
@@ -695,5 +708,6 @@ void ParticleEffectsDiagnostics(std::ostream& out)
     out << "particles slidingEmitted=" << slidingEmitted << " ownerMismatches=" << ownerMismatches << '\n';
     out << "particles meteorEmitted=" << meteorEmitted << " stops=" << emitterStops << '\n';
     out << "particles balrog3Emitted=" << balrog3Emitted << " balrog7Emitted=" << balrog7Emitted << '\n';
+    MapParticlesDiagnostics(out);
 }
 }

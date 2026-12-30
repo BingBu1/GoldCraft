@@ -18,7 +18,7 @@ namespace csol::client {
 // registration-independent order here.
 enum class OverlayLayer : unsigned char
 {
-    WallStatus, HudStyle, ScenarioKill, ScenarioUpgrades, CharacterSkills, HumanKick, ChallengePhase, Stamina, BossHealth,
+    WallStatus, ZeCounter, HudStyle, ScenarioKill, ScenarioUpgrades, CharacterSkills, HumanKick, ChallengePhase, Stamina, BossHealth,
     ScenarioAbilities, ScenarioRoundHud, ScenarioRespawnUi, TextMenu, CharacterMenu, BuyMenu, MapVote, Count
 };
 

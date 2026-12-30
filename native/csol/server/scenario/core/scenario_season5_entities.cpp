@@ -11,10 +11,12 @@
 
 #include <charconv>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #pragma clang fp contract(off)
 
+LINK_ENTITY_TO_CLASS(boss_action, CCSOLBossAction, CCSEntity)
 LINK_ENTITY_TO_CLASS(trigger_nextmap, CCSOLNextMap, CCSEntity)
 
 namespace
@@ -209,4 +211,24 @@ bool CSOL_RefillRetryAmmo(CBasePlayer& player, const std::shared_ptr<const CSOLS
         player.has_disconnected || player.m_iNumSpawns != spawns) return false;
     player.AddAccount(original, RT_PLAYER_RESET, false);
     return current() && player.m_iAccount == original;
+}
+
+void CCSOLBossAction::Spawn()
+{
+    // 108F2260. Host guard: a point marker without a model skips SET_MODEL.
+    pev->movetype = MOVETYPE_NONE;
+    pev->solid = SOLID_NOT;
+    const EHANDLE identity(this);
+    if (pev->model && *STRING(pev->model)) SET_MODEL(edict(), STRING(pev->model));
+    if (identity.Get<CBaseEntity>() != this) return;
+    pev->effects |= EF_NODRAW;
+}
+
+void CCSOLBossAction::KeyValue(KeyValueData* data)
+{
+    // 113E7750: only "id"; other keys stay unhandled.
+    if (std::strcmp(data->szKeyName, "id")) return;
+    m_id = static_cast<std::int16_t>(std::atoi(data->szValue));
+    m_name = ALLOC_STRING(data->szValue);
+    data->fHandled = TRUE;
 }

@@ -2255,7 +2255,7 @@ bool CCSOLScenarioPlayerRuntime::ReadEntitySource(CBaseEntity& entity, int& valu
         if (typeid(*weapon) == typeid(CHEGrenade)) { value = WEAPON_HEGRENADE; return true; }
         if (CSOL_NativeWeaponMonsterCallbacks(*weapon) ||
             CSOL_CannonEmptyMonsterKillCallbacks(*weapon) || CSOL_BeamEmptyMonsterKillCallbacks(*weapon) ||
-            CSOL_TKnifeEmptyMonsterKillCallbacks(*weapon) || CSOL_K3EmptyMonsterKillCallbacks(*weapon) ||
+            CSOL_TKnifeEmptyMonsterKillCallbacks(*weapon) || CSOL_K3EmptyMonsterKillCallbacks(*weapon) || CSOL_MountgunEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_MeleeEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_ScenarioArm(*weapon) || CSOL_MachinegunIdentity(*weapon) || CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) ||
             // MP v138 reads the weapon ID for Balrog 1/3/5; the two Balrog 7 types return 172/242.
@@ -3410,7 +3410,7 @@ bool CCSOLScenarioPlayerRuntime::NotifyMonsterKill(CSOLMonsterDeathCall& call,
         // coverage, not a fabricated return value from the original method.
         if (CSOL_NativeWeaponMonsterCallbacks(*weapon) || CSOL_CannonEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_BeamEmptyMonsterKillCallbacks(*weapon) || CSOL_TKnifeEmptyMonsterKillCallbacks(*weapon) ||
-            CSOL_K3EmptyMonsterKillCallbacks(*weapon) || CSOL_MeleeEmptyMonsterKillCallbacks(*weapon) ||
+            CSOL_K3EmptyMonsterKillCallbacks(*weapon) || CSOL_MountgunEmptyMonsterKillCallbacks(*weapon) || CSOL_MeleeEmptyMonsterKillCallbacks(*weapon) ||
             CSOL_ScenarioArm(*weapon) || CSOL_MachinegunIdentity(*weapon) || CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) ||
             CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon) ||
             CSOL_Skull1EmptyMonsterKillCallbacks(*weapon) || CSOL_IsSkull2(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsSkull5(*weapon)) return true;

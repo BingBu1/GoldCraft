@@ -676,6 +676,21 @@ bool CCSOLScenarioMessages::SendBossSkillStart(std::int16_t message) const
     return true;
 }
 
+bool CCSOLScenarioMessages::SendZeCounter(const char* label, std::int16_t count) const
+{
+    if (g_scenarioMessageOpen || !m_messageId || !label || !g_engfuncs.pfnMessageBegin ||
+        !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte || !g_engfuncs.pfnWriteShort ||
+        !g_engfuncs.pfnWriteString) return false;
+    const int id = m_messageId;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ALL, id);
+    WRITE_BYTE(65);
+    WRITE_STRING(label);
+    WRITE_SHORT(count);
+    MESSAGE_END();
+    return true;
+}
+
 bool CCSOLScenarioMessages::SendChangeLevelZone(int inside, int participants) const
 {
     if (g_scenarioMessageOpen || !m_upgradeMessageId || !g_engfuncs.pfnMessageBegin ||
@@ -699,6 +714,51 @@ bool CCSOLScenarioMessages::SendChangeLevelTimer(int seconds) const
     MESSAGE_BEGIN(MSG_ALL, id);
     WRITE_BYTE(30);
     WRITE_BYTE(seconds);
+    MESSAGE_END();
+    return true;
+}
+
+bool CCSOLScenarioMessages::SendMountWeapon(int index, int minYaw, int maxYaw, int minPitch, int maxPitch) const
+{
+    if (g_scenarioMessageOpen || !m_messageId || index < 1 || index > 255 || !g_engfuncs.pfnMessageBegin ||
+        !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte || !g_engfuncs.pfnWriteShort) return false;
+    const int id = m_messageId;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_BROADCAST, id);
+    WRITE_BYTE(73);
+    WRITE_BYTE(index);
+    WRITE_SHORT(minYaw);
+    WRITE_SHORT(maxYaw);
+    WRITE_SHORT(minPitch);
+    WRITE_SHORT(maxPitch);
+    WRITE_SHORT(1);
+    MESSAGE_END();
+    return true;
+}
+
+bool CCSOLScenarioMessages::SendDismountWeapon(int index) const
+{
+    if (g_scenarioMessageOpen || !m_messageId || index < 1 || index > 255 || !g_engfuncs.pfnMessageBegin ||
+        !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte) return false;
+    const int id = m_messageId;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_BROADCAST, id);
+    WRITE_BYTE(74);
+    WRITE_BYTE(index);
+    MESSAGE_END();
+    return true;
+}
+
+bool CCSOLScenarioMessages::SendBossRetreat(std::int16_t typeId) const
+{
+    if (g_scenarioMessageOpen || !m_messageId || !g_engfuncs.pfnMessageBegin ||
+        !g_engfuncs.pfnMessageEnd || !g_engfuncs.pfnWriteByte || !g_engfuncs.pfnWriteShort) return false;
+    const int id = m_messageId;
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ALL, id);
+    WRITE_BYTE(27);
+    WRITE_BYTE(26);
+    WRITE_SHORT(typeId);
     MESSAGE_END();
     return true;
 }

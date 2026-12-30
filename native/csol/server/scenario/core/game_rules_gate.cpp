@@ -47,6 +47,7 @@
 #include "scenario_grenade_blockers.h"
 #include "scenario_trigger.h"
 #include "../../weapons/scenario_weapon_state.h"
+#include "../../weapons/wpn_mountgun.h"
 #include "../../weapons/wpn_cannon.h"
 #include "../../weapons/guest_cof_host.hpp"
 #include "../../weapons/wpn_scenario_arms.h"
@@ -1878,6 +1879,7 @@ public:
             g_engfuncs.pfnRandomLong && CSOL_ScenarioArmsReady() && current())
         {
             start.pending = true;
+            CSOL_GrantMountgunAmmo(player);
             return current();
         }
         if (!current()) return false;
@@ -1905,6 +1907,11 @@ public:
             if (reason && current()) CSOL_RejectGameRules(reason);
             return false;
         };
+        // MP114D7DF5 precedes the K3 grant in the same equipment function:
+        // mode 15/17/48/59 sets ammo["mountgun"] to 250. The second operand
+        // (rules vt12C result != 3) is not mapped in the host.
+        CSOL_GrantMountgunAmmo(player);
+        if (!current()) return false;
         // MP114D7F5E: the ordinary local mode15 state has no extra-item IDs,
         // special-weapon flags or restriction override. Their external room
         // producers are not inferred from defaultitems.csv or the backpack.

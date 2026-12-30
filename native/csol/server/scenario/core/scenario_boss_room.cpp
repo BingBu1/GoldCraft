@@ -2,6 +2,7 @@
 #include "precompiled.h"
 #include "scenario_boss_room.h"
 #include "scenario_entity_lookup.h"
+#include "scenario_season5_entities.h"
 
 #include <bit>
 #include <cstdlib>
@@ -41,7 +42,41 @@ bool CCSOLBossRoomCache::ControllerConstructed(std::shared_ptr<const CSOLScenari
     m_id = -1;
     const float initial = std::bit_cast<float>(std::uint32_t{0x47c34f80});
     m_minimum = Vector(initial, initial, initial);
+    m_actions.clear();
     return true;
+}
+
+CSOLBossRoomResult CCSOLBossRoomCache::Action(int id, Vector& origin, Vector& angles)
+{
+    const auto access = m_access;
+    if (!access || !access->Allowed() || m_busy) return CSOLBossRoomResult::Unavailable;
+    const auto generation = m_generation;
+    struct Operation
+    {
+        bool& busy;
+        explicit Operation(bool& value) : busy(value) { busy = true; }
+        ~Operation() { busy = false; }
+    } operation(m_busy);
+    if (m_actions.empty())
+    {
+        CBaseEntity* cursor{};
+        while (true)
+        {
+            const auto next = CSOL_LookupScenarioEntity(cursor, "boss_action", access);
+            if (!access->Allowed() || m_generation != generation || !next.valid)
+                return CSOLBossRoomResult::Unavailable;
+            cursor = next.entity;
+            if (!cursor) break;
+            auto* action = dynamic_cast<CCSOLBossAction*>(cursor);
+            if (!action) return CSOLBossRoomResult::Unavailable;
+            m_actions[static_cast<int>(action->ActionId())] = {action->pev->origin, action->pev->angles};
+        }
+    }
+    const auto found = m_actions.find(id);
+    if (found == m_actions.end()) return CSOLBossRoomResult::Missing;
+    origin = found->second.first;
+    angles = found->second.second;
+    return CSOLBossRoomResult::Found;
 }
 
 CSOLBossRoomResult CCSOLBossRoomCache::Bounds(int id, Vector& minimum, Vector& maximum)

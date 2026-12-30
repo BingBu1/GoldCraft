@@ -46,6 +46,12 @@ public:
         csol::scenario::ConfigError& error) override;
     bool RulesDeath(CSOLMonsterDeathCall& call, csol::scenario::ConfigError& error) override;
     bool PlayerKilledMonster(CSOLMonsterDeathCall& call, csol::scenario::ConfigError& error) override;
+    // MP 113804D0(host, 0, 0, player) as called directly by a Boss retreat
+    // (Dione 113BECC1): frag + MPToCL 27/2, 11391690 records with no inflictor,
+    // hitgroup argument 0 and weapon 0, then 1138A100 drops. Unlike the
+    // attacker branch of 1137CD50 it has no money, team counter, root v168,
+    // clear point, ribbons or kill notification. call.Attacker() is the player.
+    bool BossRetreatKillCredit(CSOLMonsterDeathCall& call, csol::scenario::ConfigError& error);
     bool GoldenDeath(CSOLMonsterDeathCall& call, csol::scenario::ConfigError& error) override;
     std::span<const CSOLScenarioDeathRecord> Records() const { return m_records; }
     // Acknowledge only after a local consumer has actually saved this prefix.

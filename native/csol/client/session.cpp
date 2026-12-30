@@ -9,6 +9,8 @@
 #include "characters.hpp"
 #include "scenario/core/status_icons.hpp"
 #include "scenario/core/wall_status.hpp"
+#include "scenario/core/ze_counter_hud.hpp"
+#include "scenario/core/mount_weapon.hpp"
 #include "buy_menu.hpp"
 #include "scenario/core/damage_display.hpp"
 #include "scenario/core/scenario_kill.hpp"
@@ -58,6 +60,8 @@ void ResetSession()
     ResetCharacters();
     ResetStatusIcons();
     ResetWallStatus();
+    ResetZeCounterHud();
+    ResetMountWeapon();
     ResetBuyMenu();
     ResetScenarioMapVote();
     ResetDamageDisplay();

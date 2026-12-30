@@ -66,6 +66,7 @@ bool CSOL_CannonEmptyMonsterKillCallbacks(const CBasePlayerWeapon& weapon);
 bool CSOL_BeamEmptyMonsterKillCallbacks(const CBasePlayerWeapon& weapon);
 bool CSOL_TKnifeEmptyMonsterKillCallbacks(const CBasePlayerWeapon& weapon);
 bool CSOL_K3EmptyMonsterKillCallbacks(const CBasePlayerWeapon& weapon);
+bool CSOL_MountgunEmptyMonsterKillCallbacks(const CBasePlayerWeapon& weapon);
 bool CSOL_IsWeapon(const CBasePlayerWeapon* weapon);
 const char* CSOL_DeathWeapon(const entvars_s* inflictor);
 const char* CSOL_WorldModel(const CBasePlayerItem* item);

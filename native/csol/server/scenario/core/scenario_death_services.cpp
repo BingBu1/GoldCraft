@@ -136,6 +136,81 @@ bool CCSOLScenarioDeathServices::Acknowledge(std::uint64_t throughSequence)
     return true;
 }
 
+bool CCSOLScenarioDeathServices::BossRetreatKillCredit(CSOLMonsterDeathCall& call,
+    csol::scenario::ConfigError& error)
+{
+    const auto runtime = Pin(call);
+    if (!runtime) return false;
+    const auto keepAlive = runtime->deathServices;
+    const auto session = runtime->session;
+    const auto players = runtime->players;
+    const auto drops = runtime->drops;
+    const auto runtimeGeneration = runtime->Generation();
+    auto* player = dynamic_cast<CBasePlayer*>(call.Attacker());
+    if (!player || !players || !drops)
+    { error.message = "scenario Boss retreat credit services are unavailable"; return false; }
+    const EHANDLE handle(player);
+    const auto state = players->Find(handle);
+    if (!state) return false;
+    const auto playerGeneration = state->generation;
+    const auto current = [&]()
+    {
+        return Pin(call) == runtime && runtime->Generation() == runtimeGeneration &&
+            runtime->session == session && runtime->players == players && runtime->drops == drops &&
+            players->Active() && drops->Active() && players->Find(handle) == state &&
+            state->generation == playerGeneration && call.Attacker() == player;
+    };
+    const auto fail = [&](const char* reason)
+    { if (current() && error.message.empty()) error.message = reason; return false; };
+    if (!current()) return false;
+    if (m_deathSequence == UINT64_MAX) return fail("scenario death journal identity exhausted");
+    CSOLScenarioDeathRecord base;
+    base.death = ++m_deathSequence;
+    base.mapGeneration = session->Map().SpawnPoints().Generation();
+    base.roundGeneration = session->Map().RoundGeneration();
+    base.playerGeneration = playerGeneration;
+    // 113804D0 head: frags < 65000 -> +1, MPToCL 27/2.
+    bool fragIncremented{};
+    if (!players->AddMonsterFrag(call, fragIncremented, error) || !current()) return false;
+    // 11391690(host, 0, 0, player, 0, 0, frag): flags = (0 == 1) = 0, no
+    // inflictor Classify, weapon id 0.
+    auto record = base;
+    record.kind = CSOLScenarioDeathRecord::Kind::Kill;
+    record.flags = 0;
+    record.source = 0;
+    record.item = 0;
+    record.wireItem = 0;
+    record.attackerTeam = player->m_iTeam;
+    record.monsterTeam = call.Current()->pev->team;
+    if (!Append(record, error) || !current()) return false;
+    if (fragIncremented)
+    {
+        record = base;
+        record.kind = CSOLScenarioDeathRecord::Kind::Frags;
+        record.attackerTeam = player->m_iTeam;
+        const double frags = std::trunc(static_cast<double>(player->pev->frags));
+        if (!std::isfinite(frags) || frags < std::numeric_limits<std::int32_t>::min() ||
+            frags > std::numeric_limits<std::int32_t>::max())
+            return fail("scenario statistics frags cannot be represented");
+        record.frags = static_cast<std::int32_t>(frags);
+        if (!Append(record, error) || !current()) return false;
+    }
+    const auto* type = call.Current()->Type();
+    if (!type) return fail("scenario retreat statistics lost the current monster type");
+    if (type->eventClass)
+    {
+        record = base;
+        record.kind = CSOLScenarioDeathRecord::Kind::Event20;
+        record.event20 = {static_cast<std::uint16_t>(type->skill >= 1000),
+            static_cast<std::uint16_t>(type->skill < 1000 && type->eventClass > 149)};
+        if (!Append(record, error) || !current()) return false;
+    }
+    // 1138A100(host, player, 0): drops at the same phase as the kill branch.
+    const auto counts = runtime->ctCounts;
+    if (!counts.valid) return fail("scenario drop CT snapshot has not been published");
+    return drops->MonsterKilled(call, counts.alive, counts.total, error) && current();
+}
+
 bool CCSOLScenarioDeathServices::PlayerKilledMonster(CSOLMonsterDeathCall& call,
     csol::scenario::ConfigError& error)
 {

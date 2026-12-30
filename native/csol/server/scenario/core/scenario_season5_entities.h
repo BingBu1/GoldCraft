@@ -3,6 +3,7 @@
 #include "cbase.h"
 #include "triggers.h"
 
+#include <cstdint>
 #include <array>
 #include <memory>
 
@@ -31,4 +32,19 @@ private:
     std::array<char, 32> m_map{}; // +164 "map"
     float m_duration{30.0f};     // +184
     bool m_clear{};              // +188 "clear"
+};
+
+// classname boss_action (export 113EAFF0, vtable 119BD454, CBossActionSpot):
+// Spawn 108F2260 (shared with boss_room), KeyValue 113E7750: "id" as WORD
+// +B0 and ALLOC_STRING +B4. Its consumers are Boss skills.
+class CCSOLBossAction final : public CBaseEntity
+{
+public:
+    void Spawn() override;
+    void KeyValue(KeyValueData* data) override;
+    std::int16_t ActionId() const { return m_id; }
+    string_t ActionName() const { return m_name; }
+private:
+    std::int16_t m_id{};  // +B0
+    string_t m_name{};    // +B4
 };

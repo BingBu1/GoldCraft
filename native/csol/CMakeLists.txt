@@ -33,6 +33,9 @@ add_library(CSOLSupport SHARED client/plugin.cpp client/resources.cpp client/seq
     client/scenario/core/scenario_map_vote.cpp scenario/core/map_vote_presentation.cpp scenario/core/map_vote.cpp
     scenario/core/message_table.cpp scenario/core/message_resource.cpp scenario/core/config.cpp scenario/core/spawn_points.cpp
     scenario/core/dialogue_resources.cpp scenario/core/wave_events.cpp
+    client/scenario/core/ze_counter_hud.cpp
+    client/scenario/core/mount_weapon.cpp client/weapons/mountgun.cpp
+    client/scenario/core/map_particles.cpp
     client/scenario/core/playerclip.cpp
     client/scenario/core/siren_wave.cpp client/scenario/core/siren_shock.cpp
     client/scenario/core/status_icons.cpp client/scenario/core/status_icons_gl.cpp client/scenario/core/wall_status.cpp client/overlay_layers.cpp client/crash_recorder.cpp
@@ -73,7 +76,7 @@ target_sources(CSOLSupport PRIVATE client/hd_spray.cpp client/hd_spray_import.cp
 target_link_libraries(CSOLSupport PRIVATE windowscodecs ole32 comdlg32 winhttp)
 set_source_files_properties(client/weapons/beamgun_scope.cpp PROPERTIES INCLUDE_DIRECTORIES "${SDK}/VGUI;${SDK}/Interface/VGUI")
 set_source_files_properties(client/characters.cpp client/scenario/core/wall_status.cpp client/overlay_layers.cpp client/buy_menu.cpp client/scenario/core/scenario_kill.cpp client/scenario/core/scenario_upgrades.cpp client/scenario/core/scenario_abilities.cpp client/scenario/core/human_kick.cpp client/character_skill_display.cpp client/scenario/bosses/boss_health.cpp PROPERTIES INCLUDE_DIRECTORIES "${SDK}/VGUI;${SDK}/Interface/VGUI;${METAHOOK_ROOT}/Plugins/VGUI2Extension/include/Interface")
-set_source_files_properties(client/scenario/core/challenge_phase.cpp client/scenario/core/head_name.cpp client/scenario/core/scenario_round_hud_client.cpp client/scenario/core/scenario_respawn_ui.cpp client/hud_style.cpp client/scenario/core/wall_upgrade_hud.cpp PROPERTIES INCLUDE_DIRECTORIES "${SDK}/VGUI;${SDK}/Interface/VGUI;${METAHOOK_ROOT}/Plugins/VGUI2Extension/include/Interface")
+set_source_files_properties(client/scenario/core/challenge_phase.cpp client/scenario/core/head_name.cpp client/scenario/core/scenario_round_hud_client.cpp client/scenario/core/scenario_respawn_ui.cpp client/hud_style.cpp client/scenario/core/ze_counter_hud.cpp client/scenario/core/wall_upgrade_hud.cpp PROPERTIES INCLUDE_DIRECTORIES "${SDK}/VGUI;${SDK}/Interface/VGUI;${METAHOOK_ROOT}/Plugins/VGUI2Extension/include/Interface")
 set_source_files_properties(client/scenario/core/scenario_map_vote.cpp PROPERTIES INCLUDE_DIRECTORIES "${SDK}/VGUI;${SDK}/Interface/VGUI;${METAHOOK_ROOT}/Plugins/VGUI2Extension/include/Interface")
 target_include_directories(CSOLSupport PRIVATE "${SDK}" "${SDK}/Interface"
     "${SDK}/HLSDK/cl_dll" "${SDK}/HLSDK/common" "${SDK}/HLSDK/engine"

@@ -18,6 +18,7 @@
 #include "weapon_damage_runtime.h"
 #include "wpn_beamgun.h"
 #include "wpn_cannon.h"
+#include "wpn_mountgun.h"
 #include "wpn_k3.h"
 #include "wpn_melee.h"
 #include "wpn_m249ex.h"
@@ -651,6 +652,7 @@ void CSOL_InitWeapons()
     CSOL_InitBeamWeapons();
     CSOL_InitCannon();
     CSOL_InitK3();
+    CSOL_InitMountgun();
     CSOL_InitMeleeWeapons();
     CSOL_InitM249EX();
     CSOL_InitSkull1();
@@ -740,6 +742,7 @@ void CSOL_PrecacheWeapons()
 {
     CSOL_PrecacheCharacters();
     weaponsPrecached = false;
+    CSOL_ResetMountgun(); // registered later by a map's mount_weapon
     if (!knifeTrailMessage) knifeTrailMessage = REG_USER_MSG(csol::KnifeTrailMessage, csol::KnifeTrailMessageBytes);
     if (csol_weapons.value != 0)
     {

@@ -46,6 +46,8 @@
 #include "stock_hands.hpp"
 #include "scenario/core/status_icons.hpp"
 #include "scenario/core/wall_status.hpp"
+#include "scenario/core/ze_counter_hud.hpp"
+#include "scenario/core/mount_weapon.hpp"
 #include "buy_menu.hpp"
 #include "scenario/core/damage_display.hpp"
 #include "scenario/core/scenario_music.hpp"
@@ -394,6 +396,7 @@ static void ScenarioHudInfo()
     ScenarioRespawnUiDiagnostics(report);
     FrozenSmokeDiagnostics(report);
     ParticleEffectsDiagnostics(report);
+    MountWeaponDiagnostics(report);
     HudStyleDiagnostics(report);
     // The engine truncates a single long console print before the map vote
     // and money diagnostics. Keep this work on the explicit info command.
@@ -449,6 +452,8 @@ static void Init()
     InitializeCharacters();
     InitializeStatusIcons();
     InitializeWallStatus();
+    InitializeZeCounterHud();
+    InitializeMountWeapon();
     InitializeBuyMenu();
     InitializeScenarioMapVote();
     InitializeDamageDisplay();
@@ -607,6 +612,7 @@ static void CreateMove(float frame, usercmd_t* cmd, int active)
 {
     BossImpactCreateMove(active);
     CharacterCreateMove(frame, cmd, active);
+    MountWeaponCreateMove(cmd, active);
     GuestCofCreateMove(cmd, active && !CharacterMenuVisible(), GuestCofAdmitted(CurrentExtendedWeapon().id));
     BuyMenuCreateMove(cmd, active);
     ScenarioMapVoteCreateMove(cmd, active);
@@ -619,6 +625,7 @@ static int Redraw(float time, int intermission)
     const int result = WeaponRedraw(time, intermission);
     DrawStatusIcons(time);
     DrawWallStatus(intermission);
+    PrepareZeCounterHud(intermission);
     DrawScenarioKill(time, intermission);
     DrawScenarioEffects(time, intermission);
     DrawRoadSupplyMarkers(intermission);
@@ -798,6 +805,6 @@ void IPluginsV4::LoadClient(cl_exportfuncs_t* functions)
     functions->CL_CameraOffset=CameraOffsets;
 }
 void IPluginsV4::Shutdown(){csol::client::ShutdownSceneDiagnostics();csol::client::ShutdownCofMovementInput();csol::client::ShutdownStandaloneMovementInput();csol::client::ShutdownChallengeEnvironment();csol::client::ShutdownBodyStains();csol::client::ShutdownAmmoEnchant();csol::client::ShutdownScenarioMusic();csol::client::ShutdownStaminaHud();csol::client::ShutdownGuestCofAdmission();csol::client::ShutdownGuestCofInput();csol::client::ShutdownGuestCofViewmodel();csol::client::ShutdownGuestCofMuzzle();csol::client::ShutdownGuestCofDecals();csol::client::ShutdownGuestCofResources();csol::client::ShutdownGuestCofEffects();csol::client::ShutdownGuestCofControl();csol::client::ShutdownGuestCofParticles();csol::client::ShutdownGuestCofAudio();csol::client::ShutdownGuestCof();csol::client::ShutdownParticleEffects();csol::client::ShutdownWeapons();csol::client::ShutdownSharedRandom();csol::client::ShutdownSpray();csol::client::RemoveCrashRecorder();}
-void IPluginsV4::ExitGame(int){csol::client::ShutdownSceneDiagnostics();csol::client::ShutdownCofMovementInput();csol::client::ShutdownStandaloneMovementInput();csol::client::ShutdownChallengeEnvironment();csol::client::ShutdownBodyStains();csol::client::ShutdownAmmoEnchant();csol::client::ShutdownHumanKick();csol::client::ShutdownStaminaHud();csol::client::ShutdownChallengePhase();csol::client::ShutdownGuestCofAdmission();csol::client::ShutdownGuestCofInput();csol::client::ShutdownGuestCofViewmodel();csol::client::ShutdownGuestCofMuzzle();csol::client::ShutdownGuestCofDecals();csol::client::ShutdownGuestCofResources();csol::client::ShutdownGuestCofEffects();csol::client::ShutdownGuestCofControl();csol::client::ShutdownGuestCofParticles();csol::client::ShutdownGuestCofAudio();csol::client::ShutdownGuestCof();csol::client::ShutdownParticleEffects();csol::client::ShutdownWeapons();csol::client::ShutdownSharedRandom();csol::client::ShutdownScenarioMapVote();csol::client::ShutdownHudStyle();csol::client::ShutdownEliteVisuals();csol::client::ShutdownScenarioRoundHud();csol::client::ShutdownScenarioRespawnUi();csol::client::ShutdownScenarioAbilities();csol::client::ShutdownScenarioUpgrades();csol::client::ShutdownScenarioSmoke();csol::client::ShutdownScenarioEffects();csol::client::ShutdownCharacterSkillEffects();csol::client::ShutdownScenarioKill();csol::client::ShutdownScenarioMusic();csol::client::ShutdownBuyMenu();csol::client::ShutdownDamageDisplay();csol::client::ShutdownWallStatus();csol::client::ShutdownStatusIcons();csol::client::ShutdownCharacters();csol::client::ShutdownOverlayCompositor();csol::client::ClearScene();csol::client::RemoveSequenceClientGuards();csol::client::RemoveHooks();csol::client::ResetSequenceOwners();}
+void IPluginsV4::ExitGame(int){csol::client::ShutdownSceneDiagnostics();csol::client::ShutdownCofMovementInput();csol::client::ShutdownStandaloneMovementInput();csol::client::ShutdownChallengeEnvironment();csol::client::ShutdownBodyStains();csol::client::ShutdownAmmoEnchant();csol::client::ShutdownHumanKick();csol::client::ShutdownStaminaHud();csol::client::ShutdownChallengePhase();csol::client::ShutdownGuestCofAdmission();csol::client::ShutdownGuestCofInput();csol::client::ShutdownGuestCofViewmodel();csol::client::ShutdownGuestCofMuzzle();csol::client::ShutdownGuestCofDecals();csol::client::ShutdownGuestCofResources();csol::client::ShutdownGuestCofEffects();csol::client::ShutdownGuestCofControl();csol::client::ShutdownGuestCofParticles();csol::client::ShutdownGuestCofAudio();csol::client::ShutdownGuestCof();csol::client::ShutdownParticleEffects();csol::client::ShutdownWeapons();csol::client::ShutdownSharedRandom();csol::client::ShutdownScenarioMapVote();csol::client::ShutdownHudStyle();csol::client::ShutdownEliteVisuals();csol::client::ShutdownScenarioRoundHud();csol::client::ShutdownScenarioRespawnUi();csol::client::ShutdownScenarioAbilities();csol::client::ShutdownScenarioUpgrades();csol::client::ShutdownScenarioSmoke();csol::client::ShutdownScenarioEffects();csol::client::ShutdownCharacterSkillEffects();csol::client::ShutdownScenarioKill();csol::client::ShutdownScenarioMusic();csol::client::ShutdownBuyMenu();csol::client::ShutdownDamageDisplay();csol::client::ShutdownWallStatus();csol::client::ShutdownZeCounterHud();csol::client::ShutdownStatusIcons();csol::client::ShutdownCharacters();csol::client::ShutdownOverlayCompositor();csol::client::ClearScene();csol::client::RemoveSequenceClientGuards();csol::client::RemoveHooks();csol::client::ResetSequenceOwners();}
 const char* IPluginsV4::GetVersion(){return "CSOLSupport 0.1 / 2026-10-21";}
 EXPOSE_SINGLE_INTERFACE(IPluginsV4,IPluginsV4,METAHOOK_PLUGIN_API_VERSION_V4);

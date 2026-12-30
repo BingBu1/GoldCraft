@@ -860,7 +860,7 @@ bool CSOL_ApplyMonsterMeleeImpulse(CSOLMonsterDamageCall& call,
                     type == typeid(CDEAGLE) || type == typeid(CSG552) || type == typeid(CAK47) ||
                     type == typeid(CP90) || CSOL_CannonEmptyMonsterKillCallbacks(*weapon) ||
                     CSOL_BeamEmptyMonsterKillCallbacks(*weapon) || CSOL_TKnifeEmptyMonsterKillCallbacks(*weapon) ||
-                    CSOL_K3EmptyMonsterKillCallbacks(*weapon) || CSOL_MeleeEmptyMonsterKillCallbacks(*weapon) ||
+                    CSOL_K3EmptyMonsterKillCallbacks(*weapon) || CSOL_MountgunEmptyMonsterKillCallbacks(*weapon) || CSOL_MeleeEmptyMonsterKillCallbacks(*weapon) ||
                     CSOL_ScenarioArm(*weapon) || CSOL_M249EXEmptyMonsterKillCallbacks(*weapon) || CSOL_Balrog11EmptyMonsterKillCallbacks(*weapon) ||
                     CSOL_Skull1EmptyMonsterKillCallbacks(*weapon) || CSOL_IsSkull2(*weapon) || CSOL_IsSkull3(*weapon) || CSOL_IsSkull5(*weapon) ||
                     CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog3(*weapon) || CSOL_IsBalrog5(*weapon) || CSOL_IsBalrog7(*weapon))

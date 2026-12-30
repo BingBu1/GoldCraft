@@ -57,10 +57,19 @@ public:
     // Original Boss selection: MPToCL { BYTE27, BYTE7, SHORT id }. There is
     // no trailing string; the caller suppresses the -1 sentinel.
     bool SendBossSkillStart(std::int16_t id) const;
+    // ze_counter 114806E0 / 11480640: MSG_ALL MPToCL {65, STRING label, SHORT count}.
+    bool SendZeCounter(const char* label, std::int16_t count) const;
     // trigger_nextmap 10828C30 / 10828980: MSG_ALL ZBSVer2 {29, BYTE inside,
     // BYTE participants} and {30, BYTE seconds}.
     bool SendChangeLevelZone(int inside, int participants) const;
     bool SendChangeLevelTimer(int seconds) const;
+    // MP 1114C230 / 1114B970: MSG_BROADCAST MPToCL {73, index, short
+    // minYaw, maxYaw, minPitch, maxPitch, short 1} and {74, index}.
+    bool SendMountWeapon(int index, int minYaw, int maxYaw, int minPitch, int maxPitch) const;
+    bool SendDismountWeapon(int index) const;
+    // Original Boss retreat (Dione 113BECC6): MSG_ALL MPToCL {27, 26, SHORT
+    // type id}; the client removes that Boss health entry.
+    bool SendBossRetreat(std::int16_t typeId) const;
     // Original rules354 visual subset: caller resolves one valid recipient
     // and rechecks its map/monster lease between packets.
     bool SendOberonHint(edict_s* recipient, const csol::oberon_hint::Event& event) const;
