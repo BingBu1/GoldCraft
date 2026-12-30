@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mastery_prediction.hpp"
 #include "penetrating_bullet_effects.hpp"
+#include "original_gun_effects.hpp"
 #include "weapon_module.hpp"
 #include "weapon_inventory.hpp"
 #include "../scenario/core/human_kick.hpp"
@@ -122,18 +123,21 @@ void Fire(const event_args_t& args, const arm::Weapon& gun, bool left, int anima
     if (vm)
     {
         if (animation < 0)
-            animation = arm::FireAnimation(gun.id,left,args.bparam1 ? 1 : 2,gun.id == arm::AK ? Random(3,5) : 0);
+            animation = arm::FireAnimation(gun.id,left,args.bparam1 ? 1 : 2,arm::RandomFireSequence(gun.id) ? Random(3,5) : 0);
         Animate(gun.id,*vm,animation);
         ++stats.localShots;
     }
     else ++stats.remoteShots;
-    Shell(args,gun.id,left,vm,forward,right,up);
+    const bool water = gun.id == arm::WaterGun;
+    if (!water) Shell(args,gun.id,left,vm,forward,right,up);
+    else if (vm) PlayLightGunSmoke(vm->attachment[0],forward,args.velocity);
     if (ev->EV_PlaySound)
         ev->EV_PlaySound(args.entindex,origin,CHAN_WEAPON,arm::FireSounds[&gun - arm::Weapons],
-            1.f,.4f,0,94 + Random(0,15));
-    const bool dual = gun.id == arm::DualMP7;
-    stats.impacts += PlayPenetratingBrushEffects(args,vm != nullptr,forward,right,up,8192.f,gun.penetration,
-        dual ? 25 : 39,dual ? 500.f : 5000.f);
+            1.f,water ? .64f : .4f,0,94 + Random(0,15));
+    const auto bullet = arm::Ballistics(gun);
+    stats.impacts += water ?
+        PlayLightBulletImpacts(args,vm != nullptr,forward,right,up,bullet.power,bullet.distance,bullet.effects) :
+        PlayPenetratingBrushEffects(args,vm != nullptr,forward,right,up,8192.f,bullet.effects,bullet.power,bullet.distance);
 }
 template<int Id, bool Left = false>
 void ShotEvent(event_args_t* args)
@@ -160,6 +164,7 @@ void Initialize()
         engine.pfnHookEvent(arm::Find(arm::DualMP7)->secondEvent,ShotEvent<arm::DualMP7>);
         engine.pfnHookEvent(arm::Find(arm::Svd)->event,ShotEvent<arm::Svd>);
         engine.pfnHookEvent(arm::Find(arm::Svd)->secondEvent,LaunchEvent);
+        engine.pfnHookEvent(arm::Find(arm::WaterGun)->event,ShotEvent<arm::WaterGun>);
     }
     if (engine.pfnGetCvarPointer)
     {
@@ -226,7 +231,7 @@ bool Predict(local_state_t* from, local_state_t* to, usercmd_t* cmd, int runFunc
         const bool shot = action.fire && (first.presentedClip < 0 || weapon.m_iClip < first.presentedClip);
         const bool launch = action.grenade && (first.presentedGrenades < 0 || weapon.iuser1 < first.presentedGrenades);
         const int desired = to->client.weaponanim;
-        const int last = gun->id == arm::AK ? 5 : gun->id == arm::DualMP7 ? 15 : 9;
+        const int last = arm::RandomFireSequence(gun->id) ? 5 : gun->id == arm::DualMP7 ? 15 : 9;
         const bool changed = predict ? action.animation >= 0 : desired != first.authoritativeAnimation;
         if (!action.fire && !action.grenade && (newView || changed) && desired >= 0 && desired <= last &&
             engine.GetViewModel && engine.pfnWeaponAnim)
@@ -288,7 +293,7 @@ bool GrenadesVisible(int hidden, int intermission)
 int Clip() { return first.clip; }
 int Reserve() { return first.reserve; }
 int Grenades() { return first.grenades; }
-constexpr int AkIds[]{arm::AK}, Mp7Ids[]{arm::DualMP7}, SvdIds[]{arm::Svd};
+constexpr int AkIds[]{arm::AK}, Mp7Ids[]{arm::DualMP7}, SvdIds[]{arm::Svd}, WaterIds[]{arm::WaterGun};
 constinit const WeaponModule AkModule{
     .ids=AkIds,.order=31,.initialize=Initialize,.reset=Reset,.videoInit=Reset,.shutdown=Reset,
     .nativeWeaponChanged=+[](int){Reset();},.receive=Receive,.predict=Predict,.diagnostics=Diagnostics,
@@ -301,6 +306,10 @@ constinit const WeaponModule SvdModule{
     .ids=SvdIds,.order=33,.ammoKind=hud_style::AmmoKind::Magazine,.ammoSprite=arm::AmmoAtlas,.ammoRect={72,96,72,96},
     .crosshair={4,4,140,3},.crosshairShot=CrosshairShot,.predictedClip=Clip,.predictedReserve=Reserve,
     .predictedSecondary=Grenades,.secondaryVisible=GrenadesVisible};
-const WeaponModuleRegistration AkRegistration{AkModule}, Mp7Registration{Mp7Module}, SvdRegistration{SvdModule};
+constinit const WeaponModule WaterModule{
+    .ids=WaterIds,.order=34,.ammoKind=hud_style::AmmoKind::Magazine,.ammoSprite=arm::AmmoAtlas,.ammoRect={144,168,124,148},
+    .crosshair={6,2,0,1},.crosshairShot=CrosshairShot,.predictedClip=Clip,.predictedReserve=Reserve};
+const WeaponModuleRegistration AkRegistration{AkModule}, Mp7Registration{Mp7Module}, SvdRegistration{SvdModule},
+    WaterRegistration{WaterModule};
 }
 }

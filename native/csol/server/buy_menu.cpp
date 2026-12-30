@@ -22,6 +22,7 @@
 #include "../weapons/melee_identity.hpp"
 #include "../weapons/skull3.hpp"
 #include "../weapons/soulreaperex.hpp"
+#include "../weapons/scenario_arms.hpp"
 #include "../buy_menu.hpp"
 #include "../../guest/cof/catalog.hpp"
 #include <algorithm>
@@ -614,6 +615,9 @@ bool CSOL_PrecacheBuyMenu()
         if(!file)return false;
         try{
             const auto menu=ParsePresentation({reinterpret_cast<const char*>(file),std::size_t(length)});
+            if (!menu.images.contains(csol::scenario_arms::WaterGun) ||
+                !menu.weaponInfo.items.contains(csol::scenario_arms::WaterGun))
+                throw std::runtime_error("missing watergun weapon card");
             if (!menu.images.contains(csol::soul::Id) || !menu.weaponInfo.items.contains(csol::soul::Id))
                 throw std::runtime_error("missing soulreaperex weapon card");
             if(withEquipment){

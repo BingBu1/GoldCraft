@@ -63,6 +63,7 @@ constexpr Item items[]{
     {902,4,"cof_m16","客串武器·M16","cof_m16",3100,WeaponSlot::ByCategory,WeaponSource::Cof},
     {903,4,"cof_g43","客串武器·G43","cof_g43",3500,WeaponSlot::ByCategory,WeaponSource::Cof},
     {905,4,"cof_famas","客串武器·FAMAS G2","cof_famas",3200,WeaponSlot::ByCategory,WeaponSource::Cof},
+    {68,3,"watergun","高压水冲","watergun",2000,WeaponSlot::ByCategory,WeaponSource::Csol,0,4},
     {142,3,"skull3","喋血SKULL-3","skull3",4000,WeaponSlot::ByCategory,WeaponSource::Csol,0,3},
     {19,3,"mp5","MP5","mp5",0,WeaponSlot::ByCategory,WeaponSource::CounterStrike,0,1},
     {23,3,"tmp","TMP","tmp",0,WeaponSlot::ByCategory,WeaponSource::CounterStrike,0,1},

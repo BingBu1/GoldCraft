@@ -76,18 +76,18 @@ def main():
     # The original mode-15 override table has neither M249EX nor Balrog-XI;
     # their default purchase records therefore also apply in Scenario.
     price_text_differences=[]
-    for name,price in [('cannon',4100),('tknifeex2',30),('k3',4750),('m249ex',9000),('balrog11',5750),('skull1',1200),('skull2',1550),('skull3',4000),('skull5',6000)]:
+    for name,price in [('watergun',2000),('cannon',4100),('tknifeex2',30),('k3',4750),('m249ex',9000),('balrog11',5750),('skull1',1200),('skull2',1550),('skull3',4000),('skull5',6000)]:
         token='cstrike_'+name+'price'
         # Original HW record312,+0x18 is1550; mode15 has no override.
         # Its static Chinese price token says2200. Preserve that discrepancy
         # in the export audit instead of using UI text as runtime pricing.
-        expected_text=2200 if name=='skull2' else price
+        expected_text={'skull2':2200, 'watergun':3100}.get(name,price)
         localized_price=int(re.search(r'\d+',text[token])[0])
         if localized_price!=expected_text:
             raise ValueError(f'Unexpected original price text {token}: {localized_price}, expected {expected_text}')
         if localized_price!=price:
             price_text_differences.append(dict(weapon=name,token=token,localizedPrice=localized_price,runtimePrice=price))
-    for ident in (29,45,59,76,77,96,112,130,142,144,172,177,181,191,193,195,197,203,220,228,242,243,244,245,312,692,725,726,1020,1021,1022,1023):
+    for ident in (29,45,59,68,76,77,96,112,130,142,144,172,177,181,191,193,195,197,203,220,228,242,243,244,245,312,692,725,726,1020,1021,1022,1023):
         if not any(image['id']==ident for image in images):
             raise ValueError(f'Missing original purchase image for weapon {ident}')
     for n in ['soulreaperex','beamgun','beamgunle']:assert json.loads(read('weapons/weapon_'+n+'.json'))['price']==6100
@@ -111,6 +111,7 @@ def main():
         21: (7, "m3", 21, 2),
         203: (554, "balrog11", 203, 2),
         7: (10, "MAC10", 7, 3),
+        68: (243, "WaterGun", 68, 3),
         12: (13, "ump45", 12, 3),
         142: (427, "skull3", 142, 3),
         19: (12, "MP5", 19, 3),
@@ -172,7 +173,7 @@ def main():
         if catalog_grades[ident]!=expected:
             raise ValueError(f'Unexpected Scenario badge or overall grade for host weapon {ident}')
     # Native weapon-provider record maxClip; Item.csv ammo is not consumed here.
-    max_clip={1: 13, 3: 10, 5: 7, 7: 30, 8: 30, 10: 30, 11: 20, 12: 25, 13: 30, 14: 35, 15: 25, 16: 12, 17: 20, 18: 10, 19: 30, 20: 100, 21: 8, 22: 30, 23: 30, 24: 20, 26: 7, 27: 30, 28: 30, 30: 50, 96: 120, 112: 24, 130: 7, 142: 35, 144: 20, 197: 150, 203: 7, 220: 30, 312: 7}
+    max_clip={1: 13, 3: 10, 5: 7, 7: 30, 8: 30, 10: 30, 11: 20, 12: 25, 13: 30, 14: 35, 15: 25, 16: 12, 17: 20, 18: 10, 19: 30, 20: 100, 21: 8, 22: 30, 23: 30, 24: 20, 26: 7, 27: 30, 28: 30, 30: 50, 68: 40, 96: 120, 112: 24, 130: 7, 142: 35, 144: 20, 197: 150, 203: 7, 220: 30, 312: 7}
     max_clip.update({191:10, 244:10, 195:30, 245:30, 177:40, 243:40,
                      172:120, 242:120, 181:20, 228:5, 193:200,
                      45:200, 59:200, 76:200, 77:200})

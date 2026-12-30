@@ -38,6 +38,7 @@ namespace csol::client
 cl_enginefunc_t engine{};cl_exportfuncs_t downstream{};ref_params_t view{};metahook_api_t* api{};
 void ClearScene(){}
 void ForgetSceneEntity(const cl_entity_t*){}
+extern unsigned ammoEnchantResets;
 void ResetCamera(){}
 void ResetCharacters(){}
 void ResetStatusIcons(){}
@@ -419,7 +420,29 @@ void CannonFlashChecks()
     Check(NumericMuzzleStudioEvent(&event,&weaponView));flashEvents.EV_FindModelIndex=find;
     cannonFlashFx.CL_TempEntAlloc=[](float*,model_t*)->TEMPENTITY*{return nullptr;};Check(NumericMuzzleStudioEvent(&event,&weaponView));
     event.event=5001;std::strcpy(cannonViewModel.name,"models/v_cannon.mdl");Check(NumericMuzzleStudioEvent(&event,&weaponView));
-    Check(temps.size()==size+5);engine.pEfxAPI=nullptr;engine.GetViewModel=nullptr;engine.pEventAPI=nullptr;studio.GetModelByIndex=nullptr;weaponView.model=nullptr;
+    Check(temps.size()==size+5);
+    ConfigureCannonFlash();
+    event.event=5001;std::strcpy(event.options,"100111");
+    Check(!NumericMuzzleStudioEvent(&event,&weaponView));
+    std::strcpy(cannonViewModel.name,"models/v_watergun.mdl");
+    std::strcpy(cannonFlashModel.name,"sprites/csol/muzzleflash11.spr");
+    cannonFlashModel.numframes=4;
+    flashEvents.EV_FindModelIndex=[](const char* path){Check(!std::strcmp(path,"sprites/csol/muzzleflash11.spr"));return 11;};
+    engine.pfnRandomLong=[](int low,int high){Check(low==0 && high==3);++cannonFlashRandomCalls;return cannonFlashRandomFrame;};
+    for(int i=0;i<4;++i){
+        cannonFlashRandomFrame=i;weaponView.curstate.sequence=3+i%3;weaponView.curstate.animtime=11.f+.07f*i;
+        Check(NumericMuzzleStudioEvent(&event,&weaponView));
+        Check(NumericMuzzleStudioEvent(&event,&weaponView));
+        Check(temps.size()==i+1 && cannonFlashRandomCalls==i+1);
+        const auto& t=temps.back();
+        Check(t.flags==0 && t.die==10.01f && t.frameMax==4.f && t.entity.curstate.framerate==0);
+        Check(t.entity.curstate.scale==.1f && t.entity.curstate.frame==float(i));
+        Check(t.entity.curstate.rendermode==kRenderTransAdd && t.entity.curstate.renderamt==255);
+        Check(t.entity.origin[0]==10 && t.entity.origin[1]==20 && t.entity.origin[2]==30);
+    }
+    event.event=5021;Check(!NumericMuzzleStudioEvent(&event,&weaponView));
+    ResetCannonEffects();engine.pfnRandomLong=random;
+    engine.pEfxAPI=nullptr;engine.GetViewModel=nullptr;engine.pEventAPI=nullptr;studio.GetModelByIndex=nullptr;weaponView.model=nullptr;
 }
 void CannonFlashOracle()
 {
@@ -1042,6 +1065,7 @@ int main(int argc,char** argv)
     if(supply)InitializeRoadSupplyMarkers();
     if(argc==3 && !std::strcmp(argv[1],"--wide-ammo")){WideAmmoChecks(argv[2]);return 0;}
     SynchronizeFrameSession();
+    if(supply) Check(ammoEnchantResets==1);
     if(supply)
     {
         try { return supply_client::Run(); }

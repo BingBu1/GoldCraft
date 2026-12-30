@@ -43,7 +43,7 @@ constexpr int PrimaryCategory(int id)
     case Guest(Firearm::G43): case guest::cof::arsenal::Rifle:
         return Sniper;
     case WEAPON_TMP: case WEAPON_MP5N: case WEAPON_P90: case WEAPON_MAC10: case WEAPON_UMP45:
-    case scenario_arms::DualMP7: case skull3::Id: case skull3::DualId:
+    case scenario_arms::DualMP7: case scenario_arms::WaterGun: case skull3::Id: case skull3::DualId:
     case balrog::gun3::Id: case balrog::gun3::BId:
     case Guest(Firearm::TMP): case Guest(Firearm::MP5):
         return Smg;

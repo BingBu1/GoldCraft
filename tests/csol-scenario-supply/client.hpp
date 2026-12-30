@@ -14,7 +14,7 @@ TEMPENTITY temp{};
 cvar_t predict{}, hand{};
 std::vector<std::string> sounds, distances;
 std::vector<std::array<int,2>> shells;
-int spreadCalls{};
+int spreadCalls{}, waterLocal{}, waterRemote{};
 float Shared(unsigned seed, float low, float high)
 {
     Check(seed >= 47 && seed <= 50 && low == -.5f && high == .5f);
@@ -47,7 +47,15 @@ void Setup()
     };
     engine.pEventAPI = &ev; engine.pEfxAPI = &fx;
     ev.EV_IsLocal = [](int index) { return int(index == 0); };
-    ev.EV_PlaySound = [](int, float*, int, const char* sound, float, float, int, int) { sounds.emplace_back(sound); };
+    ev.EV_PlaySound = [](int owner, float*, int channel, const char* sound, float volume, float atten, int flags, int pitch) {
+        if (!std::strcmp(sound,"weapons/water-1.wav"))
+        {
+            Check(channel == CHAN_WEAPON && volume == 1 && atten == .64f && !flags && pitch >= 94 && pitch <= 109);
+            if (owner == 1) ++waterLocal;
+            else { Check(owner == 2); ++waterRemote; }
+        }
+        sounds.emplace_back(sound);
+    };
     ev.EV_FindModelIndex = [](const char* name) {
         if (!std::strcmp(name,arm::Shell)) return 11;
         if (!std::strcmp(name,arm::HeavyShell)) return 12;
@@ -191,6 +199,49 @@ void Guns()
     Check(weaponAnimations.size() == 1 && sounds.back() == arm::FireSounds[1]);
     predict.value = 1;
 }
+void WaterGun()
+{
+    shells.clear(); sounds.clear(); weaponAnimations.clear();
+    const auto first = Select(arm::WaterGun,40);
+    auto current = Step(first,IN_ATTACK2);
+    Check(current.weapondata[0].m_iClip == 40 && !waterLocal && current.client.fov == 90);
+    current = Step(first,IN_ATTACK | IN_ATTACK2,1,70);
+    Check(waterLocal == 1 && shells.empty() && CurrentWeaponHudState().clip == 39);
+    const auto count = weaponAnimations.size();
+    Check(Step(first,IN_ATTACK,0,70).weapondata[0].m_iClip == 39);
+    Check(Step(first,IN_ATTACK,1,70).weapondata[0].m_iClip == 39);
+    Check(waterLocal == 1 && weaponAnimations.size() == count);
+    for (int n=1;n<40;++n)
+    {
+        current = Step(current,IN_ATTACK,1,70);
+        Check(current.weapondata[0].m_iClip == 39-n && waterLocal == n+1);
+        Check(current.client.weaponanim >= 3 && current.client.weaponanim <= 5 && shells.empty());
+    }
+    current = Step(current,IN_RELOAD,1,100);
+    Check(current.weapondata[0].m_fInReload && current.client.weaponanim == 1 && current.weapondata[0].fuser1 == 0);
+    for (int n=0;n<28;++n) current = Step(current,0,1,100);
+    Check(current.weapondata[0].m_iClip == 40 && current.client.vuser4[1] == 80);
+    Check(CurrentWeaponHudState().clip == 40 && CurrentWeaponHudState().reserve == 80);
+    const auto event = events.at("events/watergun.sc");
+    event_args_t args{};
+    args.entindex = 2;
+    const auto old = weaponAnimations.size();
+    event(&args);
+    Check(waterRemote == 1 && waterLocal == 40 && weaponAnimations.size() == old && shells.empty());
+    predict.value = 0;
+    Check(Step(current,IN_ATTACK).weapondata[0].m_iClip == 40 && waterLocal == 40);
+    args.entindex = 1;
+    event(&args);
+    Check(waterLocal == 41 && shells.empty());
+    Select(arm::AK,60);
+    const auto switched = weaponAnimations.size();
+    event(&args);
+    Check(waterLocal == 41 && weaponAnimations.size() == switched);
+    args.entindex = 2;
+    event(&args);
+    Check(waterRemote == 2 && shells.empty() && weaponAnimations.size() == switched);
+    predict.value = 1;
+}
 void Markers()
 {
     engine.pTriAPI = &tri;
@@ -273,7 +324,7 @@ int Run()
     {
         Check(events.contains(g.event) && (!g.secondEvent || events.contains(g.secondEvent)));
         const bool svd = g.id == arm::Svd;
-        Send(WeaponDefinitionMessage,EncodeWeaponDefinition({g.id,0,g.position,g.id == arm::DualMP7 ? 37 : 2,
+        Send(WeaponDefinitionMessage,EncodeWeaponDefinition({g.id,0,g.position,g.id == arm::DualMP7 ? 37 : g.id == arm::WaterGun ? 39 : 2,
             svd ? 38 : -1,g.reserve,svd ? 60 : -1,g.clip,0,g.classname}));
         Check(FindWeaponDefinition(g.id) && FindWeaponDefinition(g.id)->name == g.classname);
         owned[g.id] = true;
@@ -282,6 +333,7 @@ int Run()
     HeldLauncher();
     Guns();
     Check(spreadCalls == 4*(80+1+1));
+    WaterGun();
     Markers();
     ShutdownSharedRandom();
     std::cout << "PASS scenario supply client " << checks << " checks\n";

@@ -11,6 +11,8 @@
 #include "../../native/csol/server/scenario/core/scenario_player_upgrades.h"
 #include "../../native/csol/scenario/core/classic_maps.hpp"
 #include "goldcraft/csol_scenario_admin_api.hpp"
+#include "../../native/csol/server/weapons/wpn_scenario_arms.h"
+#include "../../native/csol/server/weapons/ammo_registry.h"
 #include "../../native/csol/server/scenario/monsters/scenario_monster_ordinary.h"
 #include "../../native/csol/scenario/monsters/monster_sequences.hpp"
 
@@ -244,6 +246,37 @@ void BeforeSpawn(IReGameHook_CBasePlayer_RoundRespawn*,CBasePlayer* player)
     cashAtRespawn=player->m_iAccount;
 }
 
+void WaterGunPurchase(Fixture& f,const fs::path& root)
+{
+    const auto media=root/"arms";
+    for (const auto& file : fs::recursive_directory_iterator(media))
+        if (file.is_regular_file())
+            f.engine.files[file.path().lexically_relative(media).generic_string()]=Read(file.path());
+    g_engfuncs.pfnPrecacheEvent=[](int,const char*) -> unsigned short {
+        static unsigned short next{};
+        return ++next;
+    };
+    CSOL_PrecacheScenarioArms();
+    constexpr int id=csol::scenario_arms::WaterGun;
+    Require(CSOL_ScenarioArmReady(id),"watergun resources available");
+    auto& p=*f.player;
+    OwnedKnife(f);
+    f.Buy(20,id);
+    auto* gun=dynamic_cast<CBasePlayerWeapon*>(p.GetItemById(static_cast<WeaponIdType>(id)));
+    Require(f.Last().result==Result::Success && gun && gun->m_pPlayer==&p,"classic watergun purchase");
+    const int index=gun->m_iPrimaryAmmoType;
+    Require(index>0 && index==CBasePlayer::GetAmmoIndex("h2o"),"water ammunition identity");
+    Check(p.m_iAccount==5500 && gun->iMaxClip()==40 && gun->m_iClip==40 && gun->iMaxAmmo1()==600,
+          "classic purchase deducts 2000 and keeps the original magazine");
+    gun->m_iClip=3;
+    CSOL_SetAmmoCount(p,index,0);
+    f.Buy(21,2001);
+    Check(f.Last().result==Result::Success && CSOL_AmmoCount(p,index)==600 && gun->m_iClip==3,
+          "classic refill changes reserve only");
+    std::cout<<"watergun classic clip "<<gun->m_iClip<<"/"<<gun->iMaxClip()
+             <<" reserve "<<CSOL_AmmoCount(p,index)<<'\n';
+}
+
 void InventoryPurchases(Fixture& f)
 {
     auto& p=*f.player;
@@ -298,7 +331,7 @@ void InventoryPurchases(Fixture& f)
     }
 }
 
-void Run(Fixture& f,bool classic,bool combat,bool recovery,int roundBonus,bool inventory)
+void Run(Fixture& f,bool classic,bool combat,bool recovery,int roundBonus,bool inventory,const fs::path* watergun)
 {
     auto& p=*f.player;
     auto command=[&](const char* name,int request){
@@ -358,6 +391,7 @@ void Run(Fixture& f,bool classic,bool combat,bool recovery,int roundBonus,bool i
     p.m_signals.Signal(SIGNAL_BUY);p.m_signals.Update();
     p.m_iAccount=7500;
     f.debits.clear();
+    if (watergun) { WaterGunPurchase(f,*watergun); return; }
     if (inventory) { InventoryPurchases(f); return; }
     quote(2);
     command("hup",9);
@@ -513,20 +547,21 @@ int main(int argc,char** argv)
 {
     try
     {
-        Require(argc==3,"transaction classic|modern|combat|recovery|survived|fallen|inventory <input>");
+        Require(argc==3,"transaction classic|modern|combat|recovery|survived|fallen|inventory|watergun <input>");
         const bool combat=std::string_view(argv[1])=="combat";
         const bool recovery=std::string_view(argv[1])=="recovery";
         const int bonus=std::string_view(argv[1])=="survived" ? 2000 :
             std::string_view(argv[1])=="fallen" ? 1000 : 0;
         const bool inventory=std::string_view(argv[1])=="inventory";
-        const bool classic=inventory || combat || recovery || bonus || std::string_view(argv[1])=="classic";
+        const bool watergun=std::string_view(argv[1])=="watergun";
+        const bool classic=watergun || inventory || combat || recovery || bonus || std::string_view(argv[1])=="classic";
         Require(classic || std::string_view(argv[1])=="modern","unknown profile");
         if (classic) Engine::startupArguments["-bs_room_classic"]=std::nullopt;
         const auto root=fs::absolute(argv[2]);
         rebuy_test::PreparePurchaseSettings(fs::absolute(argv[0]).parent_path()/(std::string(argv[1])+"-game"),
             false,false,"transaction");
         Fixture fixture(root,false,false,1,false,false,{},{},Vector(0,0,0),false,classic?Map:nullptr,combat?SpawnWall:nullptr);
-        Run(fixture,classic,combat,recovery,bonus,inventory);
+        Run(fixture,classic,combat,recovery,bonus,inventory,watergun?&root:nullptr);
         std::cout<<argv[1]<<" SDK checks="<<sdk_test::checks<<" failures="<<sdk_test::failures<<'\n';
         return sdk_test::failures ? 1 : 0;
     }

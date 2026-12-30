@@ -307,7 +307,7 @@ bool CSOL_AmmoPurchase(int id,int& price,int& count)
     if (const auto* gun = csol::scenario_arms::Find(id))
     {
         const bool dual = gun->id == csol::scenario_arms::DualMP7;
-        price = dual ? 30 : 80;
+        price = gun->id == csol::scenario_arms::WaterGun ? 20 : dual ? 30 : 80;
         count = dual ? 20 : 30;
         return true;
     }

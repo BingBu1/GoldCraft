@@ -454,7 +454,7 @@ public:
             (!guest::cof::FindFirearm(weapon) || (scenario && CSOL_GuestCofCanUse(player, weapon))) &&
             (weapon != CSOL_WEAPON_CANNON || CSOL_CannonReady()) &&
             (weapon != CSOL_WEAPON_K3 || CSOL_K3Ready()) &&
-            (!csol::scenario_arms::Find(weapon) || (scenario && CSOL_ScenarioArmsReady())) &&
+            (!csol::scenario_arms::Find(weapon) || (scenario && CSOL_ScenarioArmReady(weapon))) &&
             (weapon != csol::m249ex::Id || CSOL_M249EXReady()) &&
             (!csol::machineguns::Find(weapon) || CSOL_MachinegunReady(weapon)) &&
             (weapon != csol::skull1::Id || CSOL_Skull1Ready()) &&
@@ -675,7 +675,7 @@ CSOLSupplyGunPool CSOL_SupplyGuns(CBasePlayer& player)
     const EHANDLE user(&player);
     const auto life = player.m_iNumSpawns;
     constexpr int candidates[]{
-        csol::scenario_arms::AK, csol::scenario_arms::DualMP7, csol::scenario_arms::Svd,
+        csol::scenario_arms::AK, csol::scenario_arms::DualMP7, csol::scenario_arms::Svd, csol::scenario_arms::WaterGun,
         CSOL_WEAPON_K3, csol::m249ex::Id, csol::skull1::Id, csol::skull2::Id,
         csol::skull3::Id, csol::skull5::Id, csol::balrog::gun3::Id,
         csol::balrog::gun5::Id, csol::balrog::gun7::Id, csol::balrog11::Id,

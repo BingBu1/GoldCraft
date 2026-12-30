@@ -21,6 +21,8 @@ inline constexpr Card Cards[]{
     {DualMP7, "双持MP7A1", "resource/csol/hud/arms1/mp7a1d.tga", "resource/csol/hud/arms1/mp7a1d_s.tga",
         "resource/csol/hud/arms1/mp7.tga", ""},
     {Svd, "英雄SVD", "resource/csol/hud/arms1/svdex.tga", "resource/csol/hud/arms1/svdex_s.tga",
-        RifleAmmo, "resource/csol/hud/arms1/grenade.tga"}
+        RifleAmmo, "resource/csol/hud/arms1/grenade.tga"},
+    {WaterGun, "高压水冲", "resource/csol/hud/watergun/weapon.tga", "resource/csol/hud/watergun/selected.tga",
+        "resource/csol/hud/watergun/ammo.tga", ""}
 };
 }

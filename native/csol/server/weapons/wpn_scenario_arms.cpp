@@ -30,7 +30,7 @@ namespace
 namespace arm = csol::scenario_arms;
 struct ArmEvents { unsigned short primary{}, secondary{}; };
 std::array<ArmEvents, std::size(arm::Weapons)> events;
-bool ready{};
+bool ready{}, waterReady{};
 int trail{}, blast{}, secondBlast{};
 constexpr const char* Debris[]{"weapons/debris1.wav","weapons/debris2.wav","weapons/debris3.wav"};
 constexpr const char* OtherSounds[]{
@@ -47,6 +47,21 @@ constexpr const char* HudAtlases[]{
 struct Model { const char* path; int version; const char* digest; };
 constexpr Model Models[]{
 #include "../../weapons/scenario_arms_models.inc"
+};
+
+constexpr Model WaterModels[]{
+#include "../../weapons/watergun_models.inc"
+};
+constexpr const char* WaterFiles[]{
+    "sprites/csol/640hud40.spr", "sprites/csol/640hud16.spr", "sprites/csol/crosshairs.spr",
+    "models/p_watergun.json", "models/texture/#252242watergun_p.bmp"
+};
+constexpr const char* WaterEffects[]{
+    arm::WaterMuzzleSprite, "models/pshell.mdl", "sprites/pistol_smoke1.spr", "sprites/pistol_smoke2.spr",
+    "sprites/wall_puff1.spr", "sprites/wall_puff2.spr", "sprites/wall_puff3.spr", "sprites/wall_puff4.spr"
+};
+constexpr const char* WaterSounds[]{
+    "weapons/water_clipout.wav", "weapons/water_clipin.wav", "weapons/water_pump.wav", "weapons/water_draw.wav"
 };
 
 bool VerifiedFile(const char* path, const char* expected, int studioVersion = 0)
@@ -82,6 +97,30 @@ bool File(const char* path)
     ALERT(at_warning, "[CSOL] Missing scenario weapon resource %s\n", path);
     return false;
 }
+bool WeaponResourcesPresent(bool water)
+{
+    for (const auto& gun : arm::Weapons)
+    {
+        if ((gun.id == arm::WaterGun) != water) continue;
+        if (!File(gun.hud) || !File(gun.event) || (gun.secondEvent && !File(gun.secondEvent)) ||
+            !File((std::string("sound/") + arm::FireSounds[&gun - arm::Weapons]).c_str())) return false;
+    }
+    for (const auto& row : arm::Cards)
+    {
+        if ((row.id == arm::WaterGun) != water) continue;
+        for (const auto* path : {row.normal, row.selected, row.primary, row.secondary})
+            if (*path && !File(path)) return false;
+    }
+    if (!water) return true;
+    for (auto* path : WaterFiles) if (!File(path)) return false;
+    for (auto* path : WaterEffects) if (!File(path)) return false;
+    for (auto* name : WaterSounds) if (!File((std::string("sound/") + name).c_str())) return false;
+    if (!File("gfx/tattoo/MaleShort.tga")) return false;
+    for (const auto& model : WaterModels) if (!ModelMatches(model)) return false;
+    return VerifiedFile("models/p_watergun.json", "ad66f67b8494e5eb2c366f6b7f388d015287cc74555ddb7a79895265ce254440") &&
+        VerifiedFile("models/texture/#252242watergun_p.bmp", "8bb6efffc83b0ccd8faba25d2d0b59ab21ddcecd84102c6c5e3a5cdfcea53afb") &&
+        VerifiedFile(arm::WaterMuzzleSprite, "08e7ad2daa01e59f9c0b4c3fcea2e0fc023246ffc8f5a91cd405521ab95c9b21");
+}
 bool ResourcesPresent()
 {
     for (const auto& model : Models)
@@ -93,15 +132,9 @@ bool ResourcesPresent()
             return false;
         }
     }
-    for (const auto& gun : arm::Weapons)
-        if (!File(gun.hud) || !File(gun.event) || (gun.secondEvent && !File(gun.secondEvent))) return false;
     for (auto* path : HudAtlases) if (!File(path)) return false;
-    for (const auto& row : arm::Cards)
-        for (const auto* path : {row.normal, row.selected, row.primary, row.secondary})
-            if (*path && !File(path)) return false;
     for (auto* path : {arm::SvdSmokeSprite, arm::SvdMuzzleSprite, "sprites/fexplo.spr", "sprites/eexplo.spr"})
         if (!File(path)) return false;
-    for (auto* name : arm::FireSounds) if (!File((std::string("sound/") + name).c_str())) return false;
     for (auto* name : Debris) if (!File((std::string("sound/") + name).c_str())) return false;
     // These dependencies are registered by the model material collector.
     // Missing sidecars must fail the entire group before the first grant.
@@ -123,7 +156,7 @@ public:
     int iItemSlot() override { return PRIMARY_WEAPON_SLOT; }
     float GetMaxSpeed() override { return spec.speed; }
     BOOL UseDecrement() override { return TRUE; }
-    BOOL CanDeploy() override { return CSOL_WeaponsReady() && ready && CSOL_UsesScenarioRules(); }
+    BOOL CanDeploy() override { return CSOL_WeaponsReady() && CSOL_ScenarioArmReady(spec.id) && CSOL_UsesScenarioRules(); }
     BOOL IsUseable() override { return grenades > 0 || CBasePlayerWeapon::IsUseable(); }
     void Precache() override;
     void Spawn() override;
@@ -156,6 +189,9 @@ public:
 using CScenarioAK = CScenarioGun<0>;
 using CScenarioDual = CScenarioGun<1>;
 using CScenarioSvd = CScenarioGun<2>;
+using CWaterGun = CScenarioGun<3>;
+static_assert(arm::Weapons[3].id == arm::WaterGun);
+LINK_ENTITY_TO_CLASS(weapon_watergun, CWaterGun, CCSPlayerWeapon)
 LINK_ENTITY_TO_CLASS(weapon_ak47l, CScenarioAK, CCSPlayerWeapon)
 LINK_ENTITY_TO_CLASS(weapon_mp7a1d, CScenarioDual, CCSPlayerWeapon)
 LINK_ENTITY_TO_CLASS(weapon_svdex, CScenarioSvd, CCSPlayerWeapon)
@@ -178,16 +214,24 @@ bool CSOL_SupplyResourcesReady() noexcept
 }
 
 bool CSOL_ScenarioArmsReady() noexcept { return ready; }
+bool CSOL_ScenarioArmReady(int id) noexcept
+{
+    return id == arm::WaterGun ? waterReady : ready && arm::Find(id);
+}
 
 void CSOL_PrecacheScenarioArms()
 {
-    ready = false;
+    ready = waterReady = false;
     events = {};
-    if (!ResourcesPresent()) return;
+    if (!ResourcesPresent() || !WeaponResourcesPresent(false)) return;
+    const bool water = WeaponResourcesPresent(true);
     for (auto* path : HudAtlases) PRECACHE_GENERIC(const_cast<char*>(path));
     for (const auto& row : arm::Cards)
+    {
+        if (!water && row.id == arm::WaterGun) continue;
         for (const auto* path : {row.normal, row.selected, row.primary, row.secondary})
             if (*path && !(row.id == arm::Svd && path == arm::RifleAmmo)) PRECACHE_GENERIC(const_cast<char*>(path));
+    }
     for (auto* sound : OtherSounds) PRECACHE_SOUND(const_cast<char*>(sound));
     for (auto* sound : Debris) PRECACHE_SOUND(const_cast<char*>(sound));
     PRECACHE_GENERIC("models/p_svdex.json");
@@ -197,21 +241,29 @@ void CSOL_PrecacheScenarioArms()
     blast = PRECACHE_MODEL("sprites/fexplo.spr");
     secondBlast = PRECACHE_MODEL("sprites/eexplo.spr");
     if (!trail || !blast || !secondBlast) return;
-    for (const auto& spec : arm::Weapons)
-    {
+    const auto cacheWeapon = [](const arm::Weapon& spec) {
         UTIL_PrecacheOtherWeapon(spec.classname);
         const auto* info = CSOL_ItemInfo(spec.id);
         const auto& indices = events[&spec - arm::Weapons];
-        if (!info || !info->pszName || std::strcmp(info->pszName, spec.classname) ||
-            !indices.primary || (spec.secondEvent && !indices.secondary)) return;
-    }
+        return info && info->pszName && !std::strcmp(info->pszName, spec.classname) &&
+            indices.primary && (!spec.secondEvent || indices.secondary);
+    };
+    for (const auto& spec : arm::Weapons)
+        if (spec.id != arm::WaterGun && !cacheWeapon(spec)) return;
     ready = true;
+    if (!water) return;
+    for (auto* path : WaterFiles) PRECACHE_GENERIC(const_cast<char*>(path));
+    for (auto* path : WaterEffects) if (!PRECACHE_MODEL(const_cast<char*>(path))) return;
+    for (auto* path : WaterSounds) PRECACHE_SOUND(const_cast<char*>(path));
+    waterReady = cacheWeapon(*arm::Find(arm::WaterGun));
 }
 
 void CScenarioArm::Precache()
 {
-    for (auto* path : {spec.viewModel, spec.playerModel, spec.worldModel, spec.id == arm::Svd ? arm::HeavyShell : arm::Shell})
-        PRECACHE_MODEL(const_cast<char*>(path));
+    for (auto* path : {spec.viewModel, spec.playerModel, spec.worldModel})
+        if (!PRECACHE_MODEL(const_cast<char*>(path))) return;
+    if (spec.id != arm::WaterGun)
+        PRECACHE_MODEL(const_cast<char*>(spec.id == arm::Svd ? arm::HeavyShell : arm::Shell));
     if (spec.id == arm::Svd) PRECACHE_MODEL(const_cast<char*>(arm::SvdGrenadeModel));
     const auto index = &spec - arm::Weapons;
     PRECACHE_GENERIC(spec.hud);
@@ -255,7 +307,8 @@ BOOL CScenarioArm::Deploy()
     m_iShotsFired = 0;
     m_bDelayFire = false;
     if (spec.id == arm::DualMP7) m_iWeaponState = (m_iClip & 1) ? 0 : arm::Left;
-    const char* extension = spec.id == arm::AK ? "ak47" : spec.id == arm::DualMP7 ? "dualpistols" : "rifle";
+    const char* extension = spec.id == arm::AK ? "ak47" : spec.id == arm::DualMP7 ? "dualpistols" :
+        spec.id == arm::WaterGun ? "m249" : "rifle";
     if (!DefaultDeploy(const_cast<char*>(spec.viewModel), const_cast<char*>(spec.playerModel),
             spec.drawAnim, const_cast<char*>(extension), UseDecrement()) || !call.Current()) return FALSE;
     m_pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + arm::DrawTime(spec.id);
@@ -302,8 +355,8 @@ void CScenarioArm::PrimaryAttack()
     m_pPlayer->pev->effects |= EF_MUZZLEFLASH;
     m_pPlayer->SetAnimation(right ? PLAYER_ATTACK2 : PLAYER_ATTACK1);
     if (!call.Current()) return;
-    m_pPlayer->m_iWeaponVolume = spec.id == arm::AK ? 600 : 2048;
-    m_pPlayer->m_iWeaponFlash = spec.id == arm::AK ? 512 : 256;
+    m_pPlayer->m_iWeaponVolume = (spec.id == arm::AK || spec.id == arm::WaterGun) ? 600 : 2048;
+    m_pPlayer->m_iWeaponFlash = spec.id == arm::WaterGun ? 128 : spec.id == arm::AK ? 512 : 256;
     const auto& player = *m_pPlayer->pev;
     const auto punch = player.punchangle;
     const arm::Motion motion{(player.flags & FL_ONGROUND) != 0, (player.flags & FL_DUCKING) != 0, player.velocity.Length2D()};
@@ -344,9 +397,9 @@ void CScenarioArm::Reload()
     if (!call.Current() || m_fInReload || m_iClip >= spec.clip ||
         CSOL_ReloadAvailable(*this, CSOL_AmmoCount(*m_pPlayer, m_iPrimaryAmmoType)) <= 0) return;
     if (!DefaultReload(spec.clip, spec.reloadAnim, spec.reload) || !call.Current()) return;
-    if (spec.id == arm::AK)
+    if (spec.id == arm::AK || spec.id == arm::WaterGun)
     {
-        m_pPlayer->pev->fov = m_pPlayer->m_iFOV = 90;
+        if (spec.id == arm::AK) m_pPlayer->pev->fov = m_pPlayer->m_iFOV = 90;
         m_flAccuracy = arm::InitialAccuracy(spec.id);
         m_bDelayFire = false;
         m_iShotsFired = 0;
@@ -402,10 +455,10 @@ bool CSOL_RefillSvdGrenades(CBasePlayerWeapon& weapon) noexcept
 bool CSOL_GiveScenarioArm(CBasePlayer& player, int id, bool starting)
 {
     const auto* gun = arm::Find(id);
-    if (!gun || !ready || !CSOL_UsesScenarioRules() ||
+    if (!gun || !CSOL_ScenarioArmReady(id) || !CSOL_UsesScenarioRules() ||
         (starting && player.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT])) return false;
     const CSOLGunPurchaseAdapter adapter{id, PRIMARY_WEAPON_SLOT, gun->classname,
-        [](CBasePlayer&, int) noexcept { return ready && CSOL_UsesScenarioRules(); },
+        [](CBasePlayer&, int requested) noexcept { return CSOL_ScenarioArmReady(requested) && CSOL_UsesScenarioRules(); },
         [](const CBasePlayerWeapon& w, int requested) noexcept
         { return w.m_iId == requested && CSOL_ScenarioArm(w); },
         [](const CBasePlayerWeapon& w, int requested) noexcept

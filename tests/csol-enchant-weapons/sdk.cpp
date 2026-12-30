@@ -123,6 +123,9 @@ struct Probe
 } probe;
 }
 
+// A catalog-only build links all shipping objects, including the host and effects.
+// The independent frame tests below deliberately supply their own observers.
+#ifndef CSOL_ENCHANT_FULL_CATALOG
 namespace csol::scenario::enchant
 {
 bool Enabled() noexcept { return probe.enabled; }
@@ -172,6 +175,7 @@ void CSOLAmmoEnchantShot::Trace(CBaseEntity*, float, const Vector&, const TraceR
     Require(probe.current == this, "contacts belong to the active volley");
     if (probe.enabled) ++probe.traced;
 }
+#endif
 
 namespace
 {
@@ -212,7 +216,7 @@ void WeaponCatalog()
         "weapon_soulreaperex"}) verify(name, 1, 2);
     for (const auto* name : {"weapon_mp5navy", "weapon_p90", "weapon_tmp", "weapon_ump45",
         "weapon_mac10", "weapon_skull3", "weapon_skull3d", "weapon_balrog3", "weapon_balrog3b",
-        "weapon_mp7a1d"}) verify(name, 1, 3);
+        "weapon_mp7a1d", "weapon_watergun"}) verify(name, 1, 3);
     for (const auto* name : {"weapon_m249", "weapon_k3", "weapon_m249ex",
         "weapon_beamgun", "weapon_beamgunle", "weapon_balrog7", "weapon_balrog7b"}) verify(name, 1, 4);
     for (const auto& mg : csol::machineguns::Variants) verify(mg.classname, 1, 4);
@@ -263,6 +267,7 @@ void WeaponCatalog()
     std::cout << "weapon classifications=" << count << '\n';
 }
 
+#ifndef CSOL_ENCHANT_FULL_CATALOG
 void NativeFrames()
 {
     Case c;
@@ -495,6 +500,7 @@ void ExpandedAndShellFrames()
     exercise("weapon_xm1014", WEAPON_XM1014, 6);
     exercise(csol::balrog11::Classname, csol::balrog11::Id, csol::balrog11::Pellets);
 }
+#endif
 }
 
 int main(int argc, char** argv)
@@ -503,8 +509,10 @@ int main(int argc, char** argv)
     {
         Require(argc == 2, "catalog, attack or shells fixture");
         if (std::string_view(argv[1]) == "catalog") WeaponCatalog();
+#ifndef CSOL_ENCHANT_FULL_CATALOG
         else if (std::string_view(argv[1]) == "attack") NativeFrames();
         else if (std::string_view(argv[1]) == "shells") ExpandedAndShellFrames();
+#endif
         else throw std::runtime_error("unknown weapon group");
     }
     catch (const std::exception& error)

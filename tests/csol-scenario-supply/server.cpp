@@ -5,6 +5,7 @@
 #include "../csol-rebuy/sdk.cpp"
 #undef main
 #include "../../native/csol/server/weapons/wpn_scenario_arms.h"
+#include "../../native/csol/server/ammo_enchant_weapon.h"
 #include "../../native/csol/server/scenario/core/game_rules_gate.h"
 #include "../../native/csol/server/scenario/core/scenario_navigation.h"
 #include "../../native/csol/server/scenario/core/scenario_drops.h"
@@ -268,16 +269,32 @@ void Load(Fixture& f,const fs::path& root)
     CSOL_PrecacheScenarioArms();
     Check(!CSOL_ScenarioArmsReady() && eventNames.empty(),"changed studio binary fails before registration");
     model.back() ^= 1;
+    const auto waterTexture = f.engine.files.extract("models/texture/#252242watergun_p.bmp");
+    Require(!waterTexture.empty(),"real WaterGun texture");
+    CSOL_PrecacheScenarioArms();
+    Check(CSOL_ScenarioArmsReady() && !CSOL_ScenarioArmReady(arm::WaterGun) && eventNames.size()==5,
+          "missing WaterGun texture must leave opening weapons intact");
+    f.engine.files.emplace(waterTexture.key(),waterTexture.mapped());
+    eventNames.clear();
+    auto& waterModel = f.engine.files.at(arm::Find(arm::WaterGun)->viewModel);
+    waterModel.back() ^= 1;
+    CSOL_PrecacheScenarioArms();
+    Check(CSOL_ScenarioArmsReady() && !CSOL_ScenarioArmReady(arm::WaterGun) && eventNames.size()==5,
+          "invalid WaterGun model rejected independently");
+    waterModel.back() ^= 1;
+    eventNames.clear();
     CSOL_PrecacheScenarioArms();
     if (!CSOL_ScenarioArmsReady())
         for (const auto& e : f.engine.events) if (e.starts_with("alert:")) std::cerr << e << '\n';
-    Require(CSOL_ScenarioArmsReady() && eventNames.size() == 5,"three factories and five fire events precached");
+    Require(CSOL_ScenarioArmsReady() && CSOL_ScenarioArmReady(arm::WaterGun) && eventNames.size() == 6,
+            "four factories and six fire events precached");
     for (const auto& g : arm::Weapons)
     {
         const auto* info = CSOL_ItemInfo(g.id);
         Require(info && info->iMaxClip == g.clip && info->iMaxAmmo1 == g.reserve &&
             !std::strcmp(info->pszName,g.classname),"complete weapon definition");
     }
+    Check(CBasePlayer::GetAmmoIndex("h2o") >= MAX_AMMO_SLOTS,"WaterGun uses distinct extended ammo");
     Check(CBasePlayer::GetAmmoIndex("46mm") >= MAX_AMMO_SLOTS,"46mm actually in extended ammo storage");
     auto& cue = f.engine.files.at("sound/zombi/zombi_box.wav");
     Require(cue.size() == 74034,"original supply sound loaded from the staged resources");
@@ -454,7 +471,14 @@ void AmmoAndSwitch(Fixture& f,int id)
     VerifyPacket(f,w,secondary);
     for (int i=0; i<spec.clip; ++i)
     {
-        w.PrimaryAttack();
+        if (id == arm::WaterGun && !i)
+        {
+            p.pev->button = IN_ATTACK | IN_ATTACK2;
+            w.m_flNextPrimaryAttack = w.m_flNextSecondaryAttack = p.m_flNextAttack = -.001f;
+            w.ItemPostFrame();
+            p.pev->button = 0;
+        }
+        else w.PrimaryAttack();
         Check(w.m_iClip == spec.clip-1-i && w.m_flNextPrimaryAttack == UTIL_WeaponTimeBase()+spec.cycle,
               "one round and exact cycle");
         Check(fired.size() == std::size_t(i+1) &&
@@ -467,6 +491,7 @@ void AmmoAndSwitch(Fixture& f,int id)
     p.pev->button = 0;
     w.Reload();
     Check(w.m_fInReload && p.m_flNextAttack == UTIL_WeaponTimeBase()+spec.reload,"native reload started");
+    if (id == arm::WaterGun) Check(w.m_iShotsFired==0 && w.m_flAccuracy==0,"WaterGun reload resets accuracy");
     p.m_flNextAttack = -.001f;
     w.ItemPostFrame();
     Check(!w.m_fInReload && w.m_iClip == spec.clip && CSOL_AmmoCount(p,w.m_iPrimaryAmmoType) == spec.reserve-spec.clip,
@@ -507,6 +532,77 @@ void AmmoAndSwitch(Fixture& f,int id)
     f.rejectDeployId = 0;
     Require(CSOL_DeliverScenarioWeapon(&p,next),"success after rejected deploy");
     Check(&Primary(f,next) == p.m_pActiveItem && !CSOL_HasWeapon(&p,id),"success replaces just the original weapon");
+}
+
+class WaterTarget final : public CBaseEntity
+{
+public:
+    int count{};
+    float damage{};
+    void TraceAttack(entvars_t* owner,float amount,Vector,TraceResult*,int type) override
+    {
+        Check(owner == Fixture::active->player->pev && (type & DMG_BULLET),"player-owned bullet");
+        ++count;
+        damage=amount;
+    }
+};
+edict_t* waterTarget{};
+float distanceToTarget{};
+void WaterGun(Fixture& f)
+{
+    auto& p=*f.player;
+    p.m_signals.Signal(SIGNAL_BUY);p.m_signals.Update();
+    int price{},rounds{};
+    Require(CSOL_AmmoPurchase(arm::WaterGun,price,rounds) && price==20 && rounds==30,"h2o ammo quote");
+    const auto pool=CSOL_SupplyGuns(p);
+    Check(std::count(pool.ids.begin(),pool.ids.begin()+pool.count,arm::WaterGun)==1,"one eligible supply entry");
+    p.m_iAccount=1999;
+    f.Buy(1,arm::WaterGun);
+    Check(f.Last().result==csol::buy::Result::Insufficient && p.m_iAccount==1999 && !CSOL_HasWeapon(&p,arm::WaterGun),
+          "no delivery or loss of money without sufficient cash");
+    p.m_iAccount=16000;
+    f.Buy(2,arm::WaterGun);
+    Require(f.Last().result==csol::buy::Result::Success && p.m_iAccount==14000,"purchase WaterGun at HW price");
+    auto& w=Primary(f,arm::WaterGun);
+    Check(w.m_iClip==40 && w.iMaxClip()==40 && w.GetMaxSpeed()==250 && w.m_iPrimaryAmmoType==CBasePlayer::GetAmmoIndex("h2o"),
+          "WaterGun factory has its own ammo, speed and clip");
+    const auto type=csol::scenario::enchant::ClassifyScenarioEnchantWeapon(w);
+    Check(type.hand==1 && type.category==3,"WaterGun primary SMG enchantment");
+    Check(f.debits==std::vector<int>{-2000},"one purchase debit");
+    f.debits.clear();
+    waterTarget=f.engine.Reserve(f.engine.nextEntity,"water_target");
+    auto* target=GetClassPtr<CCSEntity>(reinterpret_cast<WaterTarget*>(&waterTarget->v));
+    target->pev->takedamage=DAMAGE_YES;
+    g_engfuncs.pfnTraceTexture=[](edict_t*,const float*,const float*) -> const char* { return "CONCRETE"; };
+    g_engfuncs.pfnTraceLine=[](const float* start,const float* end,int flags,edict_t* skip,TraceResult* hit){
+        if (skip!=Fixture::active->player->edict() || (Vector(end)-Vector(start)).Length()<8190.f)
+            return Trace(start,end,flags,skip,hit);
+        *hit={};
+        hit->pHit=waterTarget;
+        hit->flFraction=distanceToTarget/8192.f;
+        hit->vecEndPos=Vector(start)+(Vector(end)-Vector(start))*hit->flFraction;
+    };
+    for (const auto& [distance, expected] : {std::pair{1,69},std::pair{500,56},std::pair{1000,44}})
+    {
+        const int hits=target->count;
+        distanceToTarget=float(distance);
+        w.PrimaryAttack();
+        Check(target->count==hits+1 && target->damage==expected,"one authoritative hit at original falloff");
+        std::cout<<"watergun distance "<<distance<<" damage "<<target->damage<<" hits "<<target->count-hits<<std::endl;
+    }
+    g_engfuncs.pfnTraceLine=Trace;
+    Engine::Remove(waterTarget);waterTarget=nullptr;
+    CSOL_SetAmmoCount(p,w.m_iPrimaryAmmoType,37);
+    CSOL_ChapterCarryCapture(*f.runtime);
+    Require(CSOL_ChapterCarryPending(p),"capture WaterGun");
+    CSOL_ChapterCarryRestore(*f.runtime,p,true);
+    auto& restored=Primary(f,arm::WaterGun);
+    Check(restored.m_iClip==40 && CSOL_AmmoCount(p,restored.m_iPrimaryAmmoType)==37 &&
+          !CSOL_ChapterCarryPending(p),"WaterGun survives chapter with correct reserve");
+    Check(p.m_iAccount==14000 && f.debits==std::vector<int>{0},"chapter restoration only refreshes the money HUD");
+    f.debits.clear();
+    fired.clear();
+    AmmoAndSwitch(f,arm::WaterGun);
 }
 
 class BlastTarget final : public CBaseEntity
@@ -929,6 +1025,7 @@ int main(int argc,char** argv)
         const int id = (group == "ak" || group == "hero") ? arm::AK : group == "mp7" ? arm::DualMP7 : arm::Svd;
         Open(f,id);
         if (group == "ak" || group == "mp7" || group == "svd") AmmoAndSwitch(f,id);
+        else if (group == "watergun") WaterGun(f);
         else if (group == "balrog") BalrogAmmo(f);
         else if (group == "launcher") Launcher(f);
         else if (group == "carry") Carry(f);

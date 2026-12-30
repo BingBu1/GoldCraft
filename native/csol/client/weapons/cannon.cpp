@@ -35,8 +35,8 @@ struct Smoke
 std::array<Smoke,64> smoke;
 int smokes{}, droppedSmoke{};
 struct MuzzleDrift { float x{}, y{}; int directionX{1}, directionY{1}; } muzzleDrift;
-int muzzleSmokes{}, muzzleFlashes{}, svdFlashes{};
-struct LauncherFlash { int sequence{}; float start{}; } lastLauncherFlash;
+int muzzleSmokes{}, muzzleFlashes{}, svdFlashes{}, waterFlashes{};
+struct FlashPose { int sequence{}; float start{}; } lastLauncherFlash, lastWaterFlash;
 
 void UpdateMuzzleSmoke(TEMPENTITY* temp, float, float)
 {
@@ -228,9 +228,12 @@ bool NumericMuzzleStudioEvent(const mstudioevent_t* event,const cl_entity_t* ent
     if (!event || !entity || !entity->model) return false;
     const bool svd = event->event == 5021;
     if (!svd && event->event != 5001) return false;
-    const char* viewName = svd ? scenario_arms::Find(scenario_arms::Svd)->viewModel : "models/v_cannon.mdl";
-    if (std::strncmp(entity->model->name, viewName, sizeof(entity->model->name)) ||
-        std::string_view(event->options, strnlen(event->options, sizeof(event->options))) != "103112") return false;
+    const std::string_view code(event->options, strnlen(event->options, sizeof(event->options)));
+    const bool water = !svd && code == "100111";
+    if (!water && code != "103112") return false;
+    const auto* viewName = water ? scenario_arms::Find(scenario_arms::WaterGun)->viewModel :
+        svd ? scenario_arms::Find(scenario_arms::Svd)->viewModel : "models/v_cannon.mdl";
+    if (std::strncmp(entity->model->name, viewName, sizeof(entity->model->name))) return false;
 
     // CSOL HUD_StudioEvent selects attachment (event - 5000) / 10. The
     // local +10000 variant of 103112 keeps sprite 12 and scale .1, mode 3.
@@ -240,24 +243,30 @@ bool NumericMuzzleStudioEvent(const mstudioevent_t* event,const cl_entity_t* ent
     if (!fx || !fx->CL_TempEntAlloc || !events || !events->EV_FindModelIndex ||
         !studio.GetModelByIndex || !engine.GetClientTime) return true;
     const bool local = engine.GetViewModel && entity == engine.GetViewModel();
-    if (!local && !engine.pfnRandomLong) return true;
+    // 100111 chooses one of four frames for .01 s, including on the local view.
+    const bool animate = local && !water;
+    if (!animate && !engine.pfnRandomLong) return true;
     // The host can include frame zero in two adjacent event windows. Both
     // non-looping launcher sequences have exactly one 5021 record.
     const auto& pose = entity->curstate;
     const bool launcher = svd && local && event->frame == 0 &&
         (pose.sequence == 5 || pose.sequence == 6) && pose.animtime > 0.f;
-    if (launcher && lastLauncherFlash.sequence == pose.sequence && lastLauncherFlash.start == pose.animtime)
+    const bool pump = water && local && event->frame == 0 &&
+        pose.sequence >= 3 && pose.sequence <= 5 && pose.animtime > 0.f;
+    auto& previous = water ? lastWaterFlash : lastLauncherFlash;
+    if ((launcher || pump) && previous.sequence == pose.sequence && previous.start == pose.animtime)
         return true;
-    const int index = events->EV_FindModelIndex(scenario_arms::SvdMuzzleSprite);
+    const char* sprite = water ? scenario_arms::WaterMuzzleSprite : scenario_arms::SvdMuzzleSprite;
+    const int index = events->EV_FindModelIndex(sprite);
     auto* model = index > 0 ? studio.GetModelByIndex(index) : nullptr;
-    if (!model || model->type != mod_sprite || model->numframes != 5 ||
-        std::strncmp(model->name, scenario_arms::SvdMuzzleSprite, sizeof(model->name))) return true;
+    if (!model || model->type != mod_sprite || model->numframes != (water ? 4 : 5) ||
+        std::strncmp(model->name, sprite, sizeof(model->name))) return true;
     float origin[3];
     std::copy_n(entity->attachment[svd ? 2 : 0], 3, origin);
     auto* temp=fx->CL_TempEntAlloc(origin,model);
     if(!temp)return true;
-    temp->flags=local?(FTENT_FADEOUT|FTENT_SPRANIMATE|FTENT_PERSIST|FTENT_SPRANIMATELOOP):0;
-    temp->die=float(double(engine.GetClientTime())+(local?.5:.01));
+    temp->flags=animate?(FTENT_FADEOUT|FTENT_SPRANIMATE|FTENT_PERSIST|FTENT_SPRANIMATELOOP):0;
+    temp->die=float(double(engine.GetClientTime())+(animate?.5:.01));
     temp->frameMax=float(model->numframes);
     temp->fadeSpeed=.5f;temp->bounceFactor=1;
     temp->callback=nullptr;temp->hitcallback=nullptr;
@@ -269,17 +278,17 @@ bool NumericMuzzleStudioEvent(const mstudioevent_t* event,const cl_entity_t* ent
     temp->entity.baseline.renderamt=0;
     temp->entity.curstate.renderfx=kRenderFxNone;
     temp->entity.curstate.rendercolor={255,255,255};
-    temp->entity.curstate.frame=local?0.f:float(engine.pfnRandomLong(0,model->numframes-1));
-    temp->entity.curstate.framerate=local?20.f:0.f;
+    temp->entity.curstate.frame=animate?0.f:float(engine.pfnRandomLong(0,model->numframes-1));
+    temp->entity.curstate.framerate=animate?20.f:0.f;
     std::fill_n(temp->entity.baseline.origin,3,0.f);
     std::fill_n(temp->entity.angles,3,0.f);
     std::fill_n(temp->entity.curstate.angles,3,0.f);
-    if (launcher) lastLauncherFlash = {pose.sequence, pose.animtime};
-    if (svd) ++svdFlashes; else ++muzzleFlashes;
+    if (launcher || pump) previous = {pose.sequence, pose.animtime};
+    if (water) ++waterFlashes; else if (svd) ++svdFlashes; else ++muzzleFlashes;
     return true;
 }
 void ResetCannon(){predictedClip=-1;presented=false;presentedModel=0;shot=false;}
-void ResetCannonEffects(){lastLauncherFlash={};smoke={};muzzleDrift={};predictedEffects={};nextPredictedEffect=0;}
+void ResetCannonEffects(){lastLauncherFlash={};lastWaterFlash={};smoke={};muzzleDrift={};predictedEffects={};nextPredictedEffect=0;}
 void DrawCannonSmoke()
 {
     auto* tri=engine.pTriAPI;
@@ -401,7 +410,7 @@ void CannonDiagnostics(std::ostream& out)
 {
     out<<",\"cannon\":{\"predictedClip\":"<<predictedClip<<",\"predictionCalls\":"<<predictionCalls
         <<",\"effects\":"<<effects<<",\"flames\":"<<flames<<",\"smokes\":"<<smokes
-        <<",\"muzzleSmokes\":"<<muzzleSmokes<<",\"muzzleFlashes\":"<<muzzleFlashes<<",\"svdFlashes\":"<<svdFlashes
+        <<",\"muzzleSmokes\":"<<muzzleSmokes<<",\"muzzleFlashes\":"<<muzzleFlashes<<",\"svdFlashes\":"<<svdFlashes<<",\"waterFlashes\":"<<waterFlashes
         <<",\"predictedFires\":"<<predictedFires<<",\"suppressedFires\":"<<suppressedFires
         <<",\"droppedSmoke\":"<<droppedSmoke<<",\"rejected\":"<<rejected<<'}';
 }

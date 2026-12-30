@@ -417,6 +417,19 @@ void FireLeftEvent(event_args_t* args){PlayFire(args,true,true);}
 void FireRightEvent(event_args_t* args){PlayFire(args,true,false);}
 }
 
+void PlayLightGunSmoke(float* origin, const float* forward, const float* velocity)
+{
+    MuzzleSmoke(origin, forward, velocity, false);
+}
+unsigned PlayLightBulletImpacts(const event_args_t& args, bool local, const float* forward,
+    const float* right, const float* up, int power, float range, int count)
+{
+    const auto before = impacts;
+    // Original client 025696BB doubles the type-1 visual penetration step.
+    Bullet(args, local, forward, right, up, 2 * power, range, count);
+    return impacts - before;
+}
+
 bool PlayBalrog1FireEvent(event_args_t* args){return PlayBalrogPistolEvent(args);}
 bool PlayBalrog3FireEvent(event_args_t* args){return PlayFire(args,false,false,true);}
 bool PlayBalrog5FireEvent(event_args_t* args){return PlayBalrogRifleEvent(args,5);}

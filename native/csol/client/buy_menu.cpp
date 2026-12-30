@@ -352,8 +352,8 @@ int Receive(const char*,int size,void* data)
     SynchronizeSession();Packet p;
     if(!data||size<0||!Decode({static_cast<const std::uint8_t*>(data),std::size_t(size)},p)){++rejected;return 0;}
     if(p.kind==Kind::Capability){
-        const bool withArsenal = p.id == ArsenalPresentationRevision || p.id == 27 || p.id == 24 || p.id == 21 || p.id == LegacyArsenalPresentationRevision;
-        const bool withEquipment = withArsenal || p.id == EquipmentPresentationRevision || p.id == 26 || p.id == 23 || p.id == 20 ||
+        const bool withArsenal = p.id == ArsenalPresentationRevision || p.id == 30 || p.id == 27 || p.id == 24 || p.id == 21 || p.id == LegacyArsenalPresentationRevision;
+        const bool withEquipment = withArsenal || p.id == EquipmentPresentationRevision || p.id == 29 || p.id == 26 || p.id == 23 || p.id == 20 ||
             p.id == LegacyEquipmentPresentationRevision;
         const char* resource;
         switch (p.id)
@@ -361,6 +361,9 @@ int Receive(const char*,int size,void* data)
         case PresentationRevision: resource = PresentationResource; break;
         case EquipmentPresentationRevision: resource = EquipmentPresentationResource; break;
         case ArsenalPresentationRevision: resource = ArsenalPresentationResource; break;
+        case 28: resource = R15PresentationResource; break;
+        case 29: resource = R15EquipmentPresentationResource; break;
+        case 30: resource = R15ArsenalPresentationResource; break;
         case 25: resource = R14PresentationResource; break;
         case 26: resource = R14EquipmentPresentationResource; break;
         case 27: resource = R14ArsenalPresentationResource; break;

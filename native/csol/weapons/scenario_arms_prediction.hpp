@@ -21,12 +21,12 @@ struct Action
 // a second grenade in an out-of-band counter, nor advances a global clock.
 template<class WeaponData, class ClientData>
 Action Simulate(const Weapon& gun, WeaponData& w, ClientData& player, Buttons buttons,
-    Motion motion, float cycle, float reloadTime, int akAnimation, bool freeReload = false)
+    Motion motion, float cycle, float reloadTime, int randomSequence, bool freeReload = false)
 {
     Action result;
     if (player.m_flNextAttack > 0) return result;
     const bool dual = gun.id == DualMP7, svd = gun.id == Svd;
-    if (dual) buttons.secondary = false;
+    if (!HasSecondary(gun.id)) buttons.secondary = false;
     if (w.m_fInReload)
     {
         const int space = std::max(0, gun.clip - w.m_iClip);
@@ -41,10 +41,10 @@ Action Simulate(const Weapon& gun, WeaponData& w, ClientData& player, Buttons bu
         player.m_flNextAttack = reloadTime;
         w.m_flTimeWeaponIdle = reloadTime + .5f;
         result.animation = gun.reloadAnim;
-        if (gun.id == AK)
+        if (gun.id == AK || gun.id == WaterGun)
         {
-            player.fov = 90;
-            w.fuser1 = InitialAccuracy(AK);
+            if (gun.id == AK) player.fov = 90;
+            w.fuser1 = InitialAccuracy(gun.id);
             w.m_fInZoom = 0;
             w.m_iWeaponState &= ~Delayed;
         }
@@ -92,7 +92,7 @@ Action Simulate(const Weapon& gun, WeaponData& w, ClientData& player, Buttons bu
         result.left = dual && (w.m_iWeaponState & Left);
         if (dual) w.m_iWeaponState ^= Left;
         --w.m_iClip;
-        result.animation = FireAnimation(gun.id, result.left, w.m_iClip, akAnimation);
+        result.animation = FireAnimation(gun.id, result.left, w.m_iClip, randomSequence);
         w.m_flNextPrimaryAttack = w.m_flNextSecondaryAttack = cycle;
         w.m_flTimeWeaponIdle = FireIdle(gun.id);
     }

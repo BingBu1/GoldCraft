@@ -28,7 +28,7 @@ struct Weapon
     float reload;
 };
 
-inline constexpr int AK = 50, DualMP7 = 48, Svd = 72;
+inline constexpr int AK = 50, DualMP7 = 48, Svd = 72, WaterGun = 68;
 inline constexpr float AkCycle = .0955f;
 inline constexpr int SvdClip = 45;
 inline constexpr Weapon Weapons[]{
@@ -40,9 +40,13 @@ inline constexpr Weapon Weapons[]{
         "sprites/csol/weapon_mp7a1d_v1.txt", "46mm", 80, 80, 250, 22, 185, 200, .9f, 3, 15, 14, 2, .07f, 3.6f},
     {Svd, "weapon_svdex", "models/v_svdex.mdl", "models/p_svdex.mdl",
         "models/w_svdex.mdl", "events/svdex.sc", "events/svdex2.sc",
-        "sprites/csol/weapon_svdex_v1.txt", "762Nato", SvdClip, 90, 270, 70, 1100, 480, .99f, 2, 3, 2, 1, AkCycle, 3.8f}
+        "sprites/csol/weapon_svdex_v1.txt", "762Nato", SvdClip, 90, 270, 70, 1100, 480, .99f, 2, 3, 2, 1, AkCycle, 3.8f},
+    {WaterGun, "weapon_watergun", "models/v_watergun.mdl", "models/p_watergun.mdl",
+        "models/w_watergun.mdl", "events/watergun.sc", nullptr,
+        "sprites/csol/weapon_watergun_v1.txt", "h2o", 40, 120, 250, 23, 60, 70, .8f, 1, 2, 1, 1, .067f, 2.7f}
 };
 
+inline constexpr char WaterMuzzleSprite[] = "sprites/csol/muzzleflash11.spr";
 inline constexpr const char* SvdGrenadeModel = "models/shell_svdex.mdl";
 inline constexpr const char* SvdMuzzleSprite = "sprites/muzzleflash12.spr";
 inline constexpr const char* SvdSmokeSprite = "sprites/smoke.spr";
@@ -56,21 +60,33 @@ inline constexpr char AmmoAtlas[] = "sprites/csol/640hud7_v2.spr";
 inline constexpr char Shell[] = "models/rshell.mdl";
 inline constexpr char HeavyShell[] = "models/rshell_big.mdl";
 inline constexpr char LauncherSound[] = "weapons/svdex-launcher.wav";
-inline constexpr const char* FireSounds[]{"weapons/ak_long-1.wav", "weapons/Dmp7-1.wav", "weapons/svdex-1.wav"};
+inline constexpr const char* FireSounds[]{"weapons/ak_long-1.wav", "weapons/Dmp7-1.wav", "weapons/svdex-1.wav", "weapons/water-1.wav"};
+static_assert(sizeof(FireSounds) / sizeof(*FireSounds) == sizeof(Weapons) / sizeof(*Weapons));
+
+// The WaterGun event traces two visual segments. MP fires one damage trace.
+struct Bullet { int power; float distance; int effects; };
+constexpr Bullet Ballistics(const Weapon& gun) noexcept
+{
+    if (gun.id == WaterGun) return {21, 800.f, 2};
+    if (gun.id == DualMP7) return {25, 500.f, gun.penetration};
+    return {39, 5000.f, gun.penetration};
+}
+constexpr bool HasSecondary(int id) noexcept { return id == AK || id == Svd; }
+constexpr bool RandomFireSequence(int id) noexcept { return id == AK || id == WaterGun; }
 inline constexpr int Left = 1;
 inline constexpr int Delayed = 2;
 inline constexpr int Direction = 16;
 inline constexpr int Paired = 64;
 
 constexpr float InitialAccuracy(int id) noexcept { return id == AK ? .2f : 0.f; }
-constexpr float FireIdle(int id) noexcept { return id == AK ? 1.9f : id == DualMP7 ? 2.f : 6.f; }
-constexpr float Idle(int id) noexcept { return id == AK ? 20.f : id == DualMP7 ? 60.f : 6.f; }
+constexpr float FireIdle(int id) noexcept { return id == AK ? 1.9f : id == Svd ? 6.f : 2.f; }
+constexpr float Idle(int id) noexcept { return id == DualMP7 ? 60.f : id == Svd ? 6.f : 20.f; }
 constexpr float Empty(int id) noexcept { return id == Svd ? .4f : .2f; }
 constexpr float DrawTime(int id) noexcept { return id == Svd ? 1.f : .75f; }
 constexpr int IdleAnimation(int id, int clip) noexcept { return id == DualMP7 && clip == 1 ? 1 : 0; }
-constexpr int FireAnimation(int id, bool left, int remaining, int akAnimation) noexcept
+constexpr int FireAnimation(int id, bool left, int remaining, int randomSequence) noexcept
 {
-    if (id == AK) return akAnimation;
+    if (RandomFireSequence(id)) return randomSequence;
     if (id == Svd) return 1;
     return (left ? 2 : 8) + (remaining <= 1 ? 5 : 0);
 }
@@ -90,6 +106,8 @@ constexpr float Spread(int id, float accuracy, Motion m, bool movingShot) noexce
     if (id == Svd && movingShot) return .007f;
     if (id == Svd)
         return !m.grounded ? .8f : m.speed > 140 ? .015f : m.speed > 10 ? .01f : m.crouched ? .003f : .007f;
+    // MP 1128E69A checks the scenario walking-fire flag before FL_ONGROUND.
+    if (id == WaterGun) return (movingShot || m.grounded ? .03f : .2f) * accuracy;
     if (id == DualMP7) return (m.grounded ? .035f : .375f) * accuracy;
     return !m.grounded ? .04f + .4f * accuracy : m.speed > 140 ? .03f + .02f * accuracy : .02f * accuracy;
 }
@@ -97,6 +115,7 @@ constexpr float Accuracy(int id, int shots) noexcept
 {
     if (id == Svd) return 0;
     if (shots <= 0) return InitialAccuracy(id);
+    if (id == WaterGun) return shots >= 9 ? .8f : float(shots * shots) / 230.f + .45f;
     if (id == DualMP7)
         return shots >= 14 ? 1.5f : float(shots * shots) / 190.f + .6f;
     return shots >= 6 ? 1.f : float(shots * shots * shots) / 200.f + .35f;
@@ -109,6 +128,13 @@ struct Kick
 };
 constexpr Kick Recoil(int id, Motion m) noexcept
 {
+    if (id == WaterGun)
+    {
+        if (!m.grounded) return {.9f,.475f,.35f,.0425f,5,3,6};
+        if (m.speed > 0) return {.5f,.275f,.2f,.03f,3,2,10};
+        if (m.crouched) return {.2f,.125f,.085f,.01f,2,1,10};
+        return {.225f,.17f,.1f,.01f,2,1,10};
+    }
     if (id == AK)
     {
         if (!m.grounded) return {1,.5f,.25f,.175f,4.5f,3,2};

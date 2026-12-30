@@ -104,6 +104,8 @@ def scenario_arms_contract(source=ROOT):
     panels = set(re.findall(r'\{\w+,\s*"[^"]+",\s*"([^"]+)",\s*"([^"]+)"', cards))
     panels = {path for pair in panels for path in pair}
     lists = set(re.findall(r'"(sprites/csol/weapon_[a-z0-9_]+\.txt)"', weapons))
+    panels = {name for name in panels if "/arms1/" in name}
+    lists.discard("sprites/csol/weapon_watergun_v1.txt")
     shared = re.findall(r'\bAmmoAtlas\[\]\s*=\s*"([^"]+)"', weapons)
     group = re.search(r'\bHudAtlases\[\]\s*\{([^}]+)\}', server)
     if (not group or group[1].count('arm::AmmoAtlas') != 1 or len(shared) != 1 or
@@ -164,6 +166,28 @@ def verify(directory, source=ROOT):
     if arms:
         images.update(arm_images)
         paths = sorted(set(paths) | arm_images.keys() | arm_lists | arm_sprites)
+    # Pre-WaterGun releases may already have the shared crosshair and ammo.
+    water_images = {"resource/csol/hud/watergun/" + name + ".tga": size for name, size in
+                    (("weapon", (170, 45)), ("selected", (170, 45)), ("ammo", (24, 24)))}
+    water_list = "sprites/csol/weapon_watergun_v1.txt"
+    water_sprites = {"sprites/csol/640hud40.spr": (256, 256, 1), "sprites/csol/640hud16.spr": (256, 256, 1),
+                     "sprites/csol/640hud7_v2.spr": (256, 256, 1), "sprites/csol/crosshairs.spr": (128, 128, 1),
+                     "sprites/csol/muzzleflash11.spr": (128, 128, 4)}
+    water_markers = water_images.keys() | {
+        water_list, "models/v_watergun.mdl", "sprites/csol/muzzleflash11.spr",
+        "sprites/csol/640hud40.spr", "sprites/csol/640hud16.spr",
+    }
+    water = False
+    for marker in sorted(water_markers):
+        try:
+            file_info(marker)
+        except FileNotFoundError:
+            continue
+        water = True
+        break
+    if water:
+        images.update(water_images)
+        paths = sorted(set(paths) | water_markers | water_sprites.keys())
     # A shared atlas alone is common to other releases. A dedicated model,
     # card, list, gauge or animation opts the whole group into validation.
     soul_images = {"resource/csol/hud/soul1/" + name + ".tga": size for name, size in
@@ -215,7 +239,7 @@ def verify(directory, source=ROOT):
                 header = stream.read(18)
             if len(header) != 18 or struct.unpack_from('<HH', header, 12) != images[name]:
                 invalid.append(name)
-            elif name in arm_images or name in soul_images:
+            elif name in arm_images or name in soul_images or name in water_images:
                 width, height = images[name]
                 if (header[:3] != bytes((0, 0, 2)) or header[16] != 32 or
                         info.st_size < 18 + width * height * 4):
@@ -238,6 +262,19 @@ def verify(directory, source=ROOT):
                             or struct.unpack_from('<I', header, 28)[0] > 1):
                         malformed.append(name)
                         break
+        elif water and name == water_list:
+            expected = [b'5', b'weapon 640 csol/640hud40 0 90 170 45',
+                        b'weapon_s 640 csol/640hud40 0 135 170 45', b'ammo 640 csol/640hud7_v2 144 124 24 24',
+                        b'crosshair 640 csol/crosshairs 24 0 24 24', b'autoaim 640 csol/crosshairs 0 72 24 24']
+            if info.st_size > 1024 or path.read_bytes().splitlines() != expected:
+                malformed.append(name)
+        elif water and name in water_sprites:
+            width, height, frames = water_sprites[name]
+            with path.open('rb') as stream:
+                header = stream.read(32)
+            if (len(header) != 32 or struct.unpack('<4sI12xIII', header) != (b'IDSP', 2, width, height, frames)
+                    or info.st_size < 40 + width * height * frames):
+                malformed.append(name)
         elif soul and name == soul_list:
             expected = [b'5', b'weapon 640 csol/640hud260 0 90 170 45',
                         b'weapon_s 640 csol/640hud260 0 135 170 45',
@@ -253,7 +290,7 @@ def verify(directory, source=ROOT):
                 malformed.append(name)
     result = dict(success=not missing and not invalid and not malformed, root=str(directory), catalog=constants['CatalogPath'],
                   catalogSha256=hashlib.sha256(data).hexdigest(), resources=len(paths), missing=missing, invalidDimensions=invalid,
-                  scenarioArms=arms, soulReaperEX=soul, invalidFormat=malformed,
+                  scenarioArms=arms, waterGun=water, soulReaperEX=soul, invalidFormat=malformed,
                   boundary='Server download closure and fixed image dimensions; client VFS mounting/rendering require live verification')
     return result
 

@@ -17,6 +17,54 @@ struct WeaponData
 };
 struct PlayerData { float m_flNextAttack{}, vuser4[3]{}, fov{90}; };
 
+void CheckWaterGun()
+{
+    using namespace arms;
+    constexpr auto gun = *Find(WaterGun);
+    static_assert(gun.id == 68 && gun.clip == 40 && gun.reserve == 120 && gun.speed == 250);
+    static_assert(gun.cycle == .067f && gun.reload == 2.7f && gun.penetration == 1 && gun.rangeModifier == .8f);
+    static_assert(gun.normalDamage == 23 && gun.zombieDamage == 60 && gun.scenarioDamage == 70);
+    static_assert(Ballistics(gun).power == 21 && Ballistics(gun).distance == 800 && Ballistics(gun).effects == 2);
+    static_assert(!HasSecondary(WaterGun) && !HasSecondary(DualMP7) && HasSecondary(AK) && HasSecondary(Svd));
+    static_assert(Recoil(WaterGun,{false,false,120}).change == 6);
+    static_assert(Recoil(WaterGun,{true,true,120}).pitch == .5f);
+    static_assert(Recoil(WaterGun,{true,true,0}).pitch == .2f);
+    static_assert(Recoil(WaterGun,{true,false,0}).pitch == .225f);
+    static_assert(Spread(WaterGun,1.f,{false,false,0},false) == .2f);
+    static_assert(Spread(WaterGun,1.f,{false,false,0},true) == .03f);
+    static_assert(FireIdle(WaterGun) == 2 && Idle(WaterGun) == 20 && DrawTime(WaterGun) == .75f);
+    static_assert(Accuracy(WaterGun,0) == 0 && Accuracy(WaterGun,8) < .8f && Accuracy(WaterGun,9) == .8f);
+    WeaponData w{};
+    PlayerData p{};
+    p.vuser4[1] = 600;
+    w.m_iClip = 40;
+    const auto step = [&](Buttons buttons, int anim = 3) {
+        return Simulate(gun,w,p,buttons,{false,false,0},gun.cycle,gun.reload,anim);
+    };
+    assert(!step({false,true,false,true}).fire && p.fov == 90 && w.m_iClip == 40);
+    assert(!step({true,false,false,false}).fire);
+    for (int i=0; i<40; ++i)
+    {
+        const float previous = i == 0 ? 0 : std::min(.8f,float(i*i)/230.f+.45f);
+        const auto shot = step({true,true,false,true},3+i%3);
+        assert(shot.fire && !shot.grenade && shot.animation == 3+i%3 && shot.spread == previous*.03f);
+        assert(w.m_iClip == 39-i && w.m_fInZoom == i+1);
+        Advance(w,p.m_flNextAttack,66);
+        assert(!step({true,false,false,true}).fire);
+        Advance(w,p.m_flNextAttack,2);
+    }
+    assert(step({true,false,false,true}).empty && w.m_flNextPrimaryAttack == .2f);
+    Advance(w,p.m_flNextAttack,201);
+    p.fov = 80;
+    const auto reload = step({false,false,true,true});
+    assert(w.m_fInReload && reload.animation == 1 && p.m_flNextAttack == 2.7f);
+    assert(!w.m_fInZoom && w.fuser1 == 0 && p.fov == 80);
+    assert(!step({true,false,false,true}).fire && w.m_iClip == 0 && p.vuser4[1] == 600);
+    p.m_flNextAttack = 0;
+    assert(!step({}).fire && w.m_iClip == 40 && p.vuser4[1] == 560);
+    for (int i=1;i<=100;++i) assert(Starter(i) != WaterGun);
+}
+
 void CheckGuns()
 {
     using namespace arms;
@@ -127,6 +175,7 @@ void CheckGuns()
 int main()
 {
     CheckGuns();
+    CheckWaterGun();
     int ak{}, dual{}, svd{};
     for (int roll = 1; roll <= 100; ++roll)
     {

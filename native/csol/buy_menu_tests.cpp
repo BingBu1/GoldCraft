@@ -57,6 +57,10 @@ void CheckDirectOffers()
         Check(item && item->itemGrade == 6 && item->extendedPrice == 6100);
         Check(!DirectPurchaseAllowed(*item,3) && DirectPurchaseAllowed(*item,4));
     }
+    const auto* water = Find("watergun");
+    Check(water && Find(68) == water && water->category == 3 && water->extendedPrice == 2000 &&
+          water->source == WeaponSource::Csol && water->scenarioGrade == 0 && water->itemGrade == 4);
+    Check(!DirectPurchaseAllowed(*water,1) && DirectPurchaseAllowed(*water,2) && DirectPurchaseAllowed(*water,0,true));
     const auto* cannon = Find(144);
     Check(cannon && cannon->scenarioGrade == 4 && cannon->itemGrade == 5 && DirectPurchaseAllowed(*cannon,2));
     for (int id : {1020, 1021, 1022, 1023}) {
@@ -107,6 +111,10 @@ int main(int argc,char** argv)
         Check(Find(144)&&Find(144)->extendedPrice==4100);Check(Find(220)&&Find(220)->extendedPrice==30);Check(!Find(65535));
         std::ifstream stream(argv[1],std::ios::binary);const std::string json((std::istreambuf_iterator<char>(stream)),{});
         const auto p=ParsePresentation(json);Check(p.width==606&&(p.height==444||p.height==460));Check(p.slots[0].x==16&&p.slots[0].y==56&&p.slots[0].w==200&&p.slots[0].h==25);Check(p.images.contains(144)&&p.images.contains(220)&&p.images.contains(725)&&p.images.contains(726));
+        if (p.images.contains(68)) {
+            const auto& card = p.weaponInfo.items.at(68);
+            Check(card.name == "高压水冲" && card.values[9] == "40");
+        }
         for (const auto& [id, detail] : p.weaponInfo.items) {
             const auto* item = Find(id);
             if (item && item->itemGrade >= 0 && detail.grade[2] >= 0)

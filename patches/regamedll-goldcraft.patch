@@ -5314,7 +5314,7 @@ diff --git a/regamedll/dlls/weapons.cpp b/regamedll/dlls/weapons.cpp
  		return true;
  	}
 +
-+	if (const auto* gun = CSOL_ScenarioArm(*this)) return gun->id != csol::scenario_arms::DualMP7;
++	if (const auto* gun = CSOL_ScenarioArm(*this)) return csol::scenario_arms::HasSecondary(gun->id);
 +	if (CSOL_MachinegunIdentity(*this)) return false;
  
  	switch (m_iId)

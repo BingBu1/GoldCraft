@@ -2,6 +2,8 @@
 // Non-weapon UI owners are outside the session/weapon persistence contract.
 namespace csol::client
 {
+unsigned ammoEnchantResets{};
+void ResetAmmoEnchant() noexcept { ++ammoEnchantResets; }
 void ResetGuestCof(){}
 void ResetDamageDisplay(){}
 void ResetWallStatus(){}

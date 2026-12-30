@@ -25,6 +25,55 @@ def load(name, path):
     return module
 
 
+def check_watergun(fixture):
+    images = {'resource/csol/hud/watergun/' + name + '.tga': size for name, size in
+              (('weapon', (170, 45)), ('selected', (170, 45)), ('ammo', (24, 24)))}
+    files = {name: struct.pack('<2xB9xHHBB', 2, w, h, 32, 40) + bytes(w*h*4)
+             for name, (w, h) in images.items()}
+    for sheet, size, frames in [('640hud16', 256, 1), ('640hud40', 256, 1), ('muzzleflash11', 128, 4),
+                                ('crosshairs', 128, 1), ('640hud7_v2', 256, 1)]:
+        files['sprites/csol/' + sheet + '.spr'] = (
+            struct.pack('<4sI12xIII', b'IDSP', 2, size, size, frames) + bytes(size*size*frames + 8))
+    files['sprites/csol/weapon_watergun_v1.txt'] = (
+        b'5\nweapon 640 csol/640hud40 0 90 170 45\nweapon_s 640 csol/640hud40 0 135 170 45\n'
+        b'ammo 640 csol/640hud7_v2 144 124 24 24\ncrosshair 640 csol/crosshairs 24 0 24 24\n'
+        b'autoaim 640 csol/crosshairs 0 72 24 24\n')
+    model = 'models/v_watergun.mdl'
+    files[model] = b'fixture'
+    shared = {'sprites/csol/640hud7_v2.spr', 'sprites/csol/crosshairs.spr'}
+    for name in files:
+        (fixture / name).parent.mkdir(parents=True, exist_ok=True)
+    for name in shared:
+        (fixture / name).write_bytes(files[name])
+    legacy = hud.verify(fixture)
+    assert legacy['success'] and not legacy['waterGun']
+    checks = 1
+    for name in sorted(files.keys() - shared):
+        path = fixture / name
+        path.write_bytes(files[name])
+        incomplete = hud.verify(fixture)
+        assert incomplete['waterGun'] and not incomplete['success']
+        assert set(incomplete['missing']) == files.keys() - shared - {name}
+        path.unlink()
+        checks += 1
+    for name, data in files.items():
+        (fixture / name).write_bytes(data)
+    valid = hud.verify(fixture)
+    assert valid['success'] and valid['waterGun'] and valid['scenarioArms']
+    checks += 1
+    for name, data in files.items():
+        path = fixture / name
+        path.unlink()
+        assert hud.verify(fixture)['missing'] == [name]
+        checks += 1
+        if name != model:
+            path.write_bytes(data[:-1] if name in images else b'bad')
+            assert hud.verify(fixture)['invalidFormat'] == [name]
+            checks += 1
+        path.write_bytes(data)
+    return checks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('client-build', 'environment', 'output'):
@@ -168,6 +217,7 @@ def main():
         complete = hud.verify(fixture)
         assert complete['success'] and complete['scenarioArms'] and complete['resources'] == legacy['resources'] + 18
         checks += 1
+        checks += check_watergun(fixture)
         name = next(iter(modern))
         path = fixture / name
         image = path.read_bytes()
