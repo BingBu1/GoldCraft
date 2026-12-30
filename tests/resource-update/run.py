@@ -80,7 +80,8 @@ def main():
     def execute(name, command, limit=35):
         start = time.monotonic()
         try:
-            p = subprocess.run([str(x) for x in command], cwd=out, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
+            p = subprocess.run([str(x) for x in command], cwd=out, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=limit)
             code, data = p.returncode, p.stdout
         except subprocess.TimeoutExpired as e:
             code, data = -999, (e.stdout or b'') + b'\nTEST TIMEOUT\n'
@@ -179,6 +180,14 @@ def main():
              ('mixed-roots', 'mixed-roots', 'models/update.mdl', 0),
              ('deep-root', 'deep-root', 'models/update.mdl', 1),
              ('catalog', 'catalog', 'models/update.mdl', 1),
+             ('versions', 'versions', 'models/update.mdl', 1),
+             *[(case, case, 'models/update.mdl', int(case in ('prepare-missing', 'prepare-damaged')))
+               for case in ('prepare-hit', 'prepare-cancel', 'prepare-other', 'prepare-manifest',
+                            'prepare-missing', 'prepare-damaged', 'prepare-original')],
+             ('history', 'history', 'models/update.mdl', 0),
+             ('history-pak', 'history', 'sprites/packed.spr', 0),
+             ('history-flat', 'history-legacy', 'models/update.mdl', 0),
+             ('history-nested', 'history-legacy', 'models/update.mdl', 0),
              ('map-delta', 'map-delta', 'models/update.mdl', 1),
              ('legacy-cache', 'legacy-cache', 'models/update.mdl', 0),
              ('legacy-shadow', 'legacy-cache', 'models/update.mdl', 0),
@@ -212,7 +221,7 @@ def main():
             game.mkdir(parents=True)
             for filename, data in [('new.bin', body), ('old.bin', old), ('third.bin', third), ('old-linked-source.bin', old)]:
                 (base / filename).write_bytes(data)
-            initial = body if mode in ('same', 'mtime-change', 'replace-source', 'lease', 'shadow') else old
+            initial = body if mode in ('same', 'mtime-change', 'replace-source', 'lease', 'shadow', 'versions', 'history') else old
             if name == 'sprites/packed.spr':
                 entries = (struct.pack('<56sii', name.encode(), 12, len(initial)) +
                            struct.pack('<56sii', b'sprites/alternate.spr', 12 + len(initial), len(third)))
@@ -240,10 +249,10 @@ def main():
             if label in ('corrupt-cache', 'legacy-shadow'):
                 (base / 'cache').mkdir(parents=True)
                 (base / 'cache' / (sha[:8] + '.mdl')).write_bytes(old)
-            if label in ('flat-sha', 'legacy-shadow', 'mixed-roots'):
+            if label in ('flat-sha', 'legacy-shadow', 'mixed-roots', 'history-flat'):
                 cache_objects.mkdir(parents=True, exist_ok=True)
                 (cache_objects / (sha + '.mdl')).write_bytes(old if label == 'legacy-shadow' else body)
-            if label in ('legacy-cache', 'legacy-shadow', 'corrupt-legacy', 'long-legacy'):
+            if label in ('legacy-cache', 'legacy-shadow', 'corrupt-legacy', 'long-legacy', 'history-nested'):
                 legacy = cache_objects / sha / name
                 legacy.parent.mkdir(parents=True)
                 legacy.write_bytes(old if label == 'corrupt-legacy' else body)
@@ -268,7 +277,7 @@ def main():
                 assert counters['capacityWaits'] >= 8
                 count = counters['fastdlRequests']
                 request_count = counters['capacityWaits'] + 8  # Two successes and three attempts per permanent failure.
-            if label in ('legacy-cache', 'legacy-shadow', 'corrupt-legacy', 'long-legacy'):
+            if label in ('legacy-cache', 'legacy-shadow', 'corrupt-legacy', 'long-legacy', 'history-nested'):
                 assert legacy.read_bytes() == (old if label == 'corrupt-legacy' else body)
             if label == 'legacy-shadow':
                 assert (cache_objects / (sha + '.mdl')).read_bytes() == old

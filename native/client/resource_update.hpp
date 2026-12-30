@@ -13,7 +13,7 @@ enum class Phase { idle, checking, downloading, verifying, ready, failed };
 struct Profile {
     resource_timing::Counter openReader, backgroundSource, closeReader, cacheOpen, submitHash;
     resource_timing::Counter readAt, hashUpdate, hashFinish, unchanged, cacheStore, mount;
-    resource_timing::Counter leaseOpen, leaseCheck;
+    resource_timing::Counter leaseOpen, leaseCheck, version;
 };
 struct Status {
     Phase phase{};
@@ -23,8 +23,10 @@ struct Status {
     double elapsedMs{}, pumpMaxMs{};
     std::size_t queued{};
     std::size_t reused{};
+    std::size_t persisted{}; // Prior-process proof matched this leased file and SHA-256.
     // Final VFS matches that reused their first-pass OS read lease.
     std::size_t leased{};
+    std::size_t prepared{}; // Prior cache locations selected during manifest reception.
     double pumpWorkMs{};
     Profile profile;
 };
@@ -40,7 +42,13 @@ class Session {
 public:
     explicit Session(std::string cacheRoot, std::string previousRoot = {}, std::string downloadRoot = {});
     ~Session();
-    bool Begin(std::uint64_t generation, std::string baseUrl, std::vector<Resource> resources);
+    // Optional, read-only work during manifest reception. No engine or HTTP
+    // calls, retained file handles, published mounts or admission decisions.
+    void Prepare(std::uint64_t connection) noexcept;
+    bool PreparationComplete() const noexcept;
+    void CancelPreparation() noexcept;
+    bool Begin(std::uint64_t generation, std::string baseUrl, std::vector<Resource> resources,
+               std::uint64_t connection = 0);
     void Pump();
     // Reset cancels uncommitted work and restores its prior VFS generation.
     // Commit follows native/cache-owner retirement and consumer refresh. Once

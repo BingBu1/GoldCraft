@@ -20,6 +20,13 @@ public:
     SourceFile& operator=(const SourceFile&) = delete;
     const Stamp& Identity() const { return stamp_; }
     bool HasStableIdentity() const { return stamp_.back() != 0; }
+    // A persisted digest additionally requires the same active NTFS journal
+    // and the actual open file's last update sequence. Zero disables reuse.
+    struct Revision {
+        std::uint64_t journal{}, usn{};
+        bool operator==(const Revision&) const = default;
+    };
+    Revision Change() const noexcept;
     bool Unchanged() const;
     bool ReadAt(std::uint32_t offset, std::span<std::uint8_t> output);
 private:
@@ -51,6 +58,15 @@ private:
     std::uint64_t offset_{};
     std::uint32_t size_{};
 };
+struct VerifiedFile {
+    SourceFile::Stamp stamp{};
+    SourceFile::Revision revision{};
+    resource_sync::Digest digest{};
+    bool operator==(const VerifiedFile&) const = default;
+};
+using VerifiedFiles = std::vector<VerifiedFile>;
+inline constexpr std::size_t MaxVerified = 16384;
+
 // These paths belong to the updater. Original GAME files and PAKs are never
 // opened for writing; a new body is committed as an independent file.
 class Cache {
@@ -64,6 +80,7 @@ public:
     std::vector<std::string> OtherSlots(const std::string& primary) const;
     std::unique_ptr<SourceFile> Open(const std::string& name, const resource_sync::Entry& expected,
                                      Layout layout, std::string& path) const;
+    static bool DirectPath(const std::string& path) noexcept;
     // Called with a worker's verified, write-denying lease on a downloaded or legacy file.
     std::string EnginePath(const std::string& name, const resource_sync::Entry& expected,
                            std::string verifiedPath, SourceFile& source) const;
@@ -74,6 +91,10 @@ public:
     // reads or replaces the file.
     std::vector<std::uint8_t> ReadCatalog() const;
     void WriteCatalog(std::span<const std::uint8_t> bytes) const;
+    // Optional, user-protected records, independent of the GCI2 layout hint.
+    // Only the background catalog owner reads or writes these.
+    VerifiedFiles ReadVerified() const;
+    bool WriteVerified(std::span<const VerifiedFile> files) const;
     const std::string& Error() const;
 private:
     std::string root_, previousRoot_, downloadRoot_, error_;

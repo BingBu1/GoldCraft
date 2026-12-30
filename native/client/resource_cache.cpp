@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <Windows.h>
 #include <bcrypt.h>
+#include <winioctl.h>
+#include <dpapi.h>
+#pragma comment(lib, "crypt32.lib")
 #include "resource_cache.hpp"
 #include "resource_overlay.hpp"
 #include <algorithm>
@@ -14,6 +19,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace goldcraft::resource_cache {
@@ -120,6 +126,25 @@ bool PendingSource::Matches(const SourceFile& lease) const {
     if (!lease.HasStableIdentity() || offset_ != lease.offset_ || size_ != lease.size_) return false;
     SourceFile::Stamp current{};
     return SourceFile::Inspect(handle_, offset_, size_, current) && current == lease.stamp_;
+}
+SourceFile::Revision SourceFile::Change() const noexcept {
+    if (!HasStableIdentity() || !stamp_[1] || !stamp_[9] || (!stamp_[10] && !stamp_[11])) return {};
+    // Both queries target the leased file, including the containing file for
+    // PAK ranges. Never open a volume or request a journal to be created.
+    std::array<std::uint8_t, sizeof(USN_RECORD_V2) + MAX_PATH * sizeof(wchar_t)> buffer{};
+    DWORD count{};
+    if (!DeviceIoControl(handle_, FSCTL_READ_FILE_USN_DATA, nullptr, 0, buffer.data(),
+                         DWORD(buffer.size()), &count, nullptr) || count < sizeof(USN_RECORD_V2)) return {};
+    USN_RECORD_V2 record{};
+    std::memcpy(&record, buffer.data(), sizeof(record));
+    if (record.MajorVersion != 2 || record.MinorVersion || record.RecordLength != count ||
+        record.FileReferenceNumber != stamp_[1] || record.Usn <= 0) return {};
+    USN_JOURNAL_DATA_V2 journal{};
+    if (!DeviceIoControl(handle_, FSCTL_QUERY_USN_JOURNAL, nullptr, 0, &journal, sizeof(journal),
+                         &count, nullptr) || count < sizeof(USN_JOURNAL_DATA_V0) ||
+        !journal.UsnJournalID || record.Usn < journal.LowestValidUsn || record.Usn >= journal.NextUsn)
+        return {};
+    return {journal.UsnJournalID, std::uint64_t(record.Usn)};
 }
 bool SourceFile::Unchanged() const {
     Stamp now{};
@@ -334,9 +359,9 @@ std::unique_ptr<SourceFile> Cache::Open(const std::string& name, const resource_
     }
     return OpenCandidate(path, expected.size);
 }
-std::vector<std::uint8_t> Cache::ReadCatalog() const {
-    constexpr DWORD maxBytes = 4 + 16384 * (2 + 255 + 4 + 32);
-    const auto path = NativeName(root_ + "/index.bin");
+namespace {
+std::vector<std::uint8_t> ReadIndex(const std::string& name, DWORD maxBytes) {
+    const auto path = NativeName(name);
     File file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
     LARGE_INTEGER size{};
@@ -347,25 +372,84 @@ std::vector<std::uint8_t> Cache::ReadCatalog() const {
     if (!ReadFile(file.handle, bytes.data(), DWORD(bytes.size()), &count, nullptr) || count != bytes.size()) return {};
     return bytes;
 }
-void Cache::WriteCatalog(std::span<const std::uint8_t> bytes) const {
-    const auto path = root_ + "/index.bin";
+bool WriteIndex(const std::string& root, const std::string& path, std::span<const std::uint8_t> bytes) {
     Parents parents;
-    if (!parents.Lock(path,true)) return;
-    const auto temporary = NativeName(root_ + "/.i" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++serial));
+    if (!parents.Lock(path,true)) return false;
+    const auto temporary = NativeName(root + "/.i" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++serial));
     {
         File file{CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
-        if (!file.Valid()) return;
+        if (!file.Valid()) return false;
         DWORD count{};
         if (WriteFile(file.handle,bytes.data(),DWORD(bytes.size()),&count,nullptr) && count == bytes.size()) {
             CloseHandle(file.handle); file.handle = INVALID_HANDLE_VALUE;
-            if (MoveFileExW(temporary.c_str(),NativeName(path).c_str(),MOVEFILE_REPLACE_EXISTING)) return;
+            if (MoveFileExW(temporary.c_str(),NativeName(path).c_str(),MOVEFILE_REPLACE_EXISTING)) return true;
         }
     }
     DeleteFileW(temporary.c_str());
+    return false;
 }
+
+// One bounded artifact per cache. Store no filenames, search roots or
+// credentials. Protect the whole batch in the current Windows user's context.
+static_assert(std::is_trivially_copyable_v<VerifiedFile> && sizeof(VerifiedFile) == 152);
+constexpr DWORD MaxEnvelope = DWORD(MaxVerified * sizeof(VerifiedFile) + 65536);
+constexpr std::array<std::uint8_t, 8> VerifiedHeader{'G','C','V',1,0,0,0,0};
+struct LocalBlob {
+    DATA_BLOB value{};
+    ~LocalBlob() { if (value.pbData) LocalFree(value.pbData); }
+};
+}
+
+std::vector<std::uint8_t> Cache::ReadCatalog() const {
+    return ReadIndex(root_ + "/index.bin", 4 + 16384 * (2 + 255 + 4 + 32));
+}
+void Cache::WriteCatalog(std::span<const std::uint8_t> bytes) const {
+    WriteIndex(root_, root_ + "/index.bin", bytes);
+}
+VerifiedFiles Cache::ReadVerified() const {
+    auto stored = ReadIndex(root_ + "/verified.bin", MaxEnvelope);
+    if (stored.empty()) return {};
+    DATA_BLOB input{DWORD(stored.size()), stored.data()};
+    LocalBlob plain;
+    if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &plain.value))
+        return {};
+    const std::span<const std::uint8_t> bytes(plain.value.pbData, plain.value.cbData);
+    constexpr auto header = VerifiedHeader.size();
+    constexpr auto trailer = resource_sync::Digest{}.size();
+    if (bytes.size() <= header + trailer || bytes.size() > header + MaxVerified * sizeof(VerifiedFile) + trailer ||
+        (bytes.size() - header - trailer) % sizeof(VerifiedFile) ||
+        !std::ranges::equal(bytes.first(header), VerifiedHeader)) return {};
+    Hash hash;
+    hash.Update(bytes.first(bytes.size() - trailer));
+    if (!std::ranges::equal(bytes.last(trailer), hash.Finish())) return {};
+    VerifiedFiles files((bytes.size() - header - trailer) / sizeof(VerifiedFile));
+    std::memcpy(files.data(), bytes.data() + header, files.size() * sizeof(VerifiedFile));
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        const auto& file = files[i];
+        if (!file.revision.journal || !file.revision.usn || file.stamp.back() != 1 ||
+            (i && !(files[i-1].stamp < file.stamp))) return {};
+    }
+    return files;
+}
+bool Cache::WriteVerified(std::span<const VerifiedFile> files) const {
+    if (files.empty() || files.size() > MaxVerified) return false;
+    std::vector<std::uint8_t> bytes(VerifiedHeader.size() + files.size_bytes());
+    std::memcpy(bytes.data(), VerifiedHeader.data(), VerifiedHeader.size());
+    std::memcpy(bytes.data() + VerifiedHeader.size(), files.data(), files.size_bytes());
+    Hash hash;
+    hash.Update(bytes);
+    const auto checksum = hash.Finish();
+    bytes.insert(bytes.end(), checksum.begin(), checksum.end());
+    DATA_BLOB input{DWORD(bytes.size()), bytes.data()};
+    LocalBlob sealed;
+    return CryptProtectData(&input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &sealed.value) &&
+           sealed.value.cbData <= MaxEnvelope &&
+           WriteIndex(root_, root_ + "/verified.bin", {sealed.value.pbData, sealed.value.cbData});
+}
+bool Cache::DirectPath(const std::string& path) noexcept { return path.size() < MAX_PATH; }
 std::string Cache::EnginePath(const std::string& name, const resource_sync::Entry& expected,
                               std::string verifiedPath, SourceFile& source) const {
-    if (verifiedPath.size() < MAX_PATH) return verifiedPath;
+    if (DirectPath(verifiedPath)) return verifiedPath;
     return Publish(*this, name, expected, {}, &source);
 }
 bool Cache::Store(const std::string& name, const resource_sync::Entry& expected,

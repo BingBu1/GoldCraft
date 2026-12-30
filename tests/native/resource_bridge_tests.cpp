@@ -25,6 +25,8 @@ std::vector<float> file_fractions;
 std::string file_label;
 resource_update::DownloadProgress download;
 client_precache::ManifestProgress manifest;
+std::uint64_t preparing{}, begunConnection{};
+unsigned preparations{};
 std::string scenario;
 resource_lifecycle::Observation observation{7,9,10,1,resource_lifecycle::Completion::returned,true};
 resource_update::Status status;
@@ -138,6 +140,7 @@ std::unique_ptr<Reader> OpenReader(const char*, Search){return fixture::sprite_r
 }
 namespace goldcraft::client_precache {
 bool waiting{};
+std::uint64_t connection_generation() noexcept { return 1; }
 ManifestProgress manifest_progress() noexcept { return fixture::manifest; }
 NativePrecacheProgress native_precache_progress() noexcept { return {}; }
 void advance_native_precache(){fixture::Expect(false,"unexpected native precache slice");}
@@ -159,7 +162,9 @@ namespace goldcraft::resource_update {
 struct Session::Impl {resource_overlay::Snapshot previous;bool transaction{};};
 Session::Session(std::string, std::string, std::string):impl_(std::make_unique<Impl>()){}
 Session::~Session()=default;
-bool Session::Begin(std::uint64_t,std::string,std::vector<Resource> value){fixture::Call("begin-session");impl_->previous=fixture::overlay;impl_->transaction=true;fixture::resources=std::move(value);fixture::status={Phase::checking};fixture::status.total=fixture::resources.size();return true;}
+void Session::Prepare(std::uint64_t connection) noexcept {fixture::preparing=connection;++fixture::preparations;}
+void Session::CancelPreparation() noexcept {fixture::preparing=0;}
+bool Session::Begin(std::uint64_t,std::string,std::vector<Resource> value,std::uint64_t connection){fixture::begunConnection=connection;fixture::Call("begin-session");impl_->previous=fixture::overlay;impl_->transaction=true;fixture::resources=std::move(value);fixture::status={Phase::checking};fixture::status.total=fixture::resources.size();return true;}
 void Session::Pump(){fixture::Call("pump");if(fixture::fail_session){fixture::status.phase=Phase::failed;fixture::status.error="models/test.mdl: unavailable HTTP 503";}else if(fixture::ready){fixture::overlay={"verified",{{"models/csol/buymenu_v10.json","verified-object"}}};fixture::status={Phase::ready,1,0,1,1};}}
 bool Session::Reset(){fixture::Call("reset-session");if(fixture::fail_reset)return false;if(impl_->transaction){fixture::overlay=impl_->previous;impl_->transaction=false;}fixture::status={};return true;}
 bool Session::Commit(){fixture::Call("commit-session");impl_->transaction=false;return true;}
@@ -214,7 +219,7 @@ int main(int argc,char** argv){
             if(name=="disconnect-base"){Expect(paused(),"old disconnected HUD exposed");Expect(NativeInitialize(nullptr,natural)==1,"natural base recovery failed");Expect(!paused(),"natural base recovery stayed paused");}
         }
     }else if(name.starts_with("manifest-progress")){
-        fixture::overlay={"previous",{{"sprites/test.spr","verified-object"}}};
+        if(name.ends_with("-text-cancel")) fixture::overlay={"previous",{{"sprites/test.spr","verified-object"}}};
         base_needed=true;
         fixture::manifest = {1, 128, 512};
         if (name.ends_with("-start-cancel")) fixture::progress_action = "progress-start-cancel";
@@ -223,7 +228,10 @@ int main(int argc,char** argv){
         Expect(fixture::progress_starts == 1 && fixture::progress_steps == 512,
             "partial manifest did not initialize the native progress range");
         Expect(!Has("before") && !Has("pump"), "partial manifest started resource verification");
+        Expect(fixture::preparations == unsigned(!name.ends_with("-text-cancel")),
+               "prepare only an unmounted connection");
         if (name.ends_with("-cancel")) {
+            Expect(!fixture::preparing, "cancel retains a stale preparation");
             Expect(!Has("progress-advance") && !displayed_manifest.connection,
                 "cancelled manifest advanced native progress");
         } else {
@@ -241,9 +249,11 @@ int main(int argc,char** argv){
             Expect(std::count(fixture::calls.begin(), fixture::calls.end(), "progress-advance") == 2,
                 "unchanged manifest progress dispatched a redundant callback");
             Expect(!Has("snapshot-overlay"), "manifest polling copied the previous mounted view");
+            Expect(fixture::preparing == 1 && fixture::preparations == 1, "duplicate or missing preparation");
             fixture::manifest = {};
             Expect(Begin(1, request) == nullptr, "completed manifest could not begin verification");
             Frame(0);
+            Expect(fixture::begunConnection == 1 && profile.manifestReception.calls == 1, "lost connection token");
             Expect(fixture::progress_steps == 1 && fixture::progress_label == "#GameUI_VerifyingResources" && Has("pump"),
                 "completed manifest did not hand off to native verification progress");
         }

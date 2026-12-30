@@ -38,7 +38,7 @@ def prepare(source, out):
         (out / folder).mkdir(parents=True)
     # No original file names, paths or bodies. Keep repeated content, file
     # sizes, distribution and previous overlay hints. The real SHA reader
-    # must read each distinct body on a fresh process.
+    # must read each distinct body before its first verified commit.
     index = bytearray(raw[:4])
     lines = []
     slots = {}
@@ -96,7 +96,8 @@ def compare(before, after, filesystem, corpus, output, rounds=5):
             lines = (output/f'{index}-{which}.log').read_text('utf8').splitlines()
             rows = [json.loads(line) for line in lines if line.startswith('{')]
             assert lines[-1].startswith('PASS replay ') and tuple(row['run'] for row in rows) == keys
-            assert all(row['hashedBytes'] == 0 for row in rows[1:]) and rows[0]['hashedBytes'] > 0
+            assert all(row['hashedBytes'] == 0 for row in rows[1:])
+            assert rows[0]['hashedBytes'] > 0 or rows[0].get('persisted', 0) > 0
             if which == 'candidate':
                 assert all(row['openCalls'] == files for row in rows[:3])
                 assert all(row['openCalls'] == files + min(32, bound) for row in rows[3:])

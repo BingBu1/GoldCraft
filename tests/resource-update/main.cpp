@@ -264,7 +264,8 @@ int Scale(const fsys::path& binary,const fsys::path& base,const std::string& url
             auto name="models/scale"+std::to_string(resources.size())+".mdl";
             write(name,body);resources.push_back({std::move(name),expected});
         }
-        update::Session session((base/"cache").string());
+        // Each size starts with an empty disk history as well as a new session.
+        update::Session session((base/("cache-"+std::to_string(count))).string());
         auto run=[&](const char* label,std::uint64_t bytes){
             const auto until=std::chrono::steady_clock::now()+120s;
             do{
@@ -300,7 +301,18 @@ int Scale(const fsys::path& binary,const fsys::path& base,const std::string& url
 // game-root files already repaired in the content cache, several GAME search
 // paths ahead of the winner, and one Pump per 31 Hz host frame. It measures the
 // updater only; it is not a client, engine or gameplay timing.
-int Join(const fsys::path& binary,const fsys::path& base,const std::string& url,bool replay){
+void Prepare(update::Session& session,std::uint64_t connection){
+    session.Prepare(connection);
+    const auto limit=std::chrono::steady_clock::now()+60s;
+    while(!session.PreparationComplete() && std::chrono::steady_clock::now()<limit)
+        std::this_thread::sleep_for(1ms);
+    Check(session.PreparationComplete(),"catalog locator completed");
+    Check(session.GetStatus().phase==update::Phase::idle && !overlay::HasPaths() &&
+          !session.GetStatus().hashedBytes && !session.GetStatus().profile.openReader.calls,
+          "location preparation has no effect on the engine or admission");
+}
+int Join(const fsys::path& binary,const fsys::path& base,const std::string& url,bool replay,int oneRestart=-1,
+         bool prepare=false){
     unsigned count=3345,wrong=445;constexpr std::size_t bytes=16384;
     fsys::create_directories(base/"game/models");
     FixtureFileSystem fixture;
@@ -344,7 +356,7 @@ int Join(const fsys::path& binary,const fsys::path& base,const std::string& url,
             resources.push_back({std::move(name),expected});
         }
     }
-    update::Session session((base/"cache").string(),{},replay?(base/"cstrike_downloads").string():"");
+    update::Session session((base/"cache").string(),oneRestart>=0?(base/"old").string():"",replay?(base/"cstrike_downloads").string():"");
     if(replay){
         // Wait for asynchronous index discovery without ever reading a body.
         const auto until=std::chrono::steady_clock::now()+5s;
@@ -355,6 +367,7 @@ int Join(const fsys::path& binary,const fsys::path& base,const std::string& url,
         }while(std::chrono::steady_clock::now()<until);
         Check(session.GetStatus().phase==update::Phase::verifying&&session.Reset(),"loaded disk hint");
     }
+    double preparationMs{};
     auto run=[&](const char* label){
         using Clock=std::chrono::steady_clock;
         const auto frame=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0/31.0));
@@ -368,7 +381,7 @@ int Join(const fsys::path& binary,const fsys::path& base,const std::string& url,
             while(Clock::now()<begin+frame)std::this_thread::yield();
         }
         const auto& s=session.GetStatus();
-        Check(s.downloaded==0&&s.checked==count,"join complete without HTTP");
+        Check(s.downloaded==std::size_t(std::max(0,oneRestart))&&s.checked==count,"complete join and expected HTTP count");
         std::vector<std::uint8_t> got;
         for(auto i:{std::size_t{},probe,resources.size()-1}){
             Check(overlay::Read(resources[i].name.c_str(),got),"join consumer reads mounted file");
@@ -379,6 +392,10 @@ int Join(const fsys::path& binary,const fsys::path& base,const std::string& url,
             <<",\"pumpWorkMs\":"<<s.pumpWorkMs<<",\"pumpMaxMs\":"<<s.pumpMaxMs
             <<",\"openCalls\":"<<s.profile.openReader.calls<<",\"openMs\":"<<s.profile.openReader.totalMs
             <<",\"sourceMs\":"<<s.profile.backgroundSource.totalMs
+            <<",\"prepared\":"<<s.prepared<<",\"preparationMs\":"<<preparationMs
+            <<",\"persisted\":"<<s.persisted<<",\"versionMs\":"<<s.profile.version.totalMs
+            <<",\"downloaded\":"<<s.downloaded<<",\"readMs\":"<<s.profile.readAt.totalMs
+            <<",\"hashMs\":"<<s.profile.hashUpdate.totalMs<<",\"readCalls\":"<<s.profile.readAt.calls
             <<",\"cacheOpenCalls\":"<<s.profile.cacheOpen.calls<<",\"cacheOpenMs\":"<<s.profile.cacheOpen.totalMs
             <<",\"mountMs\":"<<s.profile.mount.totalMs<<",\"hashedBytes\":"<<s.hashedBytes
             <<",\"cached\":"<<s.cached<<",\"reused\":"<<s.reused<<",\"leased\":"<<s.leased
@@ -386,6 +403,19 @@ int Join(const fsys::path& binary,const fsys::path& base,const std::string& url,
             <<",\"leaseCheckCalls\":"<<s.profile.leaseCheck.calls<<",\"leaseCheckMs\":"<<s.profile.leaseCheck.totalMs<<"}"<<std::endl;
         Check(session.Commit(),"join commit");
     };
+    if(oneRestart>=0){
+        if(prepare){
+            const auto start=std::chrono::steady_clock::now();
+            Prepare(session,23);
+            preparationMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        }
+        Check(session.Begin(2,url,resources,prepare?23:0),"restart with real disk hints");
+        run("restart");
+        Check(overlay::Capture().paths.size()==wrong,"restart restores all bindings");
+        Check(session.Reset(),"restart reset");
+        std::cout<<"PASS restart "<<checks<<" checks\n";
+        return 0;
+    }
     if(replay){
         for(unsigned i=0;i<3;++i){
             if(i==1)overlay::Clear();
@@ -440,6 +470,11 @@ int Join(const fsys::path& binary,const fsys::path& base,const std::string& url,
 }
 int main(int argc,char** argv){
     static_assert(sizeof(void*)==4);
+    if(argc==6&&(std::string(argv[4])=="restart"||std::string(argv[4])=="prepared")){
+        try{return Join(fsys::absolute(argv[1]),fsys::absolute(argv[2]),argv[3],true,std::stoi(argv[5]),
+                        std::string(argv[4])=="prepared");}
+        catch(const std::exception& error){std::cerr<<"FAIL restart: "<<error.what()<<'\n';return 1;}
+    }
     if(argc==5&&(std::string(argv[4])=="join"||std::string(argv[4])=="replay")){
         try{return Join(fsys::absolute(argv[1]),fsys::absolute(argv[2]),argv[3],std::string(argv[4])=="replay");}
         catch(const std::exception& e){std::cerr<<"FAIL join: "<<e.what()<<'\n';return 1;}
@@ -848,6 +883,173 @@ int main(int argc,char** argv){
                 Check(session.Reset() && EqualVfs(fs,common,bytes),"cancel restores original bindings");
             }
             fsys::copy_file(base/"old.bin",original,fsys::copy_options::overwrite_existing);
+        }else if(mode=="history" || mode=="history-legacy"){
+            const bool legacy=mode=="history-legacy";
+            const std::string common="models/shared.mdl";
+            const std::string other=name.ends_with(".spr")?"sprites/alternate.spr":"models/alternate.mdl";
+            fsys::create_directories(base/"game/models");
+            fsys::copy_file(base/"new.bin",base/"game"/common);
+            if(!name.ends_with(".spr"))fsys::copy_file(base/"third.bin",base/"game"/other);
+            const std::vector<update::Resource> first{{common,next},{name,next}}, second{{common,next},{other,third}};
+            auto admit=[&](const auto& entries,unsigned pass){
+                update::Session fresh(storage.Root(),(base/"old").string());
+                if(pass){
+                    const auto until=std::chrono::steady_clock::now()+5s;
+                    do {
+                        Check(fresh.Begin(1,url,{{common,next}}),"wait for map record");
+                        if(fresh.GetStatus().phase==update::Phase::verifying)break;
+                        std::this_thread::sleep_for(1ms);
+                    }while(std::chrono::steady_clock::now()<until);
+                    Check(fresh.GetStatus().phase==update::Phase::verifying,"received last committed view");
+                }
+                Check(fresh.Begin(2,url,entries),"begin history case");Ready(fresh);
+                const auto& s=fresh.GetStatus();
+                Check(s.checked==2 && !s.downloaded && EqualVfs(fs,common,bytes) &&
+                      EqualVfs(fs,entries.back().name,entries.back().name==name?bytes:newer),
+                      "actual winners visible on each map");
+                if(pass==1)Check(s.persisted==1 && s.hashedBytes==next.size,
+                                 "different PAK range or file requires its own verified digest");
+                if(pass==2)Check(s.persisted==2 && !s.hashedBytes,
+                                 "unchanged map files survive a restart on a different map");
+                if(legacy && pass==2)Check(s.profile.openReader.calls==2 && s.cached==1 && s.leased==1,
+                                          "previous layout needs just one final VFS pass");
+                Check(fresh.Commit(),"commit verified history");
+            };
+            admit(first,0);overlay::Clear();
+            if(!legacy)admit(second,1);
+            const auto before=Disk(base/"cache/verified.bin");
+            admit(first,2);overlay::Clear();
+            Check(before==Disk(base/"cache/verified.bin"),"unchanged history was not rewritten");
+        }else if(mode.starts_with("prepare-")){
+            const auto object=fsys::path(storage.Path(name,next)),original=base/"game"/name;
+            Check(storage.Store(name,next,bytes),"seed content object");
+            {
+                update::Session seed(storage.Root());
+                Check(seed.Begin(1,url,{{name,next}}),"seed override");Ready(seed);
+                Check(seed.GetStatus().cached==1 && seed.Commit(),"publish real verified winner");
+            }
+            overlay::Clear();
+            const auto memo=Disk(base/"cache/verified.bin");
+            update::Session fresh(storage.Root());
+            fresh.Prepare(12);fresh.CancelPreparation();
+            Prepare(fresh,13);
+            Check(EqualVfs(fs,name,old) && Disk(base/"cache/verified.bin")==memo,
+                  "unfinished manifest cannot publish paths or proof");
+            const auto& s=fresh.GetStatus();
+            if(mode=="prepare-cancel")fresh.CancelPreparation();
+            if(mode=="prepare-missing")Check(fsys::remove(object),"prepare released its file");
+            if(mode=="prepare-damaged" || mode=="prepare-original"){
+                const auto saved=fsys::last_write_time(object);
+                fsys::copy_file(base/"old.bin",object,fsys::copy_options::overwrite_existing);
+                fsys::last_write_time(object,saved);
+                if(mode=="prepare-original")
+                    fsys::copy_file(base/"new.bin",original,fsys::copy_options::overwrite_existing);
+            }
+            if(mode=="prepare-manifest")Check(storage.Store(name,third,newer),"seed alternative digest");
+            const bool altered=mode=="prepare-manifest";
+            Check(fresh.Begin(2,url,{{name,altered?third:next}},mode=="prepare-other"?14:13),
+                  "begin after partial manifest");
+            Ready(fresh);
+            const bool available=!altered && mode!="prepare-cancel" && mode!="prepare-other";
+            const bool repaired=mode=="prepare-missing" || mode=="prepare-damaged";
+            Check(s.checked==1 && s.prepared==unsigned(available) && s.downloaded==unsigned(repaired) &&
+                  EqualVfs(fs,name,altered?newer:bytes),"fresh winner verified independently of prior location");
+            if(mode=="prepare-hit")
+                Check(s.cached==1 && s.persisted==1 && s.profile.openReader.calls==1 &&
+                      !s.profile.cacheOpen.calls && !s.hashedBytes,"one final lookup after preparation");
+            if(mode=="prepare-original")
+                Check(!overlay::HasPaths() && s.hashedBytes>=next.size,"bad override yielded to GAME after staging");
+            if(repaired)Check(s.hashedBytes>=next.size && Disk(object)==bytes,"repaired contents read back");
+            Check(fresh.Reset() && !overlay::HasPaths() && Disk(base/"cache/verified.bin")==memo,
+                  "cancelled preparation and admission preserve the committed view");
+            if(mode=="prepare-original")
+                fsys::copy_file(base/"old.bin",original,fsys::copy_options::overwrite_existing);
+        }else if(mode=="versions"){
+            const auto original=base/"game"/name, memo=base/"cache/verified.bin";
+            auto begin=[&](update::Session& fresh) {
+                const auto end=std::chrono::steady_clock::now()+5s;
+                do{
+                    Check(fresh.Begin(1,url,{{name,next}}),"load persisted result");
+                    if(fresh.GetStatus().phase==update::Phase::verifying)return;
+                    std::this_thread::sleep_for(1ms);
+                }while(std::chrono::steady_clock::now()<end);
+                throw std::runtime_error("unbound catalog not loaded");
+            };
+            {
+                update::Session fresh(storage.Root());
+                Check(fresh.Begin(1,url,{{name,next}}),"seed full hash");Ready(fresh);
+                Check(fresh.GetStatus().hashedBytes==next.size && fresh.Commit(),"seed committed winner");
+            }
+            const auto records=storage.ReadVerified();
+            Check(records.size()==1 && records[0].digest==next.sha256 && records[0].revision.usn &&
+                  records[0].revision.journal,"versioned file emitted under this Windows account");
+            const auto sealed=Disk(memo);
+            auto write=[&](const auto& data){
+                std::ofstream out(memo,std::ios::binary|std::ios::trunc);
+                out.write(reinterpret_cast<const char*>(data.data()),data.size());
+                Check(bool(out),"write disposable sidecar fixture");
+            };
+            auto probe=[&](bool reuse){
+                update::Session fresh(storage.Root());
+                begin(fresh);Ready(fresh);
+                const auto& s=fresh.GetStatus();
+                Check(s.checked==1 && s.profile.openReader.calls==1 && s.downloaded==0 &&
+                      s.persisted==unsigned(reuse) && s.hashedBytes==(reuse?0u:next.size) &&
+                      EqualVfs(fs,name,bytes),"restart checks exact VFS identity or hashes the file");
+                Check(fresh.Reset(),"uncommitted proof discarded");
+            };
+            probe(true);
+            for(int i=0;i<6;++i){
+                auto stale=records;
+                if(i==0)++stale[0].revision.usn;
+                if(i==1)++stale[0].revision.journal;
+                if(i==2)++stale[0].stamp[6]; // PAK subrange
+                if(i==3)++stale[0].stamp[10]; // file identifier
+                if(i==4)stale[0].digest=third.sha256;
+                if(i==5)stale.push_back(records.front()); // ambiguous duplicate
+                Check(storage.WriteVerified(stale),"write stale fixture");
+                const auto snapshot=Disk(memo);probe(false);
+                Check(snapshot==Disk(memo),"cancel leaves previous sidecar untouched");
+            }
+            auto damaged=sealed;damaged[damaged.size()/2]^=0x10;write(damaged);probe(false);
+            damaged.resize(17);write(damaged);probe(false);
+            write(sealed);probe(true);
+            const auto saved=fsys::last_write_time(original);
+            fsys::copy_file(base/"old.bin",original,fsys::copy_options::overwrite_existing);
+            fsys::last_write_time(original,saved);
+            {
+                update::Session fresh(storage.Root());begin(fresh);Ready(fresh);
+                const auto& s=fresh.GetStatus();
+                Check(s.hashedBytes>=next.size && s.downloaded==1 && !s.persisted &&
+                      Disk(original)==old && EqualVfs(fs,name,bytes),"restored mtime cannot hide same-size damage");
+                Check(fresh.Reset() && EqualVfs(fs,name,old),"repair can roll back");
+            }
+            Check(Disk(memo)==sealed,"failed consumer cannot publish new repair");
+            fsys::copy_file(base/"new.bin",original,fsys::copy_options::overwrite_existing);
+            fsys::last_write_time(original,saved);
+            probe(false);
+            {
+                update::Session fresh(storage.Root());begin(fresh);Ready(fresh);
+                Check(fresh.GetStatus().hashedBytes==next.size && fresh.Commit(),"same catalog can commit a new file version");
+            }
+            probe(true);
+            Check(Disk(memo)!=sealed,"changed identity persisted");
+            const auto replaced=base/"game"/"replacement.tmp";
+            fsys::copy_file(base/"new.bin",replaced);
+            fsys::last_write_time(replaced,saved);
+            Check(!SameFile(FileInfo(original),FileInfo(replaced)),"distinct file with identical contents");
+            Check(MoveFileExW(replaced.c_str(),original.c_str(),MOVEFILE_REPLACE_EXISTING)!=0,
+                  "replace verified file with a different file ID");
+            probe(false);
+            Check(fsys::remove(memo),"drop optional proof file");
+            fsys::create_directory(memo);
+            {
+                update::Session fresh(storage.Root());begin(fresh);Ready(fresh);
+                Check(fresh.GetStatus().hashedBytes==next.size && !fresh.GetStatus().persisted &&
+                      fresh.Commit(),"unwritable proof path still allows fully verified admission");
+            }
+            Check(fsys::is_directory(memo) && storage.ReadVerified().empty(),"writer never replaces directory");
+            probe(false);
         }else if(mode=="catalog"){
             const auto original=base/"game"/name;
             { std::ofstream f(original,std::ios::binary|std::ios::trunc); f.write(reinterpret_cast<const char*>(bytes.data()),bytes.size()); }
@@ -898,9 +1100,9 @@ int main(int argc,char** argv){
                 Check(s.phase==update::Phase::verifying && fresh.Reset(),"disk hint loaded without a commit");
                 Check(fresh.Begin(5,url,mixed),"restart with mixed bindings");Ready(fresh);
                 Check(s.checked==2 && s.profile.openReader.calls==2 && s.cached==1 && s.leased==1 &&
-                      s.profile.cacheOpen.calls==1 && s.hashedBytes==2ull*next.size &&
+                      s.profile.cacheOpen.calls==1 && s.hashedBytes==0 && s.persisted==2 &&
                       fresh.Changed()==std::vector<std::string>{name} && EqualVfs(fs,name,bytes),
-                      "restart verifies the compact candidate and both final VFS winners");
+                      "restart verifies compact and native winners without reading identical bodies");
                 Check(fresh.Reset() && EqualVfs(fs,name,old),"cancel remount and restore GAME");
                 fsys::copy_file(base/"old.bin",base/"game"/extra,fsys::copy_options::overwrite_existing);
                 Check(storage.Store(extra,next,bytes) && fresh.Begin(6,url,mixed),"same-size damage after restart");Ready(fresh);

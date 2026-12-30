@@ -66,12 +66,12 @@ unsigned loading_total{}, loading_completed{};
 // A native reconnect can reuse the same dialog after retiring the session.
 // Keep its last layout until the next owned progress update closes it.
 resource_update::DownloadProgress loading_file;
-std::chrono::steady_clock::time_point next_loading_update{};
+std::chrono::steady_clock::time_point next_loading_update{}, manifest_started{};
 resource_overlay::Snapshot base_previous;
 DWORD thread{};
 std::uint64_t frames{};
 struct Profile {
-    resource_timing::Counter pauseOwners, rendererValidate, rendererRelease, retire, reload;
+    resource_timing::Counter manifestReception, pauseOwners, rendererValidate, rendererRelease, retire, reload;
     resource_timing::Counter hudPrepare, hudRebuild, hudCommit, csolRebuild, nativeResume, nativeFiles, nativePrecache, nativeRegister;
 } profile;
 using resource_timing::Measure;
@@ -241,6 +241,9 @@ const char* Begin(std::uint64_t value, const std::vector<resource_update::Resour
     try { incoming = resources; }
     catch (...) { return "Cannot retain resource update manifest"; }
     profile = {};
+    if (displayed_manifest.connection && displayed_manifest.connection == client_precache::connection_generation())
+        profile.manifestReception.Add(std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - manifest_started).count());
     generation = value; initial = observed.initial_vidinit; epoch = observed.clear_epoch;
     loading_phase = resource_update::Phase::idle;
     loading_total = loading_completed = 0; next_loading_update = {};
@@ -253,6 +256,7 @@ void Cancel() {
     // query native arrays, or call GL here; the abandoned callback may be live.
     verified_download = false;
     loading_dispatch = false;
+    if (session) session->CancelPreparation();
     displayed_manifest = {};
     displayed_precache = {};
     abort_pending = abort_queued = false;
@@ -371,6 +375,8 @@ void UpdateManifestLoadingProgress() {
     // Update the existing dialog only from the client frame, after parsing.
     // Each GameUI callback can retire or replace the connection.
     if (new_connection) {
+        manifest_started = now;
+        if (session && !resource_overlay::HasPaths()) session->Prepare(progress.connection);
         loading_dispatch = true;
         loading_start("GoldCraftResources", int(progress.total));
         loading_dispatch = false;
@@ -529,7 +535,8 @@ void Pump() {
         if (!PauseOwners()) { Fail(owner_error.data()); return; }
         const auto length = strnlen(resource_url, 128);
         if (!length || length == 128) { Fail("Missing server HTTP resource URL"); return; }
-        if (!session->Begin(generation, std::string(resource_url, length), std::move(incoming))) {
+        if (!session->Begin(generation, std::string(resource_url, length), std::move(incoming),
+                            client_precache::connection_generation())) {
             Fail(session->GetStatus().error.c_str()); return;
         }
         stage = Stage::checking;
@@ -651,6 +658,7 @@ void write_status(std::ostream& out) {
             << ",\"totalMs\":" << value.totalMs << ",\"maxMs\":" << value.maxMs << '}';
     };
     out << ",\"profile\":{\"inclusive\":true";
+    counter("manifestReception", profile.manifestReception);
     counter("pauseOwners", profile.pauseOwners);
     counter("rendererValidate", profile.rendererValidate);
     counter("rendererRelease", profile.rendererRelease);
@@ -679,6 +687,7 @@ void write_status(std::ostream& out) {
         counter("mount", p.mount);
         counter("leaseOpen", p.leaseOpen);
         counter("leaseCheck", p.leaseCheck);
+        counter("fileVersion", p.version);
     }
     out << '}';
     if (session) {
@@ -688,6 +697,7 @@ void write_status(std::ostream& out) {
             << ",\"cached\":" << status.cached << ",\"current\":" << std::quoted(status.current)
             << ",\"hashedBytes\":" << status.hashedBytes << ",\"pumps\":" << status.pumps
             << ",\"reused\":" << status.reused << ",\"leased\":" << status.leased
+            << ",\"persisted\":" << status.persisted << ",\"prepared\":" << status.prepared
             << ",\"elapsedMs\":" << status.elapsedMs << ",\"pumpMaxMs\":" << status.pumpMaxMs
             << ",\"pumpWorkMs\":" << status.pumpWorkMs
             << ",\"sessionError\":" << std::quoted(status.error);

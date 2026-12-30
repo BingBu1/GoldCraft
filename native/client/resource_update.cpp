@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <iterator>
 #include <map>
 #include <atomic>
 #include <condition_variable>
@@ -32,7 +33,8 @@ constexpr std::size_t InFlight = 32;
 using CatalogBytes = std::vector<std::uint8_t>;
 using CatalogView = std::shared_ptr<const CatalogBytes>;
 using ResourceIndex = std::map<std::string, std::size_t>;
-enum class Probe : std::uint8_t { preliminary, finalOnly, inherited, cached };
+enum class Probe : std::uint8_t { preliminary, finalOnly, inherited, cached, prepared };
+bool Tentative(Probe probe) { return probe == Probe::inherited || probe == Probe::prepared; }
 constexpr std::array<std::uint8_t, 4> CatalogHeader{'G','C','I',2};
 // Previous overlay flag, name length, name, size and full digest. Never persist a path.
 constexpr std::size_t RecordOverhead = 2 + 4 + resource_sync::Digest{}.size();
@@ -70,6 +72,19 @@ std::shared_ptr<CatalogBytes> EncodeCatalog(const ResourceIndex& index, const st
     }
     return bytes;
 }
+using ProofBatch = std::shared_ptr<resource_cache::VerifiedFiles>;
+// Written by the existing catalog worker, consumed once on the client frame.
+// Paths describe candidates, never proof. The worker releases each lease
+// before making a path available so a stalled server cannot tie up files.
+struct Preparation {
+    explicit Preparation(std::uint64_t value) : connection(value) {}
+    const std::uint64_t connection;
+    std::atomic<bool> cancelled{}, done{};
+    std::mutex mutex;
+    CatalogView view;
+    resource_overlay::Paths paths;
+};
+using PreparationPtr = std::shared_ptr<Preparation>;
 class ManifestCatalog {
 public:
     explicit ManifestCatalog(const resource_cache::Cache& cache) : cache_(cache), thread_([this] { Run(); }) {}
@@ -78,15 +93,23 @@ public:
         wake_.notify_one();
         thread_.join();
     }
+    void Request(const PreparationPtr& request) {
+        { std::lock_guard lock(mutex_); requested_ = request; }
+        wake_.notify_one();
+    }
     // Merge once. A missing previous overlay means a reconnect can benefit
     // from checking the old overrides before the complete final VFS pass.
     bool Plan(const CatalogView& view, const ResourceIndex& index, const resource_overlay::Paths& bindings,
-              std::vector<Probe>& deferred) {
+              std::vector<Probe>& deferred, const PreparationPtr& request, resource_overlay::Paths& candidates) {
         CatalogView previous;
         bool committed;
         { std::lock_guard lock(mutex_); previous = current_; committed = committed_; }
         if (!previous) return false;
         if (*previous == *view) return true;
+        if (request) {
+            std::lock_guard lock(request->mutex);
+            if (request->view == previous) candidates.swap(request->paths);
+        }
         constexpr auto header = CatalogHeader.size();
         auto old = std::span(*previous).subspan(header), wanted = std::span(*view).subspan(header);
         deferred.resize(index.size());
@@ -107,7 +130,7 @@ public:
                     if (!bindings.contains(name)) {
                         if (candidate.front()) {
                             missingBinding = true;
-                            deferred[i] = Probe::cached;
+                            deferred[i] = candidates.contains(name) ? Probe::prepared : Probe::cached;
                         } else deferred[i] = Probe::finalOnly;
                     } else if (committed && candidate.front()) deferred[i] = Probe::inherited;
                 }
@@ -117,14 +140,62 @@ public:
         if (!committed && !missingBinding) deferred.clear();
         return !missingBinding && matches == index.size();
     }
-    void Commit(const CatalogView& view) {
+    bool Verified(const resource_cache::SourceFile::Stamp& stamp,
+                  const resource_cache::SourceFile::Revision& revision,
+                  const resource_sync::Digest& digest) {
+        std::lock_guard lock(mutex_);
+        if (!verified_) return false;
+        const auto row = std::ranges::lower_bound(*verified_, stamp, {}, &resource_cache::VerifiedFile::stamp);
+        return row != verified_->end() && row->stamp == stamp && row->revision == revision && row->digest == digest;
+    }
+    void Commit(const CatalogView& view, ProofBatch files) {
         std::lock_guard lock(mutex_);
         committed_ = true;
-        if (current_ && *current_ == *view) return;
-        current_ = pending_ = view;
+        if (!current_ || *current_ != *view) current_ = pending_ = view;
+        // Even with an unchanged manifest, a repaired file gets a new identity.
+        pendingFiles_ = std::move(files);
         wake_.notify_one();
     }
 private:
+    void Locate(const PreparationPtr& request, const CatalogView& snapshot) {
+        if (!snapshot || !verified_ || verified_->empty() || request->cancelled) return;
+        {
+            std::lock_guard lock(request->mutex);
+            request->view = snapshot;
+        }
+        // GCI2 is only a layout hint. Never read a path from it, promote
+        // long legacy paths, hash bodies, or publish anything here.
+        using Layout = resource_cache::Cache::Layout;
+        auto tail = std::span(*snapshot).subspan(CatalogHeader.size());
+        while (!tail.empty() && !request->cancelled) {
+            const auto record = tail.first(RecordOverhead + tail[1]);
+            tail = tail.subspan(record.size());
+            if (!record.front()) continue;
+            std::string name(reinterpret_cast<const char*>(record.data()+2), record[1]);
+            if (!resource_overlay::SafeName(name)) continue;
+            resource_sync::Entry expected{};
+            expected.required = true;
+            const auto identity = record.subspan(2 + name.size());
+            for (unsigned i = 0; i != 4; ++i) expected.size |= std::uint32_t(identity[i]) << (8*i);
+            if (!expected.size || expected.size > resource_sync::max_file_size) continue;
+            std::ranges::copy(identity.subspan(4), expected.sha256.begin());
+            for (const auto layout : {Layout::shortName, Layout::nestedSha, Layout::flatSha}) {
+                if (request->cancelled) return;
+                if (layout != Layout::shortName && cache_.PreviousRoot() == cache_.Root()) break;
+                std::string path;
+                auto file = cache_.Open(name, expected, layout, path);
+                if (!file) continue;
+                // A changed/colliding object needs the complete normal probe.
+                const auto revision = file->Change();
+                if (!revision.usn || !resource_cache::Cache::DirectPath(path) ||
+                    !Verified(file->Identity(), revision, expected.sha256) || !file->Unchanged()) break;
+                file.reset();
+                std::lock_guard lock(request->mutex);
+                if (!request->cancelled) request->paths.emplace(std::move(name), std::move(path));
+                break;
+            }
+        }
+    }
     void Run() {
         CatalogView initial;
         try {
@@ -132,22 +203,62 @@ private:
             if (ValidCatalog(bytes)) initial = std::make_shared<CatalogBytes>(std::move(bytes));
         }
         catch (const std::exception&) { /* A missing hint selects ordinary verification. */ }
+        ProofBatch previous;
+        try { previous = std::make_shared<resource_cache::VerifiedFiles>(cache_.ReadVerified()); }
+        catch (const std::exception&) { /* No memo. Read and hash the leased body instead. */ }
         std::unique_lock lock(mutex_);
         if (!current_) current_ = std::move(initial);
+        verified_ = previous;
         for (;;) {
-            wake_.wait(lock, [&] { return stopping_ || pending_; });
-            if (!pending_) return;
+            wake_.wait(lock, [&] { return stopping_ || pending_ || pendingFiles_ || requested_; });
+            if (!pending_ && !pendingFiles_) {
+                if (stopping_) return;
+                auto request = std::move(requested_);
+                const auto snapshot = current_;
+                lock.unlock();
+                try { Locate(request, snapshot); }
+                catch (...) { /* Ordinary verification handles every missing hint. */ }
+                request->done.store(true, std::memory_order_release);
+                request.reset();
+                lock.lock();
+                continue;
+            }
             auto view = std::move(pending_);
+            auto files = std::move(pendingFiles_);
             lock.unlock();
-            try { cache_.WriteCatalog(*view); }
-            catch (const std::exception&) { /* Contents are always verified independently. */ }
+            try { if (view) cache_.WriteCatalog(*view); }
+            catch (const std::exception&) { /* The layout hint is optional. */ }
+            try {
+                if (files) {
+                    std::erase_if(*files, [](const auto& file) { return !file.revision.usn; });
+                    std::ranges::sort(*files, {}, &resource_cache::VerifiedFile::stamp);
+                    files->erase(std::unique(files->begin(), files->end()), files->end());
+                    // Keep committed winners from other maps as long as the
+                    // combined history fits. A newer revision always wins an
+                    // equal stamp. At capacity retain just the current view.
+                    if (previous && !files->empty() && *files != *previous &&
+                        files->size() < resource_cache::MaxVerified) {
+                        resource_cache::VerifiedFiles combined;
+                        combined.reserve(files->size() + previous->size());
+                        std::ranges::set_union(*files, *previous, std::back_inserter(combined), {},
+                            &resource_cache::VerifiedFile::stamp, &resource_cache::VerifiedFile::stamp);
+                        if (combined.size() <= resource_cache::MaxVerified) *files = std::move(combined);
+                    }
+                    // Repeated admissions of the same view need no disk write.
+                    if ((!previous || *files != *previous) && cache_.WriteVerified(*files))
+                        previous = std::move(files);
+                }
+            } catch (const std::exception&) { /* Never fail admission over a performance hint. */ }
             lock.lock();
+            verified_ = previous;
         }
     }
     const resource_cache::Cache& cache_;
     std::mutex mutex_;
     std::condition_variable wake_;
     CatalogView current_, pending_;
+    ProofBatch verified_, pendingFiles_;
+    PreparationPtr requested_;
     bool stopping_{}, committed_{};
     std::thread thread_;
 };
@@ -166,11 +277,12 @@ public:
         resource_sync::Digest digest{};
         std::uint32_t size{};
         std::uint64_t bytes{};
-        bool success{}, reused{}, leased{}, compactOnly{};
+        resource_cache::SourceFile::Revision revision{};
+        bool success{}, reused{}, leased{}, hinted{}, persisted{};
         Profile profile;
         std::atomic<bool> cancelled{}, done{};
     };
-    HashPool() {
+    explicit HashPool(ManifestCatalog& catalog) : catalog_(catalog) {
         const auto workers = std::clamp(std::thread::hardware_concurrency() / 2, 4u, 8u);
         for (unsigned i = 0; i < workers; ++i) threads_.emplace_back([this](std::stop_token stop) { Run(stop); });
     }
@@ -198,10 +310,10 @@ public:
     std::shared_ptr<Job> SubmitCache(const resource_cache::Cache& cache, const std::string& name,
                                      const resource_sync::Entry& expected,
                                      std::unique_ptr<resource_cache::PendingSource> underlying,
-                                     bool compactOnly = false) {
+                                     bool hinted = false) {
         auto job = std::make_shared<Job>();
         job->pending = std::move(underlying);
-        job->compactOnly = compactOnly;
+        job->hinted = hinted;
         job->cache = &cache; job->name = name; job->expected = expected; job->size = expected.size;
         std::lock_guard lock(mutex_);
         objects_.push_back(job); ready_.notify_one(); return job;
@@ -245,14 +357,22 @@ private:
                 job.success = false;
                 return false;
             };
-            // A previous binding is a hint, never a file path or proof. Rebuild
-            // the compact name from this manifest and verify the complete body
-            // before staging. A miss returns to the engine's normal search.
-            if (job.compactOnly) {
-                job.source = Measure(job.profile.cacheOpen, [&] {
-                    return job.cache->Open(job.name, job.expected, Layout::shortName, job.cachePath);
-                });
-                matches();
+            // GCI2 records only that an override was used. Reconstruct
+            // candidates from this manifest, never from a persisted path.
+            // Older installations can have most bytes under objects/SHA/name.
+            if (job.hinted) {
+                for (auto layout : {Layout::shortName, Layout::nestedSha, Layout::flatSha}) {
+                    if (layout != Layout::shortName && job.cache->PreviousRoot() == job.cache->Root()) break;
+                    if (job.cancelled || stop.stop_requested()) return;
+                    job.source = Measure(job.profile.cacheOpen, [&] {
+                        return job.cache->Open(job.name, job.expected, layout, job.cachePath);
+                    });
+                    if (matches()) {
+                        if (layout != Layout::shortName)
+                            job.cachePath = job.cache->EnginePath(job.name, job.expected, std::move(job.cachePath), *job.source);
+                        break;
+                    }
+                }
                 return;
             }
             // A different server may want the original GAME/PAK that a prior
@@ -297,14 +417,23 @@ private:
     }
     void VerifySource(Job& job, std::span<std::uint8_t> buffer, std::stop_token stop, bool useDigestCache) {
         if (!job.source || job.cancelled || stop.stop_requested()) return;
-        job.reused = false;
+        job.reused = job.persisted = false;
+        job.revision = {};
         const auto stamp = job.source->Identity();
         useDigestCache = useDigestCache && job.source->HasStableIdentity();
         if (useDigestCache) {
             std::lock_guard lock(mutex_);
             if (const auto found = digests_.find(stamp); found != digests_.end()) {
-                job.digest = found->second;
+                job.digest = found->second.digest;
+                job.revision = found->second.revision;
                 job.reused = true;
+            }
+        }
+        if (!job.reused && job.source->HasStableIdentity()) {
+            job.revision = Measure(job.profile.version, [&] { return job.source->Change(); });
+            if (useDigestCache && job.revision.usn && catalog_.Verified(stamp, job.revision, job.expected.sha256)) {
+                job.digest = job.expected.sha256;
+                job.reused = job.persisted = true;
             }
         }
         std::uint32_t offset = 0;
@@ -324,10 +453,10 @@ private:
         }
         job.success = !job.cancelled && !stop.stop_requested() &&
             (job.reused || offset == job.size) && Measure(job.profile.unchanged, [&] { return job.source->Unchanged(); });
-        if (job.success && useDigestCache && !job.reused) {
+        if (job.success && useDigestCache && (!job.reused || job.persisted)) {
             std::lock_guard lock(mutex_);
             if (digests_.size() >= 32768) digests_.clear();
-            digests_[stamp] = job.digest;
+            digests_[stamp] = {job.digest, job.revision};
         }
     }
     void Run(std::stop_token stop) {
@@ -356,7 +485,12 @@ private:
     std::condition_variable finished_;
     std::uint64_t completions_{};
     std::deque<std::shared_ptr<Job>> identities_, objects_;
-    std::map<resource_cache::SourceFile::Stamp, resource_sync::Digest> digests_;
+    struct DigestRecord {
+        resource_sync::Digest digest;
+        resource_cache::SourceFile::Revision revision;
+    };
+    ManifestCatalog& catalog_;
+    std::map<resource_cache::SourceFile::Stamp, DigestRecord> digests_;
     std::vector<std::jthread> threads_;
 };
 std::string Lower(std::string value) {
@@ -377,6 +511,7 @@ std::string UrlPath(const std::string& name) {
 struct Session::Impl {
     resource_cache::Cache cache;
     ManifestCatalog catalog{cache};
+    PreparationPtr preparation;
     std::shared_ptr<CatalogBytes> manifest;
     std::vector<std::uint32_t> bindingFlags;
     bool checkingCurrentView{};
@@ -395,7 +530,8 @@ struct Session::Impl {
     Clock::time_point started{};
     std::string url;
     std::size_t cursor{}, nextPending{};
-    HashPool hashes;
+    ProofBatch verified;
+    HashPool hashes{catalog};
     HashPool::MountJobs mountJobs{};
     std::shared_ptr<resource_overlay::MountPlan> mountPlan;
     Clock::time_point mountStarted{};
@@ -426,6 +562,7 @@ struct Session::Impl {
         transaction = remounted = false; previous = {}; return true;
     }
     bool Reset() {
+        if (preparation) { preparation->cancelled = true; preparation.reset(); }
         worker.Cancel(); active.clear(); pending.clear(); mounted.clear(); ResetReader();
         if (!Rollback()) {
             status.phase = Phase::failed;
@@ -433,7 +570,7 @@ struct Session::Impl {
             return false;
         }
         resources.clear(); status = {}; cursor = nextPending = carried = 0; url.clear();
-        changed.clear(); manifest.reset(); bindingFlags.clear(); checkingCurrentView = false;
+        changed.clear(); manifest.reset(); verified.reset(); bindingFlags.clear(); checkingCurrentView = false;
         deferred.clear(); repairDeferred = retryBindings = false; return true;
     }
     void Fail(std::string reason) {
@@ -458,9 +595,9 @@ struct Session::Impl {
         if (status.phase == Phase::verifying) {
             if (deferred.empty() || deferred[index] == Probe::preliminary)
                 throw std::runtime_error("Final VFS body differs from manifest: " + resource.name);
-            if (!cached && deferred[index] == Probe::inherited) {
+            if (!cached && Tentative(deferred[index])) {
                 mounted.erase(resource.name);
-                --carried;
+                if (deferred[index] == Probe::inherited) --carried;
             }
             // This is the first actual lookup of this name. Repair all such
             // misses together, then resolve the entire replacement view once.
@@ -469,7 +606,8 @@ struct Session::Impl {
         if (cached) { pending.push_back(index); status.queued = pending.size(); ++status.checked; return; }
         changed.push_back(resource.name);
         std::unique_ptr<resource_cache::PendingSource> underlying;
-        if (!previous.paths.empty() && previous.paths.contains(Lower(resource.name)))
+        if ((status.phase == Phase::verifying && deferred[index] == Probe::prepared) ||
+            (!previous.paths.empty() && previous.paths.contains(Lower(resource.name))))
             underlying = OpenSource(resource, resource_overlay::Search::underlying);
         checking.push_back({index, true, Measure(status.profile.submitHash,
             [&] { return hashes.SubmitCache(cache, resource.name, resource.expected, std::move(underlying)); })});
@@ -485,19 +623,33 @@ struct Session::Impl {
                 status.profile.leaseOpen.Merge(item.job->profile.leaseOpen);
                 status.profile.leaseCheck.Merge(item.job->profile.leaseCheck);
                 status.profile.cacheOpen.Merge(item.job->profile.cacheOpen);
+                status.profile.version.Merge(item.job->profile.version);
                 status.profile.readAt.Merge(item.job->profile.readAt);
                 status.profile.hashUpdate.Merge(item.job->profile.hashUpdate);
                 status.profile.hashFinish.Merge(item.job->profile.hashFinish);
                 status.profile.unchanged.Merge(item.job->profile.unchanged);
                 if (item.job->reused) ++status.reused;
                 if (!item.job->success || item.job->digest != resource.expected.sha256) {
-                    if (item.job->compactOnly) lookupRetries.push_back(item.index);
+                    if (item.job->hinted) lookupRetries.push_back(item.index);
                     else Mismatch(item.index, item.cache);
                     continue;
                 }
+                if (item.job->persisted) ++status.persisted;
+                if (!item.cache && status.phase == Phase::verifying && !deferred.empty() &&
+                    deferred[item.index] == Probe::prepared) {
+                    // Only the final, newly leased VFS winner can earn this hit.
+                    changed.push_back(resource.name);
+                    ++status.cached;
+                }
+                // A successful lease comparison keeps the very same proof.
+                // Any other final winner replaces the provisional candidate.
+                if (!item.job->leased) {
+                    auto& file = (*verified)[item.index];
+                    file = {item.job->source->Identity(), item.job->revision, item.job->digest};
+                }
                 if (item.cache && !item.job->cachePath.empty()) {
                     mounted[resource.name] = std::move(item.job->cachePath);
-                    if (item.job->compactOnly) {
+                    if (item.job->hinted) {
                         changed.push_back(resource.name);
                         leases[item.index] = std::move(item.job->source);
                     }
@@ -528,7 +680,7 @@ struct Session::Impl {
                         ++cursor;
                         continue;
                     }
-                    if (retryBindings ? probe != Probe::inherited : probe != Probe::preliminary) {
+                    if (retryBindings ? !Tentative(probe) : probe != Probe::preliminary) {
                         ++cursor;
                         continue;
                     }
@@ -589,17 +741,16 @@ struct Session::Impl {
                 valid &= job->success;
             }
             if (!valid) {
-                // A previously mounted file may have vanished. No new view has
-                // been published. Probe inherited names once through normal
-                // GAME/cache/HTTP resolution, leaving other completed work intact.
-                if (std::ranges::find(deferred, Probe::inherited) == deferred.end())
+                // A provisional file may have vanished before the mount.
+                // Retry these names once through normal GAME/cache/HTTP.
+                if (std::ranges::none_of(deferred, Tentative))
                     throw std::runtime_error("Resource overlay requires a regular file");
                 mountJobs = {};
                 mountPlan.reset();
                 for (std::size_t i = 0; i < deferred.size(); ++i) {
-                    if (deferred[i] != Probe::inherited) continue;
+                    if (!Tentative(deferred[i])) continue;
                     mounted.erase(resources[i].name);
-                    --carried;
+                    if (deferred[i] == Probe::inherited) --carried;
                 }
                 retryBindings = true;
                 cursor = 0;
@@ -647,7 +798,7 @@ struct Session::Impl {
                 // the final resolver observes different bytes, fail closed.
                 std::replace(deferred.begin(), deferred.end(), Probe::cached, Probe::preliminary);
                 if (retryBindings)
-                    std::replace(deferred.begin(), deferred.end(), Probe::inherited, Probe::preliminary);
+                    std::replace_if(deferred.begin(), deferred.end(), Tentative, Probe::preliminary);
                 retryBindings = false;
                 if (status.phase == Phase::verifying && !repairDeferred) {
                     // Closing several thousand Win32 handles in one callback
@@ -672,7 +823,7 @@ struct Session::Impl {
             if (nextPending != pending.size() || !active.empty()) return;
             // Every binding was inherited from the mount that is still active,
             // and none was dropped: the first pass already read the final view.
-            const bool retained = carried == mounted.size() && mounted.size() == previous.paths.size();
+            const bool retained = !remounted && carried == mounted.size() && mounted.size() == previous.paths.size();
             if (!retained && mounted.empty()) {
                 remounted = true;
                 Measure(status.profile.mount, [] { resource_overlay::Clear(); });
@@ -696,7 +847,7 @@ bool Session::Commit() {
     // Only the committed view can become a hint for another process.
     for (std::size_t i = 0; i < impl_->resources.size(); ++i)
         (*impl_->manifest)[impl_->bindingFlags[i]] = impl_->mounted.contains(impl_->resources[i].name);
-    impl_->catalog.Commit(impl_->manifest);
+    impl_->catalog.Commit(impl_->manifest, std::move(impl_->verified));
     impl_->transaction = impl_->remounted = false; impl_->previous = {}; return true;
 }
 const Status& Session::GetStatus() const { return impl_->status; }
@@ -707,7 +858,27 @@ DownloadProgress Session::GetDownloadProgress() const noexcept {
 }
 const std::vector<Resource>& Session::Resources() const { return impl_->resources; }
 const std::vector<std::string>& Session::Changed() const { return impl_->changed; }
-bool Session::Begin(std::uint64_t generation, std::string url, std::vector<Resource> incoming) {
+void Session::Prepare(std::uint64_t connection) noexcept {
+    if (!connection || impl_->transaction) return;
+    CancelPreparation();
+    try {
+        auto request = std::make_shared<Preparation>(connection);
+        impl_->catalog.Request(request);
+        impl_->preparation = std::move(request);
+    } catch (...) { /* Optional hint. The completed manifest is sufficient. */ }
+}
+bool Session::PreparationComplete() const noexcept {
+    const auto& request = impl_->preparation;
+    return request && !request->cancelled && request->done.load(std::memory_order_acquire);
+}
+void Session::CancelPreparation() noexcept {
+    // Also called inside CL_ClearState. Only set the flag in that context.
+    if (impl_->preparation) impl_->preparation->cancelled.store(true, std::memory_order_release);
+}
+bool Session::Begin(std::uint64_t generation, std::string url, std::vector<Resource> incoming,
+                    std::uint64_t connection) {
+    auto request = std::move(impl_->preparation);
+    if (request && (request->cancelled.exchange(true) || request->connection != connection)) request.reset();
     if (!impl_->Reset()) return false;
     try {
         impl_->previous = resource_overlay::Capture(); impl_->transaction = true;
@@ -730,19 +901,28 @@ bool Session::Begin(std::uint64_t generation, std::string url, std::vector<Resou
         for (const auto& [name, path] : impl_->previous.paths)
             if (!unique.contains(name)) impl_->changed.push_back(name);
         impl_->leases.resize(impl_->resources.size());
+        impl_->verified = std::make_shared<resource_cache::VerifiedFiles>(impl_->resources.size());
         impl_->url = std::move(url); impl_->status.total = impl_->resources.size();
         impl_->started = Clock::now();
         impl_->manifest = EncodeCatalog(unique, impl_->resources, impl_->bindingFlags);
-        const bool covered = impl_->catalog.Plan(impl_->manifest, unique, impl_->previous.paths, impl_->deferred);
+        resource_overlay::Paths candidates;
+        const bool covered = impl_->catalog.Plan(impl_->manifest, unique, impl_->previous.paths,
+                                                 impl_->deferred, request, candidates);
         impl_->checkingCurrentView = impl_->changed.empty() && covered;
         if (impl_->checkingCurrentView) impl_->deferred.clear();
         // Carry only the path, never a verification result. Stage checks the
         // candidate paths and the final pass still resolves every VFS winner.
         for (std::size_t i = 0; i < impl_->deferred.size(); ++i) {
-            if (impl_->deferred[i] != Probe::inherited) continue;
+            const auto probe = impl_->deferred[i];
+            if (!Tentative(probe)) continue;
             const auto& name = impl_->resources[i].name;
-            impl_->mounted.emplace(name, impl_->previous.paths.at(Lower(name)));
-            ++impl_->carried;
+            if (probe == Probe::prepared) {
+                impl_->mounted.emplace(name, std::move(candidates.at(Lower(name))));
+                ++impl_->status.prepared;
+            } else {
+                impl_->mounted.emplace(name, impl_->previous.paths.at(Lower(name)));
+                ++impl_->carried;
+            }
         }
         impl_->status.phase = impl_->checkingCurrentView ? Phase::verifying : Phase::checking;
         return true;
