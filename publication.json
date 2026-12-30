@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "docs/release-20261230-r16b.md",
+    "tools/rooms/restart_update.py",
     "docs/release-20261230-watergun.md",
     "tools/rooms/warehouse_update.py",
     "tools/rooms/watergun_update.py",

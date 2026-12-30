@@ -159,7 +159,10 @@ def seal_payload(args, files, build, doc, sources, changes, base, version, ui, *
              here/'soul_update.py', ROOT/'tools/client-launcher/managed_release.py', ROOT/'tools/coin-store/schema.py',
              ROOT/'native/csol/server/persistence/sql/002_coin_debit.sql']
     tools.extend(extra_tools)
-    core, = [row['sha256'] for path, row in installed.items() if path.endswith('/GoldCraft.dll')]
+    # A plug-in delta retains the old blob as a rollback prerequisite.
+    # Its receipt must identify the replacement, never the retired blob.
+    core, = ([installed[path]['sha256'] for path in changes if path.endswith('/GoldCraft.dll')] or
+             [row['sha256'] for path, row in installed.items() if path.endswith('/GoldCraft.dll')])
     receipt = dict(verified=True, release=version.name, previous=oneclick.SERVER, previousManifest=version.previous,
                    source=args.source, sequence=version.sequence, files=len(rows), unique=len(sources), changes=changes,
                    baseline=len(doc['requiredBaseline']), server=server, host=version.accepted['RoomHost.exe'],
