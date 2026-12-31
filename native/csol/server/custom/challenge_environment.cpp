@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "challenge_environment.h"
+#include "../scenario/special/raid.h"
+#include "../scenario/core/scenario_message_scope.h"
 #include "../weapons/guest_cof_light_equipment.hpp"
 #include "../../../guest/cof/light_equipment.hpp"
 #include "../../scenario/custom/night_flashlight.hpp"
@@ -122,9 +124,33 @@ bool CCSOLChallengeEnvironment::Update(const Runtime& runtime, std::uint64_t cha
     }
     if (known_ && snapshot_.view == *value) return true;
     snapshot_.view = *value; known_ = true;
+    csol::raid::RefreshLights(nullptr);
     return Publish(runtime, nullptr);
 }
-bool CCSOLChallengeEnvironment::Publish(const Runtime& runtime, CBasePlayer* player)
+bool CCSOLChallengeEnvironment::Purifier(const Runtime& runtime, CBasePlayer& player, bool inside)
+{
+    if (busy_ || revoked_ || !known_ || !lights_ || !runtime || csol::scenario::g_scenarioMessageOpen ||
+        runtime_.lock() != runtime ||
+        !Current(runtime, runtime->Generation()) || revision_ == UINT32_MAX) return false;
+    goldcraft::MapLightStyleStatus style;
+    if (!lights_->Status(style) || !style.known) return false;
+    if (inside && (!lightOwner_ || style.owner != lightOwner_ || !style.applied ||
+        night_.phase != csol::scenario::custom::Phase::Night)) return false;
+    Busy busy(busy_);
+    const EHANDLE recipient(&player);
+    csol::scenario::ScenarioMessageScope scope;
+    // ReHLDS PF_lightstyle_I writes svc_lightstyle, style index, pattern.
+    // Only this viewer gets daylight. The map still owns the fade.
+    constexpr int lightStyle = 12;
+    const char current[] = {style.level, 0};
+    MESSAGE_BEGIN(MSG_ONE, lightStyle, nullptr, player.pev);
+    WRITE_BYTE(0);
+    WRITE_STRING(inside ? "m" : style.applied ? current : style.baseline);
+    MESSAGE_END();
+    return !revoked_ && recipient.Get<CBasePlayer>() == &player && !player.has_disconnected &&
+        Publish(runtime, &player, inside);
+}
+bool CCSOLChallengeEnvironment::Publish(const Runtime& runtime, CBasePlayer* player, bool inside)
 {
     namespace custom = csol::scenario::custom;
     if (revoked_ || !known_ || runtime_.lock() != runtime || revision_ == UINT32_MAX) return false;
@@ -136,7 +162,9 @@ bool CCSOLChallengeEnvironment::Publish(const Runtime& runtime, CBasePlayer* pla
     if (player && (player->has_disconnected || !player->pev ||
         (player->pev->flags & (FL_FAKECLIENT | FL_KILLME | FL_DORMANT)))) return true;
     snapshot_.revision = ++revision_;
-    const auto bytes = custom::EncodeEnvironment(snapshot_);
+    auto display = snapshot_;
+    if (inside) display.view = {true, false, 'm'};
+    const auto bytes = custom::EncodeEnvironment(display);
     if (!bytes) return false;
     if (player) MESSAGE_BEGIN(MSG_ONE, message_, nullptr, player->pev);
     else MESSAGE_BEGIN(MSG_ALL, message_);
@@ -149,6 +177,7 @@ bool CCSOLChallengeEnvironment::Replay(const Runtime& runtime, CBasePlayer& play
 {
     if (revoked_ || busy_) return false;
     if (!known_) return true;
+    csol::raid::RefreshLights(&player);
     Busy busy(busy_);
     return Publish(runtime, &player) && (!nightKnown_ || PublishNight(runtime, &player));
 }

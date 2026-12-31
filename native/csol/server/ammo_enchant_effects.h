@@ -92,6 +92,7 @@ public:
     ~Hit();
     Hit(const Hit&) = delete;
     Hit& operator=(const Hit&) = delete;
+    int SourceId() const;
     bool IgnoreArmor() const { return bypass_; }
     float ArmorFraction() const { return armor_; } // Fraction of normal absorption.
     bool ForceGib() const { return gib_; }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "ammo_enchant.h"
+#include "scenario/special/raid.h"
 #include "ammo_enchant_weapon.h"
 #include "ammo_enchant_effects_runtime.hpp"
 #include "custom/weapon_mastery.h"
@@ -525,6 +526,11 @@ void Hit::Critical(float& damage)
         !battle::Session(context->epoch) || !sdk::Resolve(context->plan.target.ref)) return;
     battle::Critical(context->plan,damage);
 }
+int Hit::SourceId() const
+{
+    const auto* hit=static_cast<const sdk::HitContext*>(state_);
+    return hit && battle::Session(hit->epoch) ? hit->plan.src.slot.id : 0;
+}
 float Hit::FinalDamage(float amount) const
 {
     auto* context=static_cast<sdk::HitContext*>(state_);
@@ -773,7 +779,9 @@ float LethalDamage(CBasePlayer& p,float amount,bool swallowed)
 Hud Status(CBasePlayer& p,const CBasePlayerWeapon& weapon)
 {
     const auto src=sdk::Capture(p,&weapon);
-    return src.slot?battle::Presentation(src,sdk::Describe(p,src.actor)):Hud{};
+    auto value=src.slot?battle::Presentation(src,sdk::Describe(p,src.actor)):Hud{};
+    value.shotTime*=raid::Interval(p,weapon);
+    return value;
 }
 bool FreeReload(CBasePlayer& p,const CBasePlayerWeapon& weapon)
 {

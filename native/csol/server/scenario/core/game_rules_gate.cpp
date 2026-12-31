@@ -22,6 +22,7 @@
 #include "scenario_player_runtime.h"
 #include "scenario_playerclip.h"
 #include "../special/siren_head.h"
+#include "../special/raid.h"
 #include "../../scenario_active_skill.h"
 #include "../../scenario_character_skills/host.hpp"
 #include "../../scenario_character_skills/effects.hpp"
@@ -2668,7 +2669,7 @@ public:
                 const float bonus = csol::scenario::enchant::fx::PlayerSpeed(player);
                 if (bonus != 1.f) speed = csol::scenario::skills::CharacterActionMaxSpeed(player, speed * bonus);
             }
-            player.pev->maxspeed = speed;
+            player.pev->maxspeed = speed * csol::raid::Speed(player);
             if (profiles && gpGlobals) profiles->LimitSirenSpeed(player, gpGlobals->time);
             return;
         }
@@ -2686,7 +2687,7 @@ public:
             float speed = absolute > 0 ? absolute : player.pev->maxspeed;
             speed += profiles->SkillSpeed(handle, gpGlobals->time);
             if (csol::scenario::enchant::Enabled()) speed *= csol::scenario::enchant::fx::PlayerSpeed(player);
-            player.pev->maxspeed = csol::scenario::skills::CharacterActionMaxSpeed(player, speed);
+            player.pev->maxspeed = csol::scenario::skills::CharacterActionMaxSpeed(player, speed) * csol::raid::Speed(player);
             profiles->LimitSirenSpeed(player, gpGlobals->time);
         }
     }
@@ -3643,6 +3644,8 @@ bool CSOL_UpdateScenarioPlayerBuffs(CBasePlayer& player)
     if (!players || !players->Active()) return true; // Loading has no player effects.
     const EHANDLE handle(&player);
     const bool updated = players->UpdatePlayerBuffs(player, gpGlobals->time);
+    if (!scope.Current() || handle.Get<CBaseEntity>() != &player) return false;
+    if (updated) csol::raid::Input(player);
     if (!scope.Current() || handle.Get<CBaseEntity>() != &player) return false;
     if (!updated && !players->Error().message.empty())
         CSOL_RejectGameRules(players->Error().message.c_str());

@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "docs/scenario-raid.md",
+    "tools/raid/blender_props.py",
     "docs/release-20261230-r16b.md",
     "tools/rooms/restart_update.py",
     "docs/release-20261230-watergun.md",

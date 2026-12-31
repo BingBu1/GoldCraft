@@ -176,8 +176,10 @@ void Visible(bool active) noexcept
 void UpdatePrediction() noexcept
 {
     enchantPrediction = {};
-    const auto* current = cache.Equipped();
-    if (!current || cache.observing || !current->detailed || cache.weapon <= 0) return;
+    if (!cache.enabled || !cache.owner || cache.observing || cache.weapon <= 0 || cache.viewmodel <= 0) return;
+    const auto* current = &cache.players[cache.owner];
+    if (!current->detailed || current->viewmodel != cache.viewmodel ||
+        (!current->active && current->hud.weapon != cache.weapon)) return;
     const auto& hud = current->hud;
     const bool matches = hud.weapon == cache.weapon;
     enchantPrediction = {cache.weapon, matches ? hud.shotTime : 1.f,

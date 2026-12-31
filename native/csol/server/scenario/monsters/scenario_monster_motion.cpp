@@ -2,6 +2,7 @@
 #include "precompiled.h"
 #include "../../ammo_enchant_combat.h"
 #include "scenario_monster_motion.h"
+#include "../special/raid.h"
 #include "../core/scenario_performance.h"
 
 #include <algorithm>
@@ -127,7 +128,7 @@ CSOLMonsterMotionResult CSOL_CommitMonsterMotion(CSOLMonsterSpawnCall& call,
     if (Active(call) != monster) return Result::Cancelled;
     if (!forcedImpulse && !motion.jumping && !motion.traversingLadder && !motion.climbSequence &&
         csol::scenario::enchant::Enabled())
-        effects.ApplyEnchantSpeed(adjusted, csol::scenario::enchant::fx::MonsterSpeed(*monster));
+        effects.ApplyEnchantSpeed(adjusted, csol::scenario::enchant::fx::MonsterSpeed(*monster) * csol::raid::Haste(*monster));
     motion.velocity = planar;
     moveFlags = 0;
     effects.recovery = recovery;

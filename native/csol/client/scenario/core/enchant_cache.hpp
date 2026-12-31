@@ -92,7 +92,15 @@ struct EnchantCache
         auto& current = players[packet.player];
         if (packet.kind == Kind::Hud)
         {
-            if (!current.detailed || !current.Current().id) return;
+            if (!current.detailed) return;
+            if (!current.Current().id)
+            {
+                // An unenchanted gun in a purifier field carries timing only.
+                if (current.viewmodel && !packet.hud.flags && !packet.hud.stacks && !packet.hud.charge &&
+                    packet.hud.reloadTime == 1.f && packet.hud.shotTime == .75f)
+                    current.hud = packet.hud;
+                return;
+            }
             if (current.Current().id == 22 && (packet.hud.flags & BeamReady) &&
                 !(current.hud.flags & BeamReady)) current.chargedFor = 1;
             current.hud = packet.hud;

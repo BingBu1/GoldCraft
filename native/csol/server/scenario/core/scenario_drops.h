@@ -41,6 +41,7 @@ public:
     bool DropSpecialCoins(CSOLMonsterDeathCall& call);
     bool DropEnchantCore(CSOLMonsterDeathCall& call);
     bool SpawnTestCore(CBasePlayer& at);
+    void RiftLoot(CBasePlayer& player,const Vector& at);
     bool SpawnBounty(CBasePlayer& at, int coins);
     void ClearEnchantItems();
     // Called while player identity is still valid, before map/round teardown.
@@ -66,8 +67,8 @@ private:
     friend class CCSOLScenarioDropItem;
     friend class CCSOLRoadSupply;
     friend class CCSOLEnchantPickup;
-    bool SpawnEnchantItem(CSOLMonsterDeathCall* call, CBasePlayer* at, int coins);
-    bool PlaceEnchantItem(CSOLMonsterDeathCall* call, const EHANDLE& at, Vector& result);
+    bool SpawnEnchantItem(CSOLMonsterDeathCall* call, CBasePlayer* at, int coins, const Vector* point = nullptr);
+    bool PlaceEnchantItem(CSOLMonsterDeathCall* call, const EHANDLE& at, Vector& result, const Vector* point);
     static constexpr int PickupLimit = csol::scenario::enchant::pickup::MaxCores +
         csol::scenario::enchant::pickup::MaxBags;
     std::array<EHANDLE, PickupLimit> m_pickups{};

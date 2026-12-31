@@ -585,6 +585,28 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
         amount = enchanted->FinalDamage(amount);
         if (!hit.Current() || !(amount > 0) || !std::isfinite(amount)) return FALSE;
     }
+    const bool direct = player && !hit.secondary && !hit.Independent() && Survivor(player);
+    const bool blade = direct && hit.Inflictor()==player && player->m_pActiveItem &&
+        player->m_pActiveItem->iItemSlot()==KNIFE_SLOT;
+    const bool blast = direct && (bits & (DMG_BLAST | DMG_EXPLOSION));
+    const bool gun = direct && !blade && !blast && (bits & DMG_BULLET);
+    const auto type = blade ? raid::Type::Blade : blast ? raid::Type::Blast :
+        raid::Element(enchanted ? enchanted->SourceId() : 0);
+    if (!hit.Current()) return FALSE;
+    amount = raid::Damage(monster,player,amount,gun);
+    if (!std::isfinite(amount) || amount <= 0) return FALSE;
+    if (raid::Enabled())
+    {
+        const bool heavy = (blade && amount >= 35.f) ||
+            (blast && amount >= 25.f && dynamic_cast<CGrenade*>(hit.Inflictor()));
+        Counter(monster, player, amount, now, type, direct, gun, heavy);
+    }
+    if (!hit.Current()) return FALSE;
+    if (!std::isfinite(amount) || amount <= 0)
+    {
+        CSOL_FinishMonsterActionDamage(hit, false);
+        return FALSE;
+    }
     const float dealt = std::min(amount, monster.pev->health);
     monster.pev->health -= dealt;
     CSOLMonsterDeathArguments death{};

@@ -299,9 +299,22 @@ private:
     void Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNavigation& nav, float now, float dt);
     void Die(CCSOLScenarioMonster& monster, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
         const CSOLMonsterDeathArguments& arguments) override;
+    void Counter(CCSOLScenarioMonster&,CBasePlayer*,float&,float, csol::raid::Type,bool,bool,bool) override;
+    bool ShellTick(CSOLMonsterSpawnCall&,CCSOLScenarioMonster&,float now);
+    bool Heal(CCSOLScenarioMonster& monster,float now)
+    {
+        const bool sound=regen_.Advance(now,monster.pev->health,monster.pev->max_health);
+        // A cleared quarter stays cleared even after a long pursuit.
+        const float ceiling=(4-shell_.stage)*.25f*monster.pev->max_health;
+        monster.pev->health=std::min(ceiling,monster.pev->health);
+        return sound;
+    }
+    csol::raid::Shell shell_;
+    csol::raid::Shell::Change pendingShell_{};
+    bool prone_{};
     void BeforeHit(CCSOLScenarioMonster& monster, float now) override
     {
-        regen_.Advance(now, monster.pev->health, monster.pev->max_health);
+        if (!prone_) Heal(monster,now);
     }
 
     struct Doorway
@@ -1671,6 +1684,85 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     path_.Reset();
 }
 
+void ReptileBehavior::Counter(CCSOLScenarioMonster& monster,CBasePlayer*,float& amount,float now,
+                              csol::raid::Type type,bool direct,bool,bool heavy)
+{
+    using namespace csol::raid;
+    const auto change = shell_.Apply(amount,monster.pev->health,monster.pev->max_health,now,type,direct,heavy);
+    if (change==Shell::Change::None) return;
+    pendingShell_ = change;
+    if (change==Shell::Change::Break)
+    {
+        charge_ = Charge::Ready;
+        wallSwing_ = false;
+        speed_ = 0;
+        biterTarget_ = static_cast<CBaseEntity*>(nullptr);
+        nextCharge_ = shell_.vulnerableUntil+1;
+        monster.pev->velocity = g_vecZero;
+        Animate(monster,Idle,now);
+        // The project's fall clip has contact at frame 8 and settles at 18.
+        // Do not dispatch death sounds, rewards or free the live collision hull.
+        monster.pev->sequence = assets.clips[Death].sequence;
+        monster.pev->animtime = now;
+        monster.pev->framerate = 1;
+        prone_ = true;
+        regen_.Pause(now);
+    }
+}
+
+bool ReptileBehavior::ShellTick(CSOLMonsterSpawnCall& call,CCSOLScenarioMonster& monster,float now)
+{
+    using namespace csol::raid;
+    if (pose_==Death) return true;
+    if (prone_)
+    {
+        sample_ = now;
+        regen_.Pause(std::min(now,shell_.vulnerableUntil));
+        if (shell_.Down(now))
+        {
+            const float elapsed = std::clamp(now+5-shell_.vulnerableUntil,0.f,5.f);
+            const auto& clip=assets.clips[Death];
+            const float f=std::min({elapsed*clip.fps,18.f,(5-elapsed)*clip.fps});
+            monster.pev->frame=std::clamp(256*f/clip.endFrame,0.f,255.f);
+            monster.pev->animtime=now;
+            monster.pev->framerate=f>=18 ? 0.f : elapsed>2.5f ? -1.f : 1.f;
+        }
+        else
+        {
+            prone_=false;
+            Animate(monster,Idle,now);
+            recovery_.Placed(monster.pev->origin);
+            nextRoute_=nextTarget_=now;
+            if (pendingShell_==Shell::Change::None)
+                pendingShell_=shell_.Recover(monster.pev->health,monster.pev->max_health,now);
+            monster.pev->renderfx=kRenderFxNone;
+            monster.pev->renderamt=0;
+        }
+    }
+    if (pendingShell_!=Shell::Change::None)
+    {
+        constexpr std::array colors{0xe6b451,0xff542d,0x36d8ff,0xac72ff,0x7def3b,0xf47821,0xcfcfcf};
+        constexpr std::array names{"实弹","热能","冰霜","电击","腐蚀","爆炸","近战"};
+        const bool broken=pendingShell_==Shell::Change::Break;
+        pendingShell_=Shell::Change::None;
+        const int tint=broken ? 0xfff8e0 : colors[std::size_t(shell_.adapted)];
+        monster.pev->renderfx=kRenderFxGlowShell;
+        monster.pev->rendercolor=Vector((tint>>16)&255,(tint>>8)&255,tint&255);
+        monster.pev->renderamt=12;
+        char message[192];
+        if (broken)
+            std::snprintf(message,sizeof message,"[682] 破壳！倒地 5 秒，伤害翻倍。");
+        else
+            std::snprintf(message,sizeof message,"[682] 适应%s，减伤75%%。3秒内交替两种元素，或用重刀、手雷破壳。",
+                          names[std::size_t(shell_.adapted)]);
+        Announce(message);
+        if (!call.Current() || pose_==Death) return false;
+        Ring(monster.pev->origin+Vector(0,0,6),tint,105);
+        if (!call.Current() || pose_==Death) return false;
+    }
+    return !prone_;
+}
+
 void ReptileBehavior::Think(CCSOLScenarioMonster& monster)
 {
     const auto runtime = runtime_.lock();
@@ -1689,8 +1781,8 @@ void ReptileBehavior::Think(CCSOLScenarioMonster& monster)
         return;
     }
     if (pose_ == Death && now >= removeAt_) { monster.Pool()->Free(monster); return; }
-    if (!Advance(call, now)) return;
-    if (pose_ != Death && regen_.Advance(now, monster.pev->health, monster.pev->max_health))
+    if (!ShellTick(call,monster,now) || !Advance(call, now)) return;
+    if (pose_ != Death && Heal(monster,now))
     {
         EMIT_SOUND_DYN(monster.edict(), CHAN_ITEM, BreathSound, .5f, ATTN_NORM, 0, 80);
         if (!call.Current() || pose_ == Death) return;
@@ -1725,6 +1817,8 @@ void ReptileBehavior::Die(CCSOLScenarioMonster& monster, const std::shared_ptr<C
     // Consume this life before a sound, pickup or hook can reenter Killed.
     Animate(monster, Death, now);
     sample_ = now;
+    monster.pev->renderfx=kRenderFxNone;
+    monster.pev->renderamt=0;
     monster.pev->health = 0;
     monster.pev->takedamage = DAMAGE_NO;
     monster.pev->deadflag = DEAD_DEAD;

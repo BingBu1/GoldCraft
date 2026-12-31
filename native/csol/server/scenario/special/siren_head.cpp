@@ -59,7 +59,7 @@ bool Visible(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, CBasePlayer
 
 // Sample the two authored attachments at the actual release frame, even if
 // the AI tick advanced past it. All occlusion work is done once per cast.
-void EmitWave(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const ModelData& model)
+void EmitWave(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const ModelData& model, const csol::raid::Horns& state)
 {
     if (!model.waveMessage) return;
     const auto& clip = model.clips[Shockwave];
@@ -81,6 +81,7 @@ void EmitWave(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const Mode
     for (int h = 0; h < wave::Horns; ++h)
     {
         if (!std::isfinite(horns[h].LengthSquared())) return;
+        if (!state.Intact(h)) continue;
         TraceResult throat{};
         UTIL_TraceLine(center, horns[h], dont_ignore_monsters, dont_ignore_glass, self.edict(), &throat);
         if (!current()) return;
@@ -92,7 +93,7 @@ void EmitWave(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const Mode
                            dont_ignore_glass, self.edict(), &tr);
             if (!current()) return;
             if (!tr.fAllSolid && !tr.fStartSolid)
-                reach[h][i] = int(255.f * std::clamp(tr.flFraction, 0.f, 1.f));
+                reach[h][i] = int(255.f * std::clamp(tr.flFraction,0.f,state.Range(1.f)));
         }
     }
     MESSAGE_BEGIN(MSG_PAS, model.waveMessage, center);
@@ -168,9 +169,20 @@ public:
         if (Charging() && gpGlobals && self.pev->deadflag == DEAD_NO && self.pev->health > 0)
             Begin(self, Flinch, gpGlobals->time);
     }
+    void MarkHorn(entvars_t* actor,const Vector& point,const Vector& direction,float weight,float prior);
     void Think(CCSOLScenarioMonster& self) override;
     bool Start(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self);
 private:
+    void Counter(CCSOLScenarioMonster&,CBasePlayer*,float&,float,csol::raid::Type,bool,bool,bool) override;
+    struct Pellets
+    {
+        entvars_t* actor{};
+        float time{},total{},horn[2]{};
+    } pellets_;
+    csol::raid::Horns horns_;
+    Vector mouth_[2]{};
+    bool markers_{},pendingDrop_{};
+    float nextMarker_{};
     void Injured(CCSOLScenarioMonster& self, CBasePlayer*, float now, float) override;
     void Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
              const CSOLMonsterDeathArguments& args) override;
@@ -230,6 +242,8 @@ void SirenBehavior::RenderFrame(CCSOLScenarioMonster& self, float now, float rat
 
 void SirenBehavior::Begin(CCSOLScenarioMonster& self, Pose pose, float now, float frame, bool rise)
 {
+    markers_=false;
+    pellets_={};
     pose_ = pose;
     frame_ = frame;
     clock_ = now;
@@ -643,7 +657,7 @@ void SirenBehavior::Move(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self,
     }
     if (!current()) return;
     const bool inStompRange = distance <= GrabRange && std::abs(delta.z) <= 90;
-    const bool waveRange = distance >= 250 && distance <= wave::Range && now >= nextShock_;
+    const bool waveRange = distance >= 250 && distance <= horns_.Range(wave::Range) && now >= nextShock_;
     const float targetGap = std::remainder(bearing-self.pev->angles.y,360.f);
     const bool inChaseRange = distance <= 300.f && std::abs(targetGap) <= 55.f;
     bool turnForAttack = false, closeChase = false, aimWave = false;
@@ -1156,8 +1170,8 @@ void SirenBehavior::Attack(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& sel
             if (wave)
             {
                 const float planar = delta.Length2D();
-                if (dist > csol::siren_wave::Range || DotProduct(delta,f) < planar*csol::siren_wave::FanCos) continue;
-                damage = 40 - 20*std::clamp(dist/csol::siren_wave::Range,0.f,1.f);
+                if (dist > horns_.Range(csol::siren_wave::Range) || DotProduct(delta,f) < planar*csol::siren_wave::FanCos) continue;
+                damage = 40 - 20*std::clamp(dist/horns_.Range(csol::siren_wave::Range),0.f,1.f);
                 damageType = DMG_SONIC;
             }
             else
@@ -1206,6 +1220,56 @@ void SirenBehavior::Attack(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& sel
     }
 }
 
+void SirenBehavior::MarkHorn(entvars_t* actor,const Vector& point,const Vector& direction,float weight,float prior)
+{
+    if (!markers_ || !Charging() || !horns_.Window(frame_,model_.clips[Shockwave].strike) ||
+        !actor || !(weight>0) || !std::isfinite(point.LengthSquared())) return;
+    const float now = gpGlobals->time;
+    if (prior<=0 || prior!=pellets_.total || pellets_.actor!=actor || pellets_.time!=now)
+        pellets_={actor,now};
+    pellets_.total=prior+weight;
+    // The bullet may enter the head hitbox before reaching the horn aperture.
+    // Only accept a short segment around the confirmed contact.
+    const Vector ray=direction.Normalize();
+    float nearest=23.f*23.f;
+    int side=-1;
+    for (int h=0; h<2; ++h)
+    {
+        if (!horns_.Intact(h)) continue;
+        const auto delta=mouth_[h]-point;
+        const float along=std::clamp(DotProduct(delta,ray),-14.f,34.f);
+        const float square=(delta-ray*along).LengthSquared();
+        if (square<nearest) { nearest=square; side=h; }
+    }
+    if (side>=0) pellets_.horn[side]+=weight;
+}
+
+void SirenBehavior::Counter(CCSOLScenarioMonster& self,CBasePlayer* player,float& amount,float now,
+                            csol::raid::Type,bool,bool gun,bool)
+{
+    const auto trace=pellets_;
+    if (gun) pellets_={};
+    const auto& clip=model_.clips[Shockwave];
+    const float sample=frame_+std::max(0.f,now-clock_)*clip.fps;
+    if (gun && trace.total>0 && player && trace.actor==player->pev && trace.time==now &&
+        Charging() && horns_.Window(sample,clip.strike))
+    {
+        const int side=trace.horn[1]>trace.horn[0] ? 1 : 0;
+        const float focused=std::clamp((trace.horn[0]+trace.horn[1])/trace.total,0.f,1.f);
+        const float scale=horns_.Armor()+(1.25f-horns_.Armor())*focused;
+        if (trace.horn[side]>0 && horns_.Strike(side,amount*(trace.horn[side]/trace.total),self.pev->max_health))
+        {
+            pendingDrop_=true;
+            nextFlinch_=now+2;
+            nextShock_=now+7;
+            Begin(self,Flinch,now);
+        }
+        amount*=scale;
+        return;
+    }
+    amount*=horns_.Armor();
+}
+
 void SirenBehavior::Think(CCSOLScenarioMonster& self)
 {
     const auto runtime = runtime_.lock();
@@ -1218,6 +1282,15 @@ void SirenBehavior::Think(CCSOLScenarioMonster& self)
     self.pev->nextthink = now+ThinkInterval;
     if (!csol::special::Playable(runtime) || (removeAt_ > 0 && now >= removeAt_))
     { ReleaseGrip(); self.Pool()->Free(self); return; }
+    if (pendingDrop_)
+    {
+        pendingDrop_=false;
+        csol::raid::Announce(horns_.broken==3 ? "[警笛头] 双喇叭已毁，声波失效，躯体易伤。" :
+                            "[警笛头] 喇叭破裂！声波射程减半，拾取发生器反击。");
+        if (!call.Current()) return;
+        csol::raid::Salvage(self);
+        if (!call.Current()) return;
+    }
     if (pose_ == Grab) { GrabTick(call,self,now,elapsed); return; }
     if (pose_ == Walk || pose_ == Crouch)
     {
@@ -1253,12 +1326,34 @@ void SirenBehavior::Think(CCSOLScenarioMonster& self)
     frame_ = std::min(float(clip.last),frame_+elapsed*clip.fps);
     RenderFrame(self,now,frame_ < clip.last ? 1.f : 0.f);
     if (!Cues(call,self,frame_)) return;
+    if (csol::raid::Enabled() && playing==Shockwave && model_.waveMessage && !struck_ && horns_.Window(frame_,clip.strike))
+    {
+        const bool pulse=now>=nextMarker_;
+        if (!markers_)
+        {
+            csol::raid::Announce("[警笛头] 吸气！集中射击发光的喇叭。");
+            if (!call.Current() || pose_!=playing) return;
+        }
+        for (int h=0; h<2; ++h)
+        {
+            if (!horns_.Intact(h)) continue;
+            GET_ATTACHMENT(self.edict(),h,mouth_[h],nullptr);
+            if (!call.Current() || pose_!=playing || !std::isfinite(mouth_[h].LengthSquared())) return;
+            if (!pulse) continue;
+            csol::raid::Glow(mouth_[h],0xff6536,9);
+            if (!call.Current() || pose_!=playing) return;
+            csol::raid::Ring(mouth_[h],0xffcf38,24);
+            if (!call.Current() || pose_!=playing) return;
+        }
+        if (pulse) nextMarker_=now+.15f;
+        markers_=true;
+    }
     if ((playing == Shockwave || playing == Stomp) && !struck_ && frame_ >= clip.strike)
     {
         struck_ = true;
         if (playing == Shockwave)
         {
-            EmitWave(call,self,model_);
+            EmitWave(call,self,model_,horns_);
             if (!call.Current() || pose_ != playing) return;
         }
         Attack(call,self);
@@ -1289,6 +1384,12 @@ void SirenBehavior::Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLS
 {
     CSOLMonsterDeathCall call(runtime->session->Map(),runtime->gameplay->Deaths().Requests(),self,args);
     if (!call.Current() || self.pev->deadflag != DEAD_NO) return;
+    if (pendingDrop_)
+    {
+        pendingDrop_=false;
+        csol::raid::Salvage(self);
+        if (!call.Current()) return;
+    }
     const float now = gpGlobals->time;
     const bool low = pose_ == Crouch || pose_ == Sweep ||
         (pose_ == Sit && frame_ >= model_.clips[Sit].last*.5f);
@@ -1323,6 +1424,19 @@ class CSOLSirenHead final : public CCSOLScenarioMonster
 public:
     void Spawn() override;
     void SetObjectCollisionBox() override;
+    void TraceAttack(entvars_t* actor,float damage,Vector direction,TraceResult* trace,int bits) override
+    {
+        const EHANDLE owner(this);
+        const auto pin=RetainBehavior();
+        const bool hit=trace && trace->pHit==edict() && damage>0 && (bits&DMG_BULLET);
+        const auto point=hit ? trace->vecEndPos : g_vecZero;
+        const float prior=gMultiDamage.hEntity.Get<CBaseEntity>()==this ? gMultiDamage.amount : 0;
+        CCSOLScenarioMonster::TraceAttack(actor,damage,direction,trace,bits);
+        if (!hit || owner.Get<CBaseEntity>()!=this || Behavior()!=pin.get() ||
+            gMultiDamage.hEntity.Get<CBaseEntity>()!=this) return;
+        if (auto* ai=dynamic_cast<SirenBehavior*>(pin.get()))
+            ai->MarkHorn(actor,point,direction,gMultiDamage.amount-prior,prior);
+    }
 };
 LINK_ENTITY_TO_CLASS(monster_siren_head, CSOLSirenHead, CCSEntity)
 

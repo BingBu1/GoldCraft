@@ -3,6 +3,7 @@
 #include "../monsters/scenario_monster_pool.h"
 #include "../core/scenario_nav_search.h"
 #include "pursuit_recovery.h"
+#include "raid.h"
 #include <algorithm>
 
 class CCSOLScenarioNavWorld;
@@ -72,6 +73,7 @@ protected:
     bool wallSwing_{};
     EHANDLE target_;
     int targetLife_{};
+    virtual void Counter(CCSOLScenarioMonster&, CBasePlayer*, float&, float now, raid::Type, bool direct, bool gun, bool heavy) = 0;
     virtual void BeforeHit(CCSOLScenarioMonster&, float) {}
     virtual void Injured(CCSOLScenarioMonster&, CBasePlayer*, float now, float dealt) = 0;
     virtual void Die(CCSOLScenarioMonster&, const std::shared_ptr<CCSOLScenarioRuntime>&,

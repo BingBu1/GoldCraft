@@ -11,6 +11,7 @@
 #include "../../../scenario/core/map_support.hpp"
 #include "../../../scenario/core/classic_damage.hpp"
 #include "scenario_monster_damage.h"
+#include "../special/raid.h"
 #include "../core/scenario_incoming_damage.h"
 #include "scenario_zombie_bomb.h"
 #include "../core/game_rules_gate.h"
@@ -691,6 +692,10 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
             call.damage = monster->pev->health + 1000.0f;
         if (call.context.bytes[0x10] && call.damage > 0) call.damage = call.OriginalDamage();
         if (enchanted) call.damage = enchanted->FinalDamage(call.damage);
+        const bool discharge = csol::raid::Discharge(call.bits);
+        if (discharge && call.damage > 0) call.damage = monster->pev->health;
+        else call.damage = csol::raid::Damage(*monster, call.Player(), call.damage,
+            !independentAction && (call.bits & DMG_BULLET));
         if (!std::isfinite(monster->pev->health) || !std::isfinite(call.damage))
             return fail("ordinary health damage is not finite");
         if (call.damage > monster->pev->health) call.damage = monster->pev->health;
@@ -751,8 +756,8 @@ BOOL CCSOLOrdinaryMonsterDamage::Apply(CSOLMonsterSpawnCall& spawn,
             arguments.lostGrenade = lostGrenade;
             arguments.secondary = call.secondary;
             arguments.secondaryWeapon = call.secondary ? dispatch->weapon : 0;
-            arguments.forceGib = enchanted && enchant::Enabled() &&
-                (enchanted->ForceGib() || enchant::fx::ForceGib(*monster));
+            arguments.forceGib = discharge ||
+                (enchanted && enchant::Enabled() && (enchanted->ForceGib() || enchant::fx::ForceGib(*monster)));
             arguments.inflictor = source;
             arguments.attacker = actor;
             arguments.context = call.context;

@@ -18,6 +18,7 @@ public:
     bool Update(const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
         std::uint64_t challenge, csol::scenario::custom::PhaseView phase, float now);
     bool Replay(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CBasePlayer& player);
+    bool Purifier(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CBasePlayer& player, bool inside);
     bool NightFlashlightsAvailable() const noexcept;
     bool HoldsNightFlashlight(CBasePlayer& player) const;
     void SelectNightFlashlight(CBasePlayer& player);
@@ -27,7 +28,7 @@ public:
     void Restore();
 private:
     void ClearNightFlashlights(bool holster);
-    bool Publish(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CBasePlayer* player);
+    bool Publish(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CBasePlayer* player, bool inside = false);
     bool PublishNight(const std::shared_ptr<CCSOLScenarioRuntime>& runtime, CBasePlayer* player);
     csol::scenario::custom::EnvironmentConfig config_;
     csol::scenario::custom::EnvironmentFade fade_;

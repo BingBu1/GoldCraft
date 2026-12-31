@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "ammo_enchant.h"
+#include "scenario/special/raid.h"
 #include "ammo_enchant_state.hpp"
 #include "ammo_enchant_effects.h"
 #include "ammo_enchant_weapon.h"
@@ -60,6 +61,7 @@ struct Player
     float nextProgress{}, nextHud{}, nextFeedback{}, nextPreview{};
     int remoteRays{};
     bool capable{}, laser{}, joined{}, ready{}, progressDirty{}, hudDirty{};
+    unsigned bloodRewards{};
 };
 struct Map
 {
@@ -256,11 +258,15 @@ void Publish(Player& record, CBasePlayer& player, bool force = false)
             state.hands[i] = {item.id, item.level, item.branch, item.xp, Required(config, item.level)};
     }
     const auto original = epoch;
-    auto* weapon = state.hands[0].id || state.hands[1].id ? Held(player) : nullptr;
+    auto* weapon = state.hands[0].id || state.hands[1].id || raid::Modified(player) ? Held(player) : nullptr;
     state.active = Active(weapon);
+    const bool boosted = state.active && raid::Interval(player, *weapon) != 1.f;
+    const int forged = state.active ? raid::ElementFor(player, *weapon) : 0;
+    if (forged && Available(config, forged))
+        state.hands[state.active-1] = {forged, 3, 0, 0, Required(config, 3)};
     if (state.active && !state.hands[state.active-1].id) state.active = 0;
-    const int weaponId = state.active ? int(weapon->m_iId) : 0;
-    if (state.active)
+    const int weaponId = state.active || boosted ? int(weapon->m_iId) : 0;
+    if (state.active || boosted)
     {
         state.viewmodel = Model(player.pev->viewmodel, record.viewName, record.viewIndex);
         if (original != epoch || Get(record) != &player) return;
@@ -297,7 +303,7 @@ void Observe(Player& viewer, CBasePlayer& player)
         if (epoch != original) return;
     }
     const float now = gpGlobals->time;
-    if (!source.last.active || now < viewer.nextHud) return;
+    if (!source.weapon || now < viewer.nextHud) return;
     auto* actor = Get(source);
     auto* gun = actor ? Held(*actor) : nullptr;
     if (!gun || int(gun->m_iId) != source.weapon) return;
@@ -742,13 +748,15 @@ Slot SlotFor(CBasePlayer& player, const CBasePlayerWeapon* weapon, int hand)
     }
     if (!ValidHand(hand)) return {};
     const auto& item = record->state.hands[hand-1];
-    if (!Available(config, item.id)) return {};
-    return {record->generation, hand, item.id, item.level, item.branch,
-        rule.procMult, rule.powerMult, rule.perShotOnly, rule.pactShots};
+    const int forged = weapon ? raid::ElementFor(player, *weapon) : 0;
+    const int id = forged ? forged : item.id;
+    if (!Available(config, id)) return {};
+    return {record->generation, hand, id, forged ? 3 : item.level, forged ? 0 : item.branch,
+        rule.procMult * raid::Trigger(player), rule.powerMult * (forged ? 1.4f : 1.f), rule.perShotOnly, rule.pactShots};
 }
 void GainXP(CBasePlayer& player, Slot owner, int xp)
 {
-    if (!current.enabled || !owner || xp <= 0) return;
+    if (!current.enabled || !owner || xp <= 0 || raid::Temporary(player, owner.slot, owner.id)) return;
     auto* record = Registration(player, false);
     if (!record || record->generation != owner.generation) return;
     auto& item = record->state.hands[owner.slot-1];
@@ -847,6 +855,7 @@ void Wave(CCSOLScenarioRuntime& runtime, bool replay)
         if (replay)
         {
             record.state = {};
+            record.bloodRewards = 0;
             record.last = {};
             record.weapon = 0;
         }
@@ -864,6 +873,19 @@ void Wave(CCSOLScenarioRuntime& runtime, bool replay)
             Publish(record, player, true);
         }
     });
+}
+static void RedeemBlood(Player& record, CBasePlayer& player)
+{
+    if (!record.bloodRewards || record.pending.token || !Live(player) || ConfigBusy()) return;
+    const int hand = BloodReward(Settings(), record.state, Active(Held(player)));
+    if (hand < 0) return;
+    --record.bloodRewards;
+    Invalidate(record, hand);
+    if (!hand) { Tell(record, Ticket); return; }
+    if (current.bound) fx::Changed(record.slot, hand);
+    if (Get(record) != &player) return;
+    Publish(record, player, true);
+    if (Get(record) == &player) MenuPopup(player, hand);
 }
 void Frame(CCSOLScenarioRuntime& runtime)
 {
@@ -892,6 +914,7 @@ void Frame(CCSOLScenarioRuntime& runtime)
     ForEach([](Player& record, CBasePlayer& player) {
         if (!record.generation && !Registration(player, true)) return;
         if (record.capable && !record.ready) Snapshot(record);
+        if (record.bloodRewards && Get(record) == &player) RedeemBlood(record, player);
         if (Get(record) == &player) Publish(record, player);
     });
     if (original == epoch) ForEach(Observe);
@@ -939,5 +962,21 @@ void PackEntity(const edict_s& ent, entity_state_s& state)
     if (!monster || monster->Pool() != &current.runtime->session->Monsters() ||
         !monster->Pool()->EntityAccessAllowed() || !monster->Pool()->Borrowed(*monster)) return;
     fx::Pack(*monster, state);
+    raid::Aura(*monster, state);
+}
+}
+
+namespace csol::raid
+{
+bool CanForge(int element)
+{
+    using namespace scenario::enchant;
+    return scenario::enchant::Enabled() && Available(Settings(), element);
+}
+void AwardAwakening(CBasePlayer& player)
+{
+    using namespace scenario::enchant;
+    if (auto* record = Registration(player, true); record && Get(*record) == &player)
+        ++record->bloodRewards;
 }
 }

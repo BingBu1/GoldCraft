@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_drops.h"
+#include "../special/raid.h"
 #include "scenario_enchant_claims.hpp"
 #include "scenario_enchant_drops.h"
 #include "../../ammo_enchant_effects.h"
@@ -904,7 +905,28 @@ bool CCSOLScenarioDrops::SpawnBounty(CBasePlayer& at, int coins)
     return coins > 0 && coins <= 1000 && CoinDropsEnabled() && SpawnEnchantItem(nullptr, &at, coins);
 }
 
-bool CCSOLScenarioDrops::PlaceEnchantItem(CSOLMonsterDeathCall* call, const EHANDLE& at, Vector& result)
+void CCSOLScenarioDrops::RiftLoot(CBasePlayer& player, const Vector& at)
+{
+    const auto epoch = m_pickupGeneration;
+    const EHANDLE recipient(&player);
+    const auto valid = [&] {
+        return Active() && m_pickupGeneration == epoch && recipient.Get<CBasePlayer>() == &player &&
+            HumanSurvivor(&player) && player.IsAlive();
+    };
+    if (!valid()) return;
+    if (!SpawnEnchantItem(nullptr, &player, 0, &at) && valid())
+        ALERT(at_warning, "[Raid] Could not place the rift core.\n");
+    constexpr int offsets[][2] = {{52,0},{26,45},{-26,45},{-52,0},{-26,-45},{26,-45}};
+    for (const auto& offset : offsets)
+    {
+        if (!valid() || !CoinDropsEnabled()) return;
+        const Vector point = at + Vector(offset[0], offset[1], 12);
+        if (!SpawnEnchantItem(nullptr, &player, 3, &point)) return;
+    }
+}
+
+bool CCSOLScenarioDrops::PlaceEnchantItem(CSOLMonsterDeathCall* call, const EHANDLE& at, Vector& result,
+    const Vector* requested)
 {
     const auto epoch = m_pickupGeneration;
     const auto valid = [&] {
@@ -949,7 +971,11 @@ bool CCSOLScenarioDrops::PlaceEnchantItem(CSOLMonsterDeathCall* call, const EHAN
         result = center;
         return true;
     };
-    if (!call) return safe(at.Get()->v.origin, at.Get());
+    if (!call)
+    {
+        if (requested && safe(*requested, at.Get())) return true;
+        return valid() && safe(at.Get()->v.origin, at.Get());
+    }
 
     const auto source = call->Current()->pev->origin;
     Vector anchor;
@@ -974,7 +1000,7 @@ bool CCSOLScenarioDrops::PlaceEnchantItem(CSOLMonsterDeathCall* call, const EHAN
     return false;
 }
 
-bool CCSOLScenarioDrops::SpawnEnchantItem(CSOLMonsterDeathCall* call, CBasePlayer* at, int coins)
+bool CCSOLScenarioDrops::SpawnEnchantItem(CSOLMonsterDeathCall* call, CBasePlayer* at, int coins, const Vector* point)
 {
     if (!enchant::Enabled() || !Active() || Busy() || !gpGlobals || !std::isfinite(gpGlobals->time) ||
         (call && (!call->BelongsTo(m_session->Map()) || !call->Current()))) return false;
@@ -990,7 +1016,7 @@ bool CCSOLScenarioDrops::SpawnEnchantItem(CSOLMonsterDeathCall* call, CBasePlaye
     };
     BoolGuard spawning(m_spawningPickup);
     Vector position;
-    if (!valid() || !PlaceEnchantItem(call, player, position) || !valid()) return false;
+    if (!valid() || !PlaceEnchantItem(call, player, position, point) || !valid()) return false;
     const float lifetime = coins ? 30.f : enchant::CoreSeconds();
     const int limit = coins ? pickup::MaxBags : enchant::CoreLimit();
     static_assert(pickup::MaxCores == pickup::MaxBags);
@@ -1059,7 +1085,7 @@ bool CCSOLScenarioDrops::SpawnEnchantItem(CSOLMonsterDeathCall* call, CBasePlaye
     item->m_serial = ++m_pickupSerial;
     item->m_slot = slot;
     item->m_deadline = gpGlobals->time + lifetime;
-    item->m_coins = coins;
+    item->m_coins = csol::raid::Triple() ? std::min(coins * 3, loot::MaxPickupCoins) : coins;
     m_pickups[slot] = handle;
     ++m_registered;
     entity->v.effects &= ~EF_NODRAW;
@@ -1582,7 +1608,7 @@ bool CCSOLScenarioDrops::SpawnItem(CSOLMonsterDeathCall& call,
         UTIL_Remove(item);
         return Active() && call.Current();
     }
-    item->m_coinMultiplier = coinMultiplier;
+    item->m_coinMultiplier = coinMultiplier * (csol::raid::Triple() ? 3.f : 1.f);
     if (!Active() || m_removing || !call.Current() ||
         !item->Configure(shared_from_this(), recipient, generation, rule, coinsOnly))
     {

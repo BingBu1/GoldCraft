@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "director.h"
+#include "raid.h"
+#include "../core/scenario_runtime.h"
+#include "../core/scenario_playerclip.h"
 #include "scp682.h"
 #include "siren_head.h"
 #include "siren_terrain.h"
@@ -156,7 +159,7 @@ struct Survey
         return true;
     }
 
-    bool Search(int player, unsigned rotation, Site& result, const Site* required = nullptr) const
+    bool Search(int player, unsigned rotation, Site& result, const Site* required = nullptr, const Vector* reserved = nullptr) const
     {
         auto nav = session.ScenarioNavigation();
         if (!nav || !nav->World().Ready()) return false;
@@ -176,12 +179,17 @@ struct Survey
             const Vector pos = *area->GetCenter();
             const float distance = (pos-anchor).LengthSquared();
             if (distance >= profile.minimum*profile.minimum && distance <= profile.maximum*profile.maximum &&
-                (!required || (required->feet-pos).LengthSquared() < 4) && Hidden(pos,56,profile.minimum))
+                (!required || (required->feet-pos).LengthSquared() < 4) &&
+                (!reserved || (pos-*reserved).LengthSquared()>=256*256) && Hidden(pos,56,profile.minimum))
             {
                 if (!Current()) return false;
                 if (!model)
                 {
-                    if (Reachable(nodes,int(i),anchor) && Spawn(pos,anchor)) return true;
+                    if (Reachable(nodes,int(i),anchor))
+                    {
+                        if (reserved) { result={pos,false}; return true; }
+                        if (Spawn(pos,anchor)) return true;
+                    }
                 }
                 else
                 {
@@ -214,6 +222,22 @@ struct Survey
             }
         }
         if (fallback) return Current();
+        if (reserved && !model && Current())
+        {
+            // Single-area survival arenas have no neighbour centres to reserve.
+            const auto& bounds=*start->GetExtent();
+            for (int i=0;i<4 && Current();++i)
+            {
+                Vector pos((i&1) ? bounds.hi.x-60 : bounds.lo.x+60,
+                           (i&2) ? bounds.hi.y-60 : bounds.lo.y+60,0);
+                pos.z=start->GetZ(&pos);
+                if ((pos-*reserved).LengthSquared()<256*256 || (pos-anchor).LengthSquared()>profile.maximum*profile.maximum ||
+                    nav->World().AreaAt(pos+Vector(0,0,4))!=start || !Hidden(pos,56,profile.minimum) ||
+                    !Current() || !ClearLeg(pos,anchor)) continue;
+                result={pos,false};
+                return true;
+            }
+        }
         if (!model || !Current() || !session.Map().Tables() ||
             session.Map().Tables()->scenarioType != 0) return false;
 
@@ -243,6 +267,7 @@ struct Survey
                 const float distance = (pos-anchor).LengthSquared();
                 if (distance <= best || distance > profile.maximum*profile.maximum ||
                     (required && (required->feet-pos).LengthSquared() >= 4) ||
+                    (reserved && (pos-*reserved).LengthSquared()<256*256) ||
                     !Hidden(pos,56,minimum) || !Current()) continue;
                 Site found{};
                 if (SirenSite(*model,pos,anchor,found,required,minimum) && ClearLeg(pos,anchor))
@@ -267,6 +292,168 @@ bool BossPresent(CCSOLMonsterPool& pool)
     }
     return false;
 }
+}
+
+// The ritual uses the same brush, hull and return-route checks as the
+// roaming director. Reserve both positions before attaching the first AI.
+bool csol::raid::SpawnPair(CCSOLScenarioSession& session)
+{
+    auto& pool=session.Monsters();
+    if (!CSOL_CustomFeatureEnabled(scenario::custom::Feature::SpecialInfected) ||
+        !CSOL_SirenHeadReady() || !CSOL_Scp682Ready() || pool.Busy() || BossPresent(pool)) return false;
+    const auto reptile=pool.SpecialSlot(CSOLSpecialKind::Scp682);
+    const auto siren=pool.SpecialSlot(CSOLSpecialKind::SirenHead);
+    auto* oldSmall=pool.At(reptile);
+    auto* oldBig=pool.At(siren);
+    const auto living=[&](CCSOLScenarioMonster* monster)
+    {
+        return monster && pool.Borrowed(*monster) && monster->pev->health>0 &&
+            monster->pev->deadflag==DEAD_NO && monster->pev->takedamage!=DAMAGE_NO;
+    };
+    if ((oldSmall && !living(oldSmall)) || (oldBig && !living(oldBig))) return false;
+    if (oldSmall && oldBig) return true;
+    CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(&session));
+    const auto access=session.Map().EntityAccess();
+    const auto round=session.Map().RoundGeneration();
+    Survey big{session,access,round,scope,Profiles[1],{}};
+    Survey small{session,access,round,scope,Profiles[0],{}};
+    if (!big.Collect() || !small.Collect()) return false;
+    ::Site a{},b{};
+    if (oldSmall || oldBig)
+    {
+        // A roaming special can fulfil one side of the contract.
+        auto* existing=oldSmall ? oldSmall : oldBig;
+        const auto slot=existing->Slot();
+        const auto lease=pool.Lease(*existing);
+        const auto avoid=existing->pev->origin;
+        auto& missing=oldSmall ? big : small;
+        const auto created=oldSmall ? siren : reptile;
+        for (int i=0;i<std::min(4,missing.count) && missing.Current();++i)
+        {
+            if (!missing.Search(i,i,a,nullptr,&avoid) || !missing.Current()) continue;
+            if ((a.feet-avoid).LengthSquared()<256*256 || !living(pool.ResolveLease(slot,lease,true))) continue;
+            if (!missing.Spawn(a.feet,missing.views[i].feet) || !missing.Current()) return false;
+            if (living(pool.ResolveLease(slot,lease,true))) return true;
+            if (auto* orphan=pool.At(created)) pool.Free(*orphan);
+            return false;
+        }
+        return false;
+    }
+    for (int i=0; i<std::min(4,big.count) && big.Current(); ++i)
+    {
+        const int j=i%small.count;
+        if (!big.Search(i,i,a) || !small.Search(j,i+2,b,nullptr,&a.feet) || !big.Current()) continue;
+        if (!big.Spawn(a.feet,big.views[i].feet) || !big.Current()) return false;
+        auto* first=pool.At(siren);
+        if (!first) return false;
+        const auto lease=pool.Lease(*first);
+        const bool spawned=small.Spawn(b.feet,small.views[j].feet);
+        if (!big.Current()) return false;
+        if (spawned && pool.ResolveLease(siren,lease,true)) return true;
+        if (auto* left=pool.ResolveLease(siren,lease,true)) pool.Free(*left);
+        if (spawned && big.Current())
+            if (auto* other=pool.At(reptile)) pool.Free(*other);
+        return false;
+    }
+    return false;
+}
+
+bool csol::raid::Site(CCSOLScenarioSession& session,Vector& at,float height,bool defense)
+{
+    auto nav=session.ScenarioNavigation();
+    if (!nav || !nav->World().Ready()) return false;
+    CSOLScenarioSdkScope scope(CSOL_ScenarioOwnerRules(&session));
+    Survey view{session,session.Map().EntityAccess(),session.Map().RoundGeneration(),scope,Profiles[0],{}};
+    if (!view.Collect()) return false;
+    const auto runtime=CSOL_ScenarioRuntimeForAccess(view.access.get());
+    CCSOLScenarioPlayerClips::WalkClips clips;
+    if (!runtime || !view.Current() ||
+        (runtime->playerClips && !runtime->playerClips->GetWalkClips(clips))) return false;
+    // Search outwards from the team, preferring visible through routes on
+    // pursuit maps and intersections close to several defenders on survival.
+    const int start=RANDOM_LONG(0,view.count-1);
+    if (!view.Current() || start<0 || start>=view.count) return false;
+    float best=-1e8f;
+    int traces=0;
+    for (int n=0; n<std::min(view.count,4) && traces<24; ++n)
+    {
+        const auto& anchor=view.views[(start+n)%view.count];
+        auto* first=nav->World().AreaAt(anchor.feet+Vector(0,0,4));
+        if (!first || !view.Current()) continue;
+        std::array<CNavArea*,48> seen{};
+        seen[0]=first;
+        int used=1;
+        const auto offer=[&](Vector p,int links)
+        {
+            const Vector delta=p-anchor.feet;
+            const float distance=delta.Length();
+            if (!(distance>=100 && distance<=600) || std::abs(delta.z)>72 || traces>=24) return;
+            float score=std::min(links,4)*42.f-std::abs(distance-(defense ? 190.f : 325.f));
+            if (!defense) score+=DotProduct(anchor.facing,delta)*.55f;
+            for (int j=0; j<view.count; ++j)
+            {
+                const float square=(view.views[j].feet-p).LengthSquared();
+                if (square<90*90) return;
+                if (defense && square<400*400) score+=18;
+            }
+            if (score<=best || !OpenSite(p)) return;
+            ++traces;
+            TraceResult hit{};
+            UTIL_TraceLine(p+Vector(0,0,28),p-Vector(0,0,34),ignore_monsters,nullptr,&hit);
+            if (!view.Current() || hit.fAllSolid || hit.fStartSolid || hit.flFraction>=1 ||
+                hit.vecPlaneNormal.z<.85f || (hit.pHit && hit.pHit!=ENT(0))) return;
+            p=hit.vecEndPos+Vector(0,0,1);
+            const auto middle=p+Vector(0,0,36);
+            UTIL_TraceLine(anchor.eye,middle,ignore_monsters,dont_ignore_glass,nullptr,&hit);
+            if (!view.Current() || hit.fStartSolid || hit.flFraction<1) return;
+            for (const auto& offset : {Vector(8,8,0),Vector(-8,8,0),Vector(8,-8,0),Vector(-8,-8,0)})
+            {
+                const auto from=middle+offset;
+                UTIL_TraceHull(from,from+Vector(0,0,std::max(0.f,height-72)),dont_ignore_monsters,
+                               human_hull,nullptr,&hit);
+                if (!view.Current() || hit.fStartSolid || hit.fAllSolid || hit.flFraction<1) return;
+            }
+            for (std::size_t j=0; j<clips.count; ++j)
+            {
+                auto* brush=clips.entities[j].Get();
+                if (!brush) return;
+                UTIL_TraceModel(middle,middle,human_hull,brush,&hit);
+                if (!view.Current() || hit.fStartSolid || hit.fAllSolid || hit.flFraction<1) return;
+            }
+            at=p;
+            best=score;
+        };
+        for (int i=0; i<used && view.Current() && traces<24; ++i)
+        {
+            const auto* area=seen[i];
+            int links=0;
+            for (int side=0; side<NUM_DIRECTIONS; ++side)
+            {
+                const auto dir=static_cast<NavDirType>(side);
+                for (const auto& edge : *area->GetAdjacentList(dir))
+                {
+                    auto* next=edge.area;
+                    if (!next || !next->IsConnected(area,OppositeDirection(dir))) continue;
+                    ++links;
+                    if (used<int(seen.size()) && std::find(seen.begin(),seen.begin()+used,next)==seen.begin()+used)
+                        seen[used++]=next;
+                }
+            }
+            if (i && !defense && links<2) continue;
+            offer(*area->GetCenter(),links);
+            if (!view.Current()) return false;
+            if (i) continue;
+            // The area centre can be under the team in a single-room arena.
+            for (int j=0; j<8 && view.Current(); ++j)
+            {
+                const float angle=j*.785398163f;
+                auto p=anchor.feet+Vector(std::cos(angle),std::sin(angle),0)*(defense ? 170.f : 220.f);
+                p.z=area->GetZ(&p);
+                if (nav->World().AreaAt(p+Vector(0,0,4))==first) offer(p,links);
+            }
+        }
+    }
+    return best>-1e8f && view.Current();
 }
 
 void CSOLSpecialDirector::Update(CCSOLScenarioSession& session, csol::scenario::custom::Phase phase, int aliveCtCount)

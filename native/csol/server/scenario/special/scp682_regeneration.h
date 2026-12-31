@@ -44,6 +44,13 @@ public:
         return started;
     }
 
+    void Pause(float until)
+    {
+        // Skip only the disabled interval. Never catch up the missing heal on wake.
+        sampledAt_ = std::max(sampledAt_,until);
+        regeneration_.Reset(sampledAt_);
+    }
+
     void RecordDamage(float now, float dealt, float maximum)
     {
         // Callbacks from different players can carry slightly different game times.

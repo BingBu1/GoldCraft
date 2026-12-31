@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_gameplay.h"
+#include "../special/raid.h"
 #include "scenario_entity_lookup.h"
 #include "../../custom/gameplay_settings.h"
 #include "../../../scenario/custom/horde_tips.hpp"
@@ -70,6 +71,8 @@ bool CCSOLScenarioGameplay::BeginRound(std::size_t roundIndex, float now, float 
     struct ResetScope { bool& flag; ~ResetScope() { flag = false; } } scope{m_resetting};
     m_resetting = true;
     ++m_generation;
+    csol::raid::Reset(m_session);
+    if (!Active()) return false;
     const auto previousRound = m_session.Map().RoundIndex();
     const auto* tables = m_session.Map().Tables();
     m_specialDirector.BeginRound(!replay && tables && tables->scenarioType == 0 &&
@@ -123,6 +126,7 @@ void CCSOLScenarioGameplay::ResetHorde() noexcept
 
 std::optional<std::size_t> CCSOLScenarioGameplay::ReadOrdinaryWaveLimit()
 {
+    if (csol::raid::Horde()) return CCSOLMonsterPool::Capacity;
     const auto phase = m_populationPhase;
     const auto controls = CSOL_ReadMonsterPopulation(phase);
     if (!controls || !controls->horde) ResetHorde();
@@ -225,11 +229,20 @@ void CCSOLScenarioGameplay::Dispatch(void* context, const csol::scenario::WaveRo
         if (self.m_ordinaryWaveLimitRead) limit = self.m_ordinaryWaveLimit;
     }
     bool spawnedOrdinary{};
+    const bool surge = row.interval > 0 && csol::raid::Horde();
     const auto result = self.m_factory.Spawn(TERRORIST, type, row.spawnPoint, 1, limit,
-        self.m_hordeTipPending && limit ? &spawnedOrdinary : nullptr);
+        (surge || (self.m_hordeTipPending && limit)) ? &spawnedOrdinary : nullptr);
     if (self.m_generation != generation || !self.Active()) return;
     if (result == CSOLMonsterSpawnResult::Failed)
         self.Fail(self.m_factory.Error().message.c_str());
+    else if (spawnedOrdinary && surge)
+    {
+        // Only a successful recurring ordinary spawn can invite a second one.
+        // The factory still owns point quota, monster leases and occupancy.
+        const auto extra = self.m_factory.Spawn(TERRORIST, type, row.spawnPoint, 1, limit);
+        if (self.m_generation == generation && self.Active() && extra == CSOLMonsterSpawnResult::Failed)
+            self.Fail(self.m_factory.Error().message.c_str());
+    }
     else if (spawnedOrdinary)
     {
         // Commit once, before the message callback can retire this session.
@@ -253,6 +266,8 @@ bool CCSOLScenarioGameplay::Update(CHalfLifeMultiplay& rules, float thinkTime,
     if (!rules.IsGameStarted() || rules.IsFreezePeriod()) return true;
     if (rules.m_bRoundTerminating)
     {
+        csol::raid::Reset(m_session);
+        if (m_generation != generation || !Active()) return false;
         bool due{};
         if (!m_session.Map().AdvanceMonsterDrain(gpGlobals->time, due))
             return Fail("scenario round drain clock is invalid");
@@ -287,6 +302,8 @@ bool CCSOLScenarioGameplay::Update(CHalfLifeMultiplay& rules, float thinkTime,
     }
     if (!m_deaths.Error().message.empty()) return Fail(m_deaths.Error().message.c_str());
     if (!m_deaths.Requests().Error().empty()) return Fail(m_deaths.Requests().Error().c_str());
+    csol::raid::Frame(m_session, m_populationPhase, aliveCtCount);
+    if (m_generation != generation || !Active()) return false;
     m_specialDirector.Update(m_session, m_populationPhase, aliveCtCount);
     if (m_generation != generation || !Active()) return false;
     if (!frame.managerTailReached) return true;
@@ -329,6 +346,7 @@ CCSOLPlayerSpawn* CCSOLScenarioGameplay::SelectSpawn(CBasePlayer& player)
 bool CCSOLScenarioGameplay::Deactivate()
 {
     m_active = false;
+    csol::raid::Reset(m_session);
     ResetHorde();
     ++m_generation;
     // Always cancel before the enclosing Session releases old-map edicts.

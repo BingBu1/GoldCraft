@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include "../special/scp682.h"
 #include "../special/siren_head.h"
+#include "../special/raid.h"
 #include "human_kick.h"
 #include "../../custom/gameplay_settings.h"
 #include "scenario_player_runtime.h"
@@ -520,6 +521,8 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     CSOL_PrecacheScp682(m_map.EntityAccess());
     if (!m_map.EntityAccessAllowed()) return false;
     CSOL_PrecacheSirenHead(m_map.EntityAccess());
+    if (!m_map.EntityAccessAllowed()) return false;
+    csol::raid::Precache(m_map.EntityAccess());
     if (!m_map.EntityAccessAllowed()) return false;
     if (!m_monsters.Initialize())
         return Fail({"", {0, m_monsters.Error()}});

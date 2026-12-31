@@ -200,4 +200,34 @@ template<class Rules> int RedeemCore(const Rules& rules, Carry& state, int activ
     ++state.tickets;
     return 0;
 }
+// Prefer the held hand, then the other purchased hand. A player with no
+// enchant receives a starter element and still chooses the actual branch.
+template<class Rules> int BloodReward(const Rules& rules, Carry& state, int active)
+{
+    if (!rules.enabled) return -1;
+    const int first = active == 2 ? 2 : 1;
+    for (int hand : {first, 3 - first})
+    {
+        auto& item = state.hands[hand - 1];
+        if (!Available(rules, item.id) || item.awakening || item.branch || item.level >= 4) continue;
+        item.level = 3;
+        item.xp = 0;
+        item.awakening = true;
+        return hand;
+    }
+    for (int hand : {first, 3 - first})
+    {
+        auto& item = state.hands[hand - 1];
+        if (item.id) continue;
+        for (int id = 1; id <= Count; ++id)
+        {
+            if (!Available(rules, id)) continue;
+            item.id = id;
+            item.level = 3;
+            item.awakening = true;
+            return hand;
+        }
+    }
+    return RedeemCore(rules, state, active);
+}
 }

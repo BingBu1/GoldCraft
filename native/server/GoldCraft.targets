@@ -127,7 +127,7 @@
       <ObjectFileName>$(IntDir)csol_map_impl_%(Filename).obj</ObjectFileName>
       <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
-    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\special\director.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\scp682.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\special_combat.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\siren_model.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\siren_head.cpp">
+    <ClCompile Include="$(GoldCraftRoot)\native\csol\server\scenario\special\raid.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\director.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\scp682.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\special_combat.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\siren_model.cpp;$(GoldCraftRoot)\native\csol\server\scenario\special\siren_head.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalOptions>/utf-8 /Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
