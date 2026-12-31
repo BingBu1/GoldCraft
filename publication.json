@@ -18,6 +18,7 @@
     "docs/release-20261229-r15a.md",
     "tools/rooms/CoinUpgrade.ps1",
     "tools/rooms/admission_update.py",
+    "tools/rooms/raid_update.py",
     "docs/release-20261229-r15.md",
     "tools/enchant/generate_enchant_debris.py",
     "tools/enchant/generate_enchant_sprites.py",
