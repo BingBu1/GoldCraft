@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "waves.hpp"
+#include "scenario_round_hud.hpp"
+
+#include <algorithm>
 
 #include <bit>
 #include <cmath>
@@ -116,7 +119,8 @@ bool SelectMonsterType(const WaveRow& row, int randomValue, int& type)
     return false;
 }
 
-bool WaveRunner::Load(const WaveTable& table, int waveId, ConfigError& error)
+bool WaveRunner::Load(const WaveTable& table, int waveId, ConfigError& error,
+    std::span<const std::uint16_t> active)
 {
     error = {};
     if (ticking_)
@@ -138,11 +142,29 @@ bool WaveRunner::Load(const WaveTable& table, int waveId, ConfigError& error)
             return false;
         }
         const auto index = candidate.rows_.size();
-        candidate.rows_.push_back(row);
+        auto& scheduled = candidate.rows_.emplace_back(row);
+        if (row.queueWarning && std::any_of(table.rows.begin(), table.rows.end(),
+            [&](const WaveRow& other)
+            {
+                return other.IsEvent() && other.startTime == row.startTime &&
+                    other.waveId != row.waveId && !other.eventMessage.empty() &&
+                    std::find(active.begin(), active.end(), WaveKey(other.waveId)) != active.end();
+            }))
+        {
+            // The two original sounds and channel-1 messages must reach the
+            // client separately. Change this instance only, including resets.
+            constexpr auto text = csol::scenario_hud::TextChannels[1];
+            scheduled.startTime += static_cast<int>(text.fadeIn + text.show + text.fadeOut);
+        }
         // MP applies this event delay once, to next only. A later running-row
         // reset restores the original unshifted start/end/interval fields.
         candidate.clocks_.push_back({row.IsEvent() && row.types.front() != 9999 ?
-            Add32(row.startTime, 2) : row.startTime, row.endTime, row.interval});
+            Add32(scheduled.startTime, 2) : scheduled.startTime, row.endTime, row.interval});
+        if (row.independentClock)
+        {
+            candidate.pointRows_.push_back({index});
+            continue;
+        }
         const auto [point, inserted] = pointIndices.try_emplace(row.spawnPoint, candidate.pointRows_.size());
         if (inserted) candidate.pointRows_.emplace_back();
         candidate.pointRows_[point->second].push_back(index);

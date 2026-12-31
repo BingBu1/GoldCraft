@@ -3,6 +3,7 @@
 #include "map_catalog.hpp"
 #include "classic_survival.hpp"
 #include "classic_maps.hpp"
+#include "survival_events.hpp"
 #include "../monsters/difficulty_monsters.hpp"
 
 #include <algorithm>
@@ -297,6 +298,7 @@ bool MapResources::Reload(ResourceFileApi files, ResourceError& error)
         candidate.rounds, readRounds, error) ||
         !ReadFile(TablePath(classic, "ZBS_ZT_", tableName), files,
         candidate.monsterTypes, ReadMonsterTypeResource, error)) return false;
+    map_events::PrepareSurvival(candidate, mapId_.value_or(0));
     if (variant && variant->grade &&
         ((difficultyLimit_ && *difficultyLimit_ < variant->grade) ||
          !SelectChallengeRounds(candidate.rounds, *variant)))

@@ -46,7 +46,8 @@ public:
 
     // Builds one wave in first-seen point order, retaining every row. Failure
     // leaves the previous program intact; no missing wave is synthesized.
-    bool Load(const WaveTable& table, int waveId, ConfigError& error);
+    bool Load(const WaveTable& table, int waveId, ConfigError& error,
+        std::span<const std::uint16_t> active = {});
     // Original runtime-map lookup creates an empty program for absent IDs.
     // It still has an identity/offset and completes on its next valid tick.
     static WaveRunner Empty(int waveId);

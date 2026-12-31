@@ -603,6 +603,7 @@ void CCSOLMonsterPool::RemoveOwned()
     m_active = 0;
     m_registered = 0;
     m_category = {};
+    m_events = {};
 }
 
 bool CCSOLMonsterPool::Initialize()
@@ -691,6 +692,7 @@ bool CCSOLMonsterPool::ForgetMap()
     m_reserve = {};
     m_active = 0;
     m_category = {};
+    m_events = {};
     m_state = CSOLMonsterPoolState::Empty;
     m_error.clear();
     return true;
@@ -760,6 +762,8 @@ bool CCSOLMonsterPool::Return(std::size_t slot, bool clearCallbacks)
         record.borrowed = false;
         --m_active;
         --m_category[record.priority];
+        m_events.Return(record.priority, record.formation);
+        record.formation = csol::scenario::WaveReservations::None;
         ReturnSlot(slot);
     }
     else if (clearCallbacks)
@@ -803,6 +807,7 @@ bool CCSOLMonsterPool::RestartRound()
         if (!Return(i)) return false;
         At(i)->m_type = nullptr;
     }
+    m_events = {};
     return true;
 }
 
@@ -823,16 +828,23 @@ CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterTyp
         return nullptr;
     }
     const auto priority = static_cast<std::size_t>(type.priority);
-    if (priority == 0 && m_category[0] >= OrdinaryLimit(budget)) return nullptr;
+    if (!CategoryAvailable(type, budget)) return nullptr;
     if (m_lastLease == std::numeric_limits<std::uint64_t>::max())
     {
         Fail("scenario monster lease identity exhausted");
         return nullptr;
     }
-    const auto limit = budget == Budget::Horde ? Capacity : NormalCapacity;
+    // Leave the normal FIFO closed to generic spawns after a horde.
+    // A held event seat was already deducted during actual expansion.
+    const auto limit = budget == Budget::Horde || m_events.Held(type) ? Capacity : NormalCapacity;
+    // A modern champion may itself have a nonzero priority. It must not
+    // consume the last physical slot held for a requested formation.
+    if (m_active < limit && priority != 2 &&
+        limit - m_active <= m_events.Vacant(0) + m_events.Vacant(1) && !m_events.Claims(type))
+        return nullptr;
     if (m_active >= limit)
     {
-        if (priority == 0) return nullptr;
+        if (priority == 0 || (m_events.classic && m_active == limit)) return nullptr;
         // MP 11384DA0. After a horde, allow at most a one-for-one
         // priority replacement until excess survivors die naturally.
         const auto before = m_active;
@@ -840,7 +852,7 @@ CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterTyp
         {
             if (!m_slots[i].borrowed) continue;
             const auto* oldType = At(i)->m_type;
-            if (!oldType || oldType->priority != 0 ||
+            if (!oldType || oldType->priority != 0 || m_events.Protects(*oldType) ||
                 std::find(protectedSlots.begin(), protectedSlots.end(), i) != protectedSlots.end()) continue;
             auto* old = At(i);
             const PoolCall call(*this, *old);
@@ -887,6 +899,11 @@ CCSOLScenarioMonster* CCSOLMonsterPool::Acquire(const csol::scenario::MonsterTyp
     slot.priority = static_cast<std::uint8_t>(priority);
     ++m_active;
     ++m_category[priority];
+    slot.formation = m_events.Acquire(type);
+    if (budget == Budget::Horde &&
+        (m_category[0] + m_events.Vacant(0) > RegularLimit() ||
+         m_active + m_events.Vacant(0) + m_events.Vacant(1) > NormalCapacity))
+        m_events.HoldHordeSeats();
     if (previousType) *previousType = monster->m_type;
     monster->m_type = &type;
     monster->m_host.soulControl.Clear(monster->pev->gravity);

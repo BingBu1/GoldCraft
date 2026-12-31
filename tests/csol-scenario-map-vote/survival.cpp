@@ -3,6 +3,7 @@
 // Feed the actual BSP monster points on stdin, one map at a time (see survival.py).
 #include "../../native/csol/scenario/core/classic_survival.hpp"
 #include "../../native/csol/scenario/core/difficulty.hpp"
+#include "../../native/csol/scenario/core/event_reservations.hpp"
 #include "../../native/csol/scenario/core/classic_maps.hpp"
 #include "../../native/csol/scenario/core/map_resources.hpp"
 #include "../../native/csol/scenario/core/round_clock.hpp"
@@ -253,7 +254,9 @@ struct Stage
     const MonsterTypeTable& types;
     const SpawnPoints& points;
     std::set<int> monsters, skills, spawn, unavailable;
-    std::set<std::size_t> seen;
+    std::set<std::pair<std::size_t, int>> seen;
+    std::vector<std::pair<int, std::string>> warnings;
+    int tick{};
     unsigned attempts{}, skipped{}, signals{}, bonus{}, attackers{}, harmless{};
 
     void CheckRow(const WaveRow& row, bool available)
@@ -297,7 +300,11 @@ struct Stage
     {
         auto& s = *static_cast<Stage*>(ptr);
         bool available = false;
-        if (row.IsEvent()) ++s.signals;
+        if (row.IsEvent())
+        {
+            ++s.signals;
+            s.warnings.emplace_back(s.tick, row.eventMessage);
+        }
         else
         {
             ++s.attempts;
@@ -309,9 +316,68 @@ struct Stage
                 available = true;
             }
         }
-        if (s.seen.insert(row.recordIndex).second) s.CheckRow(row,available);
+        // The opening and remaining rows can share one source record.
+        if (s.seen.emplace(row.recordIndex, row.types.front()).second) s.CheckRow(row,available);
     }
 };
+
+void CheckEvents(const MapTables& tables, int ticket, int index, int source, const Stage& stage)
+{
+    auto plan = map_events::Reservations(tables, ticket, index, stage.points);
+    const auto has = [&](int family)
+    {
+        return std::any_of(stage.monsters.begin(), stage.monsters.end(), [&](int id)
+        { return stage.types.Find(id)->eventClass == family; });
+    };
+    const auto warning = [&](int time, const char* code)
+    {
+        return std::count(stage.warnings.begin(), stage.warnings.end(),
+            std::pair{time * 2, std::string(code)}) == 1;
+    };
+    switch (ticket)
+    {
+    case 16074: case 60201: case 60202:
+        if (source == 9) Require(warning(2,"7") && has(111), "shadow mother missing");
+        if (source == 10) Require(warning(60,"4") && warning(120,"4") && has(150), "giant missing");
+        if (source == 17) Require(warning(2,"11"), "uncontested warning changed");
+        for (int n : {20,22,27,30,32,37,40,43,49,50})
+            if (source == n)
+                Require(warning(6,"11") && has(111) && has(131) && has(113) &&
+                    warning(55,"10") && warning(130,"10"), "city event schedule or roster");
+        if (source == 46) Require(stage.monsters.contains(103), "missing wave 103");
+        break;
+    case 16079:
+        if (source == 20) Require(warning(0,"8"), "nightmare closing warning");
+        break;
+    case 16075:
+        if (source == 8) Require(stage.monsters.contains(1040) && stage.monsters.contains(1003),
+            "gate gravity and stealth lanes");
+        if (source == 9)
+        {
+            plan.Advance(174.f);
+            Require(plan.Protects(*stage.types.Find(1023)), "last recurring healer lost protection");
+            plan.Advance(176.f);
+            Require(!plan.Protects(*stage.types.Find(1023)), "warning lasted beyond the final attempt");
+        }
+        break;
+    case 16080: case 60203:
+        if (source == 1) Require(plan.Vacant(0) == 4 && plan.Claims(*stage.types.Find(1024)) &&
+            warning(60,"2"), "thrower opening");
+        if (source == 12) Require(warning(5,"18") && warning(70,"17") && warning(135,"19"),
+            "reversed side and center warnings");
+        if (source == 13) Require(warning(5,"27") && has(114), "tracker warning");
+        break;
+    case 16076: case 60204: case 60205:
+        if (source == 27 || source == 38)
+            Require(warning(0,"22") && stage.monsters.contains(2610) && stage.monsters.contains(2030),
+                "trap first formation or recurring white lanes lost");
+        if (source == 25 || source == 35 || source == 45)
+            Require(plan.Protects(*stage.types.Find(2700)), "tracker is replaceable");
+        break;
+    default:
+        Require(!plan.survival && !plan.Vacant(0) && !plan.Vacant(1), "unrelated ticket reserved seats");
+    }
+}
 
 void Print(const std::set<int>& values)
 {
@@ -439,10 +505,12 @@ void Audit(const SurvivalMapVariant& map)
         {
             const float time = now+20.f+tick*.5f;
             Require(CheckWaveSchedule(schedule,time,time) == ScheduleStep::Dispatch, "active clock");
+            stage.tick = tick;
             const auto result = round.Waves().Tick(schedule.elapsed,Stage::Dispatch,&stage);
             Require(result.valid && FinishWaveSchedule(schedule,time), "dispatch or schedule");
             Require(CheckWaveSchedule(schedule,time+.25f,time+.25f)==ScheduleStep::Waiting, "half-second gate");
         }
+        CheckEvents(t, map.voteId, i, number + offset, stage);
         const auto end = clock.Snapshot(now+20.f+seconds);
         Require(end && end->round == number && end->total == count && end->elapsed == now+20.f+seconds-100.f,
             "elapsed game time");

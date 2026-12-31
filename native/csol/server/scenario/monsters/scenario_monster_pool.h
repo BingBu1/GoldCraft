@@ -12,6 +12,7 @@
 #include "../../../scenario/monsters/monster_types.hpp"
 #include "../../../scenario/monsters/champion_budget.hpp"
 #include "../../../scenario/monsters/wave_capacity.hpp"
+#include "../../../scenario/monsters/wave_reservations.hpp"
 
 #include <array>
 #include <cstdint>
@@ -185,6 +186,22 @@ public:
     enum class Budget { Normal, Horde };
     static constexpr std::size_t OrdinaryLimit(Budget budget)
     { return budget == Budget::Horde ? Capacity : CategoryLimits[0]; }
+    // CS2024 mode 15 (10184E10) has separate hard limits for all three
+    // categories. Only recurring ordinary spawns can use horde capacity.
+    static constexpr auto ClassicLimits = csol::scenario::WaveReservations::ClassicLimits;
+    std::size_t RegularLimit() const
+    { return m_events.classic ? ClassicLimits[0] : CategoryLimits[0]; }
+    bool CategoryAvailable(const csol::scenario::MonsterType& type, Budget budget) const
+    {
+        if (type.priority == 0)
+            return m_events.Allows(type, m_category[0], budget == Budget::Horde ? Capacity : RegularLimit()) ||
+                (budget == Budget::Normal && m_category[0] < Capacity && m_events.Held(type));
+        if (type.priority < 1 || type.priority > 2) return false;
+        return !m_events.classic || m_events.Allows(type, m_category[type.priority], ClassicLimits[type.priority]);
+    }
+    const csol::scenario::WaveReservations& Events() const { return m_events; }
+    void BeginEvents(const csol::scenario::WaveReservations& plan) { m_events = plan; }
+    void AdvanceEvents(float elapsed) { m_events.Advance(elapsed); }
     CCSOLMonsterPool() = default;
     ~CCSOLMonsterPool();
     CCSOLMonsterPool(const CCSOLMonsterPool&) = delete;
@@ -256,6 +273,7 @@ private:
         std::uint64_t lease{};
         bool borrowed{};
         std::uint8_t priority{};
+        csol::scenario::WaveReservations::Group formation{};
     };
     bool Fail(const char* reason);
     bool Validate();
@@ -265,6 +283,7 @@ private:
     void RemoveOwned();
     std::array<Slot, CombatCapacity> m_slots{};
     std::array<std::size_t, 3> m_category{};
+    csol::scenario::WaveReservations m_events;
     // Keep the normal FIFO separate so a regular full-pool eviction reuses
     // its victim instead of silently borrowing the first horde-only edict.
     // Both queues are fixed at construction. Death and respawn never allocate.

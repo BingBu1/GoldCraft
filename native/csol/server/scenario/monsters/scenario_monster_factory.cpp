@@ -287,19 +287,21 @@ CSOLMonsterSpawnResult CCSOLMonsterFactory::Spawn(int team, int requestedType, i
     // An opt-in recurring wave limit is checked before consuming spawn point
     // quota. Scripted one-shots and dedicated boss/elite rows use native gates.
     const bool ordinary = type->priority == 0 && CSOL_AppliesOrdinaryMonsterPhaseRules(*type);
-    if (ordinaryWaveLimit && ordinary && m_pool.CategoryCount(0) >= *ordinaryWaveLimit)
+    const auto& events = m_pool.Events();
+    if (ordinaryWaveLimit && ordinary && !events.Allows(*type, m_pool.CategoryCount(0), *ordinaryWaveLimit) &&
+        !(*ordinaryWaveLimit == m_pool.RegularLimit() && events.Held(*type)))
         return Result::Skipped;
     using Budget = CCSOLMonsterPool::Budget;
-    const auto budget = ordinary && ordinaryWaveLimit && *ordinaryWaveLimit > CCSOLMonsterPool::CategoryLimits[0]
+    const auto budget = ordinary && ordinaryWaveLimit && *ordinaryWaveLimit > m_pool.RegularLimit()
         ? Budget::Horde : Budget::Normal;
     if (type->priority != 2 && !points.ConsumePointQuota(team, point)) return Result::Skipped;
-    if (type->priority == 0 && m_pool.CategoryCount(0) >= CCSOLMonsterPool::OrdinaryLimit(budget))
+    if (!m_pool.CategoryAvailable(*type, budget))
         return Result::Skipped;
     csol::scenario::RoundMonsterDeltas delta;
     if (!csol::scenario::ReadRoundMonsterDeltas(m_map.Tables()->rounds, *m_map.RoundIndex(), delta, m_error))
         return Result::Failed;
 
-    if (type->priority == 0 && !ExcludesReplacement(type->appearance))
+    if (type->priority == 0 && !events.Protects(*type) && !ExcludesReplacement(type->appearance))
     {
         for (auto& entry : m_replacements)
         {

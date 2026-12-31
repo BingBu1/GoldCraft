@@ -41,7 +41,7 @@ bool WaveController::Load(const WaveTable& table,
         WaveRunner runner;
         if (present.contains(id))
         {
-            if (!runner.Load(table, id, error)) return false;
+            if (!runner.Load(table, id, error, candidate.active_)) return false;
         }
         else runner = WaveRunner::Empty(id);
         candidate.waves_.emplace(id, std::move(runner));

@@ -7,6 +7,7 @@
 #include "../../../scenario/custom/horde_tips.hpp"
 #include "../../../scenario/custom/tip_rotation.hpp"
 #include "../../../scenario/core/wave_events.hpp"
+#include "../../../scenario/core/event_reservations.hpp"
 #include "../../../scenario/core/map_support.hpp"
 
 #include <cstdlib>
@@ -105,7 +106,11 @@ bool CCSOLScenarioGameplay::BeginRound(std::size_t roundIndex, float now, float 
         if (!Active() || generation != m_generation || m_session.Error().detail.message.empty()) return false;
         return Fail(m_session.Error().detail.message.c_str());
     }
-    return Active() && generation == m_generation;
+    if (!Active() || generation != m_generation) return false;
+    const auto& map = m_session.Map();
+    m_session.Monsters().BeginEvents(csol::scenario::map_events::Reservations(
+        *map.Tables(), map.LoadedTicket().value_or(0), roundIndex, map.SpawnPoints().Points()));
+    return true;
 }
 
 void CCSOLScenarioGameplay::SetPopulationPhase(csol::scenario::custom::Phase phase, std::uint64_t cycle) noexcept
@@ -150,7 +155,7 @@ std::optional<std::size_t> CCSOLScenarioGameplay::ReadOrdinaryWaveLimit()
                 ++humans;
         }
     }
-    constexpr int normal = CCSOLMonsterPool::CategoryLimits[0];
+    const int normal = static_cast<int>(m_session.Monsters().RegularLimit());
     const int limit = std::min(normal, controls->base.value_or(normal) + humans * controls->perPlayer);
     if (controls->horde)
     {
@@ -180,7 +185,7 @@ std::optional<std::size_t> CCSOLScenarioGameplay::ReadOrdinaryWaveLimit()
         if (m_hordeStartedAt)
             return std::min<std::size_t>(limit + horde.extraZombies, CCSOLMonsterPool::Capacity);
     }
-    // Without a phase cap, keep MP's original point-quota-before-39 order.
+    // Without a phase cap, preserve the original point-quota-before-cap order.
     if (!controls->base) return {};
     return limit;
 }
@@ -202,6 +207,7 @@ void CCSOLScenarioGameplay::Dispatch(void* context, const csol::scenario::WaveRo
         else if (!events.Valid()) self.Fail("scenario wave event could not be sent");
         return;
     }
+    self.m_session.Monsters().AdvanceEvents(self.m_session.Map().Round().Schedule().elapsed);
     int type{};
     if (!csol::scenario::SelectMonsterType(row, std::rand(), type))
     {

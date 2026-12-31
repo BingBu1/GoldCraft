@@ -10,6 +10,13 @@
 #include "native/csol/server/scenario/monsters/scenario_monster_factory.h"
 #include "native/csol/server/scenario/monsters/scenario_monster_ordinary.h"
 
+#include "native/csol/scenario/core/classic_maps.hpp"
+#include "native/csol/scenario/core/classic_survival.hpp"
+#include "native/csol/scenario/core/event_reservations.hpp"
+#include "native/csol/scenario/core/round_settings.hpp"
+
+#include <filesystem>
+#include <fstream>
 #include <numeric>
 #include <string_view>
 
@@ -211,6 +218,255 @@ void CheckOwners(Engine& engine, CCSOLMonsterPool& pool, MonsterType& ordinary, 
     Require(map.EndMap(), "release map markers");
 }
 
+void CheckEventReservations(CCSOLMonsterPool& pool, SpawnPoints& points,
+    MonsterType ordinary, MonsterType elite, MonsterType boss)
+{
+    Require(pool.RestartRound(), "prepare event round");
+    WaveReservations plan;
+    plan.classic = plan.survival = true;
+    plan.Reserve(WaveReservations::Thrower, 0, 4, 170);
+    pool.BeginEvents(plan);
+    MonsterType thrower = ordinary;
+    thrower.id = 1024;
+    thrower.eventClass = 102;
+    thrower.skill = 6;
+    MonsterType champion = thrower;
+    champion.champion = true;
+    Require(pool.RegularLimit() == 40 && pool.Events().Protects(thrower) &&
+        !pool.Events().Protects(ordinary) && !pool.Events().Protects(champion),
+        "classic reserve distinguishes the original event from its replacement");
+    for (int i = 0; i < 36; ++i)
+        Require(pool.Acquire(ordinary, 7, points), "classic filler");
+    Require(!pool.Acquire(ordinary, 7, points) && !pool.Acquire(champion, 7, points),
+        "ordinary and same-looking champion cannot steal the four event points");
+    auto* first = pool.Acquire(thrower, 7, points);
+    Require(first && pool.Events().Vacant(0) == 3, "event lease claims once");
+    for (int i = 0; i < 3; ++i)
+        Require(pool.Acquire(thrower, 7, points), "remaining event lease");
+    Require(!pool.Acquire(thrower, 7, points) && pool.CategoryCount(0) == 40 &&
+        pool.Events().Vacant(0) == 0, "event admission stays inside the ordinary limit");
+    Require(pool.Free(*first) && pool.Free(*first) && pool.Events().Vacant(0) == 1 &&
+        !pool.Acquire(ordinary, 7, points) && pool.Acquire(thrower, 7, points),
+        "a single returned seat can be reused exactly once");
+    for (int i = 0; i < 4; ++i)
+        Require(pool.Acquire(elite, 7, points), "classic priority-one admission");
+    Require(!pool.Acquire(elite, 7, points) && pool.Acquire(boss, 7, points) &&
+        !pool.Acquire(boss, 7, points) && pool.ActiveCount() == 45,
+        "all three classic limits are hard caps");
+    Require(pool.RestartRound() && pool.RegularLimit() == 39 && !pool.Events().Vacant(0),
+        "round restart discards old limits and reservations together");
+    plan.classic = false;
+    pool.BeginEvents(plan);
+    for (int i = 0; i < 35; ++i)
+        Require(pool.Acquire(ordinary, 7, points), "modern filler");
+    first = pool.Acquire(thrower, 7, points);
+    Require(first && !pool.Acquire(champion, 7, points), "modern reserve");
+    pool.AdvanceEvents(171);
+    Require(!pool.Acquire(ordinary, 7, points), "final attempt keeps its catch-up window");
+    pool.AdvanceEvents(171.5f);
+    Require(pool.Acquire(ordinary, 7, points) && pool.Free(*first) &&
+        !pool.Events().Vacant(0), "expired seats do not reappear on late returns");
+    Require(pool.RestartRound(), "clear remaining event owners");
+    pool.BeginEvents(plan);
+    for (std::size_t i = 0; i < Capacity - 4; ++i)
+        Require(pool.Acquire(ordinary, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde),
+            "horde accounting");
+    Require(!pool.Acquire(ordinary, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde),
+        "horde cannot swallow event seats");
+    for (int i = 0; i < 4; ++i)
+        Require(pool.Acquire(thrower, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde),
+            "horde still admits event actors");
+    Require(pool.ActiveCount() == Capacity && pool.RestartRound() && !pool.ActiveCount(),
+        "horde and event teardown");
+
+    // After an actual surge 160 ordinary survivors can still be present at
+    // the 60-second alarm. No shooting or eviction is required for the four
+    // reserved actors. Death cannot create an infinite over-budget refill.
+    plan.classic = true;
+    pool.BeginEvents(plan);
+    std::array<CCSOLScenarioMonster*, 160> survivors{};
+    for (auto& m : survivors)
+    {
+        m = pool.Acquire(ordinary, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde);
+        Require(m != nullptr, "build a live post-horde population");
+    }
+    Require(pool.Events().Held(thrower) && !pool.Events().Held(champion) &&
+        !pool.Acquire(ordinary, 7, points) && !pool.Acquire(champion, 7, points),
+        "only the original reserved formation may finish its opening");
+    for (int i = 0; i < 4; ++i)
+    {
+        first = pool.Acquire(thrower, 7, points);
+        Require(first && pool.ActiveCount() == survivors.size() + i + 1, "claim after cooldown");
+    }
+    for (auto* m : survivors)
+        Require(pool.Borrowed(*m) && m->Type() == &ordinary, "no survivor despawned to fake a reservation");
+    Require(!pool.Events().Held(thrower) && pool.Free(*first) && !pool.Events().Held(thrower) &&
+        !pool.Acquire(thrower, 7, points) && !pool.Acquire(ordinary, 7, points),
+        "post-horde claims are spent once");
+    Require(pool.RestartRound() && !pool.Events().Held(thrower), "clear surplus on replay");
+    pool.BeginEvents(plan);
+    for (int i = 0; i < 46; ++i)
+        Require(pool.Acquire(ordinary, 7, points, {}, nullptr, nullptr, CCSOLMonsterPool::Budget::Horde),
+            "horde before expiry");
+    pool.AdvanceEvents(172.f);
+    Require(!pool.Events().Held(thrower) && !pool.Acquire(thrower, 7, points) && pool.RestartRound(),
+        "expired warning has no carried quota");
+    WaveReservations mixed;
+    mixed.classic = mixed.survival = mixed.throwing = true;
+    mixed.Reserve(WaveReservations::Tracker, 1, 9, 120);
+    mixed.Reserve(WaveReservations::Tracker, 1, 9, 120);
+    Require(mixed.Vacant(1) == 4, "no duplicate or unreachable classic premium seats");
+    for (int subtype : {102, 112, 122, 132})
+    {
+        thrower.eventClass = subtype;
+        Require(mixed.Kind(thrower) == WaveReservations::Thrower, "all four skill-six thrower skins");
+    }
+    mixed.Reserve(WaveReservations::Thrower, 0, 2, 10);
+    mixed.Reserve(WaveReservations::Mist, 0, 1, 30);
+    MonsterType mist = ordinary;
+    mist.eventClass = 131;
+    mixed.HoldHordeSeats();
+    mixed.Advance(12.f);
+    Require(!mixed.Held(thrower) && mixed.Held(mist) && mixed.Vacant(0) == 1 &&
+        !mixed.Allows(mist, 0, 0), "another formation cannot take an expired seat or bypass zero cap");
+}
+
+// Consume all non-event capacity before the scheduler's first dispatch.
+// This isolates the real SDK pool from map geometry and actor AI. Read
+// point IDs from tests/csol-scenario-map-vote/survival.py::points.
+namespace saturation
+{
+std::filesystem::path game;
+unsigned char* Read(const char* name, int* length)
+{
+    *length = 0;
+    const std::filesystem::path key(name);
+    if (key.has_root_path() || std::find(key.begin(), key.end(), "..") != key.end()) return nullptr;
+    std::ifstream file(game / key, std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() <= 0 || file.tellg() > (16 << 20)) return nullptr;
+    auto bytes = std::make_unique<unsigned char[]>(static_cast<std::size_t>(file.tellg()) + 1);
+    const int n = static_cast<int>(file.tellg());
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(bytes.get()), n)) return nullptr;
+    *length = n;
+    return bytes.release();
+}
+
+struct Replay
+{
+    CCSOLMonsterPool& pool;
+    SpawnPoints& points;
+    const MonsterTypeTable& types;
+    unsigned opened{};
+    static void Dispatch(void* context, const WaveRow& row, RowClock&)
+    {
+        auto& test = *static_cast<Replay*>(context);
+        if (row.IsEvent() || !test.points.FindMonsterPoint(1, row.spawnPoint)) return;
+        int id{};
+        Require(SelectMonsterType(row, std::rand(), id), "positive candidate");
+        const auto* type = test.types.Find(id);
+        Require(type != nullptr, "real table type");
+        if (!test.pool.Events().Claims(*type)) return;
+        Require(test.pool.Acquire(*type, row.spawnPoint, test.points) != nullptr,
+            "reserved actor joins the saturated pool");
+        ++test.opened;
+    }
+};
+
+void CheckMaps(const char* folder, const char* input)
+{
+    game = folder;
+    std::ifstream stream(input);
+    std::map<std::string, SpawnPoints> spawns;
+    int team, id, quota;
+    std::size_t entity;
+    std::string name;
+    while (stream >> name >> entity >> team >> id >> quota)
+    {
+        Require(team == 1 && quota == 0, "real survival point");
+        spawns[name].RegisterMonsterPoint({{}, {}, team, id, entity}, quota);
+    }
+    Require(stream.eof() && spawns.size() == 3, "survival points file");
+    auto engine = std::make_unique<Engine>();
+    engine->Prepare("0");
+    g_engfuncs.pfnGetModelPtr = [](edict_t*) -> void* { return nullptr; };
+    MonsterType filler{};
+    filler.id = 1;
+    CCSOLMonsterPool pool;
+    Require(pool.Initialize(), "allocate pool");
+    unsigned stages{}, active{}, openings{};
+    auto play = [&](int ticket, bool classic)
+    {
+        const auto* variant = FindSurvivalMapVariant(ticket);
+        Require(variant != nullptr, "survival ticket");
+        MapResources source;
+        ResourceError error;
+        ConfigError detail;
+        auto& points = spawns.at(variant->bsp);
+        const auto count = variant->mapId == 74 ? 58u : variant->mapId == 75 ? 75u : 60u;
+        Require(points.Monsters().size() == count, "matching complete BSP spawn set");
+        const auto files = ResourceFileApi{Read, [](void* bytes) { delete[] static_cast<unsigned char*>(bytes); }};
+        const auto profile = classic ? RulesProfile::Classic : RulesProfile::StandardVer2;
+        Require(source.BeginMapFromCatalog(profile, variant->bsp, files, error, ticket),
+            "read executable event tables");
+        const auto& map = *source.Tables();
+        int seconds{};
+        Require(ReadRoundTime(map.rounds, seconds, detail) && seconds > 0, "duration");
+        for (std::size_t i = 0; i < map.rounds.rows.size(); ++i)
+        {
+            ++stages;
+            const auto plan = map_events::Reservations(map, ticket, i, points);
+            const auto seats = plan.Vacant(0) + plan.Vacant(1);
+            if (!seats) continue;
+            ++active;
+            for (const bool surge : {false, true})
+            {
+                TriggerRound round;
+                RoundObserver observer;
+                Require(round.BeginMap() && round.BeginOrdinary(map.waves, map.rounds.rows[i],
+                    0, 20, points, observer, detail), "start scheduled round");
+                pool.BeginEvents(plan);
+                const auto budget = surge ? CCSOLMonsterPool::Budget::Horde : CCSOLMonsterPool::Budget::Normal;
+                Require(plan.Vacant(0) <= pool.RegularLimit() && seats <= CCSOLMonsterPool::NormalCapacity,
+                    "feasible event plan");
+                const auto limit = surge ? Capacity - seats : pool.RegularLimit() - plan.Vacant(0);
+                const auto point = points.Monsters().begin()->second.point.id;
+                for (std::size_t n = 0; n < limit; ++n)
+                    Require(pool.Acquire(filler, point, points, {}, nullptr, nullptr, budget),
+                        "non-event filler before warning");
+                Require(!pool.Acquire(filler, point, points, {}, nullptr, nullptr, budget),
+                    "last event space cannot be taken");
+                Replay replay{pool, points, map.monsterTypes};
+                std::srand(113 * ticket + static_cast<int>(i));
+                for (int tick = 0; tick < seconds * 2; ++tick)
+                {
+                    const float elapsed = tick * .5f;
+                    pool.AdvanceEvents(elapsed);
+                    Require(round.Waves().Tick(elapsed, Replay::Dispatch, &replay).valid, "event tick");
+                }
+                if (replay.opened != seats)
+                    std::cerr << "ticket=" << ticket << " stage=" << i + 1 << " surge=" << surge
+                              << " expected=" << seats << " opened=" << replay.opened << '\n';
+                Check(replay.opened == seats && pool.ActiveCount() == limit + seats,
+                    "the schedule can use every reserved seat without evicting any filler");
+                openings += replay.opened;
+                Require(pool.RestartRound() && !pool.ActiveCount() && !pool.Events().survival,
+                    "replay releases all event and filler slots");
+            }
+        }
+    };
+    for (const auto& map : ClassicMaps)
+        if (!map.pursuit) { play(map.ticket, true); play(map.ticket, false); }
+    for (const auto& map : ChallengeMaps)
+        if (map.mapId <= 76) play(map.voteId, false);
+    Require(stages == 500 && active && openings, "all three ballot sets");
+    std::cout << "stages=" << stages << " reservedRounds=" << active << " openings=" << openings << '\n';
+    Require(pool.Shutdown(), "release saturation pool");
+    engine->Clear();
+    Require(pool.ForgetMap(), "forget saturation map");
+}
+}
+
 void Exercise()
 {
     auto engine = std::make_unique<Engine>();
@@ -326,6 +582,7 @@ void Exercise()
         "normal wave ends at 45 with a separate reserve");
     Require(!pool.Acquire(boss, 7, points, all, nullptr, &messages) && pool.ActiveCount() == 45,
         "unavailable normal victim cannot leak into the reserve");
+    CheckEventReservations(pool, points, ordinary, elite, boss);
     Require(pool.Shutdown(), "release entities");
     engine->Clear();
     Require(pool.ForgetMap(), "detach the past map");
@@ -334,10 +591,12 @@ void Exercise()
 
 int main(int argc, char** argv)
 {
-    if (argc != 3 || std::string_view(argv[1]) != "wave") return 2;
+    const bool events = argc == 4 && std::string_view(argv[1]) == "events";
+    if (!events && (argc != 3 || std::string_view(argv[1]) != "wave")) return 2;
     try
     {
-        Exercise();
+        if (events) saturation::CheckMaps(argv[2], argv[3]);
+        else Exercise();
     }
     catch (const std::exception& e)
     {

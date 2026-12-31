@@ -50,6 +50,9 @@ struct WaveRow
     std::vector<std::int8_t> weights;
     std::int8_t weightTotal{};
     std::string eventMessage;
+    // Host corrections are set after parsing, only on the affected tickets.
+    bool independentClock{};
+    bool queueWarning{};
     bool IsEvent() const { return spawnPoint == 9999; }
 };
 
