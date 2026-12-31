@@ -107,7 +107,23 @@ bool ReadLocalizedTokens(std::u16string_view text, const std::set<std::u16string
         LocalizedTokens result;
         while (input.Next(key))
         {
-            if (!input.Quoted() && key == u"}") { output = std::move(result); return true; }
+            if (!input.Quoted() && key == u"}")
+            {
+                // Later Chinese catalogs keep the two Last Clue keys but
+                // leave their values blank. Preserve any supplied translation.
+                const auto supply = [&](const char16_t* token, const char16_t* text)
+                {
+                    if (!wanted.contains(token)) return;
+                    auto& value = result[token];
+                    for (const auto c : value)
+                        if (!TokenSpace(c)) return;
+                    value = text;
+                };
+                supply(u"CSO_ZS_Warning_MSG_45", u"尼玛！还有帮手呢？");
+                supply(u"CSO_ZS_Warning_MSG_46", u"支援部队剩余30秒到达...");
+                output = std::move(result);
+                return true;
+            }
             // Only standalone unquoted annotations in key position are skipped.
             // Values, quoted keys and multiline strings remain ordinary data.
             if (input.CatalogAnnotationLine(key)) continue;

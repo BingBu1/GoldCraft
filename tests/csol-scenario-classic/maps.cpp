@@ -3,6 +3,8 @@
 #include "../../native/csol/scenario/core/classic_maps.hpp"
 #include "../../native/csol/scenario/core/classic_survival.hpp"
 #include "../../native/csol/scenario/core/map_resources.hpp"
+#include "../../native/csol/scenario/core/deadend_point.hpp"
+#include "../../native/csol/scenario/core/event_reservations.hpp"
 #include "../../native/csol/scenario/core/difficulty.hpp"
 #include "../../native/csol/scenario/core/drop_items.hpp"
 #include "../../native/csol/scenario/core/wall_damage.hpp"
@@ -72,6 +74,38 @@ void Run(const ClassicMap& entry)
     Check(!difficulty.BeginClassic(*tables,2,error),"classic refuses modern grade");
     LoadOk(difficulty.BeginClassic(*tables,1,error));
     Check(difficulty.Classic() && !difficulty.Table() && difficulty.SourcePath().empty(),"no grade overlay");
+    if (entry.ticket == 16074)
+    {
+        const auto& row = tables->rounds.rows.at(21);
+        for (int wave : {14,15,29})
+            Check(std::count(row.waves.begin(), row.waves.end(), wave) == 1, "classic city missing or repeated event");
+        const auto& closing = tables->rounds.rows.at(45).waves;
+        Check(std::count(closing.begin(), closing.end(), 103) == 1 &&
+            std::count(closing.begin(), closing.end(), 1033) == 0, "classic missing city wave");
+    }
+    if (entry.ticket == 16080)
+    {
+        SpawnPoints points;
+        for (int i = 0; i < 4; ++i) points.RegisterMonsterPoint({{}, {}, 1, i}, 0);
+        auto plan = map_events::Reservations(*tables, entry.ticket, 0, points);
+        Check(plan.classic && plan.Vacant(0) == 4 && plan.Claims(*tables->monsterTypes.Find(1024)),
+            "classic thrower reservation");
+        points.Clear();
+        Check(!map_events::Reservations(*tables, entry.ticket, 0, points).Vacant(0), "reserved unreachable point");
+    }
+    if (entry.ticket == 98)
+    {
+        SpawnPoints points;
+        points.RegisterMonsterPoint({{1464,-832,240}, {}, 1, 121}, 0);
+        points.RegisterMonsterPoint({{1424,-912,240}, {}, 1, 123}, 0);
+        Check(!map_events::RestoreDeadEndPoint(points), "unrecognized platform");
+        points.RegisterMonsterPoint({{1504,-912,240}, {}, 1, 124}, 0);
+        Check(map_events::RestoreDeadEndPoint(points) && points.FindMonsterPoint(1,122)->point.origin ==
+            std::array<float,3>{1528,-1024,288}, "missing platform spawn");
+        points.RegisterMonsterPoint({{1,2,3}, {}, 1, 122}, 2);
+        Check(!map_events::RestoreDeadEndPoint(points) && points.FindMonsterPoint(1,122)->maxSpawn == 2,
+            "existing spawn was overwritten");
+    }
     const auto before=tables->monsterTypes.rows;
     Check(map.CheckDifficulty(difficulty,detail) && map.ApplyDifficulty(difficulty,detail),"apply classic map");
     for (std::size_t i=0;i<before.size();++i)

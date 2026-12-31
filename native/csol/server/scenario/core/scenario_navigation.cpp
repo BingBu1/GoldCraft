@@ -28,6 +28,36 @@ HidingSpot::HidingSpot(CSOLNavigationStorageTag)
 namespace
 {
 Vector Point(const csol::scenario::NavPoint& point) { return {point.x, point.y, point.z}; }
+// The current Dead End BSP has a walkable spawn platform at points
+// 121-124, but its paired NAV starts on the street below it. Preserve
+// the original mismatch diagnostic and change only our private v5 data.
+void ConnectDeadEndPlatform(csol::scenario::NavigationFile& file,
+    std::span<const unsigned char> bytes)
+{
+    if (file.bspSize != 7361964 || file.areas.size() != 1247 || bytes.size() != 101509) return;
+    std::uint64_t fingerprint = 14695981039346656037ull;
+    for (const auto byte : bytes) fingerprint = (fingerprint ^ byte) * 1099511628211ull;
+    if (fingerprint != 0x20ba1ddbdc6bc89aull) return;
+
+    // The highest ID in this NAV is 4768. The two slope portals are
+    // bidirectional. Only the last edge drops down to existing area 3024.
+    const auto add = [&](std::uint32_t id, float y0, float z0, float y1, float z1,
+                         std::uint32_t north, std::uint32_t south)
+    {
+        auto& area = file.areas.emplace_back();
+        area.id = id;
+        area.low = {1368.f, y0, z0};
+        area.high = {1559.f, y1, z1};
+        area.northEastZ = z0;
+        area.southWestZ = z1;
+        if (north) area.connections[NORTH].push_back(north);
+        area.connections[SOUTH].push_back(south);
+    };
+    add(4769, -1056, 176, -848, 176, 0, 4770);
+    add(4770, -848, 176, -736, 204, 4769, 4771);
+    add(4771, -736, 208, -608, 208, 4770, 3024);
+}
+
 bool MapName(std::string_view name)
 {
     if (name.empty() || name.size() > 63) return false;
@@ -68,6 +98,8 @@ std::shared_ptr<CCSOLScenarioNavigation> CCSOLScenarioNavigation::Load(std::stri
     }
     auto owner = std::make_shared<CCSOLScenarioNavigation>();
     owner->m_bspSizeMismatch = actualBspSize && *actualBspSize != file.bspSize;
+    if (mapName == "zs_deadend" && actualBspSize == 7053952)
+        ConnectDeadEndPlatform(file, {bytes, static_cast<std::size_t>(length)});
     if (!owner->Initialize(std::move(file), places, error.detail))
     {
         error.path = path;

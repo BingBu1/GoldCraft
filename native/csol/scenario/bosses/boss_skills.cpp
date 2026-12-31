@@ -104,6 +104,11 @@ bool ReadBossSkills(std::string_view bytes, BossSkillTable& output, ConfigError&
             {20, &row.kickUp}, {21, &row.rushPower}};
         for (const auto& [column, destination] : floats)
         {
+            // MP1138E970 adds every record. zs_lastclue ends with an all-empty
+            // row: id 0 and float getters that leave an uninitialized stack
+            // template. Host adaptation: keep that unreachable key-0 record
+            // (Boss groups are their type skill >= 1000) with zero floats.
+            if (row.id == 0 && LeadingSpace(Field(record, column)).empty()) continue;
             if (!Float(Field(record, column), *destination))
             {
                 error = {record.byteOffset, "missing or invalid boss skill float column " + std::to_string(column)};

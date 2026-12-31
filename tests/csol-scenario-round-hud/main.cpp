@@ -282,6 +282,16 @@ void Localization()
     Check(hud::ReadLocalizedTokens(valid, wanted, tokens, error), "original localization syntax parsed");
     Check(tokens.size() == 5 && tokens.at(u"中文") == u"正确" && tokens.at(u"Last") == u"second" && tokens.at(u"Bracket") == u"{", "requested Chinese and last duplicate retained");
     Check(tokens.at(u"Escape") == u"line\nnext\t\"quoted\"" && tokens.at(u"Path") == u"resource\\Hud\\unknown", "known escapes decoded and unknown path escapes retained");
+    const std::set<std::u16string> warnings{u"CSO_ZS_Warning_MSG_45", u"CSO_ZS_Warning_MSG_46"};
+    hud::LocalizedTokens lastClue;
+    Check(hud::ReadLocalizedTokens(u"Tokens { CSO_ZS_Warning_MSG_45 \" \t\" CSO_ZS_Warning_MSG_46 \"保留\" }",
+        warnings, lastClue, error) && lastClue.size() == 2 && lastClue.at(u"CSO_ZS_Warning_MSG_45").size() > 2 &&
+        lastClue.at(u"CSO_ZS_Warning_MSG_46") == u"保留", "fill only empty warning text");
+    Check(hud::ReadLocalizedTokens(u"Tokens { }", {u"CSO_ZS_Warning_MSG_46"}, lastClue, error) &&
+        lastClue.size() == 1 && lastClue.at(u"CSO_ZS_Warning_MSG_46").find(u"30") != std::u16string::npos,
+        "supply missing requested text only");
+    Check(hud::ReadLocalizedTokens(u"Tokens { CSO_ZS_Warning_MSG_45 trn }", warnings, lastClue, error) &&
+        lastClue.at(u"CSO_ZS_Warning_MSG_45") == u"trn", "preserve literal non-whitespace characters");
     const auto saved = tokens;
     for (const auto* invalid : {u"\"Tokens\" \"{\"", u"Tokens { key }", u"Tokens { key \"unclosed", u"Tokens { key value", u"Tokens { key value [$WIN32] }", u"lang { Language chinese }"})
         Check(!hud::ReadLocalizedTokens(invalid, wanted, tokens, error) && !error.empty() && tokens == saved, "malformed localization preserves previous catalog");

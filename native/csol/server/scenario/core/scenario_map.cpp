@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_map.h"
+#include "../../../scenario/core/deadend_point.hpp"
 #include "../../../scenario/core/difficulty.hpp"
 #include "../../../scenario/core/classic_survival.hpp"
 #include "../../game_mode.h"
@@ -174,6 +175,9 @@ bool CCSOLScenarioMap::CollectEntities()
     }
     if (points != CSOLPointCollection::Ready)
         return Fail("scenario map needs the unsupported SP spawn-file fallback");
+    const auto ticket = m_resources.LoadedTicket();
+    if ((ticket == 98 || ticket == 60208) && m_resources.Tables()->mapName == "zs_deadend")
+        csol::scenario::map_events::RestoreDeadEndPoint(m_points.Points());
     // Ordinary survival maps use native player points and zombiespawn markers
     // without TRG volumes. An empty zbstrigger list is valid for that subtype.
     if (m_resources.Tables()->scenarioType != 0)
