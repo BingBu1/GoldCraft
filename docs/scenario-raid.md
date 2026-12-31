@@ -28,13 +28,15 @@
 
 ## 构建和验收
 
-使用 Blender 4.3 的 bpy、NumPy、Pillow 与兼容 GoldSrc 的 StudioMDL，从项目根目录运行下列命令。输出目录必须是 build 下的新目录。
+四件道具采用本服自定义的 CS 1.6 战地外观。方尖碑为护盾发射桩，净化核心为带提把的防护灯，赌局祭坛为架在弹药箱上的便携终端。装置依靠灯管、面板、现场光源和光圈辨识，方尖碑破盾时另亮绿色。残损发生器取自本服警笛头实际头骨网格和两张皮肤，保留高低双喇叭、牙床、齿列和线束，做断杆、卷边与断线处理。
+
+使用 Blender 4.3 的 bpy、NumPy、Pillow 和 GoldSrc StudioMDL。默认读取私有沙盒 cstrike/models/siren_head/siren_head.mdl，可用 `--siren <模型路径>` 指定同版文件。源模型 SHA-256 为 `1ba158645e05c4bcd7cf0afe4da3900ec38bef8a98fe0174174ccd8733b6d1cd`。导出器按实测骨骼坐标加工，输入版本不符时中止。由项目根目录运行，输出目录为 build 下的新目录。
 
 ~~~text
 python tools/raid/blender_props.py --output build/raid-art --studiomdl <StudioMDL路径> --render
 ~~~
 
-生成的 raid.blend 内嵌纹理。按 media.json 的路径和 SHA-256 将以下四个 MDL 配入服务端、FastDL 和 v4 下载清单，再配对部署 mp.dll、CSOLSupport.dll。地图加载时完成预缓存，缺模型时报告缺项并停用该地图的副本功能。
+生成的 raid.blend 内嵌纹理。导出器从编译后 MDL 核对顶点范围、三角形、法线和纹理坐标。四件模型使用原资源路径，按本批 media.json 的 SHA-256 整组更新服务端、FastDL 和 v4 下载清单，配对部署 mp.dll、CSOLSupport.dll。净化灯底座相对原点低 21 单位，须匹配使用同一落点高度的服务端。地图加载时完成预缓存，缺模型时报告缺项并停用该地图的副本功能。
 
 - models/goldcraft/raid/obelisk.mdl
 - models/goldcraft/raid/purifier.mdl

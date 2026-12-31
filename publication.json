@@ -4,6 +4,8 @@
     "docs/lostcity-ramp.md",
     "docs/scenario-raid.md",
     "tools/raid/blender_props.py",
+    "tools/raid/field_atlas.py",
+    "tools/raid/siren_salvage.py",
     "docs/release-20261230-r16b.md",
     "tools/rooms/restart_update.py",
     "docs/release-20261230-watergun.md",

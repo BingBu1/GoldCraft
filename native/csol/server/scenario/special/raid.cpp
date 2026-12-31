@@ -52,6 +52,7 @@ enum Prop
 };
 constexpr std::array models{"models/goldcraft/raid/obelisk.mdl", "models/goldcraft/raid/purifier.mdl",
                             "models/goldcraft/raid/altar.mdl", "models/goldcraft/raid/emitter.mdl"};
+constexpr float CoreFloorOffset = 21.f;
 constexpr std::array colors{0xcf6aff, 0x50feff, 0xffaf31, 0xff6137, 0xff6137};
 struct Media
 {
@@ -142,11 +143,12 @@ void Retire(Prop id)
     room.props[id] = static_cast<CBaseEntity *>(nullptr);
     if (p) UTIL_Remove(p);
 }
-void Tint(entvars_t &v, int color)
+void ShowWeakPoint(entvars_t &v, bool exposed)
 {
-    v.renderfx = kRenderFxGlowShell;
-    v.rendercolor = Vector((color >> 16) & 255, (color >> 8) & 255, color & 255);
-    v.renderamt = 5;
+    // Only the vulnerable mast needs a shell. The field lights and rings mark the equipment.
+    v.renderfx = exposed ? kRenderFxGlowShell : kRenderFxNone;
+    v.rendercolor = exposed ? Vector(118, 255, 138) : Vector(0, 0, 0);
+    v.renderamt = exposed ? 5 : 0;
 }
 bool Create(Prop id, const Vector &point)
 {
@@ -179,8 +181,12 @@ bool Create(Prop id, const Vector &point)
             people += agent.owner.Get() != nullptr;
         ed->v.health = ed->v.max_health = 650.f + 220.f * std::clamp(people, 1, 16);
     }
-    Tint(ed->v, colors[id]);
-    UTIL_SetSize(&ed->v, Vector(-15, -15, id == Core ? -16 : 0), Vector(15, 15, solid ? 81 : 32));
+    if (id == Core)
+        UTIL_SetSize(&ed->v, Vector(-13, -10, -CoreFloorOffset), Vector(13, 10, 17));
+    else if (id == Altar)
+        UTIL_SetSize(&ed->v, Vector(-25, -17, 0), Vector(25, 20, 54));
+    else
+        UTIL_SetSize(&ed->v, Vector(-15, -15, 0), Vector(15, 15, solid ? 81 : 32));
     if (!valid()) return false;
     UTIL_SetOrigin(&ed->v, point);
     if (!valid()) return false;
@@ -778,7 +784,7 @@ bool DropGround(const Vector &origin, Vector &result)
     if (!Current(stamp) || tr.flFraction >= 1 || tr.fStartSolid || tr.fAllSolid || tr.vecPlaneNormal.z < .7f ||
         (tr.pHit && tr.pHit != ENT(0)))
         return false;
-    const Vector point = tr.vecEndPos + Vector(0, 0, 21);
+    const Vector point = tr.vecEndPos + Vector(0, 0, CoreFloorOffset);
     UTIL_TraceHull(point, point, ignore_monsters, head_hull, nullptr, &tr);
     if (!Current(stamp) || tr.fStartSolid || tr.fAllSolid) return false;
     result = point;
@@ -849,7 +855,8 @@ void Night(float now, float elapsed, bool night)
         room.nextCore = now + 2;
         Vector at;
         if (!Site(*room.session, at, 48, room.defense) || !Current(stamp)) return;
-        room.grounded = at + Vector(0, 0, 24);
+        // Site already returns one unit above the ground. Match the dropped lantern's pivot.
+        room.grounded = at + Vector(0, 0, CoreFloorOffset - 1.f);
         if (Create(Core, room.grounded))
             Announce("[净化核心] E 搬运 / 放下。400 范围强光、射速 +33%、附魔触发率 ×1.6。");
         return;
@@ -1065,7 +1072,7 @@ void Pulse(float now)
         const int tint = id == Obelisk && now < room.exposed ? 0x76ff8a : colors[id];
         if (id == Core || id == Obelisk || id == Altar)
         {
-            Glow(at + Vector(0, 0, id == Core ? 10 : 40), tint, id == Core ? 62 : 15);
+            Glow(at + Vector(0, 0, id == Core ? 0 : 40), tint, id == Core ? 62 : 15);
             if (!Current(stamp)) return;
         }
         Ring(at + Vector(0, 0, id == Core ? -14 : 4), tint, id == Core ? FieldRadius : id == Obelisk ? 100 : 36);
@@ -1092,7 +1099,7 @@ void OpenShield(float now)
     if (!obj) return;
     room.exposed = now + 10.f;
     room.shield = {};
-    Tint(*obj->pev, 0x76ff8a);
+    ShowWeakPoint(*obj->pev, true);
     Announce("[方尖碑] 共鸣中断，弱点开放 10 秒！");
 }
 }
@@ -1187,7 +1194,7 @@ void Salvage(CCSOLScenarioMonster &victim)
          {Vector(48, 0, 0), Vector(-48, 0, 0), Vector(0, 48, 0), Vector(0, -48, 0), Vector(0, 0, 0)})
     {
         if (!Current(stamp)) return;
-        if (DropGround(source + offset, ground) && Create(slot, ground - Vector(0, 0, 20))) return;
+        if (DropGround(source + offset, ground) && Create(slot, ground - Vector(0, 0, CoreFloorOffset))) return;
     }
 }
 
@@ -1253,7 +1260,7 @@ void Frame(CCSOLScenarioSession &session, Phase phase, int alive)
     if (room.exposed && now >= room.exposed)
     {
         room.exposed = 0;
-        if (auto *obj = Item(Obelisk)) Tint(*obj->pev, colors[Obelisk]);
+        if (auto *obj = Item(Obelisk)) ShowWeakPoint(*obj->pev, false);
     }
     if (now >= room.aura) Pulse(now);
     if (!Current(stamp)) return;
