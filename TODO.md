@@ -1,10 +1,10 @@
 # TODO
 
 <!-- classic-eight-20261231 -->
-## 2026-12-31 经典房补回八个挑战选项
+## 2026-12-31 R17a 经典房挑战和升级包
 
-- [ ] 验证 R16d 累计、R17 增量、跨版复装与回滚。
-- [ ] 上线后复核在线停启、真实金币账本、玩家更新、v4 和多人副本。
+- [ ] 上线后复核外网下载、真实账本、玩家自动更新、物理鼠标选票与多人副本。
+- [ ] 有可信原件时补齐 zs_lastclue 的 ambience/trailer_wndinsidepark_loop.wav。附带的旧地图另缺 sy_zombie_day 与 sy_zombie_bloodmoon 共用的 models/bsg_props/bed2.mdl 权威文件及 zm_aigon 的 cl_bluesky 六面天空盒，详见使用说明。外置站线上下载及空缓存实机沿用上线验收项。
 <!-- /classic-eight-20261231 -->
 
 <!-- map-events-20261231 -->
