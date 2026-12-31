@@ -181,7 +181,7 @@ private:
     } pellets_;
     csol::raid::Horns horns_;
     Vector mouth_[2]{};
-    bool markers_{},pendingDrop_{};
+    bool markers_{},announceBreak_{};
     float nextMarker_{};
     void Injured(CCSOLScenarioMonster& self, CBasePlayer*, float now, float) override;
     void Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
@@ -1259,7 +1259,7 @@ void SirenBehavior::Counter(CCSOLScenarioMonster& self,CBasePlayer* player,float
         const float scale=horns_.Armor()+(1.25f-horns_.Armor())*focused;
         if (trace.horn[side]>0 && horns_.Strike(side,amount*(trace.horn[side]/trace.total),self.pev->max_health))
         {
-            pendingDrop_=true;
+            announceBreak_=true;
             nextFlinch_=now+2;
             nextShock_=now+7;
             Begin(self,Flinch,now);
@@ -1282,13 +1282,11 @@ void SirenBehavior::Think(CCSOLScenarioMonster& self)
     self.pev->nextthink = now+ThinkInterval;
     if (!csol::special::Playable(runtime) || (removeAt_ > 0 && now >= removeAt_))
     { ReleaseGrip(); self.Pool()->Free(self); return; }
-    if (pendingDrop_)
+    if (announceBreak_)
     {
-        pendingDrop_=false;
+        announceBreak_=false;
         csol::raid::Announce(horns_.broken==3 ? "[警笛头] 双喇叭已毁，声波失效，躯体易伤。" :
-                            "[警笛头] 喇叭破裂！声波射程减半，拾取发生器反击。");
-        if (!call.Current()) return;
-        csol::raid::Salvage(self);
+                            "[警笛头] 喇叭破裂！声波射程减半。");
         if (!call.Current()) return;
     }
     if (pose_ == Grab) { GrabTick(call,self,now,elapsed); return; }
@@ -1384,12 +1382,7 @@ void SirenBehavior::Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLS
 {
     CSOLMonsterDeathCall call(runtime->session->Map(),runtime->gameplay->Deaths().Requests(),self,args);
     if (!call.Current() || self.pev->deadflag != DEAD_NO) return;
-    if (pendingDrop_)
-    {
-        pendingDrop_=false;
-        csol::raid::Salvage(self);
-        if (!call.Current()) return;
-    }
+
     const float now = gpGlobals->time;
     const bool low = pose_ == Crouch || pose_ == Sweep ||
         (pose_ == Sit && frame_ >= model_.clips[Sit].last*.5f);
@@ -1403,7 +1396,10 @@ void SirenBehavior::Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLS
     self.pev->nextthink = now + ThinkInterval;
     const auto& clip = model_.clips[pose_];
     removeAt_ = now + clip.last/clip.fps + 6;
-    csol::special::AwardKill(*runtime, call);
+    // Commit death before spawning an entity that may re-enter the game DLL.
+    announceBreak_ = false;
+    if (call.CombatDeath()) csol::raid::Salvage(self);
+    if (call.Current()) csol::special::AwardKill(*runtime, call);
 }
 }
 

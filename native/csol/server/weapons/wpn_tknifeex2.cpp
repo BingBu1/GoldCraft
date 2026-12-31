@@ -4,6 +4,7 @@
 #include "../../weapons/soulreaperex_resources.hpp"
 #include "ammo_registry.h"
 #include "../custom/body_stains.h"
+#include "../scenario/special/siren_weapon.hpp"
 #include "guest_cof_host.hpp"
 #include "guest_cof_light_equipment.hpp"
 #include "guest_cof_arsenal.hpp"
@@ -671,6 +672,7 @@ void CSOL_InitWeapons()
 bool CSOL_IsWeapon(const CBasePlayerWeapon* weapon)
 {
     if (!weapon) return false;
+    if (weapon->m_iId == csol::raid::SirenWeapon::Id) return csol::raid::SirenWorldModel(weapon) != nullptr;
     if (CSOL_CofArsenalWorldModel(weapon) || CSOL_LightEquipmentWorldModel(weapon) || CSOL_IsGuestCof(*weapon)) return true;
     if (weapon->m_iId == csol::soul::Id) return CSOL_IsSoul(*weapon);
     if (CSOL_IsJanus1(*weapon) || CSOL_IsSfsniper(*weapon) || CSOL_IsBalrog1(*weapon) || CSOL_IsBalrog9(*weapon) || CSOL_IsChainsaw(*weapon)) return true;
@@ -694,6 +696,7 @@ bool CSOL_IsWeapon(const CBasePlayerWeapon* weapon)
 
 const char* CSOL_WorldModel(const CBasePlayerItem* item)
 {
+    if (item && item->m_iId == csol::raid::SirenWeapon::Id) return csol::raid::SirenWorldModel(item);
     if (const char* model = CSOL_CofArsenalWorldModel(item)) return model;
     if (const char* model = CSOL_LightEquipmentWorldModel(item)) return model;
     if (item) if (const char* model = CSOL_GuestCofWorldModel(*item)) return model;
@@ -741,6 +744,7 @@ const char* CSOL_WorldModel(const CBasePlayerItem* item)
 void CSOL_PrecacheWeapons()
 {
     CSOL_PrecacheCharacters();
+    csol::raid::RegisterSirenWeapon();
     weaponsPrecached = false;
     CSOL_ResetMountgun(); // registered later by a map's mount_weapon
     if (!knifeTrailMessage) knifeTrailMessage = REG_USER_MSG(csol::KnifeTrailMessage, csol::KnifeTrailMessageBytes);

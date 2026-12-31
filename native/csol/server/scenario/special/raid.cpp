@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "raid.h"
+#include "siren_weapon.hpp"
+#include "../../weapons/weapon_call_guard.h"
+#include "../../weapons/weapon_slots.h"
 #include "special_combat.h"
 #include "../core/game_rules_gate.h"
 #include "../core/scenario_drops.h"
@@ -50,14 +53,18 @@ enum Prop
     Spare,
     Count
 };
+constexpr auto DeviceView = "models/goldcraft/raid/v_emitter.mdl";
+constexpr auto DevicePlayer = "models/goldcraft/raid/p_emitter.mdl";
 constexpr std::array models{"models/goldcraft/raid/obelisk.mdl", "models/goldcraft/raid/purifier.mdl",
-                            "models/goldcraft/raid/altar.mdl", "models/goldcraft/raid/emitter.mdl"};
+                            "models/goldcraft/raid/altar.mdl", "models/goldcraft/raid/emitter.mdl",
+                            DeviceView, DevicePlayer};
 constexpr float CoreFloorOffset = 21.f;
 constexpr std::array colors{0xcf6aff, 0x50feff, 0xffaf31, 0xff6137, 0xff6137};
 struct Media
 {
     std::weak_ptr<const CSOLScenarioEntityAccess> owner;
     int beam{};
+    string_t rifle{};
     std::uint64_t retiredRound{};
 } media;
 
@@ -91,7 +98,8 @@ struct Agent
     Participant owner;
     Offer offer;
     Prototype prototype;
-    bool pressed{}, consume{}, device{};
+    EHANDLE rifle;
+    bool pressed{}, consume{};
     float nextTip{}, tuning{}, lastTune{};
 };
 struct Contract
@@ -401,6 +409,154 @@ bool OpenSite(const Vector &point)
             return false;
     return true;
 }
+namespace
+{
+class SirenRifle final : public CBasePlayerWeapon
+{
+  public:
+    static ItemInfo Definition()
+    {
+        ItemInfo info{};
+        info.pszName = "weapon_siren";
+        info.iId = SirenWeapon::Id;
+        info.iSlot = PRIMARY_WEAPON_SLOT - 1;
+        info.iPosition = 0;
+        info.iMaxAmmo1 = info.iMaxAmmo2 = -1;
+        info.iMaxClip = 1;
+        info.iFlags = ITEM_FLAG_EXHAUSTIBLE;
+        return info;
+    }
+    int iItemSlot() override { return PRIMARY_WEAPON_SLOT; }
+    int GetItemInfo(ItemInfo *info) override
+    {
+        if (!info) return 0;
+        *info = Definition();
+        return 1;
+    }
+    void Spawn() override
+    {
+        pev->classname = media.rifle;
+        pev->spawnflags |= SF_NORESPAWN;
+        pev->solid = SOLID_NOT;
+        pev->effects |= EF_NODRAW;
+        m_iId = SirenWeapon::Id;
+        m_iClip = 1;
+        m_iPrimaryAmmoType = 0; // reserved empty ammo index, no shared reserve
+        m_iSecondaryAmmoType = -1;
+        state.phase = SirenWeapon::Phase::Packed;
+        CBasePlayerWeapon::Spawn();
+    }
+    int AddToPlayer(CBasePlayer *player) override { return CBasePlayerItem::AddToPlayer(player); }
+    int AddDuplicate(CBasePlayerItem *) override { return FALSE; }
+    BOOL CanDrop() override { return FALSE; }
+    BOOL UseDecrement() override { return TRUE; }
+    BOOL IsUseable() override { return m_iClip == 1; }
+    BOOL CanHolster() override { return !state.Committed(); }
+    BOOL CanDeploy() override
+    {
+        return IsUseable() && !state.Empty() && !state.Committed() && Owner() && room.carrier.Get() != m_pPlayer;
+    }
+    BOOL Deploy() override
+    {
+        CSOLWeaponCall call(*this);
+        if (!call.Current() || !DefaultDeploy(const_cast<char *>(DeviceView), const_cast<char *>(DevicePlayer),
+                                              1, const_cast<char *>("rifle"), 0) || !call.Current())
+            return FALSE;
+        state.Draw(gpGlobals->time, (m_pPlayer->pev->button & IN_ATTACK) != 0);
+        m_pPlayer->m_flNextAttack = m_flNextPrimaryAttack = m_flNextSecondaryAttack = SirenWeapon::DrawTime;
+        return TRUE;
+    }
+    void Holster(int skip = 0) override
+    {
+        state.Holster();
+        CBasePlayerItem::Holster(skip);
+    }
+    void ItemPostFrame() override;
+    void RetireRifle()
+    {
+        if (!m_pPlayer || (pev->flags & FL_KILLME)) return;
+        CSOLWeaponCall call(*this);
+        if (!call.Current(false)) return;
+        state.Holster();
+        if (m_pPlayer->m_pActiveItem == this && m_pPlayer->IsAlive()) m_pPlayer->SelectLastItem();
+        if (!call.Current(false)) return;
+        DestroyItem();
+    }
+
+  private:
+    SirenWeapon state;
+    Agent *Owner() const
+    {
+        if (!m_pPlayer || !Current(epoch)) return nullptr;
+        const int slot = m_pPlayer->entindex();
+        if (slot < 1 || slot > 32) return nullptr;
+        auto &agent = room.agents[slot];
+        return agent.rifle.Get<SirenRifle>() == this && agent.owner.Get() == m_pPlayer ? &agent : nullptr;
+    }
+};
+
+bool EquipRifle(CBasePlayer &p, Agent &a)
+{
+    const auto stamp = epoch;
+    const auto valid = [&] { return Current(stamp) && a.owner.Get() == &p; };
+    if (!media.rifle || p.HasShield() || !p.m_bCanShoot || p.m_bIsDefusing || p.m_pTank ||
+        !CSOL_CanUseExtendedWeapons(&p) || !valid() || a.rifle.Get() ||
+        (p.m_pActiveItem && !p.m_pActiveItem->CanHolster()) || !valid())
+        return false;
+
+    // Allocate only for a claimed raid drop. There is no map-spawn or buy command.
+    auto *ed = CREATE_ENTITY();
+    if (!valid() || !ed || ed->free) return false;
+    const EHANDLE handle(ed);
+    auto *rifle = GetClassPtr<CCSPlayerWeapon>(reinterpret_cast<SirenRifle *>(&ed->v));
+    rifle->Spawn();
+    if (!valid() || handle.Get<SirenRifle>() != rifle) return false;
+    a.rifle = rifle;
+    const bool added = p.AddPlayerItem(rifle);
+    if (!valid() || handle.Get<SirenRifle>() != rifle) return false;
+    if (!added)
+    {
+        a.rifle.Set(nullptr);
+        UTIL_Remove(rifle);
+        return false;
+    }
+    rifle->AttachToPlayer(&p);
+    if (p.m_pActiveItem != rifle) p.SwitchWeapon(rifle);
+    if (!valid() || handle.Get<SirenRifle>() != rifle) return false;
+    if (p.m_pActiveItem != rifle || !p.pev->viewmodel || rifle->m_pPlayer != &p)
+    {
+        a.rifle.Set(nullptr);
+        rifle->RetireRifle();
+        return false;
+    }
+    return true;
+}
+}
+
+void RegisterSirenWeapon()
+{
+    // World rules precache the assets before WeaponsPrecache clears the registry.
+    const auto access = media.owner.lock();
+    if (!access || !access->Allowed()) return;
+    const auto info = SirenRifle::Definition();
+    if (!CSOL_RegisterItemInfo(info)) return;
+    media.rifle = ALLOC_STRING(info.pszName);
+    // The custom HUD reads the catalogue. Stock slot selection uses its sprite list.
+    constexpr auto list = "sprites/weapon_siren.txt";
+    constexpr auto icon = "sprites/csol/siren.spr";
+    if (access->Allowed() && GET_FILE_SIZE(list) > 0 && access->Allowed() && GET_FILE_SIZE(icon) > 0 &&
+        access->Allowed())
+    {
+        PRECACHE_GENERIC(list);
+        if (access->Allowed()) PRECACHE_GENERIC(icon);
+    }
+}
+
+const char *SirenWorldModel(const CBasePlayerItem *item)
+{
+    return dynamic_cast<const SirenRifle *>(item) ? models[Emitter] : nullptr;
+}
+
 void Reset(CCSOLScenarioSession &session)
 {
     if (room.session != &session) return;
@@ -410,10 +566,17 @@ void Reset(CCSOLScenarioSession &session)
     const auto lights = room.lit;
     const auto runtime = room.runtime.lock();
     const auto carrier = room.carrier;
+    std::array<EHANDLE, 33> rifles;
+    for (std::size_t i = 1; i < rifles.size(); ++i) rifles[i] = room.agents[i].rifle;
     active = false;
     ++epoch;
     room = {};
     if (!allowed) return;
+    for (const auto &handle : rifles)
+    {
+        if (!session.Map().EntityAccessAllowed()) return;
+        if (auto *rifle = handle.Get<SirenRifle>()) rifle->RetireRifle();
+    }
     if (auto *p = carrier.Get()) p->ResetMaxSpeed();
     if (runtime && runtime->environment)
     {
@@ -935,7 +1098,6 @@ void Lighting()
 void FireDevice(CBasePlayer &p, Agent &a)
 {
     const auto stamp = epoch;
-    a.device = false;
     Vector aim;
     UTIL_MakeVectorsPrivate(p.pev->v_angle, aim, nullptr, nullptr);
     if (!Current(stamp) || a.owner.Get() != &p) return;
@@ -951,6 +1113,62 @@ void FireDevice(CBasePlayer &p, Agent &a)
         Beam(eye, tr.vecEndPos, 0xffcf80, TE_BEAMPOINTS);
     }
     if (Current(stamp) && a.owner.Get() == &p) Strike(p, Sweep::Sonic, eye, eye + aim);
+}
+
+void SirenRifle::ItemPostFrame()
+{
+    auto &p = *m_pPlayer;
+    const int buttons = p.pev->button;
+    const bool cancel = (buttons & IN_ATTACK2) || p.m_pTank || p.m_bIsDefusing;
+    const auto action = state.Tick(gpGlobals->time, (buttons & IN_ATTACK) && p.m_bCanShoot, cancel);
+    if (action == SirenWeapon::Action::None) return;
+    auto *a = Owner();
+    if (!a) return;
+    CSOLWeaponCall call(*this);
+    if (!call.Current()) return;
+    switch (action)
+    {
+    case SirenWeapon::Action::Return:
+        if (state.Empty())
+        {
+            a->rifle.Set(nullptr);
+            RetireRifle();
+        }
+        else
+            p.SelectLastItem();
+        break;
+    case SirenWeapon::Action::Idle:
+        SendWeaponAnim(0, 0);
+        break;
+    case SirenWeapon::Action::Slap:
+        SendWeaponAnim(2, 0);
+        break;
+    case SirenWeapon::Action::Pulse:
+        if (m_iClip != 1 || !special::Playable(room.runtime.lock())) return;
+        m_iClip = 0;
+        p.SetAnimation(PLAYER_ATTACK1);
+        if (!call.Current()) return;
+        EMIT_SOUND(p.edict(), CHAN_WEAPON, "siren_head/shockwave.wav", 1, ATTN_NORM);
+        if (call.Current() && Owner() == a) FireDevice(p, *a);
+        break;
+    case SirenWeapon::Action::None:
+        break;
+    }
+}
+
+Prop NearbyWeapon(CBasePlayer &p, float range)
+{
+    const auto stamp = epoch;
+    for (Prop id : {Emitter, Spare})
+    {
+        auto *item = Item(id);
+        if (!item) continue;
+        const EHANDLE handle(item);
+        const bool inReach = Near(p, id, range);
+        if (!Current(stamp)) return Count;
+        if (inReach && handle.Get<CSOLRaidArtifact>() == item && Item(id) == item) return id;
+    }
+    return Count;
 }
 
 void Tips(CBasePlayer &p, Agent &a, float now)
@@ -982,8 +1200,8 @@ void Tips(CBasePlayer &p, Agent &a, float now)
         else
             Tell(p, "净化核心 · 按 E 搬运，需副武器", HUD_PRINTCENTER);
     }
-    else if (!a.device && Current(stamp) && (Near(p, Emitter, 92) || Near(p, Spare, 92)))
-        Tell(p, "残损警笛发生器 · 按 E 拾取", HUD_PRINTCENTER);
+    else if (!a.rifle.Get() && Current(stamp) && NearbyWeapon(p, 92) != Count)
+        Tell(p, "特殊主武器 · 残损警笛发生器 · E 拾取", HUD_PRINTCENTER);
 }
 
 bool Descend(Vector ground, float now)
@@ -1141,16 +1359,15 @@ void Input(CBasePlayer &p)
         a.consume = true;
         Release();
     }
-    else if (press && (p.pev->button & IN_DUCK) && a.device)
+    else if (const auto drop = press && !a.rifle.Get() ? NearbyWeapon(p, 88) : Count; drop != Count)
     {
+        if (!Current(stamp) || a.owner.Get() != &p) return;
         a.consume = true;
-        FireDevice(p, a);
-    }
-    else if (press && !a.device && (Near(p, Emitter, 88) || Near(p, Spare, 88)))
-    {
-        a.device = a.consume = true;
-        Retire(Near(p, Emitter, 88) ? Emitter : Spare);
-        if (Current(stamp)) Tell(p, "[发生器] 对准尸潮，蹲下按 E 发射一次扇形震荡波。");
+        const auto item = room.props[drop];
+        if (!EquipRifle(p, a) || !Current(stamp) || a.owner.Get() != &p) return;
+        if (item.Get() && item.Get() == room.props[drop].Get()) Retire(drop);
+        if (Current(stamp) && a.owner.Get() == &p)
+            Tell(p, "[残损警笛] 主武器 1 · 左键拍击喇叭释放一次震荡波，右键收起。");
     }
     else if (press && !room.carrier.Get() && Near(p, Core, 85))
     {
@@ -1185,16 +1402,27 @@ void Input(CBasePlayer &p)
 
 void Salvage(CCSOLScenarioMonster &victim)
 {
-    if (!active || !Current(epoch) || victim.Pool() != &room.session->Monsters()) return;
+    if (!media.rifle || !active || !Current(epoch) || victim.Pool() != &room.session->Monsters()) return;
     const auto stamp = epoch;
-    const Prop slot = Item(Emitter) ? Spare : Emitter;
+    const bool full = Item(Emitter) && Item(Spare);
     Vector ground;
     const Vector source = victim.pev->origin;
     for (const Vector &offset :
-         {Vector(48, 0, 0), Vector(-48, 0, 0), Vector(0, 48, 0), Vector(0, -48, 0), Vector(0, 0, 0)})
+         {Vector(98, 0, 0), Vector(-98, 0, 0), Vector(0, 98, 0), Vector(0, -98, 0), Vector(0, 0, 0)})
     {
         if (!Current(stamp)) return;
-        if (DropGround(source + offset, ground) && Create(slot, ground - Vector(0, 0, CoreFloorOffset))) return;
+        if (!DropGround(source + offset, ground) || !Current(stamp)) continue;
+        // Keep the two latest unclaimed weapons. Retire the oldest only once a site is available.
+        if (full)
+        {
+            Retire(Emitter);
+            if (!Current(stamp)) return;
+        }
+        if (!Item(Emitter) && Item(Spare)) std::swap(room.props[Emitter], room.props[Spare]);
+        const Prop slot = Item(Emitter) ? Spare : Emitter;
+        if (Create(slot, ground - Vector(0, 0, CoreFloorOffset)) && Current(stamp))
+            Announce("[警笛头] 已掉落残损警笛发生器，靠近按 E 拾取。");
+        return;
     }
 }
 

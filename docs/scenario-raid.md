@@ -4,7 +4,10 @@
 
 ## 特感反制
 
-- **警笛头**的声波从吸气第 26 帧开始暴露左右喇叭，第 60 帧释放。集中射击发光喇叭，一侧积累最大生命 2.5% 的有效火力即可击破，阈值限制在 220 至 800。命中取真实弹片轨迹与喇叭挂点的距离。破一侧打断蓄力，后续射程从 900 降至 450。双侧击破后禁用声波。躯体承伤依次为 44%、72%、125%。每次击破掉一个残损警笛发生器，靠近按 E 拾取，瞄准并蹲下按 E 发射一次震荡波。扇形射程 670，受墙体遮挡，对普通僵尸的基础伤害为最大生命的 90%。
+- **警笛头**的声波从吸气第 26 帧开始暴露左右喇叭，第 60 帧释放。集中射击发光喇叭，一侧积累最大生命 2.5% 的有效火力即可击破，阈值限制在 220 至 800。命中取真实弹片轨迹与喇叭挂点的距离。破一侧打断蓄力，后续射程从 900 降至 450。双侧击破后禁用声波。躯体承伤依次为 44%、72%、125%。击破喇叭只削弱警笛头。
+
+- **残损警笛发生器**在警笛头战斗死亡时尝试掉落一件。附近有合法落点才生成，场上最多保留两件未领取的发生器。靠近按 E 拾取，自动装备到 1 号主武器栏，原主武器仍可切换。右键收起，按 1 选回，多把主武器时连续按 1 轮选并用左键确认。按 3 仍选择近战武器。
+- **左键拍击**。右手握紧后柄，左手从护木扬起，张掌拍向喇叭。按每秒 30 帧计，动作第 9 帧接触时释放一次震荡波，第 25 帧结束并切回上一件武器。扇形射程 670，受墙体遮挡，对普通僵尸的基础伤害为最大生命的 90%。这是一次性战利品，无法装填或手动丢弃。
 - **SCP-682** 在生命降至 75%、50%、25% 时变色，适应刚过去阶段造成最多实际伤害的类型，减免该类型 75% 的伤害。每层甲保护本段最后 12.5% 最大生命。玩家可在 3 秒内交替命中两种元素，或用单次至少 35 点的近战、至少 25 点的手雷破壳。热能、冰霜、电击、腐蚀按不同元素计，持续伤害计入适应统计，破壳看直接命中。破壳后倒地 5 秒，暂停攻击和回血，承伤 2 倍。单次爆发最多打到下个阶段，倒地达到阈值时起身再结算下一层。已清掉的血段不会回满。
 - 群体清场与雷链只处理普通杂兵，保留精英、冠军、特感和首领的独立机制。
 
@@ -30,17 +33,21 @@
 
 四件道具采用本服自定义的 CS 1.6 战地外观。方尖碑为护盾发射桩，净化核心为带提把的防护灯，赌局祭坛为架在弹药箱上的便携终端。装置依靠灯管、面板、现场光源和光圈辨识，方尖碑破盾时另亮绿色。残损发生器取自本服警笛头实际头骨网格和两张皮肤，保留高低双喇叭、牙床、齿列和线束，做断杆、卷边与断线处理。
 
-使用 Blender 4.3 的 bpy、NumPy、Pillow 和 GoldSrc StudioMDL。默认读取私有沙盒 cstrike/models/siren_head/siren_head.mdl，可用 `--siren <模型路径>` 指定同版文件。源模型 SHA-256 为 `1ba158645e05c4bcd7cf0afe4da3900ec38bef8a98fe0174174ccd8733b6d1cd`。导出器按实测骨骼坐标加工，输入版本不符时中止。由项目根目录运行，输出目录为 build 下的新目录。
+使用 Blender 4.3 的 bpy、NumPy、Pillow 和 GoldSrc StudioMDL。默认读取私有沙盒 cstrike/models/siren_head/siren_head.mdl，可用 `--siren <模型路径>` 指定同版文件。源模型 SHA-256 为 `1ba158645e05c4bcd7cf0afe4da3900ec38bef8a98fe0174174ccd8733b6d1cd`。导出器按实测骨骼坐标加工，输入版本不符时中止。手部和第三人称握轴取自同一私有目录里的 v_ak47.mdl 与 p_ak47.mdl。通过 `--hands` 指定模型目录。由项目根目录运行，输出目录为 build 下的新目录。
 
 ~~~text
-python tools/raid/blender_props.py --output build/raid-art --studiomdl <StudioMDL路径> --render
+python tools/raid/blender_props.py --output build/raid-art --studiomdl <StudioMDL路径> --hud <目标服当前的models/csol/hud_v8.json> --render
 ~~~
 
-生成的 raid.blend 内嵌纹理。导出器从编译后 MDL 核对顶点范围、三角形、法线和纹理坐标。四件模型使用原资源路径，按本批 media.json 的 SHA-256 整组更新服务端、FastDL 和 v4 下载清单，配对部署 mp.dll、CSOLSupport.dll。净化灯底座相对原点低 21 单位，须匹配使用同一落点高度的服务端。地图加载时完成预缓存，缺模型时报告缺项并停用该地图的副本功能。
+生成的 raid.blend 内嵌纹理。导出器从编译后 MDL 核对顶点范围、三角形、法线和纹理坐标。V 模还校验待机、举起、拍击三段的逐帧骨骼变换。按本批 media.json 的 items 和 hud.files 及 SHA-256 整组更新服务端、FastDL 和 v4 下载清单，配对部署 mp.dll、CSOLSupport.dll。武器卡按目标服 HUD 目录合并，核对 hud.baseline 后应用。净化灯底座相对原点低 21 单位，须匹配使用同一落点高度的服务端。地图加载时完成预缓存，缺模型时报告缺项并停用该地图的副本功能。
 
 - models/goldcraft/raid/obelisk.mdl
 - models/goldcraft/raid/purifier.mdl
 - models/goldcraft/raid/altar.mdl
 - models/goldcraft/raid/emitter.mdl
+- models/goldcraft/raid/v_emitter.mdl
+- models/goldcraft/raid/p_emitter.mdl
+- models/csol/hud_v8.json 与 resource/csol/hud/v1 下的 siren.tga、siren_selected.tga
+- sprites/weapon_siren.txt 与 sprites/csol/siren.spr
 
 规则回归位于 tests/csol-special-targets/raid.cpp 和 regeneration.cpp。多人验收需在推图与防守图分别检查门口落点、双喇叭射线、倒地转段、搬运死亡与换枪、进出强光边界、断线重连、换图撤销和黑市扣款退款。画面验收包括模型比例、遮挡、远近辨识和战斗帧时间。

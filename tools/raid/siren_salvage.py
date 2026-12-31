@@ -100,7 +100,7 @@ def cut_and_dent(mesh):
     mesh.update()
 
 
-def broken_head(source, collection, materials):
+def head_parts(source, collection, materials):
     pieces = []
     for index, mat in enumerate(materials):
         mesh = head_mesh(source, index)
@@ -121,6 +121,11 @@ def broken_head(source, collection, materials):
         reduced.update()
         pieces.append(obj)
 
+    return pieces
+
+
+def broken_head(source, collection, materials):
+    pieces = head_parts(source, collection, materials)
     # Rest the broken stalk and low bell against the ground. The high jaw faces out.
     pose = Matrix.Rotation(-.78, 4, 'Z') @ Matrix.Rotation(-.47, 4, 'Y')
     points = np.array([pose @ v.co for obj in pieces for v in obj.data.vertices])

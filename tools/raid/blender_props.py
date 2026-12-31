@@ -20,7 +20,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cryoffear_studio import Studio
 from raid.field_atlas import field_sheet, uv_patch
-from raid.siren_salvage import broken_head, read_siren, weathered_skin
+from raid.siren_salvage import broken_head, head_parts, read_siren, weathered_skin
+from raid import siren_weapon as weapon
 
 
 parser = argparse.ArgumentParser()
@@ -28,6 +29,8 @@ parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--studiomdl', type=Path, required=True)
 parser.add_argument('--siren', type=Path,
                     default=Path('sandbox/cs-server/Half-Life/cstrike/models/siren_head/siren_head.mdl'))
+parser.add_argument('--hands', type=Path, default=Path('sandbox/cs-server/Half-Life/cstrike/models'))
+parser.add_argument('--hud', type=Path, help='Current target server models/csol/hud_v8.json')
 parser.add_argument('--render', action='store_true')
 args = parser.parse_args()
 out = args.output.resolve()
@@ -278,6 +281,118 @@ def altar():
               .42, finish)
 
 
+
+def rifle_frame(head):
+    # Coordinates are in v_ak47 idle hand space. The support palm can leave
+    # the wrapped fore-end to strike the lower bell while the stock stays braced.
+    axis = shift(0, -6.82, 0)
+    along = turn(90, 'Y')
+    housing('Stock', [(-2, 2.75, 1.22, .21), (2.7, 1.8, 1.1, .13),
+                      (6.85, 1.22, .94, .12)], 'olive', axis @ shift(0, 0, -4.99) @ along)
+    box('Butt pad', (-2.11, 0, -4.99), (.39, 1.22, 2.83), 'rubber', axis)
+    box('Shoulder band', (5.79, 0, -4.95), (.55, 1.08, 1.47), 'rubber', axis, top='steel')
+    box('Cheek rest', (2.3, 0, -4.18), (4.3, 1.26, .46), 'canvas', axis)
+    housing('Wrapped stock handle', [(-3.5, 1.71, .87, .15), (-3.26, 1.56, .81, .16),
+                           (.12, 1.53, .83, .12)], 'rubber', axis @ shift(7.83, 0, -5.24) @ turn(21, 'Y'))
+    drum('Grip collar', -5.64, -5.15, .89, 'band', axis @ shift(7.7, 0, 0), n=8)
+
+    housing('Receiver', [(-5.42, 8.55, 1.04, .15), (-5.18, 9.1, 1.31, .18),
+                         (-3.63, 9.1, 1.31, .18), (-3.32, 8.46, 1.04, .16)],
+            'steel', axis @ shift(10.82, 0, 0), top='rail')
+    housing('Power cell', [(-8.36, 2.48, 1.48, .21), (-7.94, 2.7, 1.53, .18),
+                           (-5.05, 2.7, 1.53, .18)], 'olive', axis @ shift(12.67, 0, 0))
+    box('Battery shoe', (12.67, 0, -8.23), (2.8, 1.61, .4), 'rubber', axis)
+    box('Capacitor pack', (10.35, 0, -3.46), (5.38, 1.56, .64), 'olive', axis, top='grille')
+    for x in (8.24, 12.42):
+        box('Keeper', (x, 0, -3.69), (.28, 1.69, 1.26), 'band', axis)
+    for i in (-1, 1):
+        side = axis @ shift(0, i*.692, 0)
+        box('Access plate', (10.42, 0, -4.47), (4.84, .15, 1.04), 'olive', side)
+        box('Vents', (11.42, i*.089, -4.44), (1.63, .06, .7), 'grille', side)
+        for x in (8.36, 12.48, 14.56):
+            drum('Pin', -.12, .12, .155, 'band', side @ shift(x, 0, -4.49) @ turn(90, 'X'), n=6, cap='rubber')
+        box('Cable ferrule', (9.38, i*.16, -3.69), (.68, .38, .64), 'steel', side)
+        drum('Socket', -.25, .2, .23, 'copper', side @ shift(9.77, i*.18, -3.65) @ along, n=8)
+        lead = [(9.77,i*.91,-3.63), (10.3,i*1.14,-3.62), (12.57,i*1.24,-3.81),
+                (14.48,i*1.04,-3.67), (16.2,i*.85,-3.14), (17.8,i*.43,-3.13)]
+        cable('Insulated leads', lead, .126, 'red' if i > 0 else 'rubber', axis, n=8)
+    for x in (7.16, 13.9):
+        box('Locking block', (x, 0, -3.46), (.59, 1.5, .42), 'rubber', axis, top='steel')
+        for side in (-1, 1):
+            drum('Hex screw', -3.26, -3.19, .145, 'steel', axis @ shift(x, side*.47, 0), n=6, cap='band')
+    box('Power indicator', (9.64, 0, -3.1), (1.4, .79, .15), 'rubber', axis, top='relays')
+    for x in (10.86, 11.38, 11.9):
+        box('Cooling ribs', (x, 0, -3.11), (.16, 1.42, .19), 'steel', axis, top='band')
+
+    fore = axis @ shift(0, 0, -4.63) @ along
+    drum('Foregrip', 14.95, 20.52, .777, 'canvas', fore)
+    for i in range(9):
+        x = 15.23 + i*.62
+        drum('Grip ridges', x, x+.19, .81, 'rubber', fore, n=8)
+    drum('Emitter barrel', 20.28, 23.5, .62, 'steel', fore, cap='rubber')
+    for x in (20.25, 21.35, 22.7, 23.24):
+        drum('Shroud', x, x+.29, .73, 'rubber', fore, cap='band')
+    drum('Transducer', 23.5, 23.68, .43, 'copper', fore, cap='grille')
+    box('Cradle', (18.13, 0, -3.86), (5.88, 1.05, .45), 'steel', axis)
+    drum('Clamped neck', -4.35, -3.22, .74, 'steel', axis @ shift(18.4, 0, 0), cap='rubber')
+    drum('Brass collar', -3.52, -3.25, .8, 'copper', axis @ shift(18.4, 0, 0))
+    cable('Return lead', [head @ Vector((2, 0, 43)), (18.12,-5.92,-.66), (17.71,-5.72,-1.74),
+                          (17.55,-5.98,-2.67), (17.8,-6.39,-3.13)], .105, 'rubber', n=8)
+
+
+def siren_weapon():
+    global collection
+    rifle, player = weapon.read_grip(args.hands)
+    collection = bells = bpy.data.collections.new('bells')
+    scene.collection.children.link(bells)
+    skins = [bpy.data.materials[t['name']] for t in siren.textures]
+    pieces = head_parts(siren, bells, skins)
+    head = shift(18.4, -6.82, -3.88) @ turn(-7, 'X') @ turn(8) @ Matrix.Scale(.092, 4)
+    for obj in pieces:
+        obj.matrix_world = head
+    collection = frame = bpy.data.collections.new('receiver')
+    scene.collection.children.link(frame)
+    rifle_frame(head)
+
+    collection = arms = bpy.data.collections.new('gloves')
+    scene.collection.children.link(arms)
+    joints = weapon.gloves(rifle, arms, diffuse)
+    # A short cuff follows the forearm as the open palm rotates independently.
+    arm = joints[1] - joints[0]
+    sleeve = Matrix.Translation(joints[1]) @ arm.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+    for start, end, radius in [(-.81, -.61, 1.02), (-.61, .22, 1), (.22, .41, .95)]:
+        ring = drum('Glove cuff', start, end, radius, 'rubber', sleeve, n=10)
+        ring['weights'] = [weapon.BONES.index('cuff')]*len(ring.data.vertices)
+    wrist = Vector((7.14, -6.82, -6.56))
+    view_pose = shift(1.66, .61, -.83)
+    for group in (bells, frame, arms):
+        for obj in group.objects:
+            obj.matrix_world = view_pose @ obj.matrix_world
+    wrist = view_pose @ wrist
+    joints = [view_pose @ point for point in joints]
+    bpy.context.view_layer.update()
+    clips = {label: list(weapon.tracks(label, length, wrist, joints))
+             for label, length in [('idle', 90), ('draw', 12), ('slap', 25)]}
+    for view in (True, False):
+        parts = [bells, frame, arms] if view else [bells, frame]
+        matrix = Matrix.Diagonal((1, -1, 1, 1)) if view else weapon.player_mount(player, wrist)
+        animations = clips if view else {'idle': [(identity,), (identity,)]}
+        binary, triangles = weapon.compile_weapon(out, compiler, parts, matrix, animations, view)
+        model, verts, bounds = weapon.verify_weapon(binary, triangles, animations)
+        target = models/binary.name
+        binary.replace(target)
+        assets.append(dict(file=target.relative_to(out).as_posix(), source=target.relative_to(Path.cwd()).as_posix(),
+                           sha256=model.sha256, bytes=len(model.data), triangles=triangles,
+                           vertices=verts, bounds=bounds))
+        print(target.name, verts, triangles, bounds, flush=True)
+
+    # Keep the authored first-person pose separately from the field equipment lineup.
+    for group in (bells, frame, arms):
+        group.hide_render = True
+    hud = weapon.write_cards(out, args.hud or args.hands/'csol/hud_v8.json', (bells, frame))
+    return dict(rifle=rifle.sha256, player=player.sha256), hud
+
+
 def emitter():
     skins = [diffuse(t['name'], weathered_skin(t)) for t in siren.textures]
     stalk = broken_head(siren, collection, skins)
@@ -389,8 +504,9 @@ for name, make, xpos, zpos in [('obelisk', obelisk, -79, 0), ('purifier', purifi
 
 for tmp in ['asset.qc', 'mesh.smd', 'idle.smd']:
     (out/tmp).unlink()
+hands, hud = siren_weapon()
 (out/'media.json').write_text(json.dumps(dict(verified=True, blender=bpy.app.version_string,
-                                            siren=siren.sha256, items=assets), indent=2), encoding='utf8')
+                                            siren=siren.sha256, hands=hands, hud=hud, items=assets), indent=2), encoding='utf8')
 bpy.ops.object.camera_add(location=(71,-360,156))
 camera = bpy.context.object
 camera.data.type = 'ORTHO'

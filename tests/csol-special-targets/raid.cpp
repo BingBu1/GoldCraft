@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../native/csol/server/scenario/special/raid_rules.hpp"
+#include "../../native/csol/server/scenario/special/siren_weapon.hpp"
 #include "../../native/csol/server/scenario/special/scp682_regeneration.h"
 #include "../../native/csol/server/ammo_enchant_state.hpp"
 #include "../../native/csol/server/custom/ammo_enchant_config.hpp"
@@ -85,6 +86,43 @@ void Signals()
     }
 }
 
+void SirenSalvage()
+{
+    SirenWeapon weapon;
+    using Action = SirenWeapon::Action;
+    CHECK(weapon.Empty() && weapon.Tick(0, true, false) == Action::None);
+    weapon.phase = SirenWeapon::Phase::Packed;
+    weapon.Draw(0, true);
+    CHECK(weapon.Tick(.2f, true, false) == Action::None);
+    CHECK(weapon.Tick(.4f, true, false) == Action::Idle);
+    CHECK(weapon.Tick(.5f, true, false) == Action::None);
+    CHECK(weapon.Tick(.6f, false, true) == Action::Return);
+    weapon.Holster();
+    CHECK(!weapon.Committed() && !weapon.Empty());
+    weapon.Draw(1, false);
+    weapon.Holster();
+    CHECK(weapon.Tick(1.7f, true, false) == Action::None);
+    weapon.Draw(2, false);
+    CHECK(weapon.Tick(2.4f, true, false) == Action::Slap && weapon.Committed());
+    CHECK(weapon.Tick(2.69f, false, true) == Action::None);
+    CHECK(weapon.Tick(2.7f, true, false) == Action::Pulse);
+    CHECK(weapon.Tick(2.71f, true, false) == Action::None);
+    CHECK(weapon.Tick(3.23f, false, true) == Action::None);
+    CHECK(weapon.Tick(3.24f, false, false) == Action::Return && weapon.Empty());
+    weapon.Draw(4, false);
+    CHECK(weapon.Tick(5, true, false) == Action::None);
+    weapon.phase = SirenWeapon::Phase::Packed;
+    weapon.Draw(6, false);
+    CHECK(weapon.Tick(7, true, false) == Action::Slap);
+    weapon.Holster();
+    CHECK(weapon.Empty() && weapon.Tick(8, true, false) == Action::None);
+    weapon.phase = SirenWeapon::Phase::Packed;
+    weapon.Draw(9, false);
+    CHECK(weapon.Tick(10, true, false) == Action::Slap);
+    CHECK(weapon.Tick(11, false, false) == Action::Pulse);
+    CHECK(weapon.Tick(11, false, false) == Action::Return && weapon.Empty());
+}
+
 void RoundTiming()
 {
     for (int seconds : {60, 90, 120, 150, 180, 320})
@@ -161,6 +199,7 @@ int main()
 {
     Adaptation();
     Signals();
+    SirenSalvage();
     RoundTiming();
     Contracts();
     std::printf("raid: %u checks passed\n", checks);
