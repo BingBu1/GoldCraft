@@ -76,6 +76,57 @@ void Invalid(std::string_view json)
         throw std::runtime_error("accepted invalid document or mutated output: " + std::string(json.substr(0, 300)));
     ++checks;
 }
+constexpr const char* oldAcid = R"({"parameters":{
+    "lv1_exposure":0.04,"lv2_exposure":0.06,"lv3_exposure":0.08,
+    "lv1_armor_loss":0,"lv2_armor_loss":0,"lv3_armor_loss":0.3,
+    "lv1_duration":6,"lv2_duration":8,"lv3_duration":8,"stacks":5,
+    "a_fraction":0.015,"a_cap":500,"b_radius":160,"b_transfer":0.5}})";
+constexpr const char* oldBomb = R"({"enabled":false,"parameters":{
+    "lv1_chance":0.14,"lv2_chance":0.18,"lv3_chance":0.22,
+    "lv1_icd":1.8,"lv2_icd":1.45,"lv3_icd":1.1}})";
+
+void AcidAndBomb()
+{
+    Config loaded;
+    const Config defaults;
+    std::string error;
+    const auto& acid = loaded.effects.acid;
+    const auto& bomb = loaded.effects.bomb;
+    const std::string head = R"({"version":1,"enchants":{"corrosive_acid":)";
+    const std::string pair = head + oldAcid + R"(,"living_bomb":)";
+    const auto prior = pair + oldBomb + "}}";
+    Check(ParseConfig(prior, loaded, error) && !loaded.entries[24].enabled &&
+          loaded.effects == defaults.effects, "old factory tuning upgrades, disabled bomb stays disabled");
+    Check(acid.dot == fx::Levels{.08f,.10f,.12f} && acid.burst == fx::Levels{.70f,.75f,.80f} &&
+          acid.stacks == 5 && acid.radius == 160 && bomb.chance == fx::Levels{.50f,.65f,.80f} &&
+          bomb.icd == fx::Levels{.50f,.35f,.20f}, "DOT, blast and bomb factory tuning");
+    const auto current = SerializeConfig(loaded);
+    Check(current.find("lv3_armor_loss") == std::string::npos &&
+          current.find("lv1_dot") != std::string::npos, "new templates omit retired fields");
+    auto custom = prior;
+    custom.replace(custom.find("1.45"), 4, "0.41");
+    Check(ParseConfig(custom, loaded, error) && bomb.icd == fx::Levels{1.8f,.41f,1.1f} &&
+          bomb.chance == fx::Levels{.14f,.18f,.22f}, "one custom cooldown preserves both triples");
+    custom = prior;
+    custom.replace(custom.find("0.22"), 4, "0.30");
+    Check(ParseConfig(custom, loaded, error) && bomb.chance.third == .30f && bomb.icd.second == 1.45f,
+          "one custom probability preserves both triples");
+    Check(ParseConfig(pair + R"({"parameters":{"lv1_chance":0.14,"lv2_icd":1.45}}}})", loaded, error) &&
+          bomb.chance == fx::Levels{.14f,.65f,.80f} && bomb.icd == fx::Levels{.5f,1.45f,.2f},
+          "sparse old values remain explicit");
+    Check(ParseConfig(head + R"({"parameters":{"lv1_dot":0.1,"lv1_exposure":0.3,"radius":105,
+          "lv2_burst":1.1,"stacks":4}},"living_bomb":)" + oldBomb + "}}", loaded, error) &&
+          acid.dot.first == .1f && acid.radius == 105 && acid.stacks == 4 && acid.burst.second == 1.1f &&
+          bomb.chance.first == .14f && bomb.icd.first == 1.8f, "explicit tuning with legacy keys");
+    Check(ParseConfig(SerializeConfig(loaded), loaded, error) && bomb.chance.first == .14f &&
+          bomb.icd.first == 1.8f, "current template may intentionally request the old rates");
+    Invalid(head + R"({"parameters":{"lv1_exposure":0.51}}}})");
+    Invalid(head + R"({"parameters":{"lv2_armor_loss":true}}}})");
+    Invalid(head + R"({"parameters":{"lv2_armor_loss":0,"lv2_armor_loss":0.1}}}})");
+    Invalid(head + R"({"parameters":{"lv4_exposure":0.1}}}})");
+    Invalid(head + R"({"parameters":{"lv2_burst":0.5,"lv2_burst":0.1}}}})");
+}
+
 void Grammar()
 {
     Config loaded;
@@ -262,7 +313,8 @@ void PreviousCatalog(const fs::path& base)
         if (id > 1) old += ',';
         old += '"';
         old += Key(id);
-        old += id == 24 ? R"(":{"enabled":false})" : R"(":{"enabled":true})";
+        old += "\":";
+        old += id == 24 ? oldBomb : id == 3 ? oldAcid : R"({"enabled":true})";
     }
     old += "}}";
     Write(file, old);
@@ -282,7 +334,8 @@ void PreviousCatalog(const fs::path& base)
     CloseConfig();
     expected.glint = true;
     Check(OpenConfig(game, error) && Settings() == expected &&
-          Read(file).find("laser_round") == std::string::npos,
+          Read(file).find("laser_round") == std::string::npos &&
+          Read(file).find(oldAcid) != std::string::npos && Read(file).find(oldBomb) != std::string::npos,
           "reopen inherits laser defaults and preserves prior custom overrides");
     CloseConfig();
 }
@@ -426,6 +479,7 @@ int main(int argc, char** argv)
         const auto base = fs::absolute(argv[1]);
         Check(!fs::exists(base) && fs::create_directory(base), "fresh fixture required");
         Grammar();
+        AcidAndBomb();
         Persistence(base);
         PreviousCatalog(base);
         std::cout << "checks=" << checks << " failures=0\n";

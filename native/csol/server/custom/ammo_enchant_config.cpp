@@ -42,8 +42,9 @@ void WeaponFields(Archive& archive, Rule& rule, unsigned mask = ~0u)
 }
 
 template<class Archive, class Snapshot>
-void Fields(Archive& root, Snapshot& config)
+bool Fields(Archive& root, Snapshot& config)
 {
+    bool legacyAcid=false;
     root.Format();
     root.Flag("enabled", config.enabled);
     root.Flag("glint", config.glint);
@@ -103,10 +104,12 @@ void Fields(Archive& root, Snapshot& config)
                         parameters.Real(field.key, value, field.minimum, field.maximum, field.integer);
                         return true;
                     });
+                    if (id == int(fx::EffectId::Acid)) legacyAcid = parameters.LegacyAcid();
                 });
             });
         }
     });
+    return legacyAcid;
 }
 
 struct Input
@@ -142,6 +145,20 @@ struct Input
         Input child{*value, error, path + "." + key};
         visit(child);
         child.Finish();
+    }
+    // Retired fields are accepted only in this entry and remain subject
+    // to their old bounds and the archive's duplicate/unknown-key checks.
+    bool LegacyAcid()
+    {
+        const unsigned before = consumed;
+        float ignored{};
+        for (const char* key : {"lv1_exposure", "lv2_exposure", "lv3_exposure"})
+            Real(key, ignored, 0, .5f);
+        for (const char* key : {"lv1_armor_loss", "lv2_armor_loss", "lv3_armor_loss"})
+            Real(key, ignored, 0, 1);
+        return consumed == before + 6 && !object.HasMember("lv1_dot") && !object.HasMember("lv2_dot") &&
+            !object.HasMember("lv3_dot") && !object.HasMember("lv1_burst") && !object.HasMember("lv2_burst") &&
+            !object.HasMember("lv3_burst") && !object.HasMember("radius");
     }
     void Format()
     {
@@ -244,6 +261,7 @@ struct Output
         visit(*this);
         writer.EndObject();
     }
+    bool LegacyAcid() const { return false; }
     void Format() { writer.Key("version"); writer.Int(Version); }
     void Flag(const char* key, bool value) { writer.Key(key); writer.Bool(value); }
     void Integer(const char* key, int value, int, int) { writer.Key(key); writer.Int(value); }
@@ -411,9 +429,19 @@ bool ParseConfig(std::string_view json, Config& output, std::string& error)
     }
     Config candidate;
     Input root{document, error, "ammo_enchant"};
-    Fields(root, candidate);
+    const bool legacyAcid = Fields(root, candidate);
     root.Finish();
     if (!error.empty()) return false;
+    // Old generated templates pin every value. Only replace the complete
+    // old factory pair in memory. A sparse or edited pair stays explicit.
+    auto& bomb = candidate.effects.bomb;
+    if (legacyAcid && bomb.chance == fx::Levels{.14f, .18f, .22f} &&
+        bomb.icd == fx::Levels{1.8f, 1.45f, 1.1f})
+    {
+        constexpr fx::Config::Bomb current{};
+        bomb.chance = current.chance;
+        bomb.icd = current.icd;
+    }
     if (!fx::Valid(candidate.effects))
     {
         error = "ammo_enchant: incompatible damage tiers or effect parameters";

@@ -64,8 +64,9 @@ int main()
     };
     auto& state = StateFor({5, 29});
     state.acid = 3;
-    state.corroded = {source, 20, .25f};
-    state.armorLoss = .3f;
+    state.corroded = {source, 20, 11, .25f};
+    Check(Vulnerability(state) == 1 && SharedStrength(state) == 0);
+    state.holy = {source, 20, .50f};
     state.marked = {source, 20, .22f};
     state.charged = {source, 20, .30f};
     // MAX, neutral weapon class, 1000 max HP. The Midas cash bonus
@@ -76,12 +77,14 @@ int main()
         Check(Near(fire(Midas, 1, Kind::Boss, base, 500) - base, bounty));
     const float exposed = fire(Midas, 1, Kind::Boss, 100);
     Check(Near(exposed, 100.f + bounty));
-    Check(Near(hit.armor, .7f));
-    const float reduced = combat::Mitigated(exposed, exposed * .5f, hit.armor);
+    Check(Near(hit.armor, 1.f));
+    Check(Near(combat::Mitigated(exposed, exposed * .5f, hit.armor), exposed * .5f));
+    constexpr float partialArmor = .7f;
+    const float reduced = combat::Mitigated(exposed, exposed * .5f, partialArmor);
     Check(Near(reduced, (100.f + bounty) * .65f));
     csol::scenario::MonsterArmorDamage resolved{};
     Check(csol::scenario::ResolveMonsterArmorDamage(reduced, 100, 0, resolved));
-    combat::ScaleArmor(reduced, 100, hit.armor, resolved.healthDamage, resolved.remainingArmor);
+    combat::ScaleArmor(reduced, 100, partialArmor, resolved.healthDamage, resolved.remainingArmor);
     Check(Near(resolved.healthDamage, reduced * .65f));
     Check(Near(resolved.remainingArmor, 100.f - reduced * .25f * .7f));
     const auto reward = Reward(source, hit.target);

@@ -41,11 +41,13 @@ struct Playback
             // Drop an overdue onset when a long frame reaches the second
             // impact. A new Start discards both events from the old sample.
             const float follow = id == 1 ? stage_files::ThunderTime :
-                id == 5 ? stage_files::CollapseTime : id == 9 ? stage_files::IgniteTime : Duration + 1.f;
+                id == 3 ? stage_files::RuptureTime : id == 5 ? stage_files::CollapseTime :
+                id == 9 ? stage_files::IgniteTime : Duration + 1.f;
             if (nextCue < 2 && now >= follow)
             {
                 nextCue = 2;
-                return PreviewAudio(id == 1 ? audio::Strike : id == 5 ? audio::Collapse : audio::Detonation);
+                return PreviewAudio(id == 1 ? audio::Strike : id == 3 ? audio::Rupture :
+                    id == 5 ? audio::Collapse : audio::Detonation);
             }
             if (nextCue) return {};
             ++nextCue;

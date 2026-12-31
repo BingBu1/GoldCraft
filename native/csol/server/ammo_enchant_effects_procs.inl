@@ -89,13 +89,28 @@ inline bool Frost(const HitPlan& h,float power)
 inline void Corrode(const Source& src,const Target& t,int count)
 {
     const auto& cfg=Rules().acid;
-    auto& state=StateFor(t.ref);
-    if (state.corroded.until<=scene.now) state.acid=0;
-    state.acid=std::min(int(cfg.stacks),state.acid+count);
-    state.corroded={src,scene.now+cfg.duration[Lv(src)],cfg.exposure[Lv(src)]};
-    state.armorLoss=t.Ordinary()?0.f:cfg.armor_loss[Lv(src)];
-    if (A(src) && state.acid>=cfg.stacks && !state.nextAcid) state.nextAcid=scene.now+1;
-    Visual(src,Event::Hit,t.at,t.at,0,t.entity);
+    auto& m=StateFor(t.ref);
+    const int cap=int(cfg.stacks);
+    const int total=(m.corroded.until>scene.now ? m.acid : 0)+count;
+    const int bursts=total/cap;
+    // Pellets may be grouped by the host or committed individually. Carry
+    // the remainder into the next cycle in either case, including lethal hits.
+    AcidDose(m,src,total%cap);
+    if (!bursts)
+    {
+        Visual(src,Event::Hit,t.at,t.at,0,t.entity);
+        return;
+    }
+    if (A(src) && !m.nextAcid) m.nextAcid=scene.now+1.f;
+    const float damage=Strength(src)*cfg.burst[Lv(src)];
+    for (int i=0;i<bursts;++i)
+    {
+        // The center is lease-bound and hit exactly once. A lethal bullet
+        // can still splash nearby survivors after the center has retired.
+        Queue(src,t.ref,damage);
+        Splash({src,t.at,t.ref,cfg.radius,damage});
+    }
+    Visual(src,Event::Critical,t.at,t.at,0,t.entity,cfg.radius);
 }
 inline void Explosion(const Source& src,Point at,float power)
 {

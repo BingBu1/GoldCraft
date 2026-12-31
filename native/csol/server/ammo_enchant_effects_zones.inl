@@ -101,6 +101,32 @@ inline void SetDose(Pulse& pulse, const Source& src, float duration, float perSe
     const float first=pulse.until>scene.now ? pulse.next : scene.now+Step;
     pulse={src,scene.now+duration,first,perSecond};
 }
+// Only bullet impacts advance the detonation counter. A spent center
+// retains one base DOT without borrowing a layer from the next cycle.
+inline void AcidDose(Monster& m,const Source& src,int stacks)
+{
+    const auto& cfg=Rules().acid;
+    const int level=Lv(src);
+    if (m.corroded.until<=scene.now || !A(src) || m.corroded.src.actor!=src.actor ||
+        m.corroded.src.slot.slot!=src.slot.slot || m.corroded.src.slot.generation!=src.slot.generation)
+        m.nextAcid=0;
+    m.acid=stacks;
+    SetDose(m.corroded,src,std::max(Step,cfg.duration[level]),
+        Strength(src)*cfg.dot[level]*std::max(1,stacks));
+}
+inline void SpreadAcid(const Source& src,Ref ref,int layers)
+{
+    auto& m=StateFor(ref);
+    const int incoming=std::min(layers,int(Rules().acid.stacks)-1);
+    // Never detonate from another explosion or a death callback. Refresh
+    // an existing stronger stack without stealing its damage attribution.
+    if (m.corroded.until>scene.now && m.acid>=incoming && Matches(m.corroded.src))
+    {
+        m.corroded.until=scene.now+std::max(Step,Rules().acid.duration[Lv(m.corroded.src)]);
+        return;
+    }
+    AcidDose(m,src,incoming);
+}
 inline void Burn(const Source& src,const Target& t,float damage)
 {
     const auto& cfg=Rules().fire;
@@ -180,6 +206,12 @@ inline void Burst(const Area& area)
         if (killed || !Session(src.epoch)) return;
         Target surviving;
         if (!host::Current(t.ref,surviving)) return;
+        if (src.slot.id==Acid && Matches(src))
+        {
+            const auto& acid=Rules().acid;
+            const int layers=B(src) ? std::max(1,int(acid.stacks*acid.b_transfer)) : 1;
+            SpreadAcid(src,t.ref,layers);
+        }
         if (area.poison>0)
             SetDose(StateFor(t.ref).poison,src,Rules().plague.b_duration,area.poison);
         if (!inherited && area.spread>=0 && t.Ordinary() && StateFor(t.ref).bomb.end<=scene.now)
@@ -399,7 +431,7 @@ inline void Dots()
         {
             const float due=m.nextAcid;
             m.nextAcid=0;
-            if (m.corroded.until>=due && A(m.corroded.src) && m.acid>=Rules().acid.stacks)
+            if (m.corroded.until>=due && A(m.corroded.src))
             {
                 Target t;
                 if (host::Current(ref,t))
@@ -433,6 +465,7 @@ inline void Dots()
                 if (!Session(epoch) || m.lease!=ref.lease) continue;
             }
         }
+        const bool finalAcid=TickDose(m.corroded,ref,A(m.corroded.src),true);
         const bool finalBurn=TickDose(m.fire,ref,false,true);
         TickDose(m.bleed,ref,false);
         TickDose(m.poison,ref,false);
@@ -456,7 +489,12 @@ inline void Dots()
             }
         }
         if (scene.jobs.count) Drain();
-        if (finalBurn && Session(epoch) && m.lease==ref.lease && m.fire.until<=scene.now) m.fire={};
+        if (!Session(epoch) || m.lease!=ref.lease) continue;
+        if (finalBurn && m.fire.until<=scene.now) m.fire={};
+        if ((finalAcid || m.acid || m.nextAcid) && m.corroded.until<=scene.now)
+        {
+            m.corroded={}; m.acid=0; m.nextAcid=0;
+        }
     }
 }
 inline void Tick(float now)

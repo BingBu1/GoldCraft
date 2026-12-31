@@ -51,5 +51,5 @@ inline constexpr int FuseRate = 40;
 
 // One clock for the private preview's picture and sound, in seconds.
 inline constexpr float FuseTimes[] = {.30f, .90f, 1.34f, 1.67f, 1.90f, 2.10f};
-inline constexpr float ThunderTime = .88f, CollapseTime = 1.69f, IgniteTime = 1.08f;
+inline constexpr float ThunderTime = .88f, RuptureTime = 1.12f, CollapseTime = 1.69f, IgniteTime = 1.08f;
 } // namespace csol::scenario::enchant::stage_files

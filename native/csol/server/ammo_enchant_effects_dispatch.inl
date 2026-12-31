@@ -286,7 +286,7 @@ inline void OnStatusDeath(const Monster& m,const Target& t)
     }
     if (m.coilUntil>scene.now && Owner(m.coilOwner))
         Chain(m.coilOwner,t,m.coilDamage,1,false);
-    if (m.corroded.until>scene.now && B(m.corroded.src) && Matches(m.corroded.src))
+    if (m.corroded.until>=scene.now && B(m.corroded.src) && Matches(m.corroded.src))
     {
         const auto& src=m.corroded.src;
         const auto& cfg=Rules().acid;
@@ -296,7 +296,7 @@ inline void OnStatusDeath(const Monster& m,const Target& t)
             Within(t.at,cfg.b_radius,[&](const Target& other,float)
             {
                 if (other.ref!=t.ref && host::Visible(t.at,other.at) && Session(epoch))
-                    Corrode(src,other,half);
+                    SpreadAcid(src,other.ref,half);
             });
             Visual(src,Event::ProcB,t.at,t.at,0,0,cfg.b_radius);
         }

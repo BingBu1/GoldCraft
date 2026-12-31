@@ -182,14 +182,14 @@ struct Monster
     Stamp lease{};
     int frost{}, acid{}, surges{};
     float freeze{}, shock{}, frostUntil{}, frostSlow{}, cryoExposure{}, lit{}, markedLight{},
-        nextAcid{}, armorLoss{}, coilUntil{}, cloudUntil{}, cloudSlow{}, statusUntil{}, slow{},
+        nextAcid{}, coilUntil{}, cloudUntil{}, cloudSlow{}, statusUntil{}, slow{},
         burnFx{}, specialSlow{}, specialUntil{};
-    Curse corroded, marked, charged, holy;
+    Curse marked, charged, holy;
     float markPenalty{};
     Source frostOwner, coilOwner, poisonZone;
     float shatter{}, coilDamage{}, zoneBase{};
     Stamp zoneStamp{};
-    Pulse fire, bleed, poison, melt, laserBurn;
+    Pulse fire, bleed, poison, melt, laserBurn, corroded;
     Push push;
     TimedBomb bomb;
     Lethal death;
@@ -370,7 +370,7 @@ inline float ImpactWeight(int id)
     {
     case Pact: case Pierce: case Execute: case Finale: case Overclock: case Roulette:
         return p.focused;
-    case Cryo: case Acid: case Behead: case Fury: case Holy: case Midas: case Nano: case Mark: case Shock:
+    case Cryo: case Behead: case Fury: case Holy: case Midas: case Nano: case Mark: case Shock:
         return p.support;
     default: return p.impact;
     }

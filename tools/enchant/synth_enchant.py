@@ -3,7 +3,7 @@
 """Render original mono GoldSrc cues from a local, hash-pinned bank of CC0 Foley.
 
 Python 3.11, NumPy 1.26.4, SciPy 1.13.1, FFmpeg with MP3 decoding.
-Supply the matching ID.mp3 recordings in --foley. No networking or playback.
+Supply the matching ID.mp3 recordings in one or more --foley folders. No networking or playback.
 All in/out positions below are milliseconds. Each layer references only the
 specified nonmusical recording. No game data or music is required. The page for a recording is
 https://freesound.org/people/<uploader>/sounds/<ID>/ .
@@ -34,8 +34,8 @@ import scipy
 FS = 44100
 OUT = 22050
 TAU = math.tau
-DEMO = (3, 1, 4, 28)
-FOLEY = None
+DEMO = (3, 24, 25, 29, 30)
+FOLEY = ()
 FFMPEG = None
 INPUTS = {}
 # Freesound recording ID -> uploader and SHA-256 of HQ MP3. CC0 1.0.
@@ -45,12 +45,14 @@ CREDITS = {
     89099: ("powpowrider", "dae12aa55f4dfc74005c34f0450211de8ec799989fa97746cf96082197c9d169"),
     93781: ("rdneubauer", "f55ce44bc79857fdef942e317da49f14d091f84e453b4e89e00538ac8fa6f1d9"),
     118068: ("G.Lamont", "0d73514b0cf432d44c138101e95066f39053082226ddb077b4644bdd11d3792d"),
+    124561: ("alienistcog", "e2bafa048cc0e0302371ee450dd1550da81a8878cb1a95876e9bbcb44d63d47d"),
     126565: ("ikbenraar", "913e59ea17c71a65532cd1d6b919917d32824d581a26f7cea3e7abe055b2fe4a"),
     140711: ("j1987", "92f4063904d29e5b541c9d7af7f49ce960b022eae532db79480fdff4f4222856"),
     154841: ("pawsound", "513e8e1d86a3093e319b91369fdfc5bee5975171040366e3b9c2ffb61be48356"),
     171322: ("swidmark", "a233b73d78fc6af3d0dc8feb8df6daa86f660225fa378cf595fba354657e5f03"),
     181611: ("CapsLok", "d865d270f6d390d11da7a7d1a0c9ca99c9e5c8ad8d732a2b6293ea3d340811ae"),
     186374: ("samararaine", "0c130f9a45747d648ce6bf2f6351fded5ab860e2187cf91fd40a8aaf1cd674d1"),
+    202094: ("spookymodem", "22cabc5eeb129a5bdf04d20518fdfa5665d1ac77291ae976eb315f0820ae1f78"),
     218319: ("SpliceSound", "e80c55d6b4f4163b7f4adb8e8bdf2ab19e7017156501f6d3441c85b1d6f97c34"),
     240594: ("the_yura", "37f4a283a35cd6aae2659595fad1df43790b31f056dae9f68dc393e88bf1d6e3"),
     244258: ("bajko", "00ead022834367888e418494fc5f93d5a226353031cdca4bd692e63fa895fc0f"),
@@ -61,21 +63,26 @@ CREDITS = {
     276939: ("gladkiy", "abab1b81781d59a25cdbc366714fc84b3a7133c56ea2ec1a39b92daed92bbf79"),
     342888: ("oscaraudiogeek", "f26a270c4fe94fd6f09c5ecf211098e8bf6c48c0999419d780e8e503732a7d71"),
     351312: ("petebuchwald", "5259233c31655974623b5aaa65169923e5143e819e8967415506922e1845addd"),
+    382313: ("bottles", "a47d705449e1cdff47614c51b42304a73fb2494a90a5a0097feb05458b342918"),
     382709: ("hmoosher", "27da0ec8d28db8c59059a7bac18be917f8b1851cf10845c5ee77b19459882721"),
     383631: ("newagesoup", "5febdaec58d0f6444d846b43b31052b361e3809c98ffa0c67cbe318686767359"),
+    385810: ("mickeymephistopheles", "cfb266d4321dba0421bb989c7fbcc8d43725428e65c8c09bd53d9dd3f015e6cf"),
     386208: ("ldezem", "6d9bdfbb2d03626dd3f863915bbcfe60bfc304c465bc5c75deed8eabc35b5bd9"),
     396240: ("weaveofkev", "ffd8e3cc4eebf2ea6676ac694755f697899f6386eb3ef74dcef2bd4dc947dd3e"),
     401609: ("1histori", "fb2f6ee249ab2434b68defdbb49d4e9332f382bfb4011e1df9e69aa9fdadadb3"),
     403253: ("The_Chemical_Workshop", "d1788e06beed3d22f38415e471fa46ddd8713d99b8bd6d98b966587e8e3e9048"),
     406197: ("kyles", "7d47db3055687043178bbfa73f930ff99eb5a04ea70c2d29feacda520ebcbad4"),
     406220: ("Anthousai", "33014e378770cecf556527f6363471a8e1fb5cdd004ee840cd72179e902d43cb"),
+    414515: ("Kinoton", "babc68f0c0db67f34af6ff816814d433607275ab1536c2082d0f7fab8b2aa8d0"),
     431830: ("moosegravy", "8eb5f1e3f2fc72b3cbc7a12e798c7e6a31428708877dad7aae14f8f3f3f00f1f"),
     434338: ("draftcraft", "830ba69cb44c33f86820099584007a6da1a398fddaaccfb3c5185c4e187b8818"),
     434359: ("csengeri", "1eb7ddad74d711bdc337e848be80683c6650f19e92f28a3ce69c265236012d02"),
     449013: ("parabolix", "6fd5cbf0c82b83f31ec7fefba66db0d2b2a12f91da6acc9f4e5b33ba66c554ad"),
     450852: ("kyles", "108ecff14de9088fb335d820d7d43fe6530846fcde177932c688e623c2139c11"),
     455770: ("kyles", "9eb659dfda7904716284da3baf56f840ca579ad7206a317ca2b095fdad6c45d4"),
+    457029: ("Breviceps", "8ae07633dffeb0fd6686aa55aa0abea5e4a46832bef61f04b2fd20f3b6791f65"),
     458423: ("Coniela", "00bd239c2a57e09b3ccf98c2be5e204cad7d6222080f289ced3ea2a9ac779c87"),
+    462363: ("keng-wai-chane-chick-te", "cd46741a2f3144938589aefa1a9c5880c9a574cf5b02d1d1384d2538d7d4fc59"),
     465495: ("taure", "6b2fb0f09aa180c60506348ae52b2e25bda2fb3ca168e8e54db40dfc0ead2bef"),
     482267: ("npeng", "0c6316d3f926dfcea638f71105867039736c2446a2c1aa0e2fc69dd4ee4d638b"),
     500912: ("Bertsz", "acddec6cc4462525f42df77028cc8a5cab743cbf9168919fa399bcd899ac4a87"),
@@ -89,6 +96,7 @@ CREDITS = {
     553240: ("t-man95", "431e2d2a7e11e0eaa1ffa2545cb9c4f74880b6cc118ad74bd7ee1189432b7b9b"),
     554148: ("Nox_Sound", "53f0356a8376daf69ffbf939cf0d87e8feb0f75c1e44fb1175bc96c349d9ae00"),
     579884: ("yfjesse", "867acb3e28ff53c91ce0f60a68a141964192f8785a2614688aaf5361116bf18d"),
+    592000: ("SamsterBirdies", "fbc04a0bcbdba5647d5546d33c853d3ba2ef4cd2e24095bb62113202076f93ef"),
     594042: ("SamsterBirdies", "996c39bb6abd3ca5e5c3b05b728dbdfdaf8b865ae92eb3cc2a0e08291643eed9"),
     594043: ("SamsterBirdies", "3e6303837eb03e98643be752703cafae058a2c0f6e8edb4427412f3c35b23d2b"),
     637533: ("kyles", "7d0ac55c43955b3533e4e894f446842ce08725722cd3e4428cf1d048def61b02"),
@@ -96,12 +104,15 @@ CREDITS = {
     672392: ("Greener_Sounds", "bab5426fa2454b0318a19b45c61081abfd1920b47a8f7a40af2e2a2d544058d6"),
     696760: ("Headphaze", "30d9487e89c904dc214d470faffe35989fdee4aeb7cab0a1ca464be84ab36fb5"),
     706979: ("JesterWhoo", "ad164af2b61093f8964f076f0139c3491aa5df0a1dfa8407e8341725a5c0c22d"),
+    713705: ("iainmccurdy", "5ab79e799f3b95ee8391784cc28e20a5c412e64f7f193f34c4d737f7ad296491"),
+    726474: ("Canakinsound", "9588f287ba9a654aad5d164e775a7400cb99faa573a21048b1b344cd05624b1c"),
     753138: ("wavecal22", "28241f54799c23dd3ef86631783f6e162c1506060b3258f948e130a3d78b52a0"),
     777923: ("BlondPanda", "30acae4b56c352a5b8ae535217a30a8b8b5ed62adea534c249f2260430e07e8f"),
     810250: ("SethAuldsAudio", "f0d8d52d631760a50e71c998f950931734bd10fe54245a5a81689a5a4765f790"),
     815100: ("Kinoton", "f12c329a6ec18d9a59accfa06dca48a20a7925857aa69430e659bf1978899da5"),
     817032: ("modusmogulus", "b125d2e7f7109a5b968228e35ca30c2d7dd4200387c13cd908853e27a686bf61"),
     818514: ("artisan187", "fe33aafaf479f967cf9b17c5cc77adcef2dd53f28b42998ed9922df3f5cc45fb"),
+    840471: ("JW_Audio", "24bd37e6c46909c6ce255df22674cb528c213bcbc49a15d8937d6ee61ecc818d"),
     852934: ("Mihacappy", "643e831f114ea438d6d101493cea000db735c3f3d90bf06165249a655fa68aef"),
     855248: ("qubodup", "46a7506c5b5c5429ea81235146957584924cc00641cbad206ffa5890d057d8b5"),
     856233: ("RICHERlandTV", "9310ca8d3b6f5e3366b7f0eeda46aa3d8a48d4469e6352aaa5548790a4b401ac"),
@@ -136,8 +147,9 @@ def cutband(x, hp, lp, order=2):
 
 @lru_cache(maxsize=6)
 def source(key):
-    path = FOLEY / f"{key}.mp3"
-    if path.resolve() != path or not path.is_file():
+    candidates = [folder / f"{key}.mp3" for folder in FOLEY]
+    path = next((p for p in candidates if p.is_file()), None)
+    if path is None or path.resolve() != path:
         raise ValueError(f"Missing source recording {key}")
     fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
     if key not in CREDITS or CREDITS[key][1] != fingerprint:
@@ -321,23 +333,6 @@ class Track:
         self.x[start : start + len(y)] += y * (10 ** (gain / 20))
         self.events += 1
 
-    def ring(self, at, ms, hz, end_hz, gain, attack, decay, bend, *, weight=0.13, grit=0):
-        """Short mechanical/electric resonance under a recorded transient.
-        The contour decays continuously from the initial contact frequency.
-        """
-        pos = samples(at)
-        n = min(samples(ms), len(self.x) - pos)
-        t = np.arange(n) * 1000 / FS
-        shape = (1.0 - np.exp(-t / attack)) * np.exp(-t / decay)
-        if grit:
-            shape *= 1.0 - grit * 0.5 * (1.0 + np.sin(0.47 * t + 0.14 * np.sin(0.4 * t)))
-        phase = (end_hz * t + (hz - end_hz) * bend * (1 - np.exp(-t / bend))) * TAU * 0.001
-        y = (np.sin(phase) + weight * np.sin(phase * 2.086 + 0.27)) * shape
-        k = min(n // 3, samples(16))
-        y[-k:] *= 0.5 + 0.5 * np.cos(np.linspace(0, np.pi, k))
-        self.x[pos : pos + n] += y * (10 ** (gain / 20) / top_rms(y, samples(16)))
-        self.events += 1
-
 
 def master(track, drive, bass, edge, release=48):
     """Band-limit, add controlled parallel compression, then set the peak ceiling.
@@ -358,6 +353,20 @@ def master(track, drive, bass, edge, release=48):
     k = min(len(y) // 3, round(OUT * release / 1000))
     y[-k:] *= 0.5 + 0.5 * np.cos(np.linspace(0, np.pi, k))
     y[:5] *= np.linspace(0, 1, 5)
+    # Shape contacts and repeated detonations. A wet hit can lead an acid blast by
+    # 80 ms, and another bomb may land 200 ms later. Ease sparse
+    # peaks ahead of time, preserving quiet fizz between the transients.
+    if track.ident in (3, 25, 29):
+        if track.ident == 3:
+            ms, limits = (0, 38, 77, 145, 225), (1, 1, .40, .22, .08)
+        elif track.ident == 25:
+            ms, limits = (0, 79, 152, 300, 588), (1, 1, .43, .175, .045)
+        else:
+            ms, limits = (0, 58, 105, 156, 310, 622), (1, 1, .72, .38, .195, .05)
+        ceiling = np.interp(np.arange(len(y)), np.asarray(ms) * OUT / 1000, limits)
+        peaks = ndimage.maximum_filter1d(np.abs(y), round(.008 * OUT), mode="constant")
+        gain = np.minimum(1., ceiling * true_peak(y) / np.maximum(peaks, 1.e-9))
+        y *= ndimage.gaussian_filter1d(gain, .0014 * OUT)
     y *= 10 ** (-3.32 / 20) / true_peak(y)
     rng = np.random.Generator(np.random.PCG64(0x50564500 + track.ident))
     pcm = np.rint(y * 32768 + rng.random(len(y)) - rng.random(len(y))).astype("<i2")
@@ -366,22 +375,54 @@ def master(track, drive, bass, edge, release=48):
 
 
 def acid(s):
-    # Capsule tears on contact. A dense wet slap is followed by the jet
-    # breaking into separate drops, then a short uneven burn.
+    # The quick wet contact can recur under automatic fire. Keep the last
+    # 80 ms clear for the rupture, even when hits arrive in rapid groups.
     a = s.add
-    a(515621, 0, 0, 214, 0.79, -2, 380, 8900, fall=117)
-    a(500912, 0, 0, 375, 0.92, -0.8, 72, 4700, fall=167)
-    a(74488, 6860, 2, 244, 0.74, -1, 98, 2450, snap=38)
-    a(545523, 7802, 4, 122, 0.8, -2, 55, 308, snap=22)
-    a(401609, 34, 7, 247, 0.93, -3.2, 158, 5250, fall=139)
-    a(810250, 10, 12, 268, 0.62, -7, 650, 8000, snap=15, bite=0.62)
-    a(50623, 12095, 33, 195, 0.88, -3.5, 224, 4900, snap=24, bite=0.6)
-    a(672392, 2052, 42, 292, 1.04, -2.5, 287, 3620, rise=15, fall=264)
-    a(382709, 14150, 58, 526, 0.39, -5.4, 1060, 7200, rise=14, fall=225, fade=90)
-    a(515621, 43, 106, 227, 0.58, -8, 524, 5100, rise=5, fall=128)
-    a(672392, 1250, 178, 350, 0.81, -6.5, 275, 4200, rise=17, fall=184)
-    a(382709, 13230, 207, 437, 0.59, -10, 1740, 8300, rise=7, fall=121, fade=83)
-    s.tap(0, 93, 51, -15, 140, 2700, 0.86)
+    a(515621, 1, 0, 139, 1.09, -2.6, 450, 8300, fall=63)
+    a(500912, 0, 0, 174, 0.94, -0.4, 98, 3590, fall=82)
+    a(74488, 6860, 1, 122, 0.92, -1.4, 110, 2010, snap=38, fall=71)
+    a(810250, 10, 3, 151, 0.85, -5.9, 712, 7400, snap=15, fall=75)
+    a(726474, 576, 17, 99, 0.75, -3.8, 770, 6950, snap=14, fall=72)
+    a(202094, 1147, 33, 176, 1.26, -2.9, 335, 2510, rise=8, fall=110, fade=68)
+    a(713705, 10362, 43, 192, 0.88, -3.8, 980, 7470, rise=13, fall=126, fade=74)
+    a(672392, 1287, 18, 204, 1.29, -0.2, 316, 3980, rise=4, fall=133, fade=73)
+    s.tap(0, 66, 48, -15, 216, 3230, 0.89)
+
+
+def rupture(s):
+    # A breaking fluid membrane, pressurised spray, caustic hiss and bubbles.
+    # The long, bright tail belongs to the full stack, never to a DOT tick.
+    a = s.add
+    a(401609, 32, 0, 223, 0.82, -0.1, 202, 7670, snap=24, fall=127)
+    a(515621, 0, 0, 209, 0.69, -1.1, 514, 7300, fall=93)
+    a(545523, 7802, 1, 188, 0.64, 0.9, 62, 686, snap=22, fall=102)
+    a(546089, 74818, 2, 265, 0.72, -0.2, 160, 4180, snap=41, fall=163)
+    a(462363, 385, 5, 353, 0.72, -1.8, 73, 1817, snap=20, fall=138)
+    a(50623, 12094, 9, 448, 0.91, -1.0, 195, 5290, snap=27, fall=216, fade=105)
+    a(726474, 11148, 47, 201, 0.57, -4.5, 742, 7610, snap=31, fall=129)
+    a(382313, 28270, 59, 529, 0.67, -3.5, 962, 7160, rise=12, fall=307, fade=127)
+    a(202094, 606, 35, 383, 0.71, -0.8, 368, 1838, rise=8, fall=244, fade=95)
+    a(672392, 2047, 68, 441, 0.95, -0.75, 260, 3852, rise=15, fall=236, fade=121)
+    a(713705, 16512, 225, 475, 0.56, -7, 1240, 7430, rise=19, fall=332, fade=129)
+    a(382709, 14150, 361, 425, 0.53, -10.9, 1670, 6810, rise=13, fall=217, fade=151)
+    a(672392, 1250, 151, 320, 0.81, -0.6, 255, 4310, rise=12, fall=214, fade=88)
+    s.tap(7, 171, 93, -13, 123, 3140, 0.75)
+
+
+def laser(s):
+    # High voltage at the muzzle, then the downward sweep of a stretched
+    # spring recorded with a contact mic. Keep this shorter than the gap
+    # between main-beam cues. The two forks never repeat the sweep.
+    a = s.add
+    a(403253, 5488, 0, 86, 0.91, -2.4, 460, 7870, snap=27, fall=57)
+    a(855248, 0, 0, 110, 0.85, -2.3, 390, 7150, fall=67)
+    a(406197, 322, 2, 131, 1.33, 0.1, 110, 1220, fall=53)
+    a(449013, 2510, 4, 122, 0.59, -6.8, 683, 5930, rise=3, fall=53)
+    a(124561, 56813, 6, 221, 0.78, -1.3, 609, 7370, snap=9, fall=122, fade=81)
+    a(385810, 97, 17, 225, 1.30, 1.0, 544, 6420, rise=6, fall=177, fade=89)
+    a(840471, 131, 37, 124, 0.72, -9.5, 842, 5180, rise=7, fall=81, fade=58)
+    a(519413, 28627, 39, 206, 0.96, -10, 610, 5400, rise=5, fall=117, fade=81)
+    s.tap(0, 94, 84, -15.1, 580, 3250, 0.72)
 
 
 def arc(s):
@@ -479,8 +520,8 @@ def pull(s):
     a(852934, 144, 254, 815, 0.43, -7.83, 134, 1500, flip=True, rise=83, fade=153)
     a(154841, 1357, 412, 639, 0.33, -12.9, 261, 4090, flip=True, rise=106, fade=161)
     a(401609, 29, 652, 515, 0.46, -11.8, 83, 2971, flip=True, rise=156, fade=87)
-    s.ring(274, 795, 191, 57, -8.02, 73, 322, 396, weight=0.31, grit=0.45)
-    s.ring(2, 323, 129, 47, -2.2, 2.2, 98, 37, weight=0.22)
+    a(594042, 1500, 264, 812, 0.64, -8.3, 80, 384, rise=83, fade=256, flip=True)
+    a(414515, 298, 2, 294, 0.95, -3.2, 60, 410, snap=13, fall=87)
     s.tap(0, 174, 104, -17, 190, 3700, 0.79)
 
 
@@ -498,7 +539,7 @@ def collapse(s):
     a(706979, 5042, 116, 197, 0.71, -0.5, 147, 4823, snap=18, fall=98)
     a(530216, 8328, 121, 426, 0.23, -5.5, 362, 3765, snap=20, fall=125)
     a(449013, 2441, 140, 412, 0.37, -7.8, 354, 4420, rise=16, fall=141)
-    s.ring(116, 450, 147, 48, -0.2, 1.3, 115, 33, weight=0.27)
+    a(414515, 298, 116, 437, 1.14, -1.1, 53, 356, snap=13, fall=141)
     s.tap(106, 235, 226, -12.4, 112, 2780, 0.64)
     s.tap(118, 331, 356, -16, 97, 1900, 0.73)
 
@@ -532,8 +573,8 @@ def fury(s):
     a(74488, 3650, 212, 219, 0.82, -4.37, 267, 3720, snap=31, fall=141)
     a(810250, 9, 261, 383, 0.42, -10.74, 338, 5700, flip=True, rise=137, fade=61)
     a(753138, 164, 303, 413, 0.78, -10.31, 257, 4156, rise=82, fade=129)
-    s.ring(0, 178, 126, 53, -1.34, 2.7, 58, 21, weight=0.28)
-    s.ring(204, 218, 114, 51, -1.72, 2.4, 63, 26, weight=0.31)
+    a(545523, 8556, 0, 177, 0.61, -2, 55, 335, snap=27, fall=60)
+    a(545523, 7802, 204, 212, 0.62, -2.4, 55, 315, snap=22, fall=68)
 
 
 def pact(s):
@@ -610,7 +651,7 @@ def holy(s):
     a(383631, 34, 31, 798, 0.52, -8.7, 821, 5501, rise=26, fall=294, fade=186)
     a(154841, 1420, 67, 512, 0.26, -10.08, 728, 7130, flip=True, rise=49, fade=158)
     a(154841, 5390, 102, 541, 0.41, -12.73, 533, 4822, rise=26, fall=235, fade=109)
-    s.ring(2, 331, 165, 71, -1.2, 1.3, 88, 24, weight=0.15)
+    a(406197, 322, 2, 324, 0.68, -1.6, 65, 620, fall=106)
     s.tap(0, 149, 95, -12, 247, 4570, 0.91)
     s.tap(106, 373, 307, -15.9, 586, 4064, 0.74)
 
@@ -645,7 +686,7 @@ def nano(s):
     a(856233, 88881, 28, 167, 0.96, -9.73, 243, 2273, snap=25, fall=83)
     a(383631, 211, 52, 481, 0.26, -17.24, 487, 2173, rise=42, fade=196)
     a(154841, 5446, 37, 362, 0.66, -10.7, 288, 4931, rise=42, fade=173)
-    s.ring(43, 357, 533, 714, -9.61, 24, 135, 43, weight=0.043)
+    a(383631, 43, 44, 344, 0.37, -10.7, 459, 1320, rise=18, fall=152)
     s.tap(17, 193, 131, -17.41, 282, 3957, 0.96)
 
 
@@ -658,9 +699,9 @@ def mark(s):
     a(406197, 329, 3, 115, 1.79, -0.49, 90, 730, fall=65)
     a(579884, 3330, 94, 185, 0.88, -1.64, 481, 8400, snap=21, fall=128)
     a(431830, 8939, 107, 215, 0.94, -4.45, 310, 4164, snap=33, fall=103)
-    s.ring(6, 51, 1660, 1618, -8.2, 1, 33, 7, weight=0.093)
-    s.ring(101, 126, 1842, 1832, -6.8, 1.35, 65, 14, weight=0.13)
-    s.ring(239, 92, 1821, 1804, -6.7, 0.85, 61, 13, weight=0.082)
+    a(457029, 6682, 6, 53, 0.58, -8, 820, 4960, rise=2, fall=36)
+    a(457029, 25604, 101, 122, 0.66, -7, 860, 4510, rise=1.5, fall=63)
+    a(457029, 27610, 239, 86, 0.65, -7.3, 914, 4780, rise=1.5, fall=55)
     s.tap(92, 202, 205, -15.1, 250, 4109, 0.99)
 
 
@@ -676,7 +717,7 @@ def shock(s):
     a(154841, 1457, 27, 493, 0.34, -6.9, 731, 6116, rise=13, fall=197, fade=87)
     a(406197, 338, 65, 383, 0.74, -6.2, 101, 1550, rise=14, fall=142)
     a(815100, 51349, 106, 612, 1.47, -10.23, 81, 923, rise=54, fade=197)
-    s.ring(0.7, 405, 165, 53, 0.53, 1.2, 103, 29, weight=0.32)
+    a(414515, 298, 1, 407, 1.26, -0.7, 63, 496, snap=13, fall=133)
     s.tap(0, 134, 81, -12.4, 127, 3609, 0.64)
     s.tap(21, 208, 211, -19.3, 173, 1551, 0.72)
 
@@ -693,7 +734,7 @@ def bounce(s):
     a(777923, 0, 57, 216, 0.81, -8.14, 1458, 8713)
     a(523403, 325, 69, 410, 0.84, -4.2, 691, 8210, rise=13, fade=103)
     a(351312, 8701, 141, 254, 0.47, -7.8, 482, 7510, snap=25, fall=136)
-    s.ring(18, 245, 3823, 911, -10.51, 3.4, 69, 59, weight=0.032, grit=0.59)
+    a(523403, 196, 18, 247, 0.91, -9.5, 770, 5340, rise=4, fall=71)
     s.tap(54, 188, 247, -16.44, 634, 3508, 0.85)
 
 
@@ -705,14 +746,14 @@ def pierce(s):
     a(706979, 989, 1, 192, 1.14, 0.22, 78, 2059, snap=22, fall=69)
     a(259758, 63, 2, 147, 1.32, 1.11, 52, 581, snap=22, fall=61)
     a(93781, 2486, 7, 216, 0.98, -1.28, 371, 5000, snap=16, fall=75)
-    s.ring(3, 167, 189, 72, -0.34, 1, 53, 32, weight=0.29)
+    a(545523, 8556, 3, 172, 0.72, -1.1, 74, 456, snap=27, fall=59)
     a(855248, 1, 41, 114, 0.68, -3.39, 159, 7350)
     a(218319, 4922, 53, 177, 0.58, -4.35, 365, 7280, snap=23)
     a(530216, 16681, 60, 328, 0.43, -7.23, 641, 6996, snap=34, fall=116)
     a(351312, 12520, 109, 225, 0.54, -9.67, 981, 6910, snap=29, fall=93)
     a(855248, 0, 141, 195, 0.44, -6.26, 371, 7150)
     a(530216, 8332, 151, 281, 0.51, -8.69, 284, 5322, snap=14, fall=136)
-    s.ring(68, 247, 1319, 551, -10.93, 4.1, 104, 83, weight=0.06)
+    a(519413, 28628, 68, 257, 0.53, -10.8, 487, 2301, rise=4, fall=103)
     s.tap(0, 106, 81, -13.1, 156, 3612, 0.8)
 
 
@@ -744,7 +785,7 @@ def reaper(s):
     a(817032, 11360, 47, 195, 0.44, -1.16, 311, 4046, snap=22, fall=81)
     a(434338, 33032, 51, 217, 0.46, -6.07, 437, 7102, snap=33, fall=117)
     a(482267, 1771, 52, 247, 0.79, 1.8, 54, 678, snap=19, fall=151)
-    s.ring(46, 253, 191, 87, -1.49, 1.4, 63, 23, weight=0.19)
+    a(406197, 323, 46, 253, 0.73, -2.1, 86, 492, fall=72)
     a(515621, 1, 59, 314, 0.73, -2.41, 476, 6184, fall=127)
     a(519413, 28628, 52, 544, 0.46, -4.37, 381, 6115, rise=9, fall=215, fade=143)
     a(546089, 61144, 108, 328, 0.81, -6.09, 105, 4906, snap=74, fall=158)
@@ -767,7 +808,7 @@ def final_act(s):
     a(171322, 4241, 191, 352, 0.64, -13.2, 893, 7910, snap=24, fall=125)
     a(406197, 316, 97, 358, 0.69, -1.84, 54, 780, rise=6, fall=169, fade=116)
     a(218319, 4915, 171, 312, 0.43, -6.35, 493, 5560, snap=22, fall=152)
-    s.ring(1, 402, 133, 61, 0.83, 2.3, 150, 54, weight=0.24)
+    a(414515, 299, 1, 402, 1.03, -0.3, 62, 448, snap=13, fall=171)
     s.tap(18, 169, 179, -9.7, 78, 1291, 0.68)
     s.tap(0, 162, 116, -11.7, 145, 4385, 0.79)
     s.tap(44, 211, 238, -16.26, 116, 1815, 0.88)
@@ -807,8 +848,8 @@ def beam(s):
     a(154841, 1449, 73, 494, 0.36, -6.51, 694, 6678, rise=17, fall=194)
     a(530216, 16696, 94, 672, 0.38, -7.92, 215, 3927, rise=19, fall=239, fade=146)
     a(449013, 14, 278, 548, 0.41, -10.38, 379, 5313, rise=63, fade=189)
-    s.ring(1, 320, 2892, 169, -2.93, 2.1, 77, 43, weight=0.16, grit=0.52)
-    s.ring(3, 525, 164, 67, -0.87, 3.7, 132, 81, weight=0.37)
+    a(523403, 178, 1, 317, 0.88, -3.9, 367, 4107, rise=2, fall=106)
+    a(414515, 298, 3, 514, 1.41, -1.6, 70, 470, snap=13, fall=159)
     s.tap(3, 189, 104, -12.19, 261, 4389, 0.71)
     s.tap(42, 357, 324, -16.87, 211, 2997, 0.74)
 
@@ -833,39 +874,39 @@ def roulette(s):
 
 
 def fuse(s):
-    # One spring-loaded contact and a short piezo chirp. Leave room for
-    # accelerando in the game: the host changes pitch and interval.
+    # Physical switch contacts and a recorded device buzzer. The pitch ramp
+    # and faster spacing come from the real fuse, including early deaths.
     a = s.add
-    a(520684, 807, 0, 71, 0.82, -6.19, 461, 5216, snap=13, fall=34, fade=9)
-    a(386208, 4544, 0, 57, 1.21, -5.11, 272, 8301, snap=15, fall=18)
-    a(594043, 466, 1, 66, 1.24, -4.69, 142, 1644, snap=16, fall=26)
-    s.ring(1.8, 68, 2046, 1731, -1.5, 0.72, 84, 3.3, weight=0.09)
-    s.ring(2.6, 66, 1093, 867, -6.3, 0.94, 58, 2.2, weight=0.05)
+    a(520684, 807, 0, 43, 0.84, -4.5, 462, 6580, snap=13, fall=27, fade=12)
+    a(386208, 4544, 0, 39, 1.06, -5.6, 334, 7190, snap=15, fall=18, fade=10)
+    a(594043, 466, 1, 51, 1.17, -2.1, 153, 1675, snap=16, fall=29)
+    a(457029, 6682, 2, 54, 0.72, -3.5, 760, 5260, rise=1.8, fade=15, fall=68)
+    a(431830, 8939, 24, 31, 1.35, -8.7, 510, 7160, snap=33, fall=21, fade=9)
 
 
 def detonate(s):
-    # Different from the dry HE shell: a muffled wet burst, outward blast
-    # and a slap from the nearby floor that falls into heavy debris.
+    # Keep the near crack separate from the body of the detonation. Floor
+    # return and debris decay before the next fuse reaches its final stage.
     a = s.add
-    a(515621, 0, 0, 277, 0.53, -1.18, 303, 8110, fall=96)
-    a(546089, 74818, 1, 237, 0.64, 0.29, 121, 3896, snap=41, fall=159)
-    a(455770, 6577, 1, 341, 0.68, 0.37, 62, 6642, snap=31, fall=194)
-    a(553240, 121241, 4, 791, 0.74, 1.03, 48, 2197, snap=31, fall=294, fade=174)
-    a(140711, 305, 9, 412, 1.1, 0.33, 51, 4964, snap=49, fall=197)
-    a(74488, 18991, 14, 387, 0.69, -1.93, 199, 2740, snap=39, fall=179)
-    a(50623, 12090, 51, 511, 0.88, -3.17, 218, 4816, snap=26, fall=218, fade=106)
-    a(554148, 7992, 84, 713, 0.66, -4.33, 116, 4576, snap=18, fall=289, fade=187)
-    a(276939, 1871, 135, 448, 0.49, -10.65, 764, 6596, fall=241)
-    a(267551, 2181, 181, 809, 0.77, -7.74, 59, 1805, rise=12, fall=318, fade=198)
-    a(554148, 8320, 271, 662, 1.15, -10.93, 309, 4860, rise=33, fall=276, fade=154)
-    s.tap(2, 224, 83, -12.45, 93, 4060, 0.78)
-    s.tap(84, 316, 237, -16.28, 133, 2050, 0.83)
+    a(462363, 385, 0, 318, 1.09, -0.5, 165, 8230, snap=18, fall=170)
+    a(455770, 6577, 0, 207, 0.93, -1, 290, 7050, snap=31, fall=126)
+    a(546089, 74818, 1, 201, 0.74, -1.8, 191, 5370, snap=41, fall=108)
+    a(414515, 298, 2, 642, 1.16, 0.68, 52, 584, snap=13, fall=220, fade=128)
+    a(592000, 0, 7, 769, 1.28, 0.72, 65, 2720, rise=4, fall=251, fade=142)
+    a(140711, 305, 18, 350, 1.19, -2.5, 259, 5670, snap=49, fall=217)
+    a(74488, 18991, 21, 265, 0.71, -3.8, 284, 2840, snap=39, fall=178)
+    a(554148, 7992, 62, 607, 0.72, -3.95, 188, 4840, snap=18, fall=308, fade=180)
+    a(276939, 1871, 114, 371, 0.6, -8.8, 925, 6150, fall=224)
+    a(267551, 2181, 131, 768, 0.84, -7.15, 68, 1154, rise=21, fall=310, fade=197)
+    a(554148, 8320, 237, 595, 1.04, -8.6, 456, 5140, rise=23, fall=309, fade=146)
+    s.tap(1, 169, 87, -10.7, 93, 4420, 0.83)
+    s.tap(84, 321, 213, -15.6, 144, 1820, 0.88)
 
 
 BANK = {
     1: ("电弧连锁", 559, -2.56, 0.21, 0.06, 201, arc),
     2: ("极寒碎冰", 792, -2.82, 0.25, 0.076, 196, frost),
-    3: ("腐蚀液蚀", 658, -3.5, 0.09, 0.12, 190, acid),
+    3: ("腐蚀命中", 242, -1.1, 0.11, 0.2, 190, acid),
     4: ("高爆破片", 994, -1.45, 0.21, 0.15, 220, blast),
     5: ("奇点牵引", 1216, -3.7, 0.32, 0.14, 185, pull),
     6: ("斩首回弹", 517, -3.9, 0.18, 0.07, 178, refund),
@@ -886,11 +927,13 @@ BANK = {
     21: ("超频过载", 514, -3.71, 0.20, 0.12, 176, overclock),
     22: ("蓄能光束", 922, -2.35, 0.21, 0.12, 207, beam),
     23: ("轮盘核爆", 997, -3.35, 0.25, 0.04, 198, roulette),
-    24: ("活体引信", 98, -5.63, 0.07, 0.04, 149, fuse),
-    25: ("活体引爆", 997, -2.27, 0.25, 0.15, 217, detonate),
+    24: ("活体引信", 79, -3.6, 0.10, 0.06, 149, fuse),
+    25: ("活体引爆", 928, -1.1, 0.18, 0.19, 217, detonate),
     26: ("奇点坍缩", 784, -2.48, 0.27, 0.082, 212, collapse),
     27: ("龙息爆燃", 901, -2.58, 0.19, 0.17, 210, flashover),
     28: ("电弧落雷", 999, -2.6, 0.24, 0.18, 219, thunder),
+    29: ("腐蚀满层酸爆", 806, -1.35, 0.15, 0.16, 218, rupture),
+    30: ("激光弹主束", 274, -2.25, 0.14, 0.14, 192, laser),
 }
 
 
@@ -898,7 +941,7 @@ def make(ident):
     name, ms, drive, bass, edge, volume, render = BANK[ident]
     track = Track(ident, ms)
     render(track)
-    pcm = master(track, drive, bass, edge)
+    pcm = master(track, drive, bass, edge, release=25 if ident == 24 else 48)
     blob = encode(pcm)
     info = analyse(pcm)
     row = dict(
@@ -930,16 +973,16 @@ def main():
     global FOLEY, FFMPEG
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--output", type=Path, required=True)
-    ap.add_argument("--foley", type=Path, required=True)
+    ap.add_argument("--foley", type=Path, action="append", required=True, help="CC0 source folder, repeat for additions")
     ap.add_argument("--ffmpeg", default="ffmpeg")
     ap.add_argument("--demo", action="store_true")
     args = ap.parse_args()
     root = args.output.absolute()
-    FOLEY = args.foley.absolute()
+    FOLEY = tuple(p.absolute() for p in args.foley)
     FFMPEG = args.ffmpeg
-    if root.resolve() != root or FOLEY.resolve() != FOLEY or root == FOLEY:
+    if root.resolve() != root or any(p.resolve() != p or not p.is_dir() or root == p for p in FOLEY):
         ap.error("Use separate physical directories")
-    ids = DEMO if args.demo else range(1, 29)
+    ids = DEMO if args.demo else range(1, len(BANK) + 1)
     rows = []
     for ident in ids:
         row, blob = make(ident)

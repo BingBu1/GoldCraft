@@ -53,9 +53,10 @@ struct Levels
     P(b_critical, .4f, 0, 2, false)
 
 #define GC_FX_ACID(L,P) \
-    L(exposure, .04f, .06f, .08f, 0, .5f, false) \
+    L(dot, .08f, .10f, .12f, .001f, 5, false) \
     L(duration, 6, 8, 8, .1f, 60, false) \
-    L(armor_loss, 0, 0, .30f, 0, 1, false) \
+    L(burst, .70f, .75f, .80f, .001f, 5, false) \
+    P(radius, 160, 1, 1000, false) \
     P(stacks, 5, 1, 30, true) \
     P(a_fraction, .015f, 0, .10f, false) \
     P(a_cap, 500, 1, 10000, false) \
@@ -306,8 +307,8 @@ struct Levels
     P(b_icd, .5f, .03f, 60, false)
 
 #define GC_FX_BOMB(L,P) \
-    L(chance, .14f, .18f, .22f, 0, 1, false) \
-    L(icd, 1.8f, 1.45f, 1.1f, .1f, 60, false) \
+    L(chance, .50f, .65f, .80f, 0, 1, false) \
+    L(icd, .50f, .35f, .20f, .1f, 60, false) \
     L(radius, 150, 190, 220, 1, 1000, false) \
     L(damage, 1.9f, 2.35f, 2.8f, 0, 10, false) \
     L(early, 0, 0, .35f, 0, 2, false) \

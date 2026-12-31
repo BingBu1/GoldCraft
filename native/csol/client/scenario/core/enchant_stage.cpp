@@ -82,9 +82,11 @@ struct Scene
     {
         const float strike=pulse(time-ThunderTime,.30f), collapse=pulse(time-CollapseTime,.35f);
         const float detonate=pulse(time-IgniteTime,.48f), last=pulse(time-FuseTimes[std::size(FuseTimes)-1],.42f);
+        const float rupture=id==3?pulse(time-RuptureTime,.36f):0;
         const bool heavy=id==4 || id==15 || id==20 || id==22 || id==23;
         energy=pulse(t,heavy?.48f:.27f)*(heavy?1.6f:1.f);
         if (id==1) energy+=strike*1.75f;
+        if (id==3) energy+=rupture*1.55f;
         if (id==5) energy=energy*.69f+ramp(1.76f,1.58f,time)*ramp(.29f,.62f,time)*.38f+collapse*2;
         if (id==9) energy+=detonate*1.6f+ramp(1.88f,1.06f,time)*ramp(.28f,.51f,time)*.32f;
         if (id==10) energy=energy*.59f+ramp(.39f,.72f,time)*ramp(2.4f,2.f,time)*.26f;
@@ -94,7 +96,7 @@ struct Scene
         light=mix(primary,secondary,.22f)*energy;
         if (id==23) light=mix(primary,Warm,.48f)*energy;
         if (id==24) light=Warm*energy;
-        const float second=id==24?last : id==1?strike : id==5?collapse : id==9?detonate : 0;
+        const float second=id==24?last : id==1?strike : id==5?collapse : id==9?detonate : rupture;
         kick=pulse(t,.44f)*(heavy?1.f:.33f)+second;
         // Closed camera rail, with a damped impulse only on the preview camera.
         float phase=Tau*sec/2.4f, slide=std::sin(phase), push=1-std::cos(phase);
@@ -1020,6 +1022,15 @@ struct Scene
             V plate=flashLayer(c);
             sheet(3,c,t,21,74,.5f,1.47f);
             fog(c-Y*6,t,{.13f,.51f,.017f},43,1.14f,.255f);
+            // Keep the second impact in sync with the private audition.
+            const float ageBurst=time-RuptureTime;
+            if (ageBurst>=0)
+            {
+                sheet(3,c,ageBurst,21,133,.5f,1.82f);
+                ripple(ground,ageBurst,acid,95,.41f);
+                burst(plate,ageBurst,acid,24,1.04f,24);
+                fog(c-Y*6,ageBurst,{.24f,.72f,.04f},65,.82f,.27f);
+            }
             Random rnd{978};
             for (int i=0;i<33;++i)
             {

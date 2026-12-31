@@ -58,6 +58,7 @@ struct Arena
     std::array<CombatData,Capacity> mobs{};
     Stamp lease{};
     int rolls{}, count{}, inDamage{}, maximumDepth{}, kills{}, visuals{}, accrued{}, reads{}, charges{};
+    int contacts{}, ruptures{}, transfers{};
     float random{}, wall{20000.f};
     bool revoked{}, resetOnDamage{}, resetOnEffect{}, resetOnTrace{}, noEmit{}, noGround{};
 };
@@ -257,10 +258,21 @@ void Impulse(Ref ref,Point velocity,bool)
     ++mob.impulses;
     mob.lastImpulse=velocity;
 }
-void Effect(const Source&,Event,Point,Point,int,int,float,float)
+void Effect(const Source& src,Event event,Point,Point,int,int,float radius,float)
 {
     if (sim.resetOnEffect) { sim.resetOnEffect=false; Clear({}); }
-    if (!sim.noEmit) ++sim.visuals;
+    if (sim.noEmit) return;
+    ++sim.visuals;
+    if (src.slot.id==Acid)
+    {
+        if (event==Event::Hit) ++sim.contacts;
+        if (event==Event::ProcB) ++sim.transfers;
+        if (event==Event::Critical)
+        {
+            if (radius!=sim.config.acid.radius) std::abort();
+            ++sim.ruptures;
+        }
+    }
 }
 void Feedback(int index,Cue cue)
 {
@@ -395,18 +407,36 @@ inline void Core(int tier)
     Spawn(0,100,0,Kind::Boss,100000);
     sim.config.power.boss=.1f;
     Spawn(1,200);
-    Shoot(src,0,100,false,6);
-    CHECK(M().acid==5);
-    CHECK(Close(Vulnerability(M()),lv==1?1.2f:lv==2?1.3f:1.4f));
+    Spawn(2,230); sim.wall=220;
+    Spawn(3,-73); // 161 units to the nearest face.
+    const float dot=lv==1?8.f:lv==2?10.f:12.f;
+    const float burst=lv==1?70.f:lv==2?75.f:80.f;
+    CHECK(Shoot(src).armor==1 && M().acid==1 && Mob().total==100);
     CHECK(Close(M().corroded.until-scene.now,lv==1?6:8));
-    const auto extra=Shoot(src);
-    CHECK(Close(extra.armor,lv>=3?.7f:1.f));
-    CHECK(Close(Mob().total,300+100*Vulnerability(M())));
-    Wait(1.1f);
-    CHECK((Mob().strikes>0)==a);
-    if (a) CHECK(Close(Mob().total,940) && Mob().piercing);
-    T().hp=1; Shoot(src);
-    CHECK(M(1).acid==(b?2:0));
+    Wait(.125f); Shoot(src); Wait(.125f);
+    CHECK(M().acid==2 && Mob().strikes==1 && Close(Mob().total,200+dot*.5f));
+    Shoot(src); Shoot(src);
+    CHECK(M().acid==4 && Mob().strikes==1 && !Mob(1).strikes);
+    CHECK(Vulnerability(M())==1 && SharedStrength(M())==0);
+    Shoot(src);
+    CHECK(!M().acid && Mob().strikes==2 && Close(Mob().total,500+dot*.5f+burst));
+    CHECK(M(1).acid==(b?2:1) && Mob(1).strikes==1 && Close(Mob(1).total,burst));
+    CHECK(!Mob(2).strikes && !M(2).corroded.until && !Mob(3).strikes && !M(3).corroded.until);
+    Wait(.25f);
+    CHECK(!M().acid && Close(Mob().total,500+dot*.75f+burst));
+    CHECK(Close(Mob(1).total,burst+dot*.25f*(b?2:1)));
+    Shoot(src);
+    CHECK(M().acid==1 && Vulnerability(M())==1);
+    Wait(.75f);
+    CHECK(Close(Mob().total,600+dot*1.5f+burst+(a?500:0)) && Mob().piercing==a);
+    for (int n=0;n<4;++n) Shoot(src);
+    CHECK(!M().acid && Close(Mob().total,1000+dot*1.5f+2*burst+(a?500:0)));
+    CHECK(M(1).acid==(b?2:1) && !scene.jobs.count);
+    src=Start(Acid,tier);
+    Spawn(1,135); Shoot(src); Wait(.25f);
+    CHECK(Close(Mob().total,100+dot*.25f));
+    Shoot(src); Shoot(src); T().hp=1; Shoot(src);
+    CHECK(!T().hp && M(1).acid==(b?2:0) && !Mob(1).strikes);
     ++suites;
     src=Start(Blast,tier);
     Spawn(1,140,0,Kind::Reptile);
@@ -899,10 +929,10 @@ inline void Boundaries()
     Shoot(src,0,100,false,8);
     auto other=SourceFor(Mark,3,2);
     Shoot(other);
-    CHECK(Close(Mob().total,440));
-    CHECK(Close(Vulnerability(M()),1.62f));
+    CHECK(M().acid==3 && Close(Mob().total,380));
+    CHECK(Close(Vulnerability(M()),1.22f));
     M().charged={src,scene.now+5,.25f};
-    M().holy={src,scene.now+5,.2f};
+    M().holy={src,scene.now+5,.40f};
     M().cryoExposure=.15f; M().frostUntil=scene.now+5;
     CHECK(Close(Vulnerability(M()),2));
     const auto first=T().ref;
@@ -1551,6 +1581,14 @@ inline void IndependentPower()
                 sim.random=.5f;
                 src.slot.procMult=.5f; src.slot.powerMult=.8f;
                 Spawn(0,100,0,Kind::Ordinary,2020);
+                if (id==Acid)
+                {
+                    Shoot(src,0,raw);
+                    CHECK(Mob().total==raw && !Mob().strikes);
+                    Wait(Step);
+                    CHECK(Mob().strikes==1);
+                    return Mob().total-raw;
+                }
                 Open(src);
                 Trace(gun,&T(),T().at,{1,0,0},raw,false,false);
                 HitPlan plan; plan.target=T();
@@ -1620,6 +1658,9 @@ inline void ArmoredWaves(const char* samples)
                 ++budget;
             }
             if (hp>0) std::abort();
+            // Corrosion pays on a five-hit cycle. Allow the unfinished
+            // cycle to reach its next burst against armor and giant HP.
+            if (id==Acid) budget+=4;
             int count=0;
             while(T().hp>0 && count<budget)
             {
@@ -1684,7 +1725,7 @@ inline void RetiredPool()
     {
         auto src=Start(id,5);
         Spawn(1,130);
-        Shoot(src,0,100,false,id==Acid?5:1);
+        Shoot(src,0,100,false,id==Acid?4:1);
         T().hp=1;
         Replace(1,1);
         auto fresh=SourceFor(Nano,3);
@@ -1731,16 +1772,24 @@ inline void ResistanceAndSupport()
     }
     Spawn(0,100,0,Kind::Ordinary,2020);
     CHECK(!TargetDamage(T(),-1) && !TargetDamage(T(),std::numeric_limits<float>::infinity()));
-    Corrode(src,T(),5);
+    Corrode(src,T(),1);
     for (float raw:{1.f,32.f,850.f})
     {
         HitPlan team, environment;
         team.target=environment.target=T();
-        CHECK(Close(Modify(team,nullptr,nullptr,Player(2).hero,raw,true)-raw,2020*.168f*.4f));
+        CHECK(Modify(team,nullptr,nullptr,Player(2).hero,raw,true)==raw && team.armor==1);
         CHECK(Modify(environment,nullptr,nullptr,Player(2).hero,raw,false)==raw);
+        M().marked={src,scene.now+1,.4f};
+        CHECK(Close(Modify(team,nullptr,nullptr,Player(2).hero,raw,true)-raw,2020*.168f*.4f));
+        M().marked={};
     }
     Wait(1.01f);
-    CHECK(Close(Mob().total,30.3f)); // 1.5% is already expressed in HP.
+    CHECK(Close(Mob().total,2020*.12f*1.2f) && Mob().piercing);
+    Spawn(0,100,0,Kind::Elite,2020);
+    Corrode(src,T(),5);
+    Drain(); Wait(1.f);
+    // The MAX A post-burst bonus is in HP, outside target resistance.
+    CHECK(Close(Mob().total,2020*(.80f+.12f)*1.2f*.2f+30.3f));
     src=Start(Blast,5);
     sim.config=fx::Config{};
     src.slot.powerMult=.8f;
@@ -1778,8 +1827,9 @@ inline void RepeatedImpacts()
         Open(src,3);
         for (int i=0;i<3;++i) Deal(0,10);
         CloseShot();
-        CHECK(Close(Mob().total,130));
+        CHECK(Close(Mob().total,id==Cryo?130.f:30.f));
         CHECK((id==Cryo?M().frost:M().acid)==3 && Player().xp==1);
+        if (id==Acid) { Wait(.25f); CHECK(Close(Mob().total,36)); }
     }
     src=Start(Nano,4);
     const auto a=Launch(src), b=Launch(src);
@@ -1801,7 +1851,155 @@ inline void RepeatedImpacts()
     CHECK(Close(amplified,29000) && Close(Final(critical,amplified),amplified));
     CloseShot();
 }
-inline void Stress(bool lasers)
+inline void AcidCycles()
+{
+    // Count pellets at each accepted damage boundary. A late lethal pellet
+    // still pays the splash, without counting a new XP award for that shot.
+    for (const bool merged:{false,true})
+    {
+        auto src=Start(Acid,3);
+        Spawn(1,140);
+        Open(src,11);
+        if (merged) Deal(0,110,false,11);
+        else for (int n=0;n<11;++n) Deal(0,10);
+        CHECK(!Mob(1).strikes && M().acid==1 && Player().xp==1);
+        CHECK(sim.ruptures==(merged?1:2) && sim.contacts==(merged?0:9) && !sim.transfers);
+        CloseShot();
+        CHECK(Mob().strikes==2 && Mob(1).strikes==2 && Close(Mob().total,270));
+        CHECK(Close(Mob(1).total,160) && M(1).acid==1 && sim.maximumDepth==1);
+        src=Start(Acid,3);
+        Spawn(1,140); T().hp=50;
+        Open(src,5);
+        if (merged) Deal(0,50,false,5);
+        else for (int n=0;n<5;++n) Deal(0,10);
+        CloseShot();
+        CHECK(!T().hp && sim.kills==1 && !Mob().strikes);
+        CHECK(sim.ruptures==1 && !sim.transfers);
+        CHECK(Player().xp==3); // One accepted proc plus two ordinary-kill XP.
+        CHECK(Mob(1).strikes==1 && M(1).acid==1 && Close(Mob(1).total,80));
+    }
+    auto src=Start(Acid,3);
+    auto peer=SourceFor(Acid,4,2);
+    Spawn(1,140); Spawn(2,308);
+    Shoot(peer,1,1,false,4);
+    Shoot(src,0,1,false,5);
+    CHECK(M(1).acid==4 && M(1).corroded.src.actor==2 && !M(2).corroded.until);
+    CHECK(Mob(1).strikes==1 && !Mob(2).strikes);
+    Shoot(peer,1);
+    CHECK(!M(1).acid && M(2).acid==1 && Mob(2).strikes==1 && M().acid==1);
+    CHECK(Player().xp==1 && Player(2).xp==2 && sim.maximumDepth==1);
+    src=Start(Acid,5);
+    Spawn(1,140); Shoot(src,0,1,false,4);
+    T().hp=1; Wait(Step);
+    CHECK(!T().hp && M(1).acid==2 && !Mob(1).strikes);
+    CHECK(sim.transfers==1 && !sim.ruptures);
+    T(1).hp=1; Spawn(2,165); Wait(Step);
+    CHECK(!T(1).hp && M(2).acid==1 && !Mob(2).strikes);
+    src=Start(Acid,5);
+    Spawn(1,140);
+    Shoot(src,0,1,false,4);
+    T().hp=1;
+    Tick(scene.now+8); // final tick must retain its source until death.
+    CHECK(sim.kills==1 && M(1).acid==2 && !M().corroded.until);
+    src=Start(Acid,1);
+    Shoot(src,0,1); Tick(scene.now+2);
+    CHECK(Close(Mob().total,17) && Mob().strikes==1);
+    Wait(4); Wait(1);
+    CHECK(Close(Mob().total,49) && !M().acid && !M().corroded.until);
+    Shoot(src,0,1);
+    CHECK(M().acid==1 && Close(M().corroded.next,scene.now+Step));
+    src=Start(Acid,4);
+    Spawn(1,140); Shoot(src,0,1,false,5);
+    const auto paid=Mob().total;
+    CHECK(M().nextAcid>scene.now);
+    RemovePlayer(1); Join(1,2);
+    Wait(2);
+    CHECK(Mob().total==paid && !M().nextAcid && !M().corroded.until && !M(1).acid);
+    src=Start(Acid,4);
+    Shoot(src,0,1,false,5);
+    Spawn(0); Wait(2);
+    CHECK(T().hp==10000 && !M().acid && !M().nextAcid && !M().corroded.until);
+    for (int mode=0;mode<3;++mode)
+    {
+        src=Start(Acid,3);
+        Spawn(1,120);
+        sim.resetOnEffect=mode==0;
+        sim.resetOnDamage=mode==1;
+        sim.resetOnTrace=mode==2;
+        const auto epoch=scene.epoch;
+        Shoot(src,0,1,false,5);
+        CHECK(!Session(epoch) && !scene.jobs.count && !scene.jobs.draining);
+        CHECK(T(1).hp==10000 && !Find(T(1).ref));
+    }
+    src=Start(Acid,1);
+    sim.config.acid.stacks=1;
+    sim.config.acid.duration.first=.1f;
+    sim.config.acid.radius=20;
+    Spawn(1,132); Spawn(2,133);
+    Shoot(src);
+    CHECK(!M().acid && !M(1).acid && Mob(1).strikes==1 && !Mob(2).strikes);
+    Wait(Step);
+    CHECK(Close(Mob().total,172) && Close(Mob(1).total,72) && !M(1).corroded.until);
+    for (int tier:{3,4})
+    {
+        src=Start(Acid,tier);
+        Spawn(0,100,0,Kind::Elite);
+        Mob().armor=200;
+        Shoot(src);
+        CHECK(Close(Mob().armor,175) && Close(Mob().total,50));
+        Wait(Step);
+        CHECK(Close(Mob().total,tier==4?53.f:51.5f) && Mob().piercing==(tier==4));
+    }
+}
+inline void BombFrequency()
+{
+    for (int tier=1;tier<=5;++tier)
+    {
+        auto src=Start(Bomb,tier);
+        const float rate=tier==1?.50f:tier==2?.65f:.80f;
+        const float icd=tier==1?.50f:tier==2?.35f:.20f;
+        Spawn(1,140);
+        sim.random=rate;
+        Shoot(src);
+        CHECK(sim.rolls==1 && !M().bomb.end && !Hand(src).gate);
+        sim.random=std::nextafter(rate,0.f);
+        Shoot(src);
+        const float end=M().bomb.end, ready=scene.now+icd;
+        CHECK(sim.rolls==2 && end==scene.now+2 && Hand(src).gate==ready);
+        Tick(std::nextafter(ready,0.f)); Shoot(src,1);
+        CHECK(sim.rolls==2 && !M(1).bomb.end);
+        Tick(ready); Shoot(src);
+        CHECK(sim.rolls==2 && M().bomb.end==end && Hand(src).gate==ready);
+        Shoot(src,1);
+        CHECK(sim.rolls==3 && M(1).bomb.end==scene.now+2 && Player().xp==2);
+        src=Start(Bomb,tier); src.slot.perShotOnly=true;
+        Spawn(1,140);
+        sim.random=rate;
+        Open(src,9);
+        Deal(0,10,false,4); Deal(0,10); Deal(1,10,false,4);
+        CloseShot();
+        CHECK(sim.rolls==1 && !M().bomb.end && !M(1).bomb.end);
+        for (float mult:{1.f,.5f,.7f,1.8f,3.f})
+        {
+            src=Start(Bomb,tier);
+            src.slot.procMult=mult;
+            int hits=0;
+            // A complete uniform grid isolates the probability from recoil,
+            // cooling and already occupied targets, without a flaky RNG test.
+            for (int n=0;n<1000;++n)
+            {
+                Spawn(0);
+                sim.random=(n+.5f)/1000.f;
+                Shoot(src);
+                hits+=M().bomb.end>scene.now;
+                scene.now+=1.f;
+            }
+            CHECK(hits==int(std::round(1000*std::min(1.f,rate*mult))));
+            if (mult==1) std::printf("bomb tier %d: %d/1000, cooldown %.2f s\n",tier,hits,double(icd));
+        }
+    }
+}
+inline void Stress(bool lasers,bool acidBomb=false)
 {
     Reset();
     sim.config=fx::Config{};
@@ -1812,7 +2010,8 @@ inline void Stress(bool lasers)
     {
         Join(i+1);
         auto& src=loadout[i];
-        src=lasers ? SourceFor(LaserRound,4+i%2,i+1) : SourceFor(kinds[i%4],4,i+1);
+        src=acidBomb ? SourceFor(i%4<2?Acid:Bomb,4+i%2,i+1) :
+            lasers ? SourceFor(LaserRound,4+i%2,i+1) : SourceFor(kinds[i%4],4,i+1);
         src.slot.perShotOnly=(i%8)>=4;
         src.slot.procMult=src.slot.perShotOnly?1.f:.5f;
         src.slot.powerMult=src.slot.perShotOnly?1.f:.8f;
@@ -1868,7 +2067,10 @@ int main(int argc,char** argv)
     rig::IndependentPower(); rig::ResistanceAndSupport(); rig::RetiredPool(); rig::FuryStrike();
     rig::ArmoredWaves(argc==2?argv[1]:nullptr); rig::RepeatedImpacts();
     rig::Boundaries();
+    rig::AcidCycles(); rig::BombFrequency();
     rig::Stress(false);
+    std::printf("corrosion/bomb ");
+    rig::Stress(false,true);
     std::printf("laser prism/focus ");
     rig::Stress(true);
     rig::MedicalReplacement(); rig::FogLifecycle();

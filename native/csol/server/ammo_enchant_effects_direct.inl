@@ -36,6 +36,7 @@ inline void RemovePlayer(int actor)
         if (m.marked.src.actor==actor) m.marked={};
         if (m.push.src.actor==actor) m.push={};
         if (m.bomb.src.actor==actor) m.bomb={};
+        if (m.corroded.src.actor==actor) { m.corroded={}; m.acid=0; m.nextAcid=0; }
     }
     const auto orphan=[&](auto& fields)
     {
@@ -338,7 +339,6 @@ inline float Vulnerability(const Monster& m)
 {
     const auto now=scene.now;
     float expose=0;
-    if (m.corroded.until>now) expose+=m.corroded.ratio*m.acid;
     if (m.marked.until>now) expose+=m.marked.ratio;
     if (m.charged.until>now) expose+=m.charged.ratio;
     if (m.frostUntil>now) expose+=m.cryoExposure;
@@ -390,7 +390,7 @@ inline float SharedStrength(const Monster& m)
     const auto use=[&](const Curse& c) {
         if (c.until>scene.now && c.ratio>0) value=std::max(value,Strength(c.src));
     };
-    use(m.corroded); use(m.marked); use(m.charged); use(m.holy);
+    use(m.marked); use(m.charged); use(m.holy);
     if (m.frostUntil>scene.now && m.cryoExposure>0)
         value=std::max(value,Strength(m.frostOwner));
     return value*Rules().power.support;
@@ -404,7 +404,6 @@ inline float Modify(HitPlan& h, Shot* shot, const Packet* secondary,
     const auto& cfg=Rules();
     if (!(amount>0) || !std::isfinite(amount)) return amount;
     const float weapon=amount;
-    if (m && m->corroded.until>now) h.armor=1.f-m->armorLoss;
     if (secondary)
     {
         h.src=secondary->source; h.bypass=secondary->pierce; h.head=secondary->head;
@@ -451,8 +450,9 @@ inline float Modify(HitPlan& h, Shot* shot, const Packet* secondary,
                 (src.slot.id==Cryo || src.slot.id==Acid);
             return weapon;
         }
-        // The beam owns all additional damage, even on a native direct hit.
-        if (src.slot.id==LaserRound) return weapon;
+        // These effects own their entire bonus through the beam or DOT and
+        // detonation. Keep the accepted impact for Commit, including kills.
+        if (src.slot.id==LaserRound || src.slot.id==Acid) return weapon;
         strength=Strength(src)*ImpactWeight(src.slot.id);
         auto& user=scene.people[src.actor];
         auto& hand=Hand(src);
@@ -591,9 +591,9 @@ inline void Commit(Shot* shot,const HitPlan& h,float amount,bool lethal)
             true,Reward(h.src,h.target)};
     }
     if (shot && h.direct && Matches(h.src)) HitEffects(*shot,h,amount,lethal);
-    else if (h.stackOnly && !lethal && Matches(h.src))
+    else if (h.stackOnly && Matches(h.src))
     {
-        if (h.src.slot.id==Cryo) Frost(h,Strength(h.src));
+        if (h.src.slot.id==Cryo && !lethal) Frost(h,Strength(h.src));
         else if (h.src.slot.id==Acid) Corrode(h.src,h.target,h.pellets);
     }
 }

@@ -62,8 +62,8 @@ def fuse_bounds(x):
 
 def read_bank(root):
     rows = json.loads((root / "manifest.json").read_bytes())["items"]
-    if len(rows) != 28:
-        raise ValueError("Expected all 28 samples in manifest.json")
+    if len(rows) != 30:
+        raise ValueError("Expected all 30 samples in manifest.json")
     for ident, row in enumerate(rows, 1):
         name = f"sound/goldcraft/ench/e{ident:02}.wav"
         if row["id"] != ident or row["file"] != name:
@@ -112,7 +112,7 @@ def main():
     table = format_table(rows)
     if args.print_rows or not args.check:
         sys.stdout.write(table)
-    print(f"28 x 7 peaks, initializer SHA-256 {sha256(table.encode()).hexdigest()}", file=sys.stderr)
+    print(f"{len(rows)} x 7 peaks, initializer SHA-256 {sha256(table.encode()).hexdigest()}", file=sys.stderr)
 
 
 if __name__ == "__main__":

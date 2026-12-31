@@ -284,7 +284,9 @@ void Effect(const Source& src,Event event,Point from,Point to,int start,int end,
     if (src.slot.id==LaserRound && (event==Event::Hit || event==Event::ProcA))
     {
         Host::Laser(src.actor,sdk::V(from),sdk::V(to),radius,event==Event::ProcA);
-        return;
+        // The two forks share the main discharge. Revalidate after the
+        // visual callback, which can retire the owner or change the map.
+        if (event==Event::ProcA || !Owner(src)) return;
     }
     const int effect=src.slot.id==LaserRound && event==Event::Attach ? Fire : src.slot.id;
     world::Emit(src.actor,effect,event,sdk::V(from),sdk::V(to),

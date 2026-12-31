@@ -71,16 +71,21 @@ struct Window
     }
 };
 
-// Only the onset of a continuous hit stream has an audible cue. This
-// timeout is independent of the much shorter per-owner sound budget.
+// Continuous cues use a separate gate from the per-owner sound budget.
+// Ordinary acid hits can recur, but a full stack has its own event.
 struct Streams
 {
-    float acid{}, pact{}, pierce{}, overclock{};
+    float acid{}, fuse{}, pact{}, pierce{}, overclock{};
 
     bool Start(Effect id, float now, float timeout)
     {
-        float& until = id == Effect::Acid ? acid : id == Effect::Pact ? pact :
-            id == Effect::Pierce ? pierce : overclock;
+        if (id == Effect::Acid)
+        {
+            if (now < acid) return false;
+            acid = now + .5f;
+            return true;
+        }
+        float& until = id == Effect::Pact ? pact : id == Effect::Pierce ? pierce : overclock;
         const bool start = until == 0 || now > until;
         until = now + (id == Effect::Overclock ? timeout : .60f);
         return start;
@@ -98,40 +103,62 @@ struct PendingSound
 
 constexpr std::uint32_t OwnerBit(int slot) { return std::uint32_t{1} << (slot - 1); }
 
-// Upper 8x true-peak envelopes of e01..e28, rounded up in 1/255 units.
+// Upper 8x true-peak envelopes of e01..e30, rounded up in 1/255 units.
 // Each column bounds the tail after 0, 20, 40, 80, 160, 320 or 640 ms.
 // Include pitch resampling in the e24 bound. Re-measure if the WAVs change.
 constexpr unsigned char Peaks[][7] = {
     {174, 174, 171, 168, 163, 152,   1},  // e01
     {174, 147, 147, 147, 132, 132,   2},  // e02
-    {174, 163, 163, 163, 137,  69,   1},  // e03
+    {174, 140, 140,  66,  36,   3,   3},  // e03
     {174, 174, 174, 174, 159,  66,  18},  // e04
-    {174, 174, 174, 168, 168, 168, 134},  // e05
+    {174, 174, 174, 174, 174, 174, 162},  // e05
     {174, 157, 157, 157, 110,  17,   1},  // e06
-    {174, 174, 174, 174, 174, 124,  22},  // e07
+    {174, 174, 174, 174, 174, 117,  20},  // e07
     {174, 174, 169, 169, 142,  19,   1},  // e08
     {174, 174, 174, 174, 174, 174,  15},  // e09
     {174, 174, 174, 174, 174, 153,  78},  // e10
-    {174, 166, 156, 148, 120,  77,   9},  // e11
+    {174, 173, 165, 158, 146,  91,  11},  // e11
     {174, 154, 143, 143, 136,  88,   2},  // e12
-    {174, 174, 142, 125, 106,  63,   1},  // e13
-    {174, 174, 174, 150,  66,  16,   2},  // e14
-    {174, 174, 174, 154, 120,  65,  12},  // e15
-    {174, 157, 137, 132,  95,  45,   1},  // e16
-    {174, 164, 164, 141, 110,   8,   1},  // e17
+    {174, 174, 137, 129,  95,  58,   1},  // e13
+    {174, 174, 174, 150,  59,   3,   2},  // e14
+    {174, 174, 174, 167, 152,  90,  20},  // e15
+    {174, 153, 139, 139,  94,  47,   1},  // e16
+    {174, 166, 166, 151, 103,   8,   1},  // e17
     {174, 154, 154, 108,  71,  14,   1},  // e18
-    {174, 171, 171, 166, 121,  46,   1},  // e19
-    {174, 174, 174, 157, 157,  61,   2},  // e20
+    {174, 173, 173, 156, 113,  43,   1},  // e19
+    {174, 165, 165, 132, 132,  53,   1},  // e20
     {174, 174, 174, 174, 171,  67,   1},  // e21
-    {174, 165, 164, 151, 121,  81,  14},  // e22
+    {174, 162, 162, 146, 131,  74,  13},  // e22
     {174, 174, 168, 140, 138, 100,  30},  // e23
-    {211, 132, 130,  14,  14,   1,   1},  // e24
-    {175, 175, 170, 163, 156,  65,  27},  // e25
-    {174, 174, 171, 136, 112,  71,   3},  // e26
+    {200, 188,  83,  10,  10,   2,   2},  // e24
+    {174, 174, 172, 155,  72,  29,   9},  // e25
+    {174, 174, 173, 136, 119,  87,   3},  // e26
     {175, 175, 175, 175, 169,  73,  17},  // e27
     {174, 174, 174, 126, 126,  76,  21},  // e28
+    {174, 168, 167, 166,  80,  45,  12},  // e29
+    {175, 163, 163, 138,  85,   4,   4},  // e30
 };
 static_assert(sizeof(Peaks) / sizeof(*Peaks) == audio::SampleCount);
+
+// Combat is mixed against gunfire. Keep the separate, unmasked catalogue
+// gain in audio::Cue. A short contact sits below either detonation.
+constexpr unsigned char CombatGain[] = {
+    241, 247, 236, 253, 204, 231, 225, 210, 229, 213,
+    217, 211, 227, 228, 235, 216, 221, 235, 227, 246,
+    229, 245, 239, 192, 250, 252, 249, 251, 253, 228
+};
+constexpr int MixKnee = 45056;
+static_assert(std::size(CombatGain) == audio::SampleCount);
+static_assert([] {
+    for (int i = 0; i < audio::SampleCount; ++i)
+        if (CombatGain[i] * Peaks[i][0] > MixKnee) return false;
+    return true;
+}());
+
+constexpr bool Finisher(audio::Sample id)
+{
+    return id == audio::BombBlast || id == audio::AcidBlast;
+}
 
 struct Voice
 {
@@ -147,7 +174,7 @@ struct Budget
     Voice history[32]{};
     int head{}, used{};
     PendingSound voices[33]{};
-    std::uint32_t pending{}, urgent{}, fuses{}, connection[33]{};
+    std::uint32_t pending{}, urgent{}, contacts{}, connection[33]{};
     Streams streams[33]{};
     Window<8> player[33]{};
     Window<16> audio{};
@@ -219,10 +246,10 @@ void Color(unsigned rgb)
 // SV_BuildSoundMsg normally does a name lookup followed by PAS multicast.
 // Encode its indexed, single-play CHAN_AUTO variant directly for MSG_PVS.
 // No static sound channels, custom client messages or per-shot path strings.
-// Maximum 9+8+3+11+48+3+3*15+8 = 135 bits. Padding is always zero.
+// Maximum 9+8+8+3+11+48+3+3*15+8 = 143 bits. Padding is always zero.
 struct SoundBits
 {
-    std::uint8_t bytes[17]{};
+    std::uint8_t bytes[18]{};
     int bits{};
 
     void Put(unsigned value, int count)
@@ -241,8 +268,9 @@ struct SoundBits
     {
         static_assert(MAX_EDICT_BITS == 11 && CHAN_AUTO == 0);
         const bool large = index > 255;
-        Put(1 | 8 | (large ? 4 : 0), 9); // volume, pitch, optional large index
+        Put(1 | 2 | 8 | (large ? 4 : 0), 9); // volume, attenuation, pitch, optional large index
         Put(volume, 8);
+        Put(24, 8); // 0.375 * 64, still spatial and restricted to the impact PVS
         Put(CHAN_AUTO, 3);
         Put(0, MAX_EDICT_BITS); // static world origin for this one-shot sound
         if (unsigned(index) >= goldcraft::precache::media_escape)
@@ -311,7 +339,7 @@ struct Display
         MESSAGE_END();
     }
     // Links precede the headshot strike, final tracers precede the blast,
-    // and a fuse can be followed by an early detonation in the same shot.
+    // and a fuse or a wet contact can detonate in the same shot.
     // Hold only these lower-priority cues until the enclosing batch closes.
     void Fallback(audio::Cue cue, const Vector& origin, float gap = .20f, float lifetime = .08f) const
     {
@@ -322,13 +350,13 @@ struct Display
         budget.voices[slot] = {origin, cue, gap, budget.now + lifetime};
         budget.pending |= bit;
     }
-    // Keep an isolated shot at its mastered gain. Merge simultaneous nearby
+    // Keep an isolated shot at its combat gain. Merge simultaneous nearby
     // copies before encoding, never changing the PVS origin of a sent voice.
     int Volume(audio::Cue cue, const Vector& origin) const
     {
         // Leave approximately 1 dB for the local enchantment mix. Retain
         // full gain below the knee, then use only the remaining peak budget.
-        constexpr int ceiling = 57344, range = 40960;
+        constexpr int ceiling = 57344;
         int remaining = ceiling;
         for (int i = 1; i <= budget.used; ++i)
         {
@@ -346,7 +374,8 @@ struct Display
             remaining -= Peaks[old.sample][column] * old.volume;
             if (remaining <= 0) return 0;
         }
-        return remaining >= range ? cue.volume : cue.volume * remaining / range;
+        const int gain = CombatGain[cue.sample];
+        return remaining >= MixKnee ? gain : gain * remaining / MixKnee;
     }
     void Sound(audio::Cue cue, const Vector& origin, float gap = .20f) const
     {
@@ -355,9 +384,9 @@ struct Display
         const auto bit = OwnerBit(slot);
         if (!budget.CanPlay(slot))
         {
-            // A death shortly after a real beep must still respect its 80 ms
-            // gap. Allow this finisher one release window, never a backlog.
-            if (cue.sample == audio::BombBlast && (budget.fuses & bit) &&
+            // A fuse or an acid hit can immediately precede a detonation.
+            // Keep one short release window, never a backlog.
+            if (Finisher(cue.sample) && (budget.contacts & bit) &&
                 budget.now < budget.nextSound[slot] && !(budget.pending & bit))
             {
                 budget.voices[slot] = {origin, cue, gap, budget.nextSound[slot] + .08f};
@@ -367,11 +396,11 @@ struct Display
             return;
         }
         if ((budget.urgent & bit) && budget.now <= budget.voices[slot].expires &&
-            cue.sample != audio::BombBlast) return;
+            !Finisher(cue.sample)) return;
         budget.pending &= ~bit;
         budget.urgent &= ~bit;
-        if (cue.sample == audio::Beep) budget.fuses |= bit;
-        else budget.fuses &= ~bit;
+        if (cue.sample == audio::Beep || cue.sample == audio::Acid) budget.contacts |= bit;
+        else budget.contacts &= ~bit;
         budget.nextSound[slot] = budget.now + gap;
         const int volume = Volume(cue, origin);
         if (!volume) return;
@@ -422,10 +451,13 @@ struct Display
             WRITE_BYTE(0);
             WRITE_BYTE(0);
             WRITE_BYTE(ticks);
-            WRITE_BYTE(width);
+            // Thicken spatial lines and rings, preserving the close-range
+            // overclock spark and the ring speed that encodes its radius.
+            const int expanded = width > 6 ? width + (width + 1) / 3 : width;
+            WRITE_BYTE(expanded > 255 ? 255 : expanded);
             WRITE_BYTE(noise);
             Color(rgb);
-            WRITE_BYTE(224);
+            WRITE_BYTE(240);
             WRITE_BYTE(24);
         });
     }
@@ -581,7 +613,7 @@ void Reset()
 {
     ++epoch;
     budget.live = false;
-    budget.pending = budget.urgent = budget.fuses = 0;
+    budget.pending = budget.urgent = budget.contacts = 0;
     budget.used = 0;
     for (auto& stream : budget.streams) stream = {};
     for (auto& owner : budget.nextImpact)
@@ -638,7 +670,7 @@ void Frame()
     if (!media.ready || !gpGlobals || !std::isfinite(gpGlobals->time))
     {
         budget.live = false;
-        budget.pending = budget.urgent = budget.fuses = 0;
+        budget.pending = budget.urgent = budget.contacts = 0;
         return;
     }
     const float now = gpGlobals->time;
@@ -661,7 +693,7 @@ void Depart(int slot) noexcept
     ++budget.connection[slot];
     budget.pending &= ~OwnerBit(slot);
     budget.urgent &= ~OwnerBit(slot);
-    budget.fuses &= ~OwnerBit(slot);
+    budget.contacts &= ~OwnerBit(slot);
     budget.streams[slot] = {};
     for (auto& next : budget.nextImpact[slot]) next = 0;
     budget.nextSound[slot] = budget.nextSpark[slot] = budget.nextPull[slot] = 0;
@@ -692,7 +724,7 @@ void FlushSounds()
         bits &= ~bit;
         if (!(budget.pending & bit)) continue; // disconnected from a previous message hook
         const auto voice = budget.voices[slot];
-        if (voice.cue.sample == audio::BombBlast && budget.now < budget.nextSound[slot])
+        if (Finisher(voice.cue.sample) && budget.now < budget.nextSound[slot])
             continue;
         budget.pending &= ~bit;
         budget.urgent &= ~bit;
@@ -713,7 +745,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     int sourceIndex, int destIndex, float radius, float duration, int level, int branch)
 {
     if (g_scenarioMessageOpen || !budget.live || ownerSlot < 1 || ownerSlot > MAX_CLIENTS ||
-        id < int(Effect::Arc) || id > int(Effect::Bomb)) return;
+        id < int(Effect::Arc) || id > int(Effect::LaserRound)) return;
     const Policy policy = Host::Rules();
     if (!policy.effects || policy.perSecond <= 0 || policy.perFrame <= 0) return;
     // Count valid continuous hits even in a saturated frame. Otherwise
@@ -722,9 +754,11 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     const bool stream = (event == Event::Hit && (effect == Effect::Acid ||
         effect == Effect::Pact || effect == Effect::Pierce)) ||
         (effect == Effect::Overclock && event == Event::Charge);
-    const bool afterBeep = effect == Effect::Bomb && event == Event::End &&
-        (budget.fuses & OwnerBit(ownerSlot)) && budget.now < budget.nextSound[ownerSlot];
-    const bool full = !budget.Fits(ownerSlot, policy, 1) && !budget.CanPlay(ownerSlot) && !afterBeep;
+    const bool detonation = (effect == Effect::Bomb && event == Event::End) ||
+        (effect == Effect::Acid && event == Event::Critical);
+    const bool afterContact = detonation && (budget.contacts & OwnerBit(ownerSlot)) &&
+        budget.now < budget.nextSound[ownerSlot];
+    const bool full = !budget.Fits(ownerSlot, policy, 1) && !budget.CanPlay(ownerSlot) && !afterContact;
     if (full && !stream) return;
     if (!Finite(from) || !Finite(to) || !std::isfinite(radius) || !std::isfinite(duration)) return;
     const ScenarioMessageScope scope;
@@ -741,12 +775,15 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     if (radius > 1000) radius = 1000;
     switch (effect)
     {
-    case Effect::LaserRound: return; // Dedicated per-shot message, never follow-up sheet 25.
+    case Effect::LaserRound:
+        // A dedicated per-shot message owns the beam. Sheet 25 is a bomb.
+        if (event == Event::Hit) fx.Sound(cue, a, .28f);
+        break;
     case Effect::Arc: // Arc lightning. Entity endpoints follow the actual linked targets.
         if (event == Event::ProcA)
         {
             const float height = a.z > b.z ? a.z : b.z + 300;
-            fx.Play(Thunder, b, 9, 26, .80f);
+            fx.Play(Thunder, b, 13, 26, .80f);
             fx.Beam({b.x, b.y, height}, b, 0xd8faff, 22, 2, 42);
             fx.Sound(audio::Strike, b, .7f);
         }
@@ -757,7 +794,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
             const bool sparks = budget.now >= budget.nextSpark[ownerSlot];
             if (sparks) budget.nextSpark[ownerSlot] = budget.now + .1f;
             fx.Beam(a, b, 0x61dcff, 14, 2, 34, sourceIndex, destIndex);
-            if (sparks) fx.Play(id, b, 4, 27);
+            if (sparks) fx.Play(id, b, 7, 27);
             if (event == Event::Hit)
             {
                 if (level >= 4 && branch == 1) fx.Fallback(cue, b);
@@ -768,29 +805,44 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     case Effect::Cryo:
         if (event == Event::Kill)
         {
-            fx.Play(id, b, 5, 26, .71f);
+            fx.Play(id, b, 8, 26, .71f);
             fx.Ring(0xa9f5ff, radius > 0 ? radius : 140);
             fx.Chip(Ice, b, 176);
         }
         else if (event == Event::Attach)
         {
-            fx.Play(id, b, 4, 21, .71f);
+            fx.Play(id, b, 7, 21, .71f);
             fx.Cloud(Frost, 14, Ticks(duration, 18));
             fx.Sound(cue, b, .45f);
         }
-        else if (fx.Accent(id, .24f) && fx.CanRefresh()) fx.Play(id, b, 2, 28, .71f);
+        else if (fx.Accent(id, .24f) && fx.CanRefresh()) fx.Play(id, b, 3, 28, .71f);
         break;
     case Effect::Acid:
-        if (event == Event::ProcB || event == Event::Kill)
+        if (event == Event::Critical)
         {
-            fx.Play(id, b, 6, 21);
-            fx.Cloud(Mist, 40, 8);
+            // The spray already includes the wet contact. A fresh splash
+            // during its peak would displace the next burst in a held spray.
+            budget.streams[ownerSlot].acid = budget.now + .64f;
+            budget.nextImpact[ownerSlot][id - 1] = budget.now + .32f;
+            fx.Play(id, b, 14, 21);
+            fx.Sound(audio::Rupture, b, .18f);
+            if (radius > 0) fx.Ring(0x9dff36, radius, 3, 18);
         }
-        else if (fx.Accent(id, .16f) && fx.CanRefresh()) fx.Play(id, b, 4, 26);
-        if (onset) fx.Sound(cue, b);
+        else if (event == Event::ProcB || event == Event::Kill)
+        {
+            if (fx.CanRefresh()) fx.Play(id, b, 9, 21);
+            if (fx.CanRefresh()) fx.Cloud(Mist, 40, 8);
+        }
+        else
+        {
+            if (fx.Accent(id, .22f) && fx.CanRefresh()) fx.Play(id, b, 7, 26);
+            // Keep the release beyond the 80 ms peak boundary even if
+            // subtracting two float game times rounds down by one ULP.
+            if (onset) fx.Fallback(cue, b, .081f);
+        }
         break;
     case Effect::Blast:
-        fx.Play(id, b, event == Event::ProcA ? 3 : 6, 27);
+        fx.Play(id, b, event == Event::ProcA ? 5 : 10, 27);
         fx.Sound(cue, b, .45f);
         if (event != Event::ProcA)
         {
@@ -801,7 +853,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     case Effect::Gravity:
         if (event == Event::End)
         {
-            fx.Play(Collapse, b, 6, 24);
+            fx.Play(Collapse, b, 10, 24);
             fx.Ring(0xe6acff, radius > 0 ? radius : 150, 4, 21);
             fx.Sound(audio::Collapse, b, .55f);
         }
@@ -818,7 +870,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
             // ZoneTick supplies the next half-second loop. Pull events above
             // already know the actual moving targets, so no orbiting fake ray.
             const Vector center = b + up * 14;
-            fx.Play(id, center, 5, 20);
+            fx.Play(id, center, 8, 20);
             if (event == Event::Attach)
             {
                 fx.Sound(cue, b, duration > 0 && duration < .20f ? duration : .20f);
@@ -829,7 +881,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
         if (event == Event::ProcA) fx.Beam(a, b, 0xffdf92, 16, 2);
         else
         {
-            fx.Play(id, b, 4, 25);
+            fx.Play(id, b, 7, 25);
             if (radius > 0) fx.Ring(0xff2e4c, radius, 2, 12);
             fx.Chip(Brass, b, 124);
             fx.Sound(cue, b);
@@ -838,7 +890,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     case Effect::Fury:
         if (fx.Accent(id, .20f))
         {
-            fx.Play(id, b, 3, 24);
+            fx.Play(id, b, 5, 24);
             fx.Siphon(b, b + (a - b) * .23f);
         }
         if (event == Event::Charge || event == Event::Kill || event == Event::ProcA)
@@ -849,7 +901,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
         if (event == Event::ProcB)
         {
             fx.Beam(a, b, 0xcc1733, 20, 3, 5);
-            fx.Play(id, b, 4, 24);
+            fx.Play(id, b, 7, 24);
             fx.Sound(cue, b, .45f);
         }
         else if (event != Event::Self)
@@ -857,23 +909,23 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
             if (fx.Accent(id, .25f) && fx.CanRefresh())
             {
                 fx.Beam(a, b, 0x9e0b1c, 9, 1);
-                fx.Play(id, b, 3, 27);
+                fx.Play(id, b, 5, 27);
             }
             if (onset) fx.Sound(cue, b);
         }
         break;
     case Effect::Fire:
-        if (event == Event::Kill) fx.Play(id, b, 5, 28, .75f);
+        if (event == Event::Kill) fx.Play(id, b, 8, 28, .75f);
         else if (event == Event::ProcB)
         {
-            fx.Play(Ignite, b, 6, 25);
+            fx.Play(Ignite, b, 10, 25);
             fx.Sound(audio::Detonation, b, .45f);
         }
         else
         {
             // Target burns update every .7 s, fire patches every .5 s.
             const bool patch = event == Event::ProcA || (event == Event::Pulse && !destIndex);
-            fx.Play(id, b, patch ? 7 : 4, patch ? 24 : 17, .75f);
+            fx.Play(id, b, patch ? 11 : 7, patch ? 24 : 17, .75f);
             if (fx.CanRefresh()) fx.Light(0xff7324, 9, 5);
             if (event == Event::Attach)
             {
@@ -885,14 +937,14 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     case Effect::Plague:
         if (event == Event::ProcB)
         {
-            fx.Play(id, b, 6, 26, .65f);
+            fx.Play(id, b, 10, 26, .65f);
             fx.Cloud(Mist, 36, 8);
             fx.Ring(0x99ff66, radius > 0 ? radius : 100);
         }
         else
         {
             const float reach = radius > 0 ? radius : 110;
-            fx.Play(id, b, 8, 20, .65f);
+            fx.Play(id, b, 12, 20, .65f);
             if (event == Event::Attach) fx.Ring(0x40d463, reach, 6, 9);
             if (fx.CanRefresh()) fx.Bubbles(reach * .56f);
             if (event == Event::Attach) fx.Sound(cue, b, .55f);
@@ -900,25 +952,25 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
         break;
     case Effect::Holy:
         if (duration <= 0) duration = policy.effects->holy.light[level];
-        fx.Play(id, b, 5, 26);
+        fx.Play(id, b, 8, 26);
         fx.Light(0xffffff, 28, Ticks(duration, 1));
         fx.Ring(0xfff2a6, radius > 0 ? radius : 150, 3, 17, TE_BEAMTORUS);
         if (event == Event::Hit) fx.Sound(cue, b, .55f);
         break;
     case Effect::Midas:
-        fx.Play(id, b, 4, 26);
+        fx.Play(id, b, 7, 26);
         fx.Chip(Coin, b, 157);
         fx.Sound(cue, b);
         break;
     case Effect::Nano:
         if (event == Event::ProcA || event == Event::Pulse)
         {
-            fx.Play(id, b + up * 14, 6, 20);
+            fx.Play(id, b + up * 14, 10, 20);
             if (event == Event::ProcA) fx.Ring(0x2effc6, radius > 0 ? radius : 52, 4, 10);
         }
         else
         {
-            fx.Play(id, b, 3, 26);
+            fx.Play(id, b, 5, 26);
             fx.Sound(cue, b, .55f);
         }
         break;
@@ -926,15 +978,15 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
         if (event == Event::Pulse)
         {
             // The host supplies the marker point only during the night phase.
-            if (level >= 2) fx.Flash(media.sprites[Yellow], b, 4, 125, 5);
+            if (level >= 2) fx.Flash(media.sprites[Yellow], b, 6, 174, 5);
             break;
         }
-        fx.Play(id, b, 4, 24);
+        fx.Play(id, b, 7, 24);
         fx.Ring(0xff7a00, 34, 2, 9);
         fx.Sound(cue, b, .45f);
         break;
     case Effect::Shock:
-        fx.Play(id, b, 5, 26);
+        fx.Play(id, b, 8, 26);
         fx.Ring(0xb8d4ff, radius > 0 ? radius : 106, 3, 14);
         if (event == Event::Critical || event == Event::Kill) fx.Chip(Stone, b, 138);
         fx.Sound(cue, b, .35f);
@@ -943,7 +995,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
         fx.Beam(a, b, 0xb8ffef, 7, 2);
         if (fx.Accent(id, .12f))
         {
-            fx.Play(id, a, 3, 28);
+            fx.Play(id, a, 5, 28);
             fx.Chip(Fleck, a, 103);
         }
         fx.Sound(cue, a);
@@ -956,7 +1008,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
         }
         fx.Beam(a, b, branch == 1 ? 0x80d4ff : 0x3366ff, 13,
             branch == 1 ? 3 : 2);
-        if (fx.Accent(id, .25f)) fx.Play(id, b, 3, 28);
+        if (fx.Accent(id, .25f)) fx.Play(id, b, 5, 28);
         if (onset) fx.Sound(cue, a);
         break;
     case Effect::Split:
@@ -964,19 +1016,19 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
         fx.Beam(a, b, 0xffae73, 9, 1);
         if (fx.Accent(id, .12f))
         {
-            fx.Play(id, a, 4, 27);
+            fx.Play(id, a, 7, 27);
             fx.Chip(Fleck, a, 119);
         }
         fx.Sound(cue, a);
         break;
     case Effect::Execute:
-        fx.Play(id, b, 5, 27);
+        fx.Play(id, b, 8, 27);
         fx.Sound(cue, b);
         break;
     case Effect::Final:
         if (event == Event::ProcA)
         {
-            fx.Play(id, b, 6, 24);
+            fx.Play(id, b, 10, 24);
             fx.Sound(cue, b, .45f);
         }
         else
@@ -1006,7 +1058,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
             break;
         }
         fx.Beam(a, b, 0x23ffda, 14 + int(policy.effects->beam.width[level] * 2), 3);
-        fx.Play(id, b, 5, 26);
+        fx.Play(id, b, 8, 26);
         fx.Sound(cue, a, .55f);
         if (radius > 0) fx.Ring(0x80ffff, radius);
         break;
@@ -1016,7 +1068,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
             fx.Ring(0xbd5dff, radius > 0 ? radius : 200, 5, 35, TE_BEAMTORUS);
             break;
         }
-        fx.Play(id, b, 6, 24);
+        fx.Play(id, b, 10, 24);
         fx.Ring(0xffd648, radius > 0 ? radius : 154, 4, 29);
         fx.Light(0xffb04d, 18, 4);
         fx.Sound(cue, b);
@@ -1024,8 +1076,11 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     case Effect::Bomb:
         if (event == Event::End)
         {
-            fx.Play(BombBlast, b, 6, 26);
-            fx.Sound(audio::Explosion, b, .45f);
+            // Several lit targets can now detonate 200 ms apart. Let the
+            // crack mask quieter beeps, never the following detonation.
+            budget.streams[ownerSlot].fuse = budget.now + .32f;
+            fx.Play(BombBlast, b, 11, 26);
+            fx.Sound(audio::Explosion, b, .12f);
             fx.Ring(0xff6516, radius > 0 ? radius : 150);
         }
         else
@@ -1036,10 +1091,10 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
             {
                 // One packet per pulse. The red contacts close in 75 ms.
                 // GLOWSPRITE would leave a two-second trail after detonation.
-                if (event == Event::Critical) fx.Flash(media.sprites[Yellow], b, 8, 222);
-                else fx.Play(id, b, 4, FuseRate);
+                if (event == Event::Critical) fx.Flash(media.sprites[Yellow], b, 12, 244);
+                else fx.Play(id, b, 7, FuseRate);
             }
-            if (remaining >= .08f)
+            if (remaining >= .08f && budget.now >= budget.streams[ownerSlot].fuse)
                 fx.Fallback(audio::Fuse(remaining), b, .08f, remaining < .16f ? remaining - .08f : .08f);
         }
         break;

@@ -112,6 +112,7 @@ struct FollowUp
 };
 constexpr FollowUp followUps[]{
     {1, 28, 880, w::audio::Strike},
+    {3, 29, 1120, w::audio::Rupture},
     {5, 26, 1690, w::audio::Collapse},
     {9, 27, 1080, w::audio::Detonation}
 };
@@ -150,7 +151,7 @@ void Timeline(const w::Packet& packet)
         if (!due) continue;
         const auto sample = bomb && played == 5 ? w::audio::Explosion :
             second && played ? second->cue : w::audio::Cues[packet.id];
-        const int file = bomb && played == 5 ? 25 : second && played ? second->sample : packet.id == w::LaserId ? 22 : packet.id;
+        const int file = bomb && played == 5 ? 25 : second && played ? second->sample : packet.id == w::LaserId ? 30 : packet.id;
         char path[40];
         std::snprintf(path, sizeof(path), "goldcraft/ench/e%02d.wav", file);
         Check(!std::strcmp(cue.path, path) && !std::strcmp(cue.path, w::audio::Paths[sample.sample]) &&

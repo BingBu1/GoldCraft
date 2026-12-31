@@ -66,7 +66,8 @@ int CountPiece(int index) { return usage[legacy + sheetCount + index]; }
 int red{}, yellow{}, lastModel{}, lastPitch{};
 int models{}, samples{}, lastVolume{}, lastSample{};
 bool distinct{};
-const char* samplePaths[28]{};
+const char* samplePaths[30]{};
+int soundBytes{}, beamWidth{}, beamEndZ{}, beamRgb{};
 int departOnStart{};
 float lastOrigin[3]{};
 bool cold{}, inMessage{}, resetOnStart{}, cancelAtEnd{}, reenter{}, abortPrecache{};
@@ -154,7 +155,10 @@ void DecodeSound()
     bit = 0;
     const unsigned flags = Read(9);
     lastVolume = Read(8);
-    CHECK((flags & ~4u) == 9 && lastVolume > 0); // one-shot with volume and pitch, no stop/loop
+    CHECK((flags & ~4u) == 11 && lastVolume > 0);
+    CHECK(Read(8) == 24); // 0.375 attenuation, no loop/stop flags
+    CHECK(length <= 18);
+    soundBytes = length;
     CHECK(Read(3) == CHAN_AUTO && Read(MAX_EDICT_BITS) == 0);
     unsigned index = Read(flags & 4 ? 16 : 8);
     if (index == 65535) index = Read(32);
@@ -219,8 +223,13 @@ void End()
         ++types[wire[0]];
         switch (wire[0])
         {
-        case TE_BEAMPOINTS: case TE_BEAMTORUS: case TE_BEAMCYLINDER: CHECK(length == 25 && wire[17]); break;
-        case TE_BEAMENTS: CHECK(length == 17 && wire[9]); break;
+        case TE_BEAMPOINTS: case TE_BEAMTORUS: case TE_BEAMCYLINDER:
+            CHECK(length == 25 && wire[17] && wire[23] == 240);
+            beamWidth = wire[18];
+            beamRgb = (wire[20] << 16) | (wire[21] << 8) | wire[22];
+            beamEndZ = short(wire[11] | (wire[12] << 8));
+            break;
+        case TE_BEAMENTS: CHECK(length == 17 && wire[9] && wire[15] == 240); break;
         case TE_EXPLOSION:
         {
             CHECK(field == 7 && length == 12 && wire[11] == 14);
@@ -228,8 +237,8 @@ void End()
             lastRate = wire[10];
             lastSheet = lastModel - modelIndex - legacy + 1;
             CHECK(lastSheet >= 1 && lastSheet <= 28);
-            CHECK(lastScale > 0 && lastScale <= 9);
-            CHECK(lastSheet == 24 ? (lastRate == 40 && lastScale == 4 && sheets::SpriteFrames[23] == 3)
+            CHECK(lastScale > 0 && lastScale <= 14);
+            CHECK(lastSheet == 24 ? (lastRate == 40 && lastScale == 7 && sheets::SpriteFrames[23] == 3)
                                   : (lastRate >= 17 && lastRate <= 28));
             lastAnchor = pvs[2];
             lastCentre = short(wire[5] | (wire[6] << 8)) * .125f + 10.f +
@@ -284,7 +293,7 @@ int Model(const char* path)
 int Sample(const char* path)
 {
     CHECK(cold && path && std::strstr(path, ".wav"));
-    CHECK(samples < 28);
+    CHECK(samples < 30);
     const int index = soundIndex + (distinct ? samples : 0);
     samplePaths[samples++] = path;
     return index;
@@ -339,7 +348,7 @@ void Coverage()
     for (int id = 1; id <= 24; ++id)
     {
         Map();
-        CHECK(probes == total && models == total && samples == 28);
+        CHECK(probes == total && models == total && samples == 30);
         CHECK(!std::strcmp(modelsByIndex[total - 1], "sprites/goldcraft/ench/ef_laserfist_laserbeam.spr"));
         for (int i = 0; i < sheetCount; ++i)
         {
@@ -351,6 +360,8 @@ void Coverage()
             CHECK(!std::strcmp(modelsByIndex[legacy + sheetCount + i], sheets::ModelPaths[i]));
         Fire(1, id, events[id - 1]);
         CHECK(CountSheet(id) == 1);
+        constexpr int scales[]{7,7,7,10,8,7,5,7,7,12,8,7,5,7,8,5,5,7,8,1,1,8,10,7};
+        CHECK(lastScale == scales[id - 1]);
         for (int i = 1; i <= sheetCount; ++i)
             if (i != id) CHECK(CountSheet(i) == int(id == 4 && i == sheets::Smoke));
         CHECK(first == expected[id - 1] && !inMessage);
@@ -374,7 +385,7 @@ void Coverage()
     CHECK(types[TE_BEAMENTS] == 4 && types[TE_BEAMPOINTS] == 1);
     CHECK(CountSheet(1) == 1 && CountSheet(28) == 1 && tempCount == 7 && soundCount == 1);
     CHECK(lastSheet == 28 && lastAnchor == dest.z);
-    CHECK(std::abs(lastCentre - (dest.z + 192.f * .9f * .30f)) < .126f);
+    CHECK(std::abs(lastCentre - (dest.z + 192.f * 1.3f * .30f)) < .126f);
     Map();
     Fire(1, 23, Event::Critical);
     Fire(1, 23, Event::ProcB);
@@ -388,6 +399,7 @@ void Coverage()
         {
             Time(globals.time + 2);
             world::Emit(1, 12, Event::Kill, source, at);
+            if (at.x < -4000 && i >= 65535) CHECK(soundBytes == 18);
         }
         CHECK(soundCount == 4 && tempCount == 8 && CountPiece(3) == 4);
     }
@@ -431,7 +443,7 @@ void Coverage()
 void Audio()
 {
     using csol::scenario::enchant::PreviewAudio;
-    static_assert(!PreviewAudio(0).path && !PreviewAudio(-1).path && !PreviewAudio(26).path && PreviewAudio(25).sample == 21);
+    static_assert(!PreviewAudio(0).path && !PreviewAudio(-1).path && !PreviewAudio(26).path && PreviewAudio(25).sample == 29);
     static_assert(PreviewAudio(24).pitch == 100);
     // Derive the public names from the specification, not the implementation.
     // Crossing both wire-index cutoffs also catches model/sample mixups.
@@ -450,8 +462,8 @@ void Audio()
     {
         soundIndex = base;
         Map();
-        CHECK(samples == 28 && models == total);
-        for (int id = 1; id <= 28; ++id)
+        CHECK(samples == 30 && models == total);
+        for (int id = 1; id <= 30; ++id)
         {
             char name[40];
             std::snprintf(name, sizeof(name), "goldcraft/ench/e%02d.wav", id);
@@ -465,22 +477,38 @@ void Audio()
             world::Emit(1, id, expected.event, source, dest, 42, 57, 140, 2, 3, 0);
             world::FlushSounds();
             CHECK(soundCount == id && lastSample == id - 1);
-            CHECK(lastVolume == cue.volume && lastPitch == cue.pitch);
+            constexpr int gain[]{241,247,236,253,204,231,225,210,229,213,217,211,
+                227,228,235,216,221,235,227,246,229,245,239,192};
+            CHECK(lastVolume == gain[id - 1] && lastVolume > cue.volume && lastPitch == cue.pitch);
             const auto& origin = expected.atSource ? source : dest;
             for (int i = 0; i < 3; ++i) CHECK(lastOrigin[i] == origin[i]);
         }
         Time(61);
         Fire(1, 24, Event::End);
-        CHECK(soundCount == 25 && lastSample == 24 && lastVolume == 217 && lastPitch == 100);
+        CHECK(soundCount == 25 && lastSample == 24 && lastVolume == 250 && lastPitch == 100);
         Time(62);
         Fire(2, 5, Event::End);
-        CHECK(soundCount == 26 && lastSample == 25 && lastVolume == 212 && lastPitch == 100);
+        CHECK(soundCount == 26 && lastSample == 25 && lastVolume == 252 && lastPitch == 100);
         Time(63);
         Fire(3, 9, Event::ProcB);
-        CHECK(soundCount == 27 && lastSample == 26 && lastVolume == 210 && lastPitch == 100);
+        CHECK(soundCount == 27 && lastSample == 26 && lastVolume == 249 && lastPitch == 100);
         Time(64);
         Fire(4, 1, Event::ProcA);
-        CHECK(soundCount == 28 && lastSample == 27 && lastVolume == 219 && lastPitch == 100);
+        CHECK(soundCount == 28 && lastSample == 27 && lastVolume == 251 && lastPitch == 100);
+        Time(65);
+        Fire(1, 3, Event::Critical);
+        CHECK(soundCount == 29 && lastSample == 28 && lastVolume == 253 && lastPitch == 100);
+        CHECK(lastScale == 14 && lastSheet == 3 && lastOrigin[0] == dest.x);
+        CHECK(beamRgb == 0x9dff36 && beamWidth == 24);
+        CHECK(std::abs((beamEndZ * .125f - dest.z) * .3f - 140.f) < .05f);
+        Time(66);
+        const int visuals = tempCount;
+        Fire(1, 25);
+        Fire(1, 25, Event::ProcA);
+        Time(66.3f);
+        Fire(1, 25, Event::ProcA);
+        CHECK(soundCount == 30 && lastSample == 29 && lastVolume == 228 && lastPitch == 100);
+        CHECK(tempCount == visuals && lastOrigin[0] == source.x);
     }
     distinct = false;
     soundIndex = 555;
@@ -500,7 +528,7 @@ void Audio()
 
     // A held trigger stays quiet across the visual cap and temporary
     // audio starvation. Replay or a backwards clock renews the stream.
-    for (int id : {3, 8, 17, 21})
+    for (int id : {8, 17, 21})
     {
         const Event event = id == 21 ? Event::Charge : Event::Hit;
         Map();
@@ -531,6 +559,7 @@ void Audio()
     Fire(1, 21, Event::Charge);
     Time(10.3f);
     Fire(1, 3);
+    world::FlushSounds();
     Time(10.6f);
     Fire(1, 17);
     CHECK(soundCount == 3);
@@ -543,22 +572,156 @@ void Audio()
     config.overclock.timeout = fx::Config{}.overclock.timeout;
     Map();
     Fire(1, 3);
+    world::FlushSounds();
     Time(10.5f);
     for (int i = 2; i <= 5; ++i) Spread(i, 12);
     CHECK(world::TrySpend(1, 7) && soundCount == 5);
     Fire(1, 3);
     Time(11);
     Fire(1, 3);
-    CHECK(soundCount == 5); // fully saturated hit at 10.5 kept the stream alive
+    world::FlushSounds();
+    CHECK(soundCount == 6); // one fresh wet hit after a saturated frame
     Time(11.7f);
     Fire(1, 3);
-    CHECK(soundCount == 6);
-    std::puts("PASS 28 indexed PVS voices, 24 preview paths, volumes, pitches, origins and continuous streams.");
+    world::FlushSounds();
+    CHECK(soundCount == 7);
+    std::puts("PASS 30 indexed PVS voices, 25 preview paths, volumes, pitches, origins and continuous streams.");
+}
+void Cadence()
+{
+    distinct = true;
+    soundIndex = 65530;
+    // Flush at the same boundary as the outer weapon scope. A hit from
+    // the first pellet never obscures a rupture from the last pellet.
+    Map();
+    Fire(32, 3);
+    CHECK(!soundCount);
+    Fire(32, 3, Event::Critical);
+    world::FlushSounds();
+    CHECK(soundCount == 1 && lastSample == 28 && lastVolume == 253);
+    for (int ms : {50, 58, 63, 75, 80, 90, 100, 103, 112, 120, 130, 160, 200, 330, 500})
+    {
+        Map();
+        for (int n = 0; n < 40; ++n)
+        {
+            Time(10.f + (n * ms) * .001f);
+            const bool blast = n % 5 == 4;
+            const int before = soundCount, sheetsBefore = CountSheet(3);
+            Fire(1, 3, blast ? Event::Critical : Event::Hit);
+            world::FlushSounds();
+            if (!blast) continue;
+            CHECK(soundCount == before + 1 && lastSample == 28);
+            CHECK(lastVolume >= 160 && (ms < 75 || ms > 130 || lastVolume >= 230));
+            CHECK(CountSheet(3) == sheetsBefore + 1 && lastScale == 14);
+        }
+        // At 20 shots/s the initial splash takes one of eight packets.
+        CHECK(types[TE_BEAMCYLINDER] >= (ms == 50 ? 7 : 8));
+    }
+    for (int reset = 0; reset < 4; ++reset)
+    {
+        Map();
+        Fire(32, 3);
+        world::FlushSounds();
+        Time(10.02f);
+        Fire(32, 3, Event::Critical);
+        if (reset == 0) world::Depart(32);
+        if (reset == 1) { world::Reset(); world::Frame(); }
+        if (reset == 2) Time(1);
+        if (reset == 3) { Time(10.08f); world::FlushSounds(); }
+        CHECK(soundCount == 1);
+        Time(10.082f);
+        world::FlushSounds();
+        CHECK(soundCount == (reset == 3 ? 2 : 1));
+        if (reset == 3) CHECK(lastSample == 28 && lastVolume >= 230);
+    }
+    // Independent live targets with staggered two-second fuses. Count
+    // the primary blast separately from optional flash/ring traffic.
+    for (int spacing : {20, 35, 50})
+    {
+        Map();
+        int next[12]{}, blasts = 0;
+        bool yellowPulse[12]{};
+        for (int tick = 0; tick < spacing * 12 + 220; ++tick)
+        {
+            Time(10.f + tick * .01f);
+            const int before = soundCount;
+            for (int n = 0; n < 12; ++n)
+            {
+                const int age = tick - spacing * n;
+                if (age < 0 || age > 200) continue;
+                const Vector at = dest + Vector(float(n % 3 * 64), float(n / 3 % 2 * 48), 0);
+                if (!age)
+                {
+                    world::Emit(1, 24, Event::Attach, source, at, 0, 40 + n, 150, 2.f);
+                    next[n] = 30;
+                }
+                else if (age == 200)
+                    world::Emit(1, 24, Event::End, at, at, 0, 40 + n, 150);
+                else if (age >= next[n])
+                {
+                    yellowPulse[n] = !yellowPulse[n];
+                    world::Emit(1, 24, yellowPulse[n] ? Event::Critical : Event::Pulse,
+                        at, at, 0, 40 + n, 0, .01f * (200 - age));
+                    next[n] = age + std::clamp((200 - age + 3) / 4, 8, 45);
+                }
+            }
+            world::FlushSounds();
+            CHECK(soundCount <= before + 1);
+            if (soundCount != before && lastSample == 24)
+            {
+                const int delay = tick - 200 - spacing * blasts;
+                CHECK(delay >= 0 && delay <= 9 && lastVolume >= 120);
+                ++blasts;
+            }
+        }
+        CHECK(blasts == 12 && CountSheet(25) == 12);
+    }
+    distinct = false;
+    soundIndex = 555;
+    std::puts("PASS 15 acid cadences, grouped pellets, release cancellation and 36 staggered bombs.");
 }
 void Priority()
 {
     distinct = true;
     soundIndex = 65530;
+    Map();
+    for (int i = 0; i <= 50; ++i)
+    {
+        Time(10.f + i * .1f);
+        Fire(1, 3);
+        world::FlushSounds();
+    }
+    CHECK(soundCount == 11 && lastSample == 2); // steady wet contact, not one per bullet
+    Map();
+    Fire(32, 3);
+    world::FlushSounds();
+    Time(10.02f);
+    Fire(32, 3, Event::Critical);
+    world::FlushSounds();
+    CHECK(soundCount == 1 && lastSample == 2 && lastScale == 14);
+    Time(10.081f);
+    world::FlushSounds();
+    CHECK(soundCount == 2 && lastSample == 28);
+    Time(10.4f);
+    Fire(32, 3, Event::ProcB);
+    CHECK(soundCount == 2 && lastScale == 9 && types[TE_FIREFIELD] == 1);
+    Map();
+    Fire(32, 3);
+    world::FlushSounds();
+    Fire(32, 3, Event::Critical);
+    world::Depart(32);
+    Time(10.1f);
+    world::FlushSounds();
+    CHECK(soundCount == 1);
+    Map();
+    CHECK(world::TrySpend(1, 8));
+    Fire(1, 3, Event::Critical);
+    CHECK(soundCount == 1 && lastSample == 28 && !tempCount);
+    Map();
+    config.beam.width.third = 100;
+    world::Emit(1, 22, Event::Hit, source, dest, 0, 42, 0, 0, 3);
+    CHECK(beamWidth == 255 && beamRgb == 0x23ffda);
+    config.beam.width = fx::Config{}.beam.width;
     // Multiple links can arrive before ProcA. Keep the first point if there
     // is no strike, otherwise use the primary cue and its own origin only.
     Map();
@@ -688,14 +851,14 @@ void Mix()
     };
     Map();
     strike(1, 0);
-    CHECK(soundCount == 1 && lastVolume == 219 && lastSample == 27);
+    CHECK(soundCount == 1 && lastVolume == 251 && lastSample == 27);
     strike(2, 0);
     strike(3, 64);
     CHECK(soundCount == 1 && tempCount == 6);
     strike(4, 65);
-    CHECK(soundCount == 2 && lastVolume == 102 && lastOrigin[0] == dest.x + 65);
+    CHECK(soundCount == 2 && lastVolume == 76 && lastOrigin[0] == dest.x + 65);
     strike(5, 1600);
-    CHECK(soundCount == 3 && lastVolume == 219);
+    CHECK(soundCount == 3 && lastVolume == 251);
     Fire(6, 24, Event::End);
     CHECK(soundCount == 4 && lastSample == 24);
     Map();
@@ -710,17 +873,18 @@ void Mix()
     CHECK(soundCount == 2); // already heard a merged strike, preserve the owner gate
     Time(10.41f);
     strike(4, 20);
-    CHECK(soundCount == 3 && lastVolume == 153);
+    CHECK(soundCount == 3 && lastVolume == 152);
     Map();
-    // Reference gains measured from the 28 PCM masters.
-    constexpr int bolts[]{219, 102, 7, 1};
+    // Reference gains from the measured 30-sample peak table.
+    constexpr int bolts[]{251, 76, 2, 0};
     for (int n = 0; n < 4; ++n)
     {
         strike(n + 1, float(n * 68));
-        CHECK(soundCount == n + 1 && lastVolume == bolts[n]);
+        if (bolts[n]) CHECK(soundCount == n + 1 && lastVolume == bolts[n]);
+        else CHECK(soundCount == n);
     }
     Map();
-    constexpr int bursts[]{217, 102, 8, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0};
+    constexpr int bursts[]{250, 76, 3, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0};
     int audible = 0;
     for (int n = 0; n < 16; ++n)
     {
@@ -735,7 +899,7 @@ void Mix()
         CHECK(soundCount == audible); // zero-gain sounds consume no packet
     }
     strike(32, 1600);
-    CHECK(soundCount == 5 && lastVolume == 219); // local pressure stays local
+    CHECK(soundCount == 5 && lastVolume == 251); // local pressure stays local
     Map();
     Fire(1, 5, Event::Attach);
     Fire(2, 5, Event::Attach);
@@ -743,13 +907,13 @@ void Mix()
     CHECK(soundCount == 2);
     Time(11.1f);
     strike(4, 0);
-    CHECK(soundCount == 3 && lastVolume == 93); // e05 is still active at 1.1 s
+    CHECK(soundCount == 3 && lastVolume == 46); // e05 is still active at 1.1 s
     Map();
     Fire(1, 5, Event::Attach);
     Spread(3, 5, Event::Attach);
     Time(11.25f);
     strike(4, 0);
-    CHECK(soundCount == 3 && lastVolume == 219);
+    CHECK(soundCount == 3 && lastVolume == 251);
     Map();
     Fire(32, 24, Event::Attach);
     world::FlushSounds();
@@ -758,7 +922,8 @@ void Mix()
     Time(10.09f);
     for (int i = 1; i <= 4; ++i) Spread(i, 1);
     world::FlushSounds();
-    CHECK(soundCount == 5 && lastSample == 0 && lastOrigin[0] == dest.x + 288);
+    CHECK(soundCount == 4 && lastSample == 0 && lastOrigin[0] == dest.x + 192);
+    CHECK(lastVolume == 5); // detonation took priority over more arcs at the same point
     // A short fuse never suppresses the primary explosion at minimum spacing.
     Map();
     for (int i = 0; i < 5; ++i)
@@ -766,17 +931,17 @@ void Mix()
         Time(10.f + i * .081f);
         world::Emit(1, 24, Event::Critical, source, dest, 0, 57, 0, .405f - i * .081f);
         world::FlushSounds();
-        CHECK(soundCount == i + 1 && lastSample == 23 && lastVolume == 149);
+        CHECK(soundCount == i + 1 && lastSample == 23 && lastVolume == 192);
     }
     Time(10.405f);
     Fire(1, 24, Event::End);
-    CHECK(soundCount == 6 && lastSample == 24 && lastVolume == 217);
+    CHECK(soundCount == 6 && lastSample == 24 && lastVolume == 250);
     Map();
     Fire(1, 24, Event::Attach);
     world::FlushSounds();
     Time(10.1f);
     Fire(1, 24, Event::End);
-    CHECK(soundCount == 2 && lastSample == 24 && lastVolume == 217);
+    CHECK(soundCount == 2 && lastSample == 24 && lastVolume == 250);
     Map();
     Fire(1, 24, Event::Attach);
     world::FlushSounds();
@@ -791,7 +956,7 @@ void Mix()
     world::Reset();
     Time(10.01f);
     strike(2, 0);
-    CHECK(soundCount == 2 && lastVolume == 219); // no spatial merge across replay
+    CHECK(soundCount == 2 && lastVolume == 251); // no spatial merge across replay
     distinct = false;
     soundIndex = 555;
     std::puts("PASS isolated gain, spatial merging, independent origins, 4x4 burst, time and reset boundaries.");
@@ -800,11 +965,13 @@ void Limits()
 {
     Map();
     for (int i = 0; i < 12; ++i) Fire(1, 3);
+    world::FlushSounds();
     CHECK(tempCount == 1 && CountSheet(3) == 1);
     for (int i = 0; i < 7; ++i) Fire(1, 19, Event::Kill);
     CHECK(tempCount == 8 && soundCount == 1 && !world::TrySpend(1, 1));
     Time(10.99f);
     Fire(1, 3);
+    world::FlushSounds();
     CHECK(tempCount == 8 && soundCount == 2); // audio remains independent of the full TE window
     Time(11);
     CHECK(world::TrySpend(1, 6) && !world::TrySpend(1, 3));
@@ -816,6 +983,7 @@ void Limits()
         globals.time += .17f; // simulated weapon command time
         Spread(i, 3);
     }
+    world::FlushSounds();
     CHECK(tempCount == 16 && soundCount == 6 && !world::TrySpend(32));
     Time(11); // no double renewal in one frame
     CHECK(!world::TrySpend(32));
@@ -1028,7 +1196,7 @@ void Finishers()
     Time(12);
     const int beeps = soundCount;
     Fire(1, 24, Event::End);
-    CHECK(CountSheet(24) >= 2 && types[TE_SPRITE] >= 2);
+    CHECK(CountSheet(24) >= 2 && types[TE_SPRITE] >= 2 && lastScale == 11);
     CHECK(types[TE_EXPLOSION] == CountSheet(24) + 1 && CountSheet(25) == 1 && lastSheet == 25);
     CHECK(types[TE_BEAMCYLINDER] == 1 && soundCount == beeps + 1);
 }
@@ -1042,7 +1210,7 @@ void Lifecycle()
     }
     CHECK(!csol::scenario::g_scenarioMessageOpen);
     world::Emit(1, 4, Event::Hit, source, {0, 0, std::numeric_limits<float>::quiet_NaN()});
-    Fire(1, 25);
+    Fire(1, 26);
     Fire(33, 4);
     CHECK(!messages);
     resetOnStart = true;
@@ -1124,7 +1292,7 @@ void Stress()
     CHECK(allocations == oldAlloc);
     CHECK(tempCount > 10000 && tempCount <= 32 * 8 * 60 && soundCount <= 16 * 60);
     std::sort(us, us + frames);
-    std::printf("PASS 24 ids, PVS packets, indexed audio, cancellation, 8/16/4 limits.\n");
+    std::printf("PASS 25 ids, PVS packets, indexed audio, cancellation, 8/16/4 limits.\n");
     std::printf("Synthetic 60s, %d 32-slot frames, %d emits, %d TE, %d sound, "
         "0 operator new calls, us/frame median=%.3f p95=%.3f p99=%.3f.\n",
         frames, frames * iterations, tempCount, soundCount, us[frames/2], us[frames*95/100], us[frames*99/100]);
@@ -1145,10 +1313,12 @@ int main()
     Coverage();
     Audio();
     Priority();
+    Cadence();
     Mix();
     Limits();
     NativeMedia();
     Finishers();
     Lifecycle();
     Stress();
+    return 0;
 }

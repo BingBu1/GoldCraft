@@ -151,9 +151,12 @@ def classic_products(args, ui, server, old):
     return {**binaries, **classic_assets(args.classic_root)}, link
 
 
-def check_media(files):
-    check(isinstance(files, dict) and 0 < len(files) < fastdl_common.MAX_FILES, 'Missing R15 media inventory')
-    sounds = {f'cs/cstrike/sound/goldcraft/ench/e{i:02}.wav' for i in range(1, 29)}
+def check_media(files, *, sample_count=28):
+    # Keep every issued R15 call pinned to the old bank. A post-R16d
+    # caller must explicitly select the full set with both new voices.
+    check(sample_count in (28, 30), 'Unknown enchantment sound bank')
+    check(isinstance(files, dict) and 0 < len(files) < fastdl_common.MAX_FILES, 'Missing media inventory')
+    sounds = {f'cs/cstrike/sound/goldcraft/ench/e{i:02}.wav' for i in range(1, sample_count + 1)}
     kinds = {'sound': '.wav', 'sprites': '.spr', 'models': '.mdl'}
     found = set()
     for path, info in files.items():
@@ -164,13 +167,19 @@ def check_media(files):
         check(set(info) == {'bytes', 'sha256'}, 'Unexpected media metadata')
         found.add(match[1])
     check(found == kinds.keys() and sounds == {p for p in files if p.endswith('.wav')},
-          'Expected e01-e28 and both sprite and Studio effects')
+          f'Expected e01-e{sample_count} and both sprite and Studio effects')
+    if sample_count == 30:
+        sprites = {f'cs/cstrike/sprites/goldcraft/ench/e{i:02}.spr' for i in range(1, 33)}
+        sprites.add('cs/cstrike/sprites/goldcraft/ench/ef_laserfist_laserbeam.spr')
+        models = {f'cs/cstrike/models/goldcraft/ench/{name}.mdl'
+                  for name in ('ice', 'fleck', 'brass', 'coin', 'stone')}
+        check(files.keys() == sounds | sprites | models, 'Incomplete 30-sound enchantment media set')
 
 
-def enchant_media(path):
+def enchant_media(path, *, sample_count=28):
     check(path and path.is_relative_to(ROOT / 'build') and fastdl_common.plain(path) == path
           and path.is_file() and 0 < path.stat().st_size <= fastdl_common.MANIFEST_LIMIT,
-          'Supply the reviewed R15 media inventory with --r15-media')
+          'Supply the reviewed enchantment media inventory')
     raw = path.read_bytes()
     doc = json.loads(raw)
     check(doc.get('verified') is True and isinstance(doc.get('items'), list), 'Unverified media inventory')
@@ -180,14 +189,14 @@ def enchant_media(path):
         check(name not in files, 'Duplicate enchantment asset')
         files[name] = {key: item[key] for key in ('bytes', 'sha256')}
         sources[name] = item['source']
-    check_media(files)
+    check_media(files, sample_count=sample_count)
     for name, rel in sources.items():
         check(isinstance(rel, str) and re.fullmatch(r'build/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*', rel),
               'Invalid relative media source')
         src = fastdl_common.child(ROOT / 'build', rel.removeprefix('build/'))
         check(src == ROOT / rel and src.is_file() and src.suffix == Path(name).suffix
               and src.stat().st_size == files[name]['bytes'] and digest(src) == files[name]['sha256'],
-              'R15 media differs from inventory: ' + name)
+              'Enchantment media differs from inventory: ' + name)
         sources[name] = src
     return managed.sha(raw), files, sources
 

@@ -13,12 +13,13 @@ struct PreviewSound
 namespace audio
 {
 // Map-spawn precache order. The first 24 entries follow the public ammunition
-// IDs. The last four are real follow-up events, not selectable enchantments.
+// IDs. 25..28 stay on the original follow-up slots. Rupture and the
+// laser main beam are separate so neither borrows an unrelated explosion.
 enum Sample : unsigned char
 {
     Arc, Freeze, Acid, Blast, Pull, Refund, Fury, Pact, Ignite, Gas, Holy, Gold,
     Nano, Lock, Shock, Bounce, Pierce, Split, Execute, Final, Overclock, Beam,
-    Jackpot, Beep, BombBlast, Implosion, FireBlast, Lightning, SampleCount
+    Jackpot, Beep, BombBlast, Implosion, FireBlast, Lightning, AcidBlast, Laser, SampleCount
 };
 inline constexpr const char* Paths[] = {
     "goldcraft/ench/e01.wav", "goldcraft/ench/e02.wav", "goldcraft/ench/e03.wav", "goldcraft/ench/e04.wav",
@@ -27,7 +28,8 @@ inline constexpr const char* Paths[] = {
     "goldcraft/ench/e13.wav", "goldcraft/ench/e14.wav", "goldcraft/ench/e15.wav", "goldcraft/ench/e16.wav",
     "goldcraft/ench/e17.wav", "goldcraft/ench/e18.wav", "goldcraft/ench/e19.wav", "goldcraft/ench/e20.wav",
     "goldcraft/ench/e21.wav", "goldcraft/ench/e22.wav", "goldcraft/ench/e23.wav", "goldcraft/ench/e24.wav",
-    "goldcraft/ench/e25.wav", "goldcraft/ench/e26.wav", "goldcraft/ench/e27.wav", "goldcraft/ench/e28.wav"
+    "goldcraft/ench/e25.wav", "goldcraft/ench/e26.wav", "goldcraft/ench/e27.wav", "goldcraft/ench/e28.wav",
+    "goldcraft/ench/e29.wav", "goldcraft/ench/e30.wav"
 };
 static_assert(sizeof(Paths) / sizeof(*Paths) == SampleCount);
 
@@ -47,6 +49,7 @@ inline constexpr Cue Explosion{BombBlast, 217, 100};
 inline constexpr Cue Collapse{Implosion, 212, 100};
 inline constexpr Cue Detonation{FireBlast, 210, 100};
 inline constexpr Cue Strike{Lightning, 219, 100};
+inline constexpr Cue Rupture{AcidBlast, 218, 100};
 inline constexpr Cue Cues[] = {
     {}, // no enchantment
     {Arc,       201, 100}, {Freeze,  196, 100}, {Acid,    190, 100}, {Blast,   220, 100},
@@ -55,15 +58,15 @@ inline constexpr Cue Cues[] = {
     {Nano,      163, 100}, {Lock,    170, 100}, {Shock,   210, 100}, {Bounce,  173, 100},
     {Pierce,    184, 100}, {Split,   183, 100}, {Execute, 187, 100}, {Final,   200, 100},
     {Overclock, 176, 100}, {Beam,    207, 100}, {Jackpot, 198, 100}, Fuse(2.f),
-    {Beam,      207, 100} // Laser preview reuses the beam cue, never the bomb follow-up.
+    {Laser,     192, 100}
 };
 inline constexpr int LastId = int(sizeof(Cues) / sizeof(*Cues)) - 1;
-static_assert(LastId == 25 && SampleCount == Beep + 5);
+static_assert(LastId == 25 && SampleCount == Beep + 7);
 static_assert([] {
     for (int i = 1; i <= LastId; ++i)
     {
         const auto cue = Cues[i];
-        if (cue.sample != (i == 25 ? int(Beam) : i - 1) || !Paths[cue.sample][0] || !cue.volume || cue.pitch != 100)
+        if (cue.sample != (i == 25 ? int(Laser) : i - 1) || !Paths[cue.sample][0] || !cue.volume || cue.pitch != 100)
             return false;
     }
     return true;
