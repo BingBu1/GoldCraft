@@ -40,7 +40,8 @@ inline constexpr SurvivalMapVariant LegacyDifficultyMaps[]{
     {16080, "zs_2gate_hard",    75, "zs_2gate"},
 };
 
-// Modern-only host schedules. firstRound is one-based in the source.
+// Shared host schedules. The modern table name and fixed grade only
+// apply to modern rooms. firstRound is one-based in either source.
 inline constexpr SurvivalMapVariant ChallengeMaps[]{
     {60201, "zs_lostcitythirty",     74, "zs_lostcity", "zs_lostcity_classic", 5, 50,  1, 30},
     {60202, "zs_lostcitythirtyhard", 74, "zs_lostcity", "zs_lostcity_classic", 6, 50, 11, 30},
@@ -59,8 +60,9 @@ constexpr const SurvivalMapVariant* FindChallenge(int ticket)
     return nullptr;
 }
 
-constexpr std::uint16_t TicketGrade(int ticket, std::uint16_t requested)
+constexpr std::uint16_t TicketGrade(int ticket, std::uint16_t requested, bool classic = false)
 {
+    if (classic) return requested; // the classic loader validates its own single selection
     const auto* challenge = FindChallenge(ticket);
     return challenge ? challenge->grade : requested;
 }

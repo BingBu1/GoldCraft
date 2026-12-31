@@ -11,6 +11,7 @@ struct Member {
     Result result{};
     Tick nextJoin{};
     unsigned failures{};
+    bool classicChallenges{};
 };
 struct Room {
     Listing info{};
@@ -68,8 +69,11 @@ class Lobby {
     MapMask classicMaps_;
     Byte capacity_;
     std::array<Room,MaxRooms> rooms_{};
-    bool Settings(const Request& q) const {
-        return q.limit>=1 && q.limit<=MaxMembers && ValidSelection(grades_,classicMaps_,q.map,q.grade,q.classic) &&
+    MapMask Installed(const Member& m) const {
+        return m.classicChallenges ? classicMaps_ : classicMaps_ & ~ChallengeMask;
+    }
+    bool Settings(const Member& m,const Request& q) const {
+        return q.limit>=1 && q.limit<=MaxMembers && ValidSelection(grades_,Installed(m),q.map,q.grade,q.classic) &&
             Valid(q.title) && Valid(q.password,true);
     }
     Result Apply(Member& m,const Request& q,Tick now) {
@@ -83,7 +87,7 @@ class Lobby {
             m.player.name=q.name;
         }
         if (q.op==Op::Create) {
-            if (!Settings(q) || q.room) return Result::Invalid;
+            if (!Settings(m,q) || q.room) return Result::Invalid;
             for (unsigned i=0;i<capacity_;++i) {
                 auto& r=rooms_[i];
                 if (r.info.phase!=Phase::Empty) continue;
@@ -102,6 +106,7 @@ class Lobby {
         auto& r=*room;
         auto& info=r.info;
         if (q.op==Op::Join) {
+            if (info.classic && !Available(Installed(m),info.map)) return Result::Gone;
             if (now<m.nextJoin) return Result::RateLimit;
             if (info.phase==Phase::Starting) return Result::Busy;
             if (!Valid(q.password,true)) return Result::Invalid;
@@ -137,8 +142,11 @@ class Lobby {
         }
         if (info.phase!=Phase::Waiting) return Result::Busy;
         if (q.op==Op::Change) {
-            if (!Settings(q) || q.limit<info.count || q.unlock>1 ||
+            if (!Settings(m,q) || q.limit<info.count || q.unlock>1 ||
                 (q.unlock && !Read(q.password).empty())) return Result::Invalid;
+            if (q.classic && FixedGrade(q.map))
+                for (unsigned i=0;i<info.count;++i)
+                    if (!r.people[i]->classicChallenges) return Result::Invalid;
             info.map=q.map;
             info.title=q.title;
             info.grade=q.grade;
@@ -172,6 +180,7 @@ public:
             if (!++nextPlayer_) ++nextPlayer_;
             m.player.id=nextPlayer_;
             m.player.name=q.name;
+            m.classicChallenges=(q.capabilities & ClassicChallenges)!=0;
         }
         if (q.op==Op::Poll) return true;
         if (!q.serial) return false;
@@ -188,14 +197,30 @@ public:
         v.sequence=++m.sequence;
         v.self=m.player.id;
         v.grades=grades_;
-        v.classicMaps=classicMaps_;
+        v.classicMaps=Installed(m);
         v.capacity=capacity_;
         if (auto* r=Find(m.room)) {
             v.current=r->info;
+            // A vote can change a running room after a legacy peer joined.
+            // Its old lobby can only represent the installed source ticket.
+            // Never rewrite the authoritative room or its in-game ballot.
+            if (v.current.classic && !Available(v.classicMaps,v.current.map)) {
+                const auto* active=csol::scenario::FindClassicMap(Maps[v.current.map].ticket);
+                for (unsigned i=0;i<std::size(Maps);++i) {
+                    if (!Available(v.classicMaps,i)) continue;
+                    const auto* source=csol::scenario::FindClassicMap(Maps[i].ticket);
+                    if (active && source && std::string_view(active->stem)==source->stem) {
+                        v.current.map=Byte(i);
+                        break;
+                    }
+                }
+            }
             v.count=r->info.count;
             for (unsigned i=0;i<v.count;++i) v.players[i]=r->people[i]->player;
         } else {
-            for (auto& r:Rooms()) if (r.Active()) v.list[v.count++]=r.info;
+            for (auto& r:Rooms())
+                if (r.Active() && (!r.info.classic || Available(v.classicMaps,r.info.map)))
+                    v.list[v.count++]=r.info;
         }
         return v;
     }

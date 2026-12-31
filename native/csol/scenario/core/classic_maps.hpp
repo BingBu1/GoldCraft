@@ -3,11 +3,12 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace csol::scenario
 {
-// A classic room uses the parameters embedded in the original map. The 5-round
-// edits and later event / easy tickets do not identify the same table set.
+// The ticket selects a schedule. The stem selects the installed classic
+// tables, including the spawn fallback, route data and boss configuration.
 struct ClassicMap
 {
     int ticket;
@@ -28,6 +29,16 @@ inline constexpr ClassicMap ClassicMaps[]{
     {101,   "zs_nightmare",     5, true},
     {106,   "zs_trace",         2, true},
     {113,   "zs_decoy",         2, true},
+    // Host challenges reuse the verified classic source. The two city
+    // slices are applied after the full table's event corrections.
+    {60201, "zs_lostcity",     30, false},
+    {60202, "zs_lostcity",     30, false},
+    {60203, "zs_2gatehard",    20, false},
+    {60204, "zs_trap",         50, false},
+    {60205, "zs_trap",         50, false},
+    {60206, "zs_lastclue",      2, true},
+    {60207, "zs_chaos",         7, true},
+    {60208, "zs_deadend",       2, true},
 };
 
 constexpr const ClassicMap* FindClassicMap(int ticket)
@@ -49,6 +60,7 @@ bool ClassicFilesPresent(const ClassicMap& map, Exists exists)
     };
     return check("") && check("wave_") && check("zt_") && check("sp_") &&
         (!map.pursuit || (check("sk_") && check("trg_") && check("map_trg_"))) &&
-        (map.ticket != 85 || check("rrr_")) && (map.ticket != 113 || check("evt_"));
+        (std::string_view(map.stem) != "zs_chaos" || check("rrr_")) &&
+        (std::string_view(map.stem) != "zs_decoy" || check("evt_"));
 }
 }

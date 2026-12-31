@@ -148,7 +148,33 @@ inline void PrepareSurvival(MapTables& map, int ticket)
     if (!map.rulesProfile || map.scenarioType != 0) return;
     switch (ticket)
     {
-    case 16074: case 60201: case 60202: City(map); break;
+    case 60201: case 60202:
+        // The classic 50-round wave file contains nine references to two
+        // absent BSP points. Match the existing challenge schedule without
+        // reading a modern file or changing the original ticket's indices.
+        if (map.rulesProfile == RulesProfile::Classic)
+        {
+            auto& waves = map.waves;
+            // WaveRunner scans rows directly. Keep the event lookup index in
+            // sync with that schedule while preserving source record indices.
+            const auto removed = std::erase_if(waves.rows, [](const WaveRow& row)
+            {
+                if (row.spawnPoint != 36 && row.spawnPoint != 37) return false;
+                return row.waveId == 7 || row.waveId == 8 || row.waveId == 16 ||
+                    row.waveId == 19 || (row.waveId == 25 && row.spawnPoint == 36);
+            });
+            if (removed)
+            {
+                waves.groups.clear();
+                for (std::size_t i = 0; i < waves.rows.size(); ++i)
+                {
+                    const auto& row = waves.rows[i];
+                    waves.groups[WaveKey(row.waveId)][row.spawnPoint].push_back(i);
+                }
+            }
+        }
+        [[fallthrough]];
+    case 16074: City(map); break;
     case 16079:
         if (map.rounds.rows.size() == 20 && Has(map.rounds.rows.back(), 20))
             for (auto& row : map.waves.rows)

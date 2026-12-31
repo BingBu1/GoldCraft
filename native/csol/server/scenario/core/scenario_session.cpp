@@ -83,8 +83,8 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     m_error = {};
     m_scope = scope;
     if (!m_map.BeginMap(profile, mapName)) return Fail(m_map.Error());
-    difficulty = csol::scenario::TicketGrade(m_map.LoadedTicket().value_or(0), difficulty);
     const bool classic = profile == csol::scenario::RulesProfile::Classic;
+    difficulty = csol::scenario::TicketGrade(m_map.LoadedTicket().value_or(0), difficulty, classic);
     // NextMapSession: settings edits and replay never repin this map's policy.
     const auto customSettings = CSOL_CustomSettings();
     if (!classic && customSettings && customSettings->Enabled(csol::scenario::custom::Feature::DamageRefundCap))
@@ -730,7 +730,7 @@ std::unique_ptr<CCSOLScenarioReplaySettings> CCSOLScenarioSession::PrepareReplay
 {
     error = {};
     const auto* tables = m_map.Tables();
-    difficulty = csol::scenario::TicketGrade(m_map.LoadedTicket().value_or(0), difficulty);
+    difficulty = csol::scenario::TicketGrade(m_map.LoadedTicket().value_or(0), difficulty, m_difficulty.Classic());
     if (Busy() || !m_map.EntityAccessAllowed() || m_state != CSOLScenarioSessionState::Active ||
         m_scope != CSOLScenarioResourceScope::Combat || !m_players || !m_upgradeServices ||
         !tables || !tables->difficultyLimit || difficulty < 1 || difficulty > *tables->difficultyLimit)

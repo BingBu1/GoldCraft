@@ -1479,7 +1479,8 @@ public:
         const auto session = m_runtime->session;
         const auto* tables = session->Map().Tables();
         if (!tables || !tables->mapId || *tables->mapId != mapId) return false;
-        auto requested = csol::scenario::TicketGrade(session->Map().LoadedTicket().value_or(0), 0);
+        auto requested = csol::scenario::TicketGrade(session->Map().LoadedTicket().value_or(0), 0,
+            session->Difficulty().Classic());
         if (!requested && !CSOL_RequestedScenarioDifficulty(requested)) return false;
         csol::scenario::ConfigError error;
         auto settings = session->PrepareReplaySettings(requested, error);

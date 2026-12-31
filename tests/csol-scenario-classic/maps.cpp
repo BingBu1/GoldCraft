@@ -74,6 +74,24 @@ void Run(const ClassicMap& entry)
     Check(!difficulty.BeginClassic(*tables,2,error),"classic refuses modern grade");
     LoadOk(difficulty.BeginClassic(*tables,1,error));
     Check(difficulty.Classic() && !difficulty.Table() && difficulty.SourcePath().empty(),"no grade overlay");
+    if (const auto* challenge=FindChallenge(entry.ticket))
+    {
+        Check(entry.rounds==challenge->rounds && entry.pursuit==(id>76),"correct classic source kind");
+        const auto* source=FindClassicMap(id==74 ? 16074 : id==75 ? 16080 : id==76 ? 16076 : id);
+        Check(source && std::string_view(entry.stem)==source->stem,"classic challenge table source");
+        Check(TicketGrade(entry.ticket,1,true)==1 && TicketGrade(entry.ticket,0,true)==0 &&
+              TicketGrade(entry.ticket,1)==challenge->grade,"profile-specific replay uses the correct grade");
+        Check((id==85)==tables->chaosRoutes.has_value() && entry.pursuit==tables->triggerRules.has_value(),
+            "classic pursuit routes");
+        for (unsigned i=0;i<entry.rounds;++i)
+            Check(tables->rounds.source.records.at(i+7).fields.at(0)==std::to_string(i+challenge->firstRound),
+                "classic physical row mapping");
+        if (id==74)
+            for (int wave : {7,8,16,19,25}) {
+                const auto& group=tables->waves.groups.at(WaveKey(wave));
+                Check(!group.contains(36) && !group.contains(37),"absent monster points in city challenge");
+            }
+    }
     if (entry.ticket == 16074)
     {
         const auto& row = tables->rounds.rows.at(21);
@@ -154,6 +172,7 @@ int main(int argc,char** argv)
     if (argc!=3) return 2;
     host=argv[1]; staged=argv[2];
     int errors=0;
+    Check(std::size(ClassicMaps)==19,"classic original and challenge ticket count");
     for (auto& entry : ClassicMaps)
         try { Run(entry); }
         catch (const std::exception& e)

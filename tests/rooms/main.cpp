@@ -10,6 +10,60 @@ int checks;
 int main() try {
     Winsock ws;
     Grades grades; grades.fill(6);
+    // v3 clients predating classic challenges otherwise reject every room.
+    constexpr MapMask sources=(1u<<1)|(1u<<4)|(1u<<5)|(1u<<11)|(1u<<13)|(1u<<17);
+    static_assert(std::popcount(ChallengeMask)==8);
+    for (unsigned i=0;i<grades.size();++i) {
+        if (!FixedGrade(i)) continue;
+        auto installed=grades;
+        installed[i]=0;
+        Lobby mixed(installed,2,sources|ChallengeMask);
+        Member leader,oldPeer,viewer;
+        Request q;
+        Set(q.name,"队长");
+        Set(q.title,"经典挑战");
+        CHECK(mixed.Dispatch(leader,q,0) && mixed.Dispatch(viewer,q,0));
+        q.capabilities=0;
+        CHECK(mixed.Dispatch(oldPeer,q,0));
+        auto request=[&](Member& person,Op op,Id id=0) {
+            q.op=op;q.room=id;q.serial=person.last+1;
+            Check(mixed.Dispatch(person,q,0),"classic dispatch");
+            return person.result;
+        };
+        std::array<Byte,ControlLimit> buffer;
+        auto readView=[&](Member& who) {
+            const auto view=mixed.Snapshot(who);
+            View decoded;
+            Check(Decode({buffer.data(),Encode(view,buffer)},decoded),"classic view");
+            return decoded;
+        };
+        q.map=Byte(i);q.limit=3;q.grade=1;q.classic=1;
+        CHECK(request(oldPeer,Op::Create)==Result::Invalid);
+        CHECK(request(leader,Op::Create)==Result::Ok);
+        const auto id=leader.room;
+        CHECK(readView(viewer).list[0].map==i && readView(viewer).list[0].classic==1);
+        CHECK(readView(oldPeer).classicMaps==sources && !readView(oldPeer).count);
+        CHECK(request(oldPeer,Op::Join,id)==Result::Gone);
+        CHECK(request(viewer,Op::Join,id)==Result::Ok);
+        CHECK(readView(viewer).current.map==i && readView(viewer).current.grade==1);
+        q.grade=Byte(FixedGrade(i));
+        CHECK(request(leader,Op::Change,id)==Result::Invalid);
+        q.grade=1;q.map=11;
+        CHECK(request(leader,Op::Change,id)==Result::Ok);
+        CHECK(request(oldPeer,Op::Join,id)==Result::Ok);
+        q.map=Byte(i);
+        CHECK(request(leader,Op::Change,id)==Result::Invalid);
+        auto* room=mixed.Find(id);
+        room->info.phase=Phase::Playing;
+        room->info.map=Byte(i); // worker reported the in-game vote winner
+        const auto prior=readView(oldPeer);
+        CHECK(Available(sources,prior.current.map) && prior.current.classic &&
+              std::string_view(Maps[prior.current.map].bsp)==Maps[i].bsp);
+        CHECK(readView(leader).current.map==i && room->info.map==i);
+        auto bad=mixed.Snapshot(leader);
+        bad.classicMaps|=1u<<28; // 117 does not have classic tables
+        CHECK(!Decode({buffer.data(),Encode(bad,buffer)},bad));
+    }
     Lobby lobby(grades,2,1u<<1);
     Member host,guest,other,fourth;
     Request req;

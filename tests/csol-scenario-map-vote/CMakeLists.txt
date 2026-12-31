@@ -123,7 +123,7 @@ if(CSOL_SURVIVAL_AUDIT)
     if(MSVC)
       target_compile_options(csol_map_vote_startup PRIVATE /utf-8 /fp:precise)
     endif()
-    set(CSOL_COMPLETE_MAP_GAME "" CACHE PATH "Modern 29-ticket and classic 11-ticket installation")
+    set(CSOL_COMPLETE_MAP_GAME "" CACHE PATH "Modern 29-ticket and classic 19-ticket installation")
     set(CSOL_COMPLETE_MAP_OVERLAY "" CACHE FILEPATH "Optional read-only asset path list, relative tab absolute")
     if(CSOL_COMPLETE_MAP_GAME)
       add_test(NAME map_vote_nine_tickets COMMAND csol_map_vote_startup

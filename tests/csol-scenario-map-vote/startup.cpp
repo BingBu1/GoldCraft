@@ -423,7 +423,7 @@ void NineTickets()
     {
         const auto id = static_cast<std::uint16_t>(60201+i);
         const auto* entry = FindChallenge(id);
-        Check(entry && HasChoice(visible,id) && !HasChoice(classic,id), "modern challenge only");
+        Check(entry && HasChoice(visible,id) && HasChoice(classic,id), "challenge offered in both profiles");
         if (!entry) continue;
         MapResources map;
         ResourceError error;
@@ -441,6 +441,18 @@ void NineTickets()
         for (int requested = 0; requested <= 7; ++requested)
             Check(TicketGrade(id,requested)==grades[i] && TicketGrade(117,requested)==requested,
                 "override applies to the challenge alone");
+        const auto legacy = collect(entry->bsp, RulesProfile::Classic);
+        Check(HasChoice(legacy,id) && vote.Connect(32,142) &&
+            vote.Cast(32,142,generation,id,globals.time)==Ballot::Accepted, "classic challenge ballot");
+        const auto won=vote.Finish(globals.time+DefaultSeconds,0);
+        Check(won && won->id==id && won->mapName==entry->tableName &&
+              TicketGrade(id,1,true)==1, "classic challenge destination and replay grade");
+        Check(map.BeginMapFromCatalog(RulesProfile::Classic,entry->bsp,files,error,id) &&
+            map.LoadedTicket()==id && map.Tables()->mapId==entry->mapId &&
+            map.Tables()->difficultyLimit==1 && map.Tables()->rounds.rows.size()==entry->rounds,
+            "classic ticket loads its installed schedule");
+        Check(!HasChoice(collect("zs_chaos",RulesProfile::Classic,entry->bsp),id),
+            "classic challenge requires complete physical map");
         const auto voteWithoutMap = collect("zs_angra", modern, entry->bsp);
         Check(!HasChoice(voteWithoutMap,id) && HasChoice(voteWithoutMap,117), "no placeholder BSP");
         const auto ballot = collect(entry->bsp, modern);
@@ -488,7 +500,10 @@ void FullInstallation()
     }
     const auto classics=open("zs_chaos",RulesProfile::Classic);
     std::cout << "classic=" << unsigned(classics.count) << '\n';
-    Check(classics.count==11,"classic catalog remains unchanged");
+    Check(classics.count==19,"eleven original and eight classic challenge tickets");
+    Check(LegacyView(classics,VoteCatalog::Events).count==11 &&
+        LegacyView(classics,VoteCatalog::Expanded).count==11 &&
+        LegacyView(classics,VoteCatalog::Base).count==9, "older clients retain the original classic ballots");
     for (const auto& [id, name] : voteMaps)
         Check(HasChoice(classics,id)==bool(FindClassicMap(id)), "classic whitelist and real file check");
     for (const auto& [asset,size] : std::array{
@@ -501,6 +516,25 @@ void FullInstallation()
         const auto lower=vote.View(0,0,globals.time);
         Check(lower.count==size && !HasChoice(lower,117) && !HasChoice(lower,60208), "missing tier excluded");
     }
+    const auto without=[](const char* absent,RulesProfile profile) {
+        Reset("zs_chaos");
+        missingFile=absent;
+        Check(CSOL_PrecacheScenarioMapVote() && CSOL_StartScenarioMapVote(profile,DefaultSeconds),
+            "missing a single dependency does not disable voting");
+        return vote.View(0,0,globals.time);
+    };
+    for (const auto* dependency : {"maps/classic/zbs_rrr_zs_chaos.cso","maps/classic/zbs_sk_zs_chaos.cso",
+             "maps/classic/zbs_map_trg_zs_chaos.cso","maps/classic/zbs_sp_zs_chaos.cso"}) {
+        const auto partial=without(dependency,RulesProfile::Classic);
+        Check(!HasChoice(partial,85) && !HasChoice(partial,60207) && HasChoice(partial,60208),
+            "base and challenge both require the classic chaos data");
+    }
+    const auto cities=without("maps/classic/zbs_wave_zs_lostcity.cso",RulesProfile::Classic);
+    Check(!HasChoice(cities,16074) && !HasChoice(cities,60201) && !HasChoice(cities,60202) &&
+        HasChoice(cities,16079), "only the shared city source was removed");
+    Check(HasChoice(without("maps/zbs_wave_zs_lostcity.cso",RulesProfile::Classic),60201) &&
+        HasChoice(without("maps/classic/zbs_wave_zs_lostcity.cso",RulesProfile::StandardVer2),60202),
+        "the other profile's missing file does not remove a complete ticket");
     Reset("zs_chaos");
     blockedMap="zs_angra";
     Check(CSOL_PrecacheScenarioMapVote() && Start() && vote.View(0,0,globals.time).count==28,

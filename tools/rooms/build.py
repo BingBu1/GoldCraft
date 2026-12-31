@@ -67,6 +67,7 @@ def build(args):
     files.update(CORE / name for name in ('classic_maps.hpp', 'classic_survival.hpp'))
     if 'layout' in selected:
         files.add(ROOT/'native/csol/client/rooms/layout.hpp')
+        files.add(ROOT/'native/csol/client/scenario/core/challenge_text.hpp')
     if 'host' in selected:
         files.update(CORE / name for name in ('classic_upgrades.hpp', 'map_catalog.hpp', 'map_support.hpp'))
     for target in selected:

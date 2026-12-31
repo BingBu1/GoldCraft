@@ -121,12 +121,14 @@ int wmain(int argc,wchar_t** argv) try {
     q.op=Op::Create;q.limit=10;q.grade=2;
     Set(q.title,"围栏训练队");
     if (mode==L"mixed" || mode.starts_with(L"legacy-")) {
-        constexpr int tickets[]{16074,16075,16076,16079,16080,77,85,98,101,106,113};
+        constexpr int tickets[]{16074,16075,16076,16079,16080,77,85,98,101,106,113,
+                                60201,60202,60203,60204,60205,60206,60207,60208};
         MapMask expected{};
         for (unsigned i=0;i<grades.size();++i)
             if (std::find(std::begin(tickets),std::end(tickets),Maps[i].ticket)!=std::end(tickets))
                 expected|=MapMask{1}<<i;
-        Check(leader.state.view.classicMaps==expected && std::popcount(expected)==11,"classic catalog");
+        Check(leader.state.view.classicMaps==expected && std::popcount(expected)==19,"classic catalog");
+        std::printf("Classic tickets: %u (including eight challenges)\n",unsigned(std::popcount(expected)));
         const auto check=[](const Session& peer,unsigned map,bool classic,unsigned grade) {
             const auto& room=peer.state.view.current;
             Check(room.map==map && room.classic==classic && room.grade==grade,"unexpected room rules");
@@ -165,6 +167,21 @@ int wmain(int argc,wchar_t** argv) try {
         second.Action(q);
         viewer.Wait([](auto& s){return s.view.count==2 && !s.view.list[0].classic &&
             s.view.list[1].classic && s.view.list[1].map==13;},"mixed lobby");
+        // Exercise the waiting-room selector with a separate observer.
+        for (unsigned i=0;i<grades.size();++i) {
+            if (!FixedGrade(i)) continue;
+            q.map=Byte(i);
+            second.Action(q);
+            check(second,i,true,1);
+            viewer.Wait([&](auto& s){return s.view.count==2 && s.view.list[1].classic &&
+                s.view.list[1].map==i && s.view.list[1].grade==1;},"challenge listing");
+            q.classic=0;q.grade=Byte(FixedGrade(i));
+            second.Action(q);
+            check(second,i,false,FixedGrade(i));
+            q.classic=1;q.grade=1;
+        }
+        q.map=13;
+        second.Action(q);
         leader.Action(Op::Start);
         second.Action(Op::Start);
         leader.Play();second.Play();

@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <SDL2/SDL_events.h>
 #include "../../native/csol/scenario/core/map_vote_presentation.hpp"
+#include "../../native/csol/client/scenario/core/challenge_text.hpp"
 #include "../../native/csol/scenario/core/map_vote.hpp"
 #include <algorithm>
 #include <array>
@@ -74,7 +75,7 @@ struct Surface {
     void SetCursor(int){}void LockCursor(){}void UnlockCursor(){}
     void DeleteTextureByID(int){}
 }surfaceValue,*surface=&surfaceValue;
-struct Client {void HideAllVGUIMenu(){}}client,*clientUI=&client;
+struct Client {void HideAllVGUIMenu(){}}testClient,*clientUI=&testClient;
 int extensionValue{};int* extension=&extensionValue;
 struct Engine {
     double GetClientTime(){return clockTime;}
@@ -93,6 +94,8 @@ struct Downstream {
 }downstream;
 bool Focused(){return focused;}
 bool BuyMenuVisible(){return buyVisible;}
+bool classicLevels{};
+bool ClassicUpgrades(){return classicLevels;}
 bool CharacterMenuVisible(){return characterVisible;}
 void CloseBuyMenuForOverlay(){buyVisible=false;++buyCloses;}
 void CloseCharacterMenuForOverlay(){characterVisible=false;++characterCloses;}
@@ -182,6 +185,8 @@ bool newMotionFrame{};
 void* renderMotion{};
 void ResetAmmoEnchant(){}
 void AmmoEnchantFrame(){}
+bool enchantFiring{};
+void AmmoEnchantInput(bool pressing) noexcept { enchantFiring = pressing; }
 bool ScenarioItemHudActive(){return false;}
 void PrepareScenarioHudSprites(){}
 void SoulFrame(){}
@@ -551,6 +556,18 @@ void FullBallotCards(bool reverseCatalog)
                   "selected thumbnail is drawn at its slot even with shared classic art");
             Check(painted(1,map->detail,{X(preview.x),Y(preview.y),X(preview.x+preview.w),Y(preview.y+preview.h)}),
                   "detail panel uses the selected card image");
+            if (ids[i]>=60201 && ids[i]<=60208) {
+                auto heading=[](std::wstring_view word) {
+                    return std::any_of(surfaceValue.events.begin(),surfaceValue.events.end(),[&](const Event& e){
+                        return e.panel==1 && e.kind=="text" && e.text.find(word)!=std::wstring::npos;
+                    });
+                };
+                Check(heading(L"固定第"),"modern challenge keeps the grade in its description");
+                classicLevels=true;surfaceValue.events.clear();Paint();
+                Check(heading(L"经典难度") && !heading(L"固定第"),"classic challenge must not advertise a modern grade");
+                classicLevels=false;surfaceValue.events.clear();Paint();
+                Check(heading(L"固定第") && !heading(L"经典难度"),"changing mode restores the unmodified descriptor");
+            }
             const auto title=Wide(map->name);
             for(unsigned panel:{1u,2u})Check(std::any_of(surfaceValue.events.begin(),surfaceValue.events.end(),
                 [&](const Event& event){return event.panel==panel && event.kind=="text" && event.text==title;}),
@@ -723,7 +740,9 @@ void CrossMapClockTests()
         clockTime=10+skew;voteClockTime=1001;Deliver(next);
         Check(visible&&!pendingOpen&&state.generation==2&&level==engineLevel,"real receive resets new-map session and opens second ballot");
         const auto oldActivations=activations;clockTime=10;voteClockTime=1001.01;Frame(clockTime);
+        enchantFiring=true;
         usercmd_t command{IN_ATTACK|IN_ATTACK2,10,20,30,{}};CreateMove(.01f,&command,1);
+        Check(!enchantFiring,"map ballot blocks attack before passing input to ammo effects");
         Check(visible&&!pendingOpen&&Remaining()==20,"first interpolated frame cannot dismiss freshly received second-map vote");
         Check(activations==oldActivations&&command.buttons==0&&command.forwardmove==0,"first frame retains ballot mouse and suppresses gameplay input");
         // Same generation AND revision; a retransmission at another packet/render

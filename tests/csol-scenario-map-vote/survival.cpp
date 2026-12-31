@@ -400,8 +400,43 @@ void Challenges()
     unsigned rounds{}, checks{};
     for (const auto& c : ChallengeMaps)
     {
-        Require(!FindClassicMap(c.voteId) && !map.BeginMapFromCatalog(RulesProfile::Classic,
-            c.bsp, files, error, c.voteId), "challenge entered classic rules");
+        const auto* legacy=FindClassicMap(c.voteId);
+        Require(legacy && legacy->rounds==c.rounds && map.BeginMapFromCatalog(RulesProfile::Classic,
+            c.bsp,files,error,c.voteId), "challenge missing in classic rules");
+        const auto& classic=*map.Tables();
+        Require(map.LoadedTicket()==c.voteId && classic.rulesProfile==RulesProfile::Classic &&
+            classic.mapId==c.mapId && classic.difficultyLimit==1 && classic.rounds.rows.size()==c.rounds &&
+            classic.triggerRules.has_value()==legacy->pursuit && classic.chaosRoutes.has_value()==(c.mapId==85),
+            "classic identity, grade and route ownership");
+        for (unsigned i=0;i<c.rounds;++i) {
+            RoundSettings settings;
+            Require(ReadRoundSettings(classic.rounds,i,settings,detail) &&
+                classic.rounds.source.records.at(i+7).fields.at(0)==std::to_string(i+c.firstRound),
+                "classic source physical round changed");
+        }
+        if (c.mapId == 74) {
+            const auto& waves = classic.waves;
+            Require(waves.source.records.size() == 219 && waves.rows.size() == 209,
+                "classic city must keep the original file and remove exactly nine unreachable rows");
+            std::size_t indexed{};
+            for (const auto& [id, points] : waves.groups)
+                for (const auto& [point, indices] : points)
+                    for (auto i : indices) {
+                        const auto& row = waves.rows.at(i);
+                        Require(WaveKey(row.waveId) == id && row.spawnPoint == point && point != 36 && point != 37 &&
+                            waves.source.records.at(row.recordIndex).fields.at(0) == std::to_string(row.waveId),
+                            "city event index and runtime rows diverged");
+                        ++indexed;
+                    }
+            Require(indexed == waves.rows.size(), "a city row is absent from the point index");
+        }
+        DifficultyResources initial,replay;
+        const auto selected=TicketGrade(c.voteId,1,true);
+        Require(selected==1 && initial.BeginClassic(classic,selected,error) && !initial.Table() &&
+            initial.PrepareSelection(selected,replay,detail) && replay.Classic() &&
+            map.ApplyDifficulty(initial,detail) && map.ApplyDifficulty(replay,detail) &&
+            map.Reload(files,error) && map.LoadedTicket()==c.voteId &&
+            map.Tables()->rounds.rows.size()==c.rounds, "classic challenge replay");
         if (!map.BeginMapFromCatalog(RulesProfile::StandardVer2, c.bsp, files, error, c.voteId))
             throw std::runtime_error(error.path + " " + error.detail.message);
         auto verify = [&]() {
@@ -449,7 +484,7 @@ void Challenges()
     Require(rounds==191 && checks==64,"challenge coverage");
 }
 
-void Audit(const SurvivalMapVariant& map)
+void Audit(const SurvivalMapVariant& map, RulesProfile profile=RulesProfile::StandardVer2)
 {
     auto& points = maps.at(map.bsp);
     const int count = map.rounds ? map.rounds : (map.voteId == 16074 || map.voteId == 16076 ? 50 : 20);
@@ -457,7 +492,7 @@ void Audit(const SurvivalMapVariant& map)
     MapResources resources;
     ResourceError error;
     constexpr ResourceFileApi files{Load,Release};
-    if (!resources.BeginMapFromCatalog(RulesProfile::StandardVer2,map.bsp,files,error,map.voteId))
+    if (!resources.BeginMapFromCatalog(profile,map.bsp,files,error,map.voteId))
         throw std::runtime_error(error.path + " " + error.detail.message);
     const auto& t = *resources.Tables();
     Require(t.scenarioType == 0 && t.mapId == map.mapId && t.mapName == map.bsp &&
@@ -573,7 +608,8 @@ void Audit(const SurvivalMapVariant& map)
 int main(int argc, char** argv)
 {
     const bool challenges = argc == 3 && std::string_view(argv[2]) == "--challenges";
-    if (argc != 2 && !challenges) return 2;
+    const bool classic = argc == 3 && std::string_view(argv[2]) == "--classic-challenges";
+    if (argc != 2 && !challenges && !classic) return 2;
     try
     {
         game = argv[1];
@@ -597,6 +633,11 @@ int main(int argc, char** argv)
         Require(std::cin.eof() && !std::cin.bad(), "failed to read spawn records");
         for (const auto& [name, count] : sizes)
             Require(maps.at(name).Monsters().size() == count, "incomplete monster points for " + name);
+        if (classic) {
+            for (const auto& map : ChallengeMaps)
+                if (map.mapId >= 74 && map.mapId <= 76) Audit(map, RulesProfile::Classic);
+            return unresolvedStages ? 3 : 0;
+        }
         for (const auto& map : ClassicSurvivalMaps) Audit(map);
         for (const auto& map : LegacyDifficultyMaps) Audit(map);
         for (const auto& map : ChallengeMaps)

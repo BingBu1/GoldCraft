@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "../../../rooms/protocol.hpp"
+#include "../scenario/core/challenge_text.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -129,6 +130,13 @@ inline constexpr int TicketCount=int(std::size(bing::rooms::Maps));
 // into free rows, keeping the mission objective above the confirmation row.
 using DescriptionLine=std::array<wchar_t,48>;
 using Description=std::array<DescriptionLine,8>;
+inline Description ClassicDescription(Description source) {
+    constexpr auto heading=challenge_text::ClassicIntro;
+    static_assert(heading.size()<DescriptionLine{}.size());
+    source.front().fill(0);
+    std::copy(heading.begin(),heading.end(),source.front().begin());
+    return source;
+}
 inline constexpr int DetailsTextY=DetailImage.Bottom()+46;
 inline constexpr int DetailsStep=18;
 static_assert(DetailsTextY+7*DetailsStep+9<AcceptMap.y);
@@ -240,8 +248,13 @@ struct MapPicker {
     Scroll scroll;
     bool active{};
     unsigned candidate{};
+    bing::rooms::MapMask classicMaps{};
+    bool Enabled(const bing::rooms::Grades& grades,unsigned index) const {
+        return index<grades.size() && (classicMaps ? bing::rooms::Available(classicMaps,index) : grades[index]!=0);
+    }
     void Open(unsigned initial,bing::rooms::MapMask mask=0) {
         active=true;
+        classicMaps=mask;
         scroll.Catalog(mask);
         Select(initial);
     }
@@ -256,15 +269,15 @@ struct MapPicker {
         int delta=std::clamp(step,-TicketCount,TicketCount);
         int pos=std::clamp(int(i-order.begin())+delta,0,scroll.count-1);
         for (;pos>=0 && pos<scroll.count;pos+=step>0?1:-1) {
-            if (grades[order[pos]]) {Select(order[pos]);break;}
+            if (Enabled(grades,order[pos])) {Select(order[pos]);break;}
         }
     }
     bool Apply(const bing::rooms::Grades& grades,unsigned& map,unsigned& grade) {
-        if (!active || candidate>=grades.size() || !grades[candidate] ||
+        if (!active || !Enabled(grades,candidate) ||
             std::find(scroll.order.begin(),scroll.order.begin()+scroll.count,candidate)==scroll.order.begin()+scroll.count)
             return false;
-        const auto next=bing::rooms::SelectGrade(grades,candidate,grade);
-        if (!next) return false;
+        const auto next=classicMaps ? 1u : bing::rooms::SelectGrade(grades,candidate,grade);
+        if (!bing::rooms::ValidSelection(grades,classicMaps,candidate,next,classicMaps!=0)) return false;
         map=candidate;
         grade=next;
         active=false;

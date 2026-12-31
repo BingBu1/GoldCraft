@@ -166,7 +166,8 @@ int main() {
         CHECK(FixedGrade(i)==c.grade && SelectGrade(grades,i,1)==c.grade);
         for (unsigned n=0;n<=7;++n) {
             CHECK(ValidSelection(grades,0,i,n,0)==(n==c.grade));
-            CHECK(!ValidSelection(grades,~0u,i,n,1));
+            CHECK(ValidSelection(grades,~0u,i,n,1)==(n==1));
+            CHECK(!ValidSelection(grades,0,i,n,1));
         }
         unsigned before=0,requested=1;
         picker.Open(before);
@@ -175,6 +176,16 @@ int main() {
         CHECK(!picker.Apply(grades,before,requested) && before==0 && requested==1);
         grades[i]=6;
         CHECK(picker.Apply(grades,before,requested) && before==i && requested==c.grade);
+        const auto mask=ChallengeMask|(1u<<11);
+        CHECK(ClassicTicket(i,mask)==i);
+        picker.Open(11,mask);
+        picker.Select(i);
+        grades[i]=0; // modern table absent, the installed classic table remains playable
+        CHECK(picker.Enabled(grades,i) && picker.Apply(grades,before,requested) && before==i && requested==1);
+        CHECK(ValidSelection(grades,mask,i,requested,1) && !ValidSelection(grades,mask,i,c.grade,0));
+        grades[i]=6;
+        picker.Open(before);
+        CHECK(picker.Apply(grades,before,requested) && before==i && requested==c.grade);
     }
     for (unsigned n=1;n<=6;++n) CHECK(ValidSelection(grades,0,BallotOrder.back(),n,0));
     CHECK(!ValidSelection(grades,~0u,BallotOrder.back(),1,1));
@@ -182,7 +193,21 @@ int main() {
     unsigned classicCount=0;
     for (unsigned i=0;i<grades.size();++i)
         if (ValidSelection(grades,~0u,i,1,1)) ++classicCount;
-    CHECK(classicCount==11);
+    CHECK(classicCount==19);
+    MapMask full{};
+    for (unsigned i=0;i<grades.size();++i)
+        if (ValidSelection(grades,~0u,i,1,1)) full|=1u<<i;
+    picker.Open(11,full);
+    CHECK(picker.scroll.count==19 && picker.scroll.Range()>0);
+    for (int pos=0;pos<19;++pos) {
+        const auto i=picker.scroll.order[pos];
+        picker.Select(i);
+        const auto r=picker.scroll.Card(pos);
+        CHECK(picker.scroll.Hit(r.x+r.w/2,r.y+r.h/2)==int(i));
+        CHECK(picker.Enabled(grades,i) && Available(full,i));
+    }
+    CHECK(Maps[picker.candidate].ticket==60208);
+    picker.Cancel();
     grades.fill(5);
     unsigned map=BallotOrder.front(),grade=4;
     picker.Open(map);
@@ -225,6 +250,15 @@ int main() {
     constexpr std::wstring_view names[]{L"入门",L"普通",L"困难",L"噩梦",L"地狱",L"炼狱",L"炼狱Ⅰ"};
     for (unsigned n=1;n<=std::size(names);++n) CHECK(GradeName(n)==names[n-1]);
     for (unsigned n:{0u,8u,255u}) CHECK(std::wstring_view(GradeName(n))==L"—");
+
+    Description challenge{};
+    challenge[0]={L"本服自定义，固定第 6 档（炼狱）。"};
+    challenge[1]={L"沿用生化魔方的 7 关随机路线。"};
+    const auto legacy=ClassicDescription(challenge);
+    CHECK(std::wstring_view(legacy[0].data())==L"本服自定义，经典难度。");
+    CHECK(legacy[1]==challenge[1] && std::wstring_view(challenge[0].data()).find(L"第 6 档")!=std::wstring_view::npos);
+    for (unsigned i=0;i<std::size(Maps);++i)
+        CHECK((csol::client::challenge_text::Index(Maps[i].ticket)<csol::client::challenge_text::Count)==(FixedGrade(i)!=0));
 
     Description event{};
     event[0]={L"共 6 关，第 6 关挑战僵尸少女。"};

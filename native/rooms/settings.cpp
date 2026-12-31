@@ -92,6 +92,13 @@ Grades Catalog(const fs::path& game,MapMask& classicMaps) {
         if (row && row->fileName==map.bsp && catalog.DifficultyLimit(id,limit,error) &&
             limit>0 && limit<=7 && Plain(file) && fs::is_regular_file(file) && fs::file_size(file))
             grades[i]=Byte(limit);
+        // Only the BSP and maplist entry are shared. A missing modern table
+        // must not suppress a complete classic installation (or vice versa).
+        if (classicReady && grades[i]) {
+            const auto* original=FindClassicMap(map.ticket);
+            if (original && HasMapGameplay(map.bsp,row->scenarioType) && ClassicFilesPresent(*original,installed))
+                classicMaps|=MapMask{1}<<i;
+        }
         if (grades[i] && (FixedGrade(i) || id==117)) {
             const auto has=[&](const char* prefix,const char* stem) {
                 return installed((std::string("maps/zbs_")+prefix+stem+".cso").c_str());
@@ -104,9 +111,6 @@ Grades Catalog(const fs::path& game,MapMask& classicMaps) {
                 (row->scenarioType==4 && !has("rrr_",map.bsp)) ||
                 (id==117 && (!has("sp_",map.bsp) || !has("map_trg_",map.bsp)))) grades[i]=0;
         }
-        const auto* original=FindClassicMap(map.ticket);
-        if (classicReady && original && grades[i] && ClassicFilesPresent(*original,installed))
-            classicMaps|=MapMask{1}<<i;
     }
     Check(std::any_of(grades.begin(),grades.end(),[](Byte b){return b>0;}),"no installed scenario maps");
     return grades;

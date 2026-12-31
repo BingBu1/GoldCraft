@@ -25,6 +25,11 @@ protected:
     layout::Canvas canvas_;
     Artwork art_;
     std::array<layout::Description,layout::TicketCount> details_{};
+    std::array<layout::Description,challenge_text::Count> classicDetails_{};
+    const layout::Description& DetailsFor(unsigned map,bool classic) const {
+        const auto index=challenge_text::Index(bing::rooms::Maps[map].ticket);
+        return classic && index<classicDetails_.size()?classicDetails_[index]:details_[map];
+    }
     std::array<vgui::HFont,FaceCount> fonts_{};
     std::array<unsigned,layout::TicketCount> cardFaces_{};
     int X(int x) const {return canvas_.X(x)-originX_;}
@@ -197,8 +202,13 @@ protected:
             return w<=limit;
         };
         if (art_.Ready() && fonts_[BallotFace])
-            for (unsigned i=0;i<details_.size();++i)
-                details_[i]=layout::WrapDescription(art_.descriptions[i],fits);
+            for (unsigned i=0;i<details_.size();++i) {
+                const auto& description=art_.descriptions[i];
+                details_[i]=layout::WrapDescription(description,fits);
+                const auto index=challenge_text::Index(bing::rooms::Maps[i].ticket);
+                if (index<classicDetails_.size())
+                    classicDetails_[index]=layout::WrapDescription(layout::ClassicDescription(description),fits);
+            }
     }
     enum Align {Left,Center,Right};
     void Label(int x,int y,int width,unsigned face,Ink c,const wchar_t* text,Align align=Left) {

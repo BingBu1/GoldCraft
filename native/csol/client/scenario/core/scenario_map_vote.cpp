@@ -2,6 +2,8 @@
 #include "../../runtime.hpp"
 #include "../../overlay_layers.hpp"
 #include "scenario_map_vote.hpp"
+#include "scenario_upgrades.hpp"
+#include "challenge_text.hpp"
 #include "../../weapons/weapon_inventory.hpp"
 #include "../../buy_menu.hpp"
 #include "../../characters.hpp"
@@ -304,7 +306,10 @@ void Paint()
         Text(presentation.info.x+7,presentation.preview.y+presentation.preview.h+10,Fit(Wide(map->name),presentation.info.w-14));
         // Preserve the original explicit line breaks and keep localization
         // within its allocated column at every screen scale.
-        const auto text=Wide(map->description);std::size_t start{};int y=presentation.preview.y+presentation.preview.h+38;
+        auto text=Wide(map->description);
+        if (csol::client::challenge_text::Index(map->id)<csol::client::challenge_text::Count && ClassicUpgrades())
+            text.replace(0,text.find(L'\n'),csol::client::challenge_text::ClassicIntro);
+        std::size_t start{};int y=presentation.preview.y+presentation.preview.h+38;
         while(start<text.size()&&y+presentation.fontSize<presentation.confirm.y-45){
             const auto end=text.find(L'\n',start);Text(presentation.info.x+7,y,Fit(text.substr(start,end==text.npos?text.npos:end-start),presentation.info.w-14));
             if(end==text.npos)break;start=end+1;y+=presentation.fontSize+3;

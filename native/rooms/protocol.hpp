@@ -54,11 +54,20 @@ constexpr unsigned SelectGrade(const Grades& grades,unsigned map,unsigned grade)
     return std::clamp(grade,1u,unsigned(grades[map]));
 }
 constexpr bool ValidSelection(const Grades& grades,MapMask installed,unsigned map,unsigned grade,unsigned classic) {
-    if (map>=grades.size() || !grades[map] || !grade || classic>1) return false;
-    // 1 is the canonical transport value for an ungraded classic map.
+    if (map>=grades.size() || !grade || classic>1) return false;
+    // The two catalogs use independent table files on the same physical map.
     return classic ? grade==1 && Available(installed,map) && csol::scenario::FindClassicMap(Maps[map].ticket) :
         grade==SelectGrade(grades,map,grade);
 }
+// Older v3 peers reject the entire view if a fixed-grade ticket is in
+// classicMaps. Negotiate that capability in the existing spare request byte.
+constexpr Byte ClassicChallenges=1;
+inline constexpr MapMask ChallengeMask=[] {
+    MapMask mask{};
+    for (unsigned i=0;i<std::size(Maps);++i)
+        if (FixedGrade(i)) mask|=MapMask{1}<<i;
+    return mask;
+}();
 enum class Type:Byte { Request=1,View,Payload };
 enum class Op:Byte { Poll,Create,Join,Ready,Start,Leave,Transfer,Kick,Close,Change };
 enum class Phase:Byte { Empty,Waiting,Starting,Playing,Closing };
@@ -94,7 +103,7 @@ struct Request {
     Name name{};
     Title title{};
     Password password{};
-    Byte unlock{},classic{},reserved{};
+    Byte unlock{},classic{},capabilities{ClassicChallenges};
 };
 struct Listing {
     Id id{},leader{};
@@ -148,7 +157,8 @@ inline bool Decode(Bytes raw,View& out) {
     if (v.classicMaps>>v.grades.size()) return false;
     for (unsigned i=0;i<v.grades.size();++i)
         if (v.grades[i]>7 || (v.grades[i] && v.grades[i]<FixedGrade(i)) ||
-            ((!v.grades[i] || FixedGrade(i)) && Available(v.classicMaps,i))) return false;
+            (Available(v.classicMaps,i) && (!csol::scenario::FindClassicMap(Maps[i].ticket) ||
+                (!v.grades[i] && !FixedGrade(i))))) return false;
     const auto good=[&](const Listing& r) {
         return r.id && r.leader && r.number && r.number<=v.capacity &&
             r.count && r.count<=r.limit && r.limit<=MaxMembers &&

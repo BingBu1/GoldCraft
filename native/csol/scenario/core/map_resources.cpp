@@ -300,10 +300,10 @@ bool MapResources::Reload(ResourceFileApi files, ResourceError& error)
         candidate.monsterTypes, ReadMonsterTypeResource, error)) return false;
     map_events::PrepareSurvival(candidate, mapId_.value_or(0));
     if (variant && variant->grade &&
-        ((difficultyLimit_ && *difficultyLimit_ < variant->grade) ||
+        ((!classic && difficultyLimit_ && *difficultyLimit_ < variant->grade) ||
          !SelectChallengeRounds(candidate.rounds, *variant)))
     {
-        error = {TablePath(false, "zbs_", tableName), {0, "challenge grade or source rounds unavailable"}};
+        error = {TablePath(classic, "zbs_", tableName), {0, "challenge grade or source rounds unavailable"}};
         return false;
     }
     if (original && candidate.rounds.rows.size() != original->rounds)

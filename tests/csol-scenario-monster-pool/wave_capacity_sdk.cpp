@@ -457,9 +457,7 @@ void CheckMaps(const char* folder, const char* input)
     };
     for (const auto& map : ClassicMaps)
         if (!map.pursuit) { play(map.ticket, true); play(map.ticket, false); }
-    for (const auto& map : ChallengeMaps)
-        if (map.mapId <= 76) play(map.voteId, false);
-    Require(stages == 500 && active && openings, "all three ballot sets");
+    Require(stages == 680 && active && openings, "originals and challenges in both profiles");
     std::cout << "stages=" << stages << " reservedRounds=" << active << " openings=" << openings << '\n';
     Require(pool.Shutdown(), "release saturation pool");
     engine->Clear();

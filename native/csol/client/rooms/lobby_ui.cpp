@@ -455,7 +455,13 @@ class LobbyPanel final:public vgui::EditablePanel,private InventoryPanel<Invento
             modernMap_=map_;modernGrade_=grade_;
             map_=next;grade_=1;
         } else {
-            if (map_==layout::ClassicTicket(modernMap_,v.classicMaps)) map_=modernMap_;
+            auto next=map_==layout::ClassicTicket(modernMap_,v.classicMaps) ? modernMap_ : map_;
+            if (!v.grades[next]) {
+                if (v.grades[modernMap_]) next=modernMap_;
+                else for (auto i:layout::BallotOrder) if (v.grades[i]) {next=i;break;}
+                if (!v.grades[next]) {Notice(L"当前服务器尚未安装现代地图。");return;}
+            }
+            map_=next;
             grade_=SelectGrade(v.grades,map_,modernGrade_);
         }
         classic_=classic;
@@ -760,7 +766,7 @@ class LobbyPanel final:public vgui::EditablePanel,private InventoryPanel<Invento
                 Repaint();return;
             }
             int index=scroll.Hit(mx_,my_);
-            if (index>=0 && Idle() && state.view.grades[index]) {
+            if (index>=0 && Idle() && picker_.Enabled(state.view.grades,unsigned(index))) {
                 picker_.Select(unsigned(index));
                 if (dbl) ToggleMap(true);
                 else RequestFocus();
@@ -1076,7 +1082,7 @@ class LobbyPanel final:public vgui::EditablePanel,private InventoryPanel<Invento
             const auto r=scroll.Card(i);
             if (r.Bottom()<=layout::Grid.y || r.y>=layout::Grid.Bottom()) continue;
             const unsigned index=scroll.order[i];
-            Card(index,r,index==map,int(index)==hover,state.view.grades[index]!=0);
+            Card(index,r,index==map,int(index)==hover,picker_.Enabled(state.view.grades,index));
         }
         EndClip(clip_->GetVPanel());
         if (scroll.Range()) Thumb(scroll.Thumb());
@@ -1085,11 +1091,11 @@ class LobbyPanel final:public vgui::EditablePanel,private InventoryPanel<Invento
         MapImage(map,layout::DetailImage);
         Label(info.x+7,layout::DetailImage.Bottom()+18,192,BallotFace,ballotWhite,art_.Title(map));
         int y=layout::DetailsTextY;
-        for (const auto& line:details_[map]) {
+        for (const auto& line:DetailsFor(map,classic_)) {
             Label(info.x+7,y,info.w-14,BallotFace,ballotWhite,line.data());
             y+=layout::DetailsStep;
         }
-        Button(layout::AcceptMap,L"确认选择",Action::AcceptMap,Idle() && state.view.grades[map]);
+        Button(layout::AcceptMap,L"确认选择",Action::AcceptMap,Idle() && picker_.Enabled(state.view.grades,map));
         Button(layout::CancelMap,L"取消",Action::Back);
     }
     void Combo(Rect r,const wchar_t* value,bool hot,bool enabled=true) {
