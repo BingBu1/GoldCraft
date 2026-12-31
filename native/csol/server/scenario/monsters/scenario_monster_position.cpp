@@ -3,6 +3,7 @@
 #include "scenario_monster_position.h"
 #include "scenario_monster_heading.h"
 #include "../core/scenario_performance.h"
+#include "../core/scenario_lostcity_ramp.h"
 #include "../core/human_kick_damage.h"
 
 #include <bit>
@@ -144,7 +145,16 @@ CSOLMonsterPositionResult CSOL_UpdateOrdinaryMonsterPosition(CSOLMonsterSpawnCal
         {
             const auto expectedRevision = state.follower.Revision() + 1;
             csol::scenario::perf::Add(csol::scenario::perf::Counter::Rebuild);
-            state.follower.Build(call, world, feet, state.destination, climber, climberLadders);
+            Vector start = feet, goal = state.destination;
+            std::span<const CSOLNavBlockedEdge> blocked;
+            if (world.HasLostCityRamp() && !climber && owner->Type()->skill != 7 &&
+                CSOL_AppliesOrdinaryMonsterPhaseRules(*owner->Type()) &&
+                csol::scenario::lostcity::Project(goal, true))
+            {
+                csol::scenario::lostcity::Project(start, false);
+                blocked = csol::scenario::lostcity::UnsafeAscent;
+            }
+            state.follower.Build(call, world, start, goal, climber, climberLadders, true, blocked);
             if (!current() || state.follower.Revision() != expectedRevision) return Result::Cancelled;
         }
         if (state.destination.x != -99999.0f)

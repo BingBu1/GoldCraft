@@ -18,6 +18,7 @@ public:
     // Map owners with immutable compass links and geometry may precompute
     // their ground graph. Ladder links and exclusions are read per query.
     bool InitializeRoutes(std::span<CNavArea* const> areas);
+    bool HasLostCityRamp() const;
     bool HasRouteIndex() const { return bool(m_routes); }
     // Only the map owner may freeze the topology after the last ladder is bound.
     // Moving targets, per-agent restrictions and blocked links remain live.
@@ -38,6 +39,8 @@ public:
     bool SimpleGroundHeight(const Vector& point, float& height, Vector* normal = nullptr) const;
 
 private:
+    friend class CCSOLScenarioNavigation;
+    void BindLostCityRamp();
     int GridX(float x) const;
     int GridY(float y) const;
     struct Grid

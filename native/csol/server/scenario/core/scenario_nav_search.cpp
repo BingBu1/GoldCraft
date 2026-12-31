@@ -100,7 +100,7 @@ struct CCSOLScenarioNavWorld::RouteIndex
     std::vector<Entry> heap;
     unsigned epoch{}, size{};
     std::uint64_t order{};
-    bool outside{};
+    bool outside{}, lostCityRamp{};
     struct Reverse;
     std::unique_ptr<Reverse> reverse;
     bool Excluded(const Node* node, float cost) const;
@@ -481,6 +481,16 @@ bool CCSOLScenarioNavWorld::RouteIndex::Excluded(const Node* node, float cost) c
 {
     return static_cast<double>(cost) +
         reverse->active->labels[node - reverse->base].best > reverse->ceiling;
+}
+
+void CCSOLScenarioNavWorld::BindLostCityRamp()
+{
+    if (m_routes) m_routes->lostCityRamp = true;
+}
+
+bool CCSOLScenarioNavWorld::HasLostCityRamp() const
+{
+    return m_routes && m_routes->lostCityRamp;
 }
 
 bool CCSOLScenarioNavWorld::PrepareSharedRoutes()

@@ -3,6 +3,7 @@
 // with its Half-Life Engine linking exception); storage is local to CSOL.
 #include "precompiled.h"
 #include "scenario_navigation.h"
+#include "scenario_lostcity_ramp.h"
 
 #include <algorithm>
 #include <unordered_map>
@@ -72,6 +73,9 @@ std::shared_ptr<CCSOLScenarioNavigation> CCSOLScenarioNavigation::Load(std::stri
         error.path = path;
         return {};
     }
+    if (actualBspSize && !owner->m_bspSizeMismatch &&
+        csol::scenario::lostcity::Matches(mapName, *actualBspSize, {bytes, static_cast<std::size_t>(length)}))
+        owner->m_world.BindLostCityRamp();
     return owner;
 }
 

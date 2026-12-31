@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/lostcity-ramp.md",
     "docs/scenario-raid.md",
     "tools/raid/blender_props.py",
     "docs/release-20261230-r16b.md",
