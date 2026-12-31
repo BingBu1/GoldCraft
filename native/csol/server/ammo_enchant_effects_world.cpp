@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iterator>
+#include <string_view>
 
 namespace csol::scenario::enchant::fx::world
 {
@@ -648,11 +649,15 @@ void Precache()
     };
     if (!load(Sprites, pending.sprites) || !load(stage_files::SpritePaths, pending.sheets) ||
         !load(stage_files::ModelPaths, pending.pieces)) return;
-    // The beam uses the client strip renderer, outside the follow-up sheet IDs.
-    if (g_engfuncs.pfnGetFileSize && g_engfuncs.pfnGetFileSize(LaserSprite) > 0)
+    // Frost already includes the exact impact sprite. Older clients alone
+    // still consume LaserSprite. Never precache in an attack or frame.
+    static_assert(std::string_view(frozen_smoke::SmokeSprite) == ray::Impact);
+    for (const auto* sprite : {ray::Beam, ray::Muzzle, LaserSprite})
     {
+        const bool found = g_engfuncs.pfnGetFileSize && g_engfuncs.pfnGetFileSize(sprite) > 0;
         if (epoch != token || !sdk.Current()) return;
-        PRECACHE_MODEL(LaserSprite);
+        if (found) PRECACHE_MODEL(sprite);
+        if (epoch != token || !sdk.Current()) return;
     }
     if (epoch != token || !sdk.Current()) return;
     for (int i = 0; i < audio::SampleCount; ++i)

@@ -135,7 +135,7 @@ namespace
 {
 struct ContactLog
 {
-    unsigned opened{}, closed{}, contacts{}, misses{}, skipped{}, rounds{};
+    unsigned opened{}, closed{}, pellets{}, contacts{}, misses{}, skipped{}, rounds{};
     const CSOLAmmoEnchantShot* active{};
 } contacts;
 }
@@ -153,6 +153,11 @@ CSOLAmmoEnchantShot::~CSOLAmmoEnchantShot()
     Check(contacts.active == this);
     contacts.active = previous_;
     ++contacts.closed;
+}
+void CSOLAmmoEnchantShot::Pellet(const Vector&, float, float) const
+{
+    Check(contacts.active == this);
+    ++contacts.pellets;
 }
 void CSOLAmmoEnchantShot::Trace(CBaseEntity* target, float damage, const Vector&, const TraceResult* trace) const
 {
@@ -460,13 +465,13 @@ int main(int argc, char** argv)
             Check(FireShotgunBallistics(targets[1], part, fx, {Current, nullptr, &volley}).status == BallisticsStatus::Fired);
         }
         Check(contacts.opened == 1 && contacts.closed == 0 && contacts.rounds == 2);
-        Check(contacts.contacts == 16 && contacts.misses == 16 && contacts.active == &volley);
+        Check(contacts.pellets == 16 && contacts.contacts == 16 && contacts.misses == 16 && contacts.active == &volley);
     }
     Check(contacts.closed == 1 && !contacts.active);
     reset(); contacts = {}; players = 3;
     Check(FirePistolBallistics(targets[1], baseline, fx, call).status == BallisticsStatus::Fired);
     Check(contacts.opened == 1 && contacts.closed == 1 && contacts.rounds == 1);
-    Check(contacts.skipped == 3 && contacts.contacts == 4 && !contacts.active);
+    Check(!contacts.pellets && contacts.skipped == 3 && contacts.contacts == 4 && !contacts.active);
     // Cancellation at every pellet boundary must suppress the rest of the
     // burst and its final damage apply, restoring the enclosing transaction.
     for (int pellet=1;pellet<=8;++pellet)

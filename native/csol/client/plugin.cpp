@@ -85,6 +85,8 @@
 #include "scenario/core/playerclip.hpp"
 #include "scenario/core/remote_motion.hpp"
 #include <entity_types.h>
+#include <in_buttons.h>
+#include <usercmd.h>
 #include <chrono>
 #include <pm_defs.h>
 #include "../player_collision.hpp"
@@ -616,6 +618,7 @@ static void CreateMove(float frame, usercmd_t* cmd, int active)
     GuestCofCreateMove(cmd, active && !CharacterMenuVisible(), GuestCofAdmitted(CurrentExtendedWeapon().id));
     BuyMenuCreateMove(cmd, active);
     ScenarioMapVoteCreateMove(cmd, active);
+    AmmoEnchantInput(active && cmd && (cmd->buttons & (IN_ATTACK | IN_ATTACK2)));
 }
 static int Redraw(float time, int intermission)
 {

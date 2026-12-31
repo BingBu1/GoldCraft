@@ -1,6 +1,8 @@
 {
   "format": 1,
   "files": [
+    "native/csol/client/scenario/core/death_ray.inl",
+    "docs/2026-12-31_死亡射线弹.md",
     "docs/lostcity-ramp.md",
     "docs/scenario-raid.md",
     "tools/raid/blender_props.py",

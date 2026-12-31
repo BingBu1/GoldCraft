@@ -2,6 +2,8 @@
 #include "../../runtime.hpp"
 #include "../../user_message_chain.hpp"
 #include "particle_effects.hpp"
+#include "death_ray_smoke.hpp"
+#include "death_ray_particles.hpp"
 #include "map_particles.hpp"
 #include "precise_trigonometry.hpp"
 #include "../../../scenario/bosses/teddy_spark_particle.hpp"
@@ -34,12 +36,12 @@ namespace meteor = teddy_meteor;
 namespace bcs = balrog3_particles;
 namespace b7 = balrog7_particles;
 namespace b1 = balrog1_particles;
-using EmitterData = std::variant<spark::Emitter, smoke::Emitter, sliding::Emitter, meteor::Emitter, bcs::Emitter, b7::Emitter, b1::Emitter>;
+using EmitterData = std::variant<spark::Emitter, smoke::Emitter, sliding::Emitter, meteor::Emitter, bcs::Emitter, b7::Emitter, b1::Emitter, ray_particles::Impact>;
 struct SlidingParticle { spark::Particle value; };
 struct BcsParticle { bcs::Particle value; };
 struct B7Particle { b7::Particle value; };
 struct B1Particle { b1::Particle value; };
-using ParticleData = std::variant<std::monostate, spark::Particle, smoke::Particle, SlidingParticle, meteor::Particle, BcsParticle, B7Particle, B1Particle>;
+using ParticleData = std::variant<std::monostate, spark::Particle, smoke::Particle, SlidingParticle, meteor::Particle, BcsParticle, B7Particle, B1Particle, ray_particles::Sprite>;
 struct Slot
 {
     ParticleData particle;
@@ -50,6 +52,7 @@ struct Slot
 };
 particles::TemporaryPool<EmitterData, const model_t*> emitters;
 particles::OrdinaryPool<Slot> particlePool;
+std::array<Slot*, 33> rayMuzzles{};
 particles::Frustum frustum;
 std::array<const model_t*,3> burnSprites{};
 bool burnPrepared{};
@@ -146,6 +149,7 @@ const spark::Particle* SparkValue(const Slot& slot)
     if (const auto* p = std::get_if<BcsParticle>(&slot.particle)) return &p->value;
     if (const auto* p = std::get_if<B7Particle>(&slot.particle)) return &p->value;
     if (const auto* p = std::get_if<B1Particle>(&slot.particle)) return &p->value;
+    if (const auto* p = std::get_if<ray_particles::Sprite>(&slot.particle)) return &p->value;
     const auto* p = std::get_if<SlidingParticle>(&slot.particle);
     return p ? &p->value : nullptr;
 }
@@ -344,6 +348,14 @@ struct EmitHost
         const model_t* model=record.model;
         if (const auto* event = std::get_if<spark::Emitter>(&record.payload))
             particle = spark::Spawn(*event, now, random);
+        else if (const auto* event = std::get_if<ray_particles::Impact>(&record.payload))
+        {
+            nextPvs = Time();
+            CheckGeneration(generation);
+            const float born = Time();
+            CheckGeneration(generation);
+            particle = ray_particles::Spawn(*event, now, born, random);
+        }
         else if (const auto* event = std::get_if<bcs::Emitter>(&record.payload))
         {
             nextPvs = Time();
@@ -495,6 +507,13 @@ struct ParticleHost
             angleVectors(view);
             slot.angles = {view[0], view[1], p->roll};
         }
+        else if (auto* p = std::get_if<ray_particles::Sprite>(&slot.particle))
+        {
+            ray_particles::Tick(*p, snapshot, particlePool.PreviousTime());
+            const particles::Vec3 view{camera()[0], camera()[1], camera()[2]};
+            angleVectors(view);
+            slot.angles = {view[0], view[1], p->value.roll};
+        }
         else if (auto* p = std::get_if<BcsParticle>(&slot.particle))
         {
             bcs::Tick(p->value, snapshot, particlePool.PreviousTime(), particlePool.Gravity(), slot.model->numframes);
@@ -545,7 +564,12 @@ struct ParticleHost
         return std::get<smoke::Particle>(slot.particle).die;
     }
     // Both fixed consumers have extraFlags0:02AD36D0 ->38FC ->01DE2F00 ret0.
-    void Retire(Slot&) const {}
+    void Retire(Slot& slot) const
+    {
+        if (const auto* p = std::get_if<ray_particles::Sprite>(&slot.particle);
+            p && p->shooter && rayMuzzles[p->shooter] == &slot)
+            rayMuzzles[p->shooter] = nullptr;
+    }
     void Draw(const Slot& slot) const
     {
         const float now = Time();
@@ -580,6 +604,7 @@ struct ParticleHost
         const bool bound = tri->SpriteTexture(const_cast<model_t*>(slot.model), frame) != 0;
         CheckGeneration(generation);
         if (!bound) return;
+        ray_particles::SmokeBinding smokeBinding;
         struct Restore
         {
             decltype(tri) api;
@@ -596,6 +621,8 @@ struct ParticleHost
         CheckGeneration(generation);
         tri->CullFace(TRI_NONE);
         CheckGeneration(generation);
+        if (const auto* ray = std::get_if<ray_particles::Sprite>(&slot.particle);
+            ray && !ray->shooter && frame == 0) smokeBinding.Bind(slot.model);
         restore.begun = true;
         tri->Begin(TRI_QUADS);
         CheckGeneration(generation);
@@ -636,6 +663,7 @@ void ResetParticleEffects()
     // establish a new original disconnect or ResetHUD clearing policy.
     ++epoch;
     InitializeMapParticles();
+    rayMuzzles = {};
     particlePool.Clear();
     emitters.ResetVideoRecords();
     burnSprites={};burnPrepared=false;
@@ -652,6 +680,61 @@ void CacheParticleHudTime(float time) { hudTime = time; }
 void CacheParticleClientData(const client_data_s& data)
 {
     clientDataAngles = {data.viewangles[0], data.viewangles[1], data.viewangles[2]};
+}
+void StopDeathRayMuzzle(unsigned actor, float now) noexcept
+{
+    if (!actor || actor >= rayMuzzles.size()) return;
+    auto*& slot = rayMuzzles[actor];
+    if (!slot) return;
+    if (auto* p = std::get_if<ray_particles::Sprite>(&slot->particle); p && p->shooter == actor)
+    {
+        p->value.alpha = 0;
+        p->value.die = now;
+    }
+    slot = nullptr;
+}
+void UpdateDeathRayParticles(unsigned actor, float now, const model_t* muzzle, const model_t* impact,
+    const particles::Vec3& start, const particles::Vec3& end) noexcept
+{
+    if (busy || !actor || actor >= rayMuzzles.size()) return;
+    Operation operation;
+    auto*& slot = rayMuzzles[actor];
+    if (muzzle)
+    {
+        auto* p = slot ? std::get_if<ray_particles::Sprite>(&slot->particle) : nullptr;
+        if (p && p->shooter == actor)
+        {
+            p->value.origin = start;
+            p->value.die = now + scenario::enchant::ray::Life;
+        }
+        else if ((slot = particlePool.Allocate(true)))
+        {
+            *slot = {ray_particles::Muzzle(actor, start, now), muzzle, {0, 0, 1}, now, true};
+            ++emitted;
+        }
+        else ++exhausted;
+    }
+    if (!impact || !(hudTime > 0) || !engine.pfnRandomLong || !engine.pfnRandomFloat) return;
+    // Consumer shares the original 128-record pool. One emitter per player
+    // update, even with 16 pellets. No resource callbacks in the frame loop.
+    struct Cached
+    {
+        const model_t* model;
+        const model_t* LoadSprite(const Record&) const { return model; }
+        const model_t* GetModel(const model_t* value) const { return value; }
+        float HudTime() const { return hudTime; }
+        void Overflow(const Record&) const { ++exhausted; }
+    } host{impact};
+    const auto generation = epoch;
+    Record record;
+    record.total = engine.pfnRandomLong(5, 10);
+    if (generation != epoch) return;
+    record.burst = 1;
+    record.interval = .05f;
+    const float growth = engine.pfnRandomFloat(.8f, 1.5f);
+    if (generation != epoch) return;
+    record.payload = ray_particles::Impact{end, growth, std::rand() % 5 + 1};
+    if (emitters.Add(record, host) == particles::EmitterResult::Complete) ++received;
 }
 void UpdateParticleEmitters()
 {

@@ -769,13 +769,11 @@ struct Demo
         case 24: Bomb(); break;
         case 25:
         {
-            const float phase = Cycle(t * 2.f);
-            const float radius = 2 + 2 * std::min(2, int(t * 2.f));
-            const float alpha = 1 - phase;
-            v.Rect(Muzzle.x, Muzzle.y - radius, 275, radius * 2, main, 184 * alpha);
-            v.Rect(Muzzle.x, Muzzle.y - 1, 275, 2, White, 255 * alpha);
-            v.Star(hit, 13 * alpha, accent);
-            break;
+            // One continuous stroke for the whole catalogue sample.
+            v.Rect(Muzzle.x, Muzzle.y - 1.2f, 275, 2.4f, main, 255);
+            v.Star(Muzzle, 10, main, 225);
+            v.Star(hit, 3 + Cycle(t * 10) * 3, accent, 230);
+            return;
         }
         }
         if (t < .34f)

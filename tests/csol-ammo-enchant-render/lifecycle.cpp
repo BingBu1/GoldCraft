@@ -15,7 +15,7 @@ unsigned assertions{}, cleaned{}, modelReads{}, laserReads{}, laserDraws{};
 float lastStart{}, lastWidth{};
 event_api_t laserEvents{};
 cl_entity_t localView{}, players[33]{};
-model_t models[10]{};
+model_t models[13]{};
 metahook_api_t host{};
 pfnUserMsgHook handler{};
 cvar_t capability{};
@@ -31,8 +31,80 @@ void Send(w::Packet packet)
     auto wire = w::Encode(packet);
     Check(handler(w::Message, int(wire.size), wire.bytes.data()) == 1, "message accepted");
 }
+namespace ray = w::ray;
+efx_api_t rayFx{};
+BEAM beams[150]{};
+unsigned starts{}, pushes{}, pops{}, traced{}, muzzleUpdates{}, muzzleStops{}, modelQueries{};
+int followed{}, staged{};
+float seconds{10}, yaw{};
+bool absent{};
+void Ray(const ray::Volley& volley)
+{
+    auto payload = ray::Encode(volley);
+    Check(handler(w::Message, int(payload.size), payload.bytes.data()) == 1, "volley accepted");
+}
+
+void SetupRay()
+{
+    auto sprite = [](int id, const char* name, int frames)
+    {
+        auto& model = models[id];
+        model.type = mod_sprite;
+        model.numframes = frames;
+        std::strcpy(model.name, name);
+    };
+    sprite(10, ray::Beam, 5);
+    sprite(11, ray::Muzzle, 2);
+    sprite(12, ray::Impact, 12);
+    engine.GetClientTime = [] { return seconds; };
+    engine.pEfxAPI = &rayFx;
+    engine.GetViewAngles = [](float* a) { a[0] = a[2] = 0; a[1] = yaw; };
+    engine.pfnAngleVectors = [](const float* a, float* f, float* r, float* u) {
+        f[0] = a[1] ? 0.f : 1.f;
+        f[1] = a[1] ? 1.f : 0.f;
+        f[2] = 0.f;
+        r[0] = f[1]; r[1] = -f[0]; r[2] = u[0] = u[1] = 0;
+        u[2] = 1;
+    };
+    rayFx.R_BeamPoints = [](float*, float*, int model, float life, float width, float amplitude,
+        float brightness, float speed, int start, float fps, float red, float green, float blue)
+    {
+        Check(model == 10 && life == .15f && (width == 1.2f || width == .6f) && !amplitude &&
+            brightness == 1 && speed == 5 && !start && fps == 10 &&
+            red == .72f && green == 1 && blue == .11f, "sfpistol, not material tint");
+        Check(starts < std::size(beams), "bounded engine leases");
+        auto* p = &beams[starts++];
+        p->modelIndex = model;
+        return p;
+    };
+    laserEvents.EV_SetUpPlayerPrediction = [](int predict, int local) {
+        Check(!predict && local == 1 && !staged, "prediction flags");
+        staged = 1;
+    };
+    laserEvents.EV_PushPMStates = [] { Check(staged++ == 1, "PM push"); ++pushes; };
+    laserEvents.EV_SetSolidPlayers = [](int player) {
+        Check(staged++ == 2 && (player == 0 || player == 31), "solid owner index");
+        followed = player + 1;
+    };
+    laserEvents.EV_SetTraceHull = [](int hull) { Check(staged++ == 3 && hull == 2, "trace hull"); };
+    laserEvents.EV_PlayerTrace = [](float* from, float* to, int flags, int ignore, pmtrace_t* hit) {
+        Check(staged == 4 && flags == 2 && ignore == -1, "ordered line trace");
+        float d2 = 0;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const float delta = to[axis] - from[axis];
+            d2 += delta * delta;
+            hit->endpos[axis] = from[axis] + delta * .125f;
+        }
+        Check(std::fabs(std::sqrt(d2) - 8192) < .005f, "8192 ray range");
+        ++traced;
+    };
+    laserEvents.EV_PopPMStates = [] { Check(staged == 4, "PM pop"); staged = 0; ++pops; };
+}
+
 void Setup()
 {
+    SetupRay();
     api = &host;
     host.GetPluginModuleHandleByBaseFileName = [](const char* name)
         { return !std::strcmp(name,"Renderer_AVX2") ? plugin : nullptr; };
@@ -45,13 +117,13 @@ void Setup()
     engine.pfnGetCvarPointer = [](const char*) -> cvar_t* { return nullptr; };
     engine.pfnRegisterVariable = [](const char* name, const char* text, int flags)
     {
-        Check((!std::strcmp(name, "_gc_ench") || !std::strcmp(name, "_gc_lsr")) && !std::strcmp(text, "1") && flags == FCVAR_USERINFO,
+        Check((!std::strcmp(name, "_gc_ench") || !std::strcmp(name, "_gc_lsr") || !std::strcmp(name, "_gc_ray")) && !std::strcmp(text, "1") && flags == FCVAR_USERINFO,
             "version capability");
         capability.flags = flags;
         return &capability;
     };
     engine.Cvar_SetValue = [](const char* key, float value)
-        { Check((!std::strcmp(key, "_gc_ench") || !std::strcmp(key, "_gc_lsr")) && value == 1, "capability set"); };
+        { Check((!std::strcmp(key, "_gc_ench") || !std::strcmp(key, "_gc_lsr") || !std::strcmp(key, "_gc_ray")) && value == 1, "capability set"); };
     engine.GetLocalPlayer = [] { return players + 1; };
     engine.GetViewModel = [] { return &localView; };
     engine.GetEntityByIndex = [](int id)
@@ -79,13 +151,17 @@ void Setup()
     std::strcpy(models[9].name, w::LaserSprite);
     engine.pEventAPI = &laserEvents;
     laserEvents.EV_FindModelIndex = [](const char* name) {
+        ++modelQueries;
+        if (!std::strcmp(name, ray::Beam)) return absent ? 0 : 10;
+        if (!std::strcmp(name, ray::Muzzle)) return 11;
+        if (!std::strcmp(name, ray::Impact)) return 12;
         Check(!std::strcmp(name, w::LaserSprite), "laser precache lookup");
         ++laserReads;
         return 9;
     };
     engine.hudGetModelByIndex = [](int index) {
-        Check(index == 9, "server sprite index");
-        return &models[9];
+        Check(index >= 9 && index <= 12, "server sprite index");
+        return &models[index];
     };
 }
 struct CueRecord
@@ -428,10 +504,236 @@ void Previews(clientdata_t state, const w::Packet& self, const w::Packet& peer, 
     actual();
 }
 
+void DeathRay(clientdata_t data, w::Packet self)
+{
+    using namespace csol::client;
+    auto frame = [] { seconds += 1.f / 64; AmmoEnchantFrame(); };
+    self.active = self.player = 1;
+    self.viewmodel = 2;
+    self.weaponmodel = 3;
+    self.slots[0] = {25, 4, 1};
+    auto peer = self;
+    peer.kind = w::Kind::Peer;
+    peer.player = 32;
+    data.health = 100;
+    data.m_iId = 28;
+    data.viewmodel = 2;
+    data.deadflag = data.iuser1 = data.iuser2 = 0;
+    ReadLocalAmmoEnchant(&data);
+    Send(self);
+    Send(peer);
+    localView.attachment[0][0] = 10;
+    AmmoEnchantInput(true);
+    frame();
+    Check(!starts && !death_ray::active, "holding without firing gives no beam");
+    const auto resources = modelQueries;
+    w::Packet style{w::Kind::Style};
+    style.id = 25;
+    style.style = {0xFF405C, 0xFFF4DA, 1.72f, 12};
+    Send(style);
+    Check(cache.styles[25] == style.style, "R16d red material loaded");
+    Ray({1, 1});
+    for (int i = 0; i < 120; ++i)
+    {
+        if (i == 60) { yaw = 90; localView.attachment[0][0] = 16; }
+        if (i && !(i & 1))
+        {
+            ray::Volley next{1, 1};
+            next.refresh = true;
+            Ray(next);
+        }
+        frame();
+        const auto& main = beams[0];
+        Check(starts == 1 && main.die == seconds + .15f && main.width == 1.2f &&
+            main.brightness == 1 && !main.flags, "held ray does not fade or multiply");
+        Check(main.source[0] == (i >= 60 ? 16 : 10) && main.target[i >= 60] == 1024 &&
+            main.delta[0] == main.target[0] - main.source[0], "aim and muzzle track in both axes");
+    }
+    Check(resources == modelQueries && muzzleUpdates == 120 && traced == 120 && pushes == pops &&
+        !ammoEnchantVisible, "one particle pair per frame with glint off and no resource loads");
+    AmmoEnchantInput(false);
+    frame();
+    Check(beams[0].die == seconds && muzzleStops && starts == 1, "local release immediately retires lease");
+    Ray({1});
+    ray::Volley late{1, 9};
+    late.refresh = true;
+    Ray(late);
+    AmmoEnchantInput(true);
+    frame();
+    Check(starts == 1 && !death_ray::active && death_ray::rejectedRefresh, "late spread cannot resurrect ray");
+
+    style.style = {0x1020FE, 0xABCDEF, 1.f, 2};
+    Send(style);
+    Check(cache.styles[25] == style.style, "explicit custom material loaded");
+    yaw = 0;
+    ray::Volley spread{1, 16, 14417};
+    for (int i = 0; i < 16; ++i)
+        spread.pellets[i] = {ray::Offset((i - 8) * .01f), ray::Offset((i - 5) * .01f), ray::Depth(128)};
+    const unsigned shots = traced, flashes = muzzleUpdates;
+    Ray(spread);
+    frame();
+    const auto& tracked = death_ray::actors[1];
+    Check(tracked.used == 48 && starts == 49 && traced == shots + 48 &&
+        muzzleUpdates == flashes + 1, "16 physical pellets, 32 branches, one muzzle");
+    const auto& first = *tracked.beams[0].effect;
+    const auto& last = *tracked.beams[15].effect;
+    const auto& left = *tracked.beams[16].effect;
+    const auto& right = *tracked.beams[17].effect;
+    const auto* retained = tracked.beams[5].effect;
+    const auto* trimmed = tracked.beams[6].effect;
+    std::printf("volley starts=%u traces=%u particles=%u widths=%.2f/%.2f mainY=%.2f/%.2f forkY=%.2f/%.2f\n",
+        starts, traced - shots, muzzleUpdates - flashes, first.width, left.width,
+        first.target[1], last.target[1], left.target[1], right.target[1]);
+    Check(first.width == 1.2f && left.width == .6f, "main and fork width");
+    Check(first.target[1] > 0 && last.target[1] < 0, "physical pellet directions");
+    Check(left.target[1] != right.target[1], "fork directions");
+    frame();
+    Check(starts == 49 && muzzleUpdates == flashes + 2, "pump delay keeps all pellets");
+    late.count = 6;
+    Ray(late);
+    frame();
+    Check(starts == 49 && retained->die > seconds && trimmed->die == seconds && beams[48].die == seconds,
+        "smaller volley removes obsolete forks");
+    // If the engine reuses a slot, a stop may not reclaim the other effect.
+    beams[1].modelIndex = 6;
+    beams[1].die = seconds + 3;
+    Ray({1});
+    Check(beams[1].die == seconds + 3 && beams[2].die == seconds, "foreign engine lease untouched");
+    Ray({1, 1});
+    frame();
+    auto other = data;
+    other.m_iId = 7;
+    ReadLocalAmmoEnchant(&other);
+    Check(!death_ray::active && beams[49].die == seconds, "local weapon switch");
+    ReadLocalAmmoEnchant(&data);
+    Ray({1, 1});
+    frame();
+    ReadLocalAmmoEnchant(nullptr);
+    Check(!death_ray::active && beams[50].die == seconds, "death and missing data clear");
+    ReadLocalAmmoEnchant(&data);
+    Ray({1, 1});
+    Ray({1});
+    frame();
+    Check(!death_ray::active && beams[51].die == seconds + .15f, "last round visible once");
+    const unsigned tapped = starts;
+    frame();
+    Check(starts == tapped, "short tap cannot loop");
+    AmmoEnchantInput(false);
+    players[32].attachment[0][0] = 31;
+    Ray({32, 1});
+    frame();
+    Check(followed == 32 && beams[52].source[0] == 31 && beams[52].target[2] == 16,
+        "remote player uses own muzzle and eye height");
+    other = data;
+    other.iuser1 = 4;
+    other.iuser2 = 32;
+    ReadLocalAmmoEnchant(&other);
+    frame();
+    Check(starts == 53 && beams[52].source[0] == 16 && beams[52].target[2] == 0,
+        "observer uses view model independently of local buttons");
+    w::Packet clear{w::Kind::Peer};
+    clear.player = 32;
+    Send(clear);
+    Check(!death_ray::active && beams[52].die == seconds, "peer leave");
+    ReadLocalAmmoEnchant(&data);
+    AmmoEnchantInput(true);
+    Ray({1, 1});
+    frame();
+    const auto old = starts;
+    Check(old == 54, "fresh shot before reset");
+    Send({w::Kind::Reset, true, false});
+    Check(!death_ray::active && beams[old - 1].die == seconds, "protocol reset stops");
+    absent = true;
+    Send(self);
+    Ray({1, 1});
+    frame();
+    frame();
+    Check(starts == old, "missing smoke sprite does not use legacy asset");
+    absent = false;
+    AmmoEnchantVideoInit();
+    Check(!death_ray::active && !death_ray::assets.beam, "video reset forgets resources");
+    frame();
+    Check(starts == old && death_ray::assets.beam == 10 && pushes == pops, "fresh resource lookup");
+    std::printf("ray beams=%u traces=%u particles=%u pushed=%u popped=%u\n",
+        starts, traced, muzzleUpdates, pushes, pops);
+}
+
+void RaySmokeMask()
+{
+    using namespace ray_particles;
+    constexpr int side = 128;
+    constexpr GLuint white = 0x00ffffff;
+    std::vector<GLuint> rgba(side * side);
+    for (unsigned i = 0; i < rgba.size(); ++i) rgba[i] = white | ((i & 255u) << 24);
+    GLuint original{};
+    glCreateTextures(GL_TEXTURE_2D, 1, &original);
+    glTextureStorage2D(original, 1, GL_RGBA8, side, side);
+    glTextureSubImage2D(original, 0, 0, 0, side, side, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    EngineSpriteFrame frame{side, side, 0, 0, 0, 0, int(original)};
+    EngineSprite sprite{};
+    sprite.frames = 12;
+    sprite.frame[0].frame = &frame;
+    model_t model{};
+    model.type = mod_sprite;
+    model.cache.data = &sprite;
+    GLuint transfer{};
+    glGenBuffers(1, &transfer);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, transfer);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, transfer);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 207);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 157);
+    glBindTextureUnit(0, original);
+    glActiveTexture(GL_TEXTURE1);
+    smokeMask.Prepare(&model);
+    const auto masked = smokeMask.texture;
+    Check(masked && masked != original && glIsTexture(masked), "impact receives an independent mask");
+    GLint state{};
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &state);
+    Check(GLuint(state) == transfer, "smoke restores pack PBO");
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &state);
+    Check(GLuint(state) == transfer, "smoke restores unpack PBO");
+    glGetIntegerv(GL_PACK_ROW_LENGTH, &state);
+    Check(state == 207, "smoke restores pack rows");
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &state);
+    Check(state == 157, "smoke restores unpack rows");
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glDeleteBuffers(1, &transfer);
+    std::vector<GLuint> result(rgba.size());
+    glGetTextureImage(masked, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(result.size() * 4), result.data());
+    for (unsigned i = 0; i < result.size(); ++i)
+        Check(result[i] == (i % 256 < 64 ? 0 : rgba[i]), "alpha threshold rejects white transparent RGB");
+    glGetTextureImage(original, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(result.size() * 4), result.data());
+    Check(result == rgba, "other users keep all original sprite channels");
+    auto bound = [] {
+        GLint texture{};
+        glGetIntegeri_v(GL_TEXTURE_BINDING_2D, 0, &texture);
+        return GLuint(texture);
+    };
+    smokeMask.Prepare(&model);
+    Check(smokeMask.texture == masked && bound() == original, "same-map reset reuses smoke upload");
+    {
+        SmokeBinding scope;
+        scope.Bind(models + 11);
+        Check(bound() == original && !smokeMask.draws, "wrong owner never changes the binding");
+        scope.Bind(&model);
+        Check(bound() == masked && smokeMask.draws == 1, "only the impact quad sees masked RGB");
+    }
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &state);
+    Check(bound() == original && state == GL_TEXTURE1, "impact restores engine binding and active unit");
+    AmmoEnchantVideoInit();
+    Check(!smokeMask.texture && !glIsTexture(masked) && glIsTexture(original),
+        "video reset deletes only the private smoke texture");
+    glActiveTexture(GL_TEXTURE0);
+    glDeleteTextures(1, &original);
+    Check(glGetError() == GL_NO_ERROR, "smoke mask GL state clean");
+}
+
 void Run(GLFWwindow* first, GLFWwindow* second)
 {
     Setup();
     InitializeAmmoEnchant();
+    RaySmokeMask();
     Check(handler && renderer && renderer->MapGeneration() == 0, "actual DLL factory and callback ABI");
     Check(!handler(w::Message, 0, nullptr), "malformed ignored");
     clientdata_t state{};
@@ -586,6 +888,7 @@ void Run(GLFWwindow* first, GLFWwindow* second)
     cleanse.tip = w::Cleanse;
     Send(cleanse);
     Check(cleaned == 1, "cleanse event");
+    DeathRay(state, self);
     Send({w::Kind::Reset, false, false});
     Check(!AmmoEnchantHud().active && !ammoEnchantVisible && !enchantPrediction.weapon, "disable reset");
     ResetAmmoEnchant();
@@ -608,6 +911,14 @@ namespace csol::client
 metahook_api_t* api{};
 cl_enginefunc_t engine{};
 engine_studio_api_t studio{};
+ref_params_t view{};
+void UpdateDeathRayParticles(unsigned actor, float, const model_t* muzzle, const model_t* impact,
+    const std::array<float,3>&, const std::array<float,3>&) noexcept
+{
+    Check(actor == unsigned(followed) && muzzle == models + 11 && impact == models + 12, "particle models and owner");
+    ++muzzleUpdates;
+}
+void StopDeathRayMuzzle(unsigned, float) noexcept { ++muzzleStops; }
 bool EnsureGraphics() { return true; }
 void SynchronizeSession() {}
 void ClearSirenShockImpact() { ++cleaned; }

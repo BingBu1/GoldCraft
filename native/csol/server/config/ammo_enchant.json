@@ -808,8 +808,8 @@
       "enabled": true,
       "pack": 2,
       "style": {
-        "primary": "#FF405C",
-        "secondary": "#FFF4DA",
+        "primary": "#B8FF1C",
+        "secondary": "#B9FA1E",
         "speed": 1.72,
         "pulse": 12
       },

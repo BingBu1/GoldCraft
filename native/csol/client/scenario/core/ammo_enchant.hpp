@@ -33,6 +33,7 @@ void AmmoEnchantVideoInit() noexcept;
 void ResetAmmoEnchant() noexcept;
 void ShutdownAmmoEnchant() noexcept;
 void AmmoEnchantFrame() noexcept;
+void AmmoEnchantInput(bool pressing) noexcept;
 void ReadLocalAmmoEnchant(const clientdata_s* data) noexcept;
 void AmmoEnchantDiagnostics(std::ostream& out);
 

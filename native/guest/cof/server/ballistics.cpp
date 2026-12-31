@@ -184,6 +184,8 @@ BallisticsResult FireOriginalBallistics(CBaseEntity& shooter, const PistolBallis
             shot.source.z + direction.z * Distance
         };
         result = {horizontal, vertical, 0};
+        if constexpr (Pellets > 1)
+            enchantShot.Pellet(direction, horizontal, vertical);
         TraceResult trace{};
         UTIL_TraceLine(shot.source, end, dont_ignore_monsters, shooterEdict, &trace);
         if (!Current(call, owner)) return {BallisticsStatus::Cancelled, result};

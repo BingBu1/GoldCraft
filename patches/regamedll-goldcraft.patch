@@ -434,7 +434,15 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  	ClearMultiDamage();
  	gMultiDamage.type = (DMG_BULLET | DMG_NEVERGIB);
  
-@@ -1101,7 +1163,8 @@
+@@ -1057,6 +1119,7 @@
+ 		Vector vecDir, vecEnd;
+ 
+ 		vecDir = vecDirShooting + x * vecSpread.x * vecRight + y * vecSpread.y * vecUp;
++		if (cShots > 1) enchantShot.Pellet(vecDir, x * vecSpread.x, y * vecSpread.y);
+ 		vecEnd = vecSrc + vecDir * flDistance;
+ 
+ #ifdef REGAMEDLL_ADD
+@@ -1101,7 +1164,8 @@
  
  			if (iDamage)
  			{
@@ -444,7 +452,7 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  				TEXTURETYPE_PlaySound(&tr, vecSrc, vecEnd, iBulletType);
  				DecalGunshot(&tr, iBulletType, false, pev, false);
  			}
-@@ -1112,27 +1175,33 @@
+@@ -1112,27 +1176,33 @@
  				switch (iBulletType)
  				{
  				case BULLET_PLAYER_MP5:
@@ -484,7 +492,7 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  
  					if (!tracer)
  					{
-@@ -1142,7 +1211,7 @@
+@@ -1142,7 +1212,7 @@
  					break;
  				case BULLET_NONE:
  					flDamage = 50;
@@ -493,7 +501,7 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  					TEXTURETYPE_PlaySound(&tr, vecSrc, vecEnd, iBulletType);
  
  					// only decal glass
-@@ -1152,13 +1221,16 @@
+@@ -1152,13 +1222,16 @@
  					}
  					break;
  				default:
@@ -511,7 +519,7 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  		UTIL_BubbleTrail(vecSrc, tr.vecEndPos, int((flDistance * tr.flFraction) / 64));
  	}
  
-@@ -1184,6 +1256,8 @@
+@@ -1184,6 +1257,8 @@
  		pevAttacker = pev;
  	}
  
@@ -520,7 +528,15 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  	ClearMultiDamage();
  	gMultiDamage.type = (DMG_BULLET | DMG_NEVERGIB);
  
-@@ -1245,10 +1319,13 @@
+@@ -1203,6 +1278,7 @@
+ 		Vector vecDir, vecEnd;
+ 
+ 		vecDir = vecDirShooting + x * vecSpread.x * vecRight + y * vecSpread.y * vecUp;
++		if (cShots > 1) enchantShot.Pellet(vecDir, x * vecSpread.x, y * vecSpread.y);
+ 		vecEnd = vecSrc + vecDir * flDistance;
+ 
+ #ifdef REGAMEDLL_ADD
+@@ -1245,10 +1321,13 @@
  		{
  			CBaseEntity *pEntity = CBaseEntity::Instance(tr.pHit);
  			float flDamage = ((1 - tr.flFraction) * iDamage);
@@ -535,7 +551,7 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  		UTIL_BubbleTrail(vecSrc, tr.vecEndPos, int((flDistance * tr.flFraction) / 64));
  	}
  
-@@ -1257,7 +1334,7 @@
+@@ -1257,7 +1336,7 @@
  
  bool EXT_FUNC IsPenetrableEntity_default(Vector &vecSrc, Vector &vecEnd, entvars_t *pevAttacker, edict_t *pHit)
  {
@@ -544,7 +560,7 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  }
  
  
-@@ -1360,6 +1437,8 @@
+@@ -1360,6 +1439,8 @@
  
  	float flDamageModifier = 0.5;
  
@@ -553,7 +569,7 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  	int iStartPenetration = iPenetration;
  	while (iPenetration != 0)
  	{
-@@ -1441,6 +1520,7 @@
+@@ -1441,6 +1522,7 @@
  			if (!bIsPenatrable)
  				iPenetration = 0;
  
@@ -561,7 +577,7 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  			if (tr.iHitgroup == HITGROUP_SHIELD)
  			{
  				// stop on shield hit
-@@ -1465,11 +1545,14 @@
+@@ -1465,11 +1547,14 @@
  			vecEnd = vecSrc + (vecDir * flDistance);
  
  			pEntity->SetDmgPenetrationLevel(iStartPenetration - iPenetrationCur);
@@ -577,7 +593,7 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  
  		ApplyMultiDamage(pev, pevAttacker);
  	}
-@@ -1611,11 +1694,17 @@
+@@ -1611,11 +1696,17 @@
  
  void OnGameShutdown()
  {
@@ -595,7 +611,7 @@ diff --git a/regamedll/dlls/cbase.cpp b/regamedll/dlls/cbase.cpp
  	CBaseEntity *pEntity = GET_PRIVATE<CBaseEntity>(pEnt);
  	if (!pEntity)
  		return;
-@@ -1624,21 +1713,40 @@
+@@ -1624,21 +1715,40 @@
  	// FIXED: Ensure this item will be removed from the owner player's inventory 'm_rgpPlayerItems[]'
  	// to avoid dangling pointers
  	CBasePlayerItem *pItem = dynamic_cast<CBasePlayerItem *>(pEntity);

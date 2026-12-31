@@ -790,7 +790,10 @@ bool FreeReload(CBasePlayer& p,const CBasePlayerWeapon& weapon)
 void ReloadStarted(CBasePlayer& p,const CBasePlayerWeapon& weapon)
 {
     const auto src=sdk::Capture(p,&weapon);
-    if (src.slot) battle::ReloadStart(src);
+    if (!src.slot) return;
+    battle::ReloadStart(src);
+    // The CoF 870 uses its own reload stage and keeps both SDK flags clear.
+    if (src.slot.id==battle::LaserRound) Host::StopDeathRay(p,weapon);
 }
 void Reloaded(CBasePlayer& p,CBasePlayerWeapon& weapon)
 {
@@ -823,6 +826,13 @@ enchantFx::Projectile CSOLAmmoEnchantShot::Capture() const
 const CSOLAmmoEnchantShot* CSOLAmmoEnchantShot::Current()
 {
     return enchantFx::Effects::Current()?enchantFx::sdk::current:nullptr;
+}
+void CSOLAmmoEnchantShot::Pellet(const Vector& direction,float horizontal,float vertical) const
+{
+    if (!state_) return;
+    auto* shot=enchantFx::Effects::Current();
+    if (shot && shot==state_)
+        enchantFx::battle::Pellet(*shot,enchantFx::sdk::P(direction),horizontal,vertical);
 }
 void CSOLAmmoEnchantShot::Trace(CBaseEntity* target,float raw,const Vector& direction,const TraceResult* tr) const
 {

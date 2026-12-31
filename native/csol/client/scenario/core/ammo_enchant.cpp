@@ -3,6 +3,13 @@
 #include "../../camera.hpp"
 #include "../../weapons/beamgun.hpp"
 #include <event_api.h>
+#include <pmtrace.h>
+#include <r_efx.h>
+#include <beamdef.h>
+#include <cmath>
+#include "../../../scenario/custom/death_ray.hpp"
+#include "particle_effects.hpp"
+#include "death_ray_smoke.hpp"
 #include "../../resource_refresh.hpp"
 #include "../../weapons/enchant_prediction.hpp"
 #include "enchant_cache.hpp"
@@ -73,6 +80,8 @@ bool attempted{};
 model_t* laserSprite{};
 bool laserChecked{};
 
+#include "death_ray.inl"
+
 void PrepareLaser() noexcept
 {
     if (laserChecked || !engine.pEventAPI || !engine.pEventAPI->EV_FindModelIndex ||
@@ -80,6 +89,7 @@ void PrepareLaser() noexcept
     const auto* world = engine.GetEntityByIndex(0);
     if (!world || !world->model) return;
     laserChecked = true;
+    death_ray::Prepare();
     const int index = engine.pEventAPI->EV_FindModelIndex(wire::LaserSprite);
     auto* model = index > 0 ? engine.hudGetModelByIndex(index) : nullptr;
     if (model && model->type == mod_sprite && model->numframes == 20 &&
@@ -112,8 +122,9 @@ void ReceiveLaser(const wire::Packet& ray) noexcept
     QueueLaserBeam(laserSprite, start, end, ray.width * .25f, own || cache.owner == ray.player);
 }
 
-void ClearLaser() noexcept
+void ClearLaser(bool retire = false) noexcept
 {
+    death_ray::Clear(retire);
     laserSprite = nullptr;
     laserChecked = false;
     ResetLaserBeams();
@@ -188,6 +199,19 @@ void UpdatePrediction() noexcept
 
 int Receive(const char*, int size, void* payload)
 {
+    if (payload && size > 0 && *static_cast<const std::byte*>(payload) == wire::ray::Message)
+    {
+        wire::ray::Volley volley;
+        if (!wire::ray::Decode({static_cast<const std::byte*>(payload), std::size_t(size)}, volley))
+        {
+            ++counts.rejects;
+            return 0;
+        }
+        SynchronizeSession();
+        ++counts.messages;
+        death_ray::Receive(volley);
+        return 1;
+    }
     wire::Packet packet;
     if (!payload || size <= 0 || !wire::Decode({static_cast<const std::byte*>(payload),
         static_cast<std::size_t>(size)}, packet))
@@ -204,7 +228,7 @@ int Receive(const char*, int size, void* payload)
     }
     if (packet.kind == wire::Kind::Reset)
     {
-        ClearLaser();
+        ClearLaser(true);
         Visible(false);
         draws = {};
         audition = {};
@@ -225,6 +249,15 @@ int Receive(const char*, int size, void* payload)
         }
         return 1;
     }
+    if ((packet.kind == wire::Kind::Peer || packet.kind == wire::Kind::Self) &&
+        (death_ray::active & death_ray::Bit(packet.player)))
+    {
+        const auto& previous = cache.players[packet.player];
+        if (!packet.active || packet.slots[packet.active - 1].id != wire::LaserId ||
+            (previous.active && (previous.active != packet.active || previous.viewmodel != packet.viewmodel ||
+                previous.weaponmodel != packet.weaponmodel)))
+            death_ray::End(packet.player);
+    }
     cache.Apply(packet);
     if (cache.enabled && packet.kind == wire::Kind::Tip && packet.tip == wire::Cleanse)
         ClearSirenShockImpact();
@@ -239,7 +272,7 @@ void InitializeAmmoEnchant() noexcept
     if (!engine.pfnHookUserMsg || !engine.pfnRegisterVariable ||
         !engine.pfnGetCvarPointer || !engine.Cvar_SetValue) return;
     engine.pfnHookUserMsg(wire::Message, Receive);
-    for (const char* name : {wire::Capability, wire::LaserCapability})
+    for (const char* name : {wire::Capability, wire::LaserCapability, wire::ray::Capability})
     {
         auto* key = engine.pfnGetCvarPointer(name);
         if (!key) key = engine.pfnRegisterVariable(name, "1", FCVAR_USERINFO);
@@ -289,13 +322,24 @@ void ShutdownAmmoEnchant() noexcept
     renderer = nullptr;
 }
 
+void AmmoEnchantInput(bool pressing) noexcept
+{
+    death_ray::pressing = pressing;
+    death_ray::inputKnown = true;
+}
+
 void ReadLocalAmmoEnchant(const clientdata_t* data) noexcept
 {
+    const int previous = cache.observing ? 0 : cache.owner;
+    const int model = cache.viewmodel, weapon = cache.weapon;
     const auto* local = engine.GetLocalPlayer ? engine.GetLocalPlayer() : nullptr;
     if (data && !data->deadflag)
         cache.Observe(local ? local->index : 0, data->iuser1, data->iuser2,
             data->health, data->viewmodel, data->m_iId);
     else cache.Observe(0, 0, 0, 0, 0, 0);
+    if (previous && (previous != cache.owner || cache.observing ||
+        model != cache.viewmodel || weapon != cache.weapon))
+        death_ray::End(previous);
     if (audition.id)
     {
         if (!cache.owner || cache.observing) audition = {};
@@ -308,6 +352,7 @@ void AmmoEnchantFrame() noexcept
 {
     if (!cache.enabled) return;
     PrepareLaser();
+    death_ray::Frame();
     const auto now = Clock::now();
     const float dt = lastFrame == Clock::time_point{} ? 0.f : std::chrono::duration<float>(now - lastFrame).count();
     lastFrame = now;
@@ -462,6 +507,10 @@ void AmmoEnchantDiagnostics(std::ostream& out)
         out << previewSoundsById[i];
     }
     out << " sampleMask=" << previewSampleMask << '\n';
+    out << "deathRay active=" << std::popcount(death_ray::active) << " created=" << death_ray::created
+        << " traces=" << death_ray::traces << " late=" << death_ray::rejectedRefresh
+        << " smokeMask=" << bool(ray_particles::smokeMask.texture)
+        << " smokeDraws=" << ray_particles::smokeMask.draws << '\n';
     out << "ammoEnchant enabled=" << cache.enabled << " glint=" << cache.glint
         << " renderer=" << bool(renderer) << " ready=" << ammoEnchantVisible
         << " owner=" << cache.owner << " observing=" << cache.observing << " active=" << state.active

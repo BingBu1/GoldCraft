@@ -6,6 +6,11 @@
 #include "native/csol/server/scenario/core/scenario_breakable.h"
 #include <tuple>
 #include "native/csol/server/ammo_enchant_effects.h"
+#include "native/csol/server/ammo_enchant_weapon.h"
+#include "native/csol/server/weapons/balrog_ballistics.h"
+#include "native/csol/server/weapons/skull_ballistics.h"
+#include "native/csol/server/weapons/skull3_ballistics.h"
+#include "native/guest/cof/server/ballistics.hpp"
 #include "native/csol/server/weapons/weapon_slots.h"
 #include "native/csol/server/ammo_enchant_state.hpp"
 #include "native/csol/server/scenario/core/scenario_enchant_drops.h"
@@ -317,36 +322,78 @@ struct MessageLog
 {
     struct Entry { int to; ench::Packet packet; };
     static inline std::vector<Entry> traffic;
-    static inline ench::Payload bytes;
-    static inline int recipient{};
+    struct Ray { int to; ench::ray::Volley volley; bool reliable; };
+    static inline std::vector<Ray> rays;
+    static inline ench::ray::Payload bytes;
+    static inline int recipient{}, mode{}, legacy{}, starts{}, stops{}, updates{};
+    static inline bool reliable{};
+    static inline unsigned parameters{};
     decltype(g_engfuncs.pfnMessageBegin) begin = g_engfuncs.pfnMessageBegin;
     decltype(g_engfuncs.pfnMessageEnd) end = g_engfuncs.pfnMessageEnd;
     decltype(g_engfuncs.pfnWriteByte) write = g_engfuncs.pfnWriteByte;
+    decltype(g_engfuncs.pfnWriteLong) writeLong = g_engfuncs.pfnWriteLong;
     decltype(g_engfuncs.pfnInfoKeyValue) info = g_engfuncs.pfnInfoKeyValue;
     MessageLog()
     {
         traffic.clear();
+        rays.clear();
+        mode = legacy = starts = stops = updates = 0;
         g_engfuncs.pfnInfoKeyValue = [](char*,const char* key) -> char* {
-            return const_cast<char*>(!std::strcmp(key,ench::Capability) ? "1" : "");
+            return const_cast<char*>(!std::strcmp(key,ench::Capability) ||
+                (mode && !std::strcmp(key,ench::LaserCapability)) ||
+                (mode == 2 && !std::strcmp(key,ench::ray::Capability)) ? "1" : "");
         };
         g_engfuncs.pfnMessageBegin = [](int dest,int id,const float*,edict_t* target) {
             Require(!recipient, "no nested enchant message");
             if (id != Engine::self->messages.at(ench::Message)) return;
-            Require(dest==MSG_ONE && target && (Engine::Index(target)==1 || Engine::Index(target)==2),
+            reliable = dest == MSG_ONE;
+            Require((reliable || dest==MSG_ONE_UNRELIABLE) && target && (Engine::Index(target)==1 || Engine::Index(target)==2),
                 "only two negotiated players receive packets");
             recipient = Engine::Index(target);
             bytes = {};
+            parameters = 0;
         };
         g_engfuncs.pfnWriteByte = [](int b) {
             if (!recipient) return;
             Require(b>=0 && b<=255 && bytes.size<bytes.bytes.size(), "bounded user message");
+            ++parameters;
             bytes.bytes[bytes.size++] = std::byte(b);
+        };
+        g_engfuncs.pfnWriteLong = [](int value) {
+            if (!recipient) return;
+            Require(bytes.size >= 3 && bytes.bytes[0] == ench::ray::Message &&
+                bytes.size + 4 <= bytes.bytes.size(), "long writes only in ray payload");
+            ++parameters;
+            for (unsigned shift = 0; shift < 32; shift += 8)
+                bytes.bytes[bytes.size++] = std::byte((static_cast<unsigned>(value) >> shift) & 255);
         };
         g_engfuncs.pfnMessageEnd = [] {
             if (!recipient) return;
-            ench::Packet packet;
-            Require(ench::Decode(bytes.Data(),packet), "decoder accepts real wire payload");
-            traffic.push_back({recipient,packet});
+            if (bytes.size && bytes.bytes[0] == ench::ray::Message)
+            {
+                ench::ray::Volley volley;
+                Require(ench::ray::Decode(bytes.Data(),volley), "real death ray message");
+                const auto payload = ench::ray::Encode(volley);
+                Require(bytes.size == payload.size && bytes.bytes == payload.bytes, "identical packed ray bytes");
+                Require(parameters <= 29 && parameters == 3 + (bytes.size - 3) / 4 +
+                    (bytes.size - 3) % 4, "bounded ReAPI arguments");
+                rays.push_back({recipient, volley, reliable});
+                if (!volley.count) ++stops;
+                else if (volley.refresh) ++updates;
+                else ++starts;
+            }
+            else
+            {
+                ench::Packet packet;
+                Require(ench::Decode(bytes.Data(),packet), "decoder accepts real wire payload");
+                if (packet.kind == ench::Kind::Laser)
+                {
+                    Require(!reliable && recipient == 2, "legacy beam recipient");
+                    ++legacy;
+                }
+                else Require(reliable, "equipment delivered reliably");
+                traffic.push_back({recipient,packet});
+            }
             recipient = 0;
         };
     }
@@ -355,6 +402,7 @@ struct MessageLog
         g_engfuncs.pfnMessageBegin = begin;
         g_engfuncs.pfnMessageEnd = end;
         g_engfuncs.pfnWriteByte = write;
+        g_engfuncs.pfnWriteLong = writeLong;
         g_engfuncs.pfnInfoKeyValue = info;
     }
 };
@@ -601,6 +649,172 @@ void SiegeAndDirect(Fixture& f, CBasePlayer& second, CAK47& gun)
     std::cout<<"siege rounds=3 wall-shots=9 arc-shots=6\n";
 }
 
+// Real ReGameDLL spread loops and the server Frame/Snapshot path. Only the
+// simulated clients' capabilities and engine callbacks are controlled.
+void RayTraffic(Fixture& fixture, CBasePlayer& second, CBasePlayerWeapon& gun)
+{
+    using namespace ench;
+    auto& first = *fixture.player;
+    auto runtime = CSOL_ScenarioRuntimeForAccess(fixture.session->Map().EntityAccess().get());
+    Require(runtime && runtime->session == fixture.session, "ray session");
+    const auto old = Capture(first);
+    const auto priorButtons = first.pev->button;
+    const auto priorRandom = g_engfuncs.pfnRandomFloat;
+    const auto priorTexture = g_engfuncs.pfnTraceTexture;
+    g_engfuncs.pfnTraceTexture = [](edict_t*, const float*, const float*) -> const char* { return nullptr; };
+    const auto oldRight = gpGlobals->v_right;
+    const auto oldUp = gpGlobals->v_up;
+    const auto priorClip = gun.m_iClip;
+    auto loadout = old;
+    loadout.hands[0] = {LaserId, 1, 0};
+    Restore(first, loadout);
+    MessageLog log;
+    log.mode = 2;
+    RefreshCapability(first); // _gc_ray
+    log.mode = 1;
+    RefreshCapability(second); // R16d
+    static int draw;
+    g_engfuncs.pfnRandomFloat = [](float low, float high) {
+        if (low == -.5f && high == .5f) return float((draw++ % 12) - 5) * .025f;
+        return low;
+    };
+    gpGlobals->v_right = Vector(0,1,0);
+    gpGlobals->v_up = Vector(0,0,1);
+    const auto frame = [&] { ench::Frame(*runtime); };
+    const auto fire = [&](unsigned pellets, bool bullets = false) {
+        Vector origin = first.pev->origin + Vector(0,0,28);
+        Vector direction(-1,0,0), spread(.10f,0,0);
+        if (bullets)
+            first.FireBullets(pellets, origin, direction, spread, 1024, BULLET_PLAYER_BUCKSHOT, 0, 20, first.pev);
+        else
+            first.FireBuckshots(pellets, origin, direction, spread, 1024, 0, 20, first.pev);
+    };
+    auto& rays = log.rays;
+    auto check = [&](int to, unsigned count, bool update = false) {
+        Require(!rays.empty(), "expected negotiated ray message");
+        auto& packet = rays.front();
+        Check(packet.to == to && packet.volley.actor == 1 && packet.volley.count == count &&
+            packet.volley.refresh == update && packet.reliable == !update, "ray recipient, kind and reliability");
+        if (count > 1)
+            Check(packet.volley.pellets[0].horizontal != packet.volley.pellets[1].horizontal,
+                "spread survives native fire and encoding");
+        rays.erase(rays.begin());
+    };
+    first.pev->button = IN_ATTACK;
+    frame();
+    Check(rays.empty(), "no ray from attack button alone");
+    fire(1);
+    check(1,1);
+    Check(rays.empty() && log.legacy == 1, "old client sees legacy only");
+    for (int i = 0; i < 8; ++i) { frame(); fire(1); }
+    Check(rays.empty() && log.legacy == 9, "held ray has no repeated starts");
+    for (unsigned count : {6u, 8u, 9u, 16u})
+    {
+        fire(count, count == 9);
+        check(1,count,true);
+        Check(rays.empty(), "one message per volley");
+    }
+    log.mode = 2;
+    RefreshCapability(second);
+    check(2,16);
+    Check(rays.empty(), "capability upgrade replays current spread exactly once");
+    const auto legacy = log.legacy;
+    auto paired = [&](unsigned count) { check(1,count); check(2,count); Check(rays.empty(), "paired ray transition"); };
+    first.pev->button = 0;
+    frame();
+    paired(0);
+    // Hold the same registered gun to isolate real ballistic entry points
+    // from each weapon's selection, animations and private owner state.
+    const auto shot = [&](unsigned count, auto emit) {
+        first.pev->button = IN_ATTACK;
+        emit();
+        paired(count);
+        first.pev->button = 0;
+        frame();
+        paired(0);
+    };
+    const Vector eye = first.pev->origin + Vector(0,0,28), aim(-1,0,0);
+    shot(1, [&] {
+        auto source = eye;
+        auto forward = aim;
+        first.FireBullets3(source,forward,0,8192,3,BULLET_PLAYER_762MM,50,.98f,first.pev,false,12);
+    });
+    shot(1, [&] { CSOL_Fire45ACPAZ(first,eye,aim,0,4096,3,50,.98f,12); });
+    shot(1, [&] { CSOL_Fire556AZ(first,eye,aim,0,8192,8,50,.98f,12); });
+    shot(1, [&] { CSOL_FireRailBeam(first,eye,aim,0,8192,3,50,.98f,12); });
+    shot(1, [&] { CSOL_FireBullet25(first,eye,aim,0,50,.98f,12); });
+    shot(1, [&] { CSOL_FireBullet32(first,eye,aim,0,8192,3,50,.98f,12); });
+    shot(1, [&] { CSOL_FireSoulBullet(first,eye,aim,50); });
+    for (const auto& arm : csol::scenario_arms::Weapons)
+        shot(1, [&] { CSOL_FireScenarioBullet(first,eye,aim,0,50,12,arm); });
+    using Bullet = csol::balrog::Bullet;
+    for (const auto bullet : {Bullet::Pistol, Bullet::Smg, Bullet::Rifle, Bullet::MachineGun})
+        shot(1, [&] { CSOL_FireBalrogBullet(first,eye,aim,0,8192,3,50,.98f,12,bullet); });
+    for (unsigned shells : {1u,2u})
+    {
+        shot(8*shells, [&] {
+            using namespace guest::cof;
+            PistolBallistics round{eye,aim,Vector(.1f,.01f,0),gpGlobals->v_right,gpGlobals->v_up,
+                12,20,false,PistolPlayerHits::OriginalCooperativeSkipPlayers,PistolSource::NormalMuzzle};
+            const CSOLAmmoEnchantShot volley(&first,eye,&gun,int(shells));
+            const BallisticsCall call{[](void* p) noexcept {
+                auto* gun = static_cast<CBasePlayerWeapon*>(p);
+                return gun->m_pPlayer && gun->m_pPlayer->m_pActiveItem == gun;
+            }, &gun, &volley};
+            for (unsigned n = 0; n < shells; ++n)
+            {
+                const auto result = FireShotgunBallistics(first,round,{100,1},call);
+                Require(result.status == BallisticsStatus::Fired, "real CoF shell fired");
+                round.seed += 8;
+            }
+        });
+    }
+    for (int reason = 0; reason < 8; ++reason)
+    {
+        first.pev->button = reason == 0 ? IN_ATTACK2 : IN_ATTACK;
+        fire(1);
+        paired(1);
+        frame();
+        Check(rays.empty(), "held trigger spans multiple frames");
+        switch (reason)
+        {
+        case 0: first.pev->button = IN_ATTACK; break;
+        case 1: gun.m_iClip = 0; break;
+        case 2: gun.m_fInReload = 1; break;
+        case 3: gun.m_fInSpecialReload = 1; break;
+        case 4: first.m_pActiveItem = nullptr; break;
+        case 5: ench::Death(first); break;
+        case 6: ench::Wave(*runtime, false); break;
+        case 7:
+            // Successful 870-style shell insertion begins with a nonempty gun.
+            // The owner can still be holding fire. Neither SDK flag is set.
+            gun.m_iClip = 2;
+            Require(!gun.m_fInReload && !gun.m_fInSpecialReload && first.pev->button == IN_ATTACK,
+                "nonempty custom reload preconditions");
+            CSOL_EnchantReloadStart(gun);
+            Check(rays.size() == 2, "reload event stops before the next regular frame");
+            CSOL_EnchantReloadStart(gun);
+            break;
+        }
+        frame();
+        paired(0);
+        first.m_pActiveItem = &gun;
+        gun.m_iClip = priorClip;
+        gun.m_fInReload = gun.m_fInSpecialReload = 0;
+        frame();
+        Check(rays.empty(), "release, empty, reload, holster, death and wave require a fresh shot");
+    }
+    Check(log.legacy == legacy, "legacy beam suppressed for both upgraded clients");
+    std::printf("death-ray SDK legacy=%d starts=%d stops=%d updates=%d\n",
+        log.legacy, log.starts, log.stops, log.updates);
+    first.pev->button = priorButtons;
+    Restore(first, old);
+    gpGlobals->v_right = oldRight;
+    gpGlobals->v_up = oldUp;
+    g_engfuncs.pfnTraceTexture = priorTexture;
+    g_engfuncs.pfnRandomFloat = priorRandom;
+}
+
 // Controlled lethal hit on real AK-47 and real pool leases. The fixture
 // directly submits a Hit::Commit, without simulating ballistics or AI.
 void Midas(Fixture& f, CBasePlayer& second)
@@ -621,6 +835,7 @@ void Midas(Fixture& f, CBasePlayer& second)
     first.m_pActiveItem = gun;
     first.m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] = gun;
     SiegeAndDirect(f,second,*gun);
+    RayTraffic(f,second,*gun);
     e.Set("csol_custom_loot_coins_max_1","1000");
     e.Set("csol_custom_loot_coins_min_1","1000");
     const auto prior = ench::Capture(first);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../scenario/custom/death_ray.hpp"
 #include <cstdint>
 
 class CBaseEntity;
@@ -57,6 +58,8 @@ namespace Host
 {
 // Provided by the scenario owner. No gameplay.json access on a hot path.
 Policy Rules();
+void StopDeathRay(CBasePlayer& player, const CBasePlayerWeapon& weapon);
+void DeathRay(const ray::Volley& volley);
 void Laser(int actor, const Vector& from, const Vector& to, float width, bool split);
 Slot SlotFor(CBasePlayer& player, const CBasePlayerWeapon* weapon, int slot = 0);
 void GainXP(CBasePlayer& player, Slot owner, int xp);
@@ -150,6 +153,7 @@ public:
     ~CSOLAmmoEnchantShot();
     CSOLAmmoEnchantShot(const CSOLAmmoEnchantShot&) = delete;
     CSOLAmmoEnchantShot& operator=(const CSOLAmmoEnchantShot&) = delete;
+    void Pellet(const Vector& direction, float horizontal, float vertical) const;
     void Trace(CBaseEntity* target, float raw, const Vector& direction, const TraceResult* trace) const;
     bool Protects(const CBasePlayer& ally, const entvars_s* attacker) const;
     static const CSOLAmmoEnchantShot* Current();

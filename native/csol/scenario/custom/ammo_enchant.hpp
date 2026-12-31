@@ -60,7 +60,7 @@ inline constexpr Descriptor Catalog[] = {
     {"charge_beam", "蓄能光束弹", "灼热激光带", "能量回流", 2, {0x00FFCC,0x80FFFF,.82f,4}},
     {"roulette_gamble", "轮盘狂赌弹", "庄家保底", "筹码核爆", 3, {0xFF00FF,0x00FF88,1.68f,17}},
     {"living_bomb", "活体炸弹", "连锁引信", "定向破甲弹", 3, {0xFF2400,0xFFEE00,1.15f,10}},
-    {"laser_round", "激光弹", "棱镜分光", "熔芯聚焦", 2, {0xFF405C,0xFFF4DA,1.72f,12}},
+    {"laser_round", "死亡射线弹", "棱镜分光", "熔芯聚焦", 2, {0xB8FF1C,0xB9FA1E,1.72f,12}},
 };
 static_assert(std::size(Catalog) == Count + 1);
 constexpr bool ValidId(int id) { return id >= 1 && id <= Count; }

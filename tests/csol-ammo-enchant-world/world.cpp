@@ -55,7 +55,7 @@ const Vector source(-227.4f, 80, 2);
 const Vector dest(200, -100.125f, 6);
 int soundIndex = 555;
 int modelIndex = 17;
-constexpr int legacy = 6, sheetCount = 32, pieceCount = 5, total = legacy + sheetCount + pieceCount + 1;
+constexpr int legacy = 6, sheetCount = 32, pieceCount = 5, total = legacy + sheetCount + pieceCount + 3;
 const char* modelsByIndex[total]{};
 int usage[total]{}, field{-1}, probes{}, extended{}, lastSheet{}, lastScale{}, lastRate{};
 float lastCentre{}, lastAnchor{};
@@ -349,6 +349,9 @@ void Coverage()
     {
         Map();
         CHECK(probes == total && models == total && samples == 30);
+        CHECK(!std::strcmp(modelsByIndex[1], "sprites/smoke_ia.spr"));
+        CHECK(!std::strcmp(modelsByIndex[total - 3], "sprites/smoke.spr"));
+        CHECK(!std::strcmp(modelsByIndex[total - 2], "sprites/muzzleflash27.spr"));
         CHECK(!std::strcmp(modelsByIndex[total - 1], "sprites/goldcraft/ench/ef_laserfist_laserbeam.spr"));
         for (int i = 0; i < sheetCount; ++i)
         {

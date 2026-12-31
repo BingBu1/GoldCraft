@@ -314,6 +314,15 @@ inline void Medical(Shot& shot,const Hero& p)
     if (pulse && Session(src.epoch)) Fog(src,p.at);
     Gain(src);
 }
+// Called by the actual spread loops. Trace itself is not a pellet boundary:
+// a piercing bullet or a skipped player can report several contacts.
+inline void Pellet(Shot& shot, Point direction, float horizontal, float vertical)
+{
+    if (shot.src.slot.id!=LaserRound || !shot.eligible || shot.delayed ||
+        shot.rayCount==shot.rays.size() || !direction.Finite() ||
+        !std::isfinite(horizontal) || !std::isfinite(vertical)) return;
+    shot.rays[shot.rayCount++]={direction.Unit(),{},{},horizontal,vertical};
+}
 inline void Trace(Shot& shot, const Target* target, Point point, Point direction,
                   float raw,bool head,bool wall)
 {
@@ -327,6 +336,11 @@ inline void Trace(Shot& shot, const Target* target, Point point, Point direction
     shot.impact=true;
     shot.wall|=wall;
     if (!target || !target->ref) return;
+    if (shot.rayCount)
+    {
+        auto& pellet=shot.rays[shot.rayCount-1];
+        if (!pellet.first) { pellet.first=target->ref; pellet.end=point; }
+    }
     auto& row=shot.contacts[target->ref.index];
     if (row.serial!=shot.src.serial || row.ref!=target->ref)
         row={shot.src.serial,target->ref,point,direction.Unit(),0,false};

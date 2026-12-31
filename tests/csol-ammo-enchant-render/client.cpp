@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../native/csol/client/scenario/core/enchant_cache.hpp"
+#include "../../native/csol/client/scenario/core/death_ray_particles.hpp"
 #include "../../native/csol/client/scenario/core/enchant_glint.hpp"
 #include "../../native/csol/client/weapons/mastery_prediction.hpp"
 #include "../../native/csol/weapons/scenario_arms_prediction.hpp"
@@ -18,6 +19,52 @@ void Check(bool ok, const char* test)
 {
     if (!ok) { std::fprintf(stderr, "FAIL %s\n", test); std::exit(1); }
     ++checks;
+}
+
+void RayParticles()
+{
+    namespace p = c::ray_particles;
+    const p::Vec3 start{100, 0, 4};
+    auto muzzle = p::Muzzle(32, start, 1);
+    const auto& m = muzzle.value;
+    Check(muzzle.shooter == 32 && m.origin == start && m.color == std::array<std::uint8_t,3>{255,255,255} &&
+        m.frame == 0 && m.alpha == 225 && m.roll == 1 && m.size == 10 && m.die == 1.15f, "native muzzle");
+    for (unsigned i = 1; i <= 64; ++i)
+    {
+        const float now = 1 + i / 64.f;
+        muzzle.value.die = now + .15f;
+        p::Tick(muzzle, now, now - 1.f / 64);
+        Check(m.frame == int(i * 5.f / 64) % 2 && m.size == 10 && m.alpha == 225 &&
+            m.origin == start, "renewed muzzle animation");
+    }
+    unsigned calls = 0;
+    auto random = [&](float lo, float hi) {
+        ++calls;
+        Check(calls < 4 ? lo == -1 && hi == 1 : lo == 1 && hi == 1.5f, "impact RNG sequence");
+        return (lo + hi) * .5f;
+    };
+    auto impact = p::Spawn({start, 1.5f, 5}, 1, 1.125f, random);
+    const auto& v = impact.value;
+    Check(calls == 4 && !impact.shooter && v.origin == start && v.alpha == 230 && v.size == 3 &&
+        v.velocity == p::Vec3{0,0,20} && v.color == std::array<std::uint8_t,3>{185,250,30} &&
+        v.born == 1.125f && v.die == 1.3f && v.growth == 1.5f && v.rotationVelocity == .5f,
+        "sfpistol impact, independent emitter clock");
+    p::Tick(impact, 1.25f, 1.1875f);
+    Check(v.origin[2] == 5.25f && v.size == 8.625f && v.roll == 1.9375f &&
+        v.frame == 0 && v.alpha == (1.f - .125f / (1.3f - 1.125f)) * 230.f &&
+        v.die == 1.3f, "smoke fades from its own birth, not emitter creation");
+    p::Tick(impact, 1.2999f, 1.25f);
+    Check(v.alpha < 1 && v.die == 1.2999f, "sub-unit alpha retires before draw");
+    calls = 0;
+    auto regular = p::Spawn({start, 1.5f, 5}, 0, 0, random);
+    p::Tick(regular, .15f, 0);
+    Check(regular.value.alpha == 115.f && regular.value.die == .3f, "half-life alpha");
+    p::Tick(regular, .3f, .15f);
+    Check(regular.value.die == .3f, "smoke retirement");
+    calls = 0;
+    auto delayed = p::Spawn({start, 1.5f, 5}, 0, .3f, random);
+    p::Tick(delayed, .3f, 0);
+    Check(delayed.value.die == .3f && std::isfinite(delayed.value.alpha), "expired at birth");
 }
 
 void Cache()
@@ -214,6 +261,7 @@ void Prediction()
 
 int main()
 {
+    RayParticles();
     Cache();
     FibreField();
     Prediction();

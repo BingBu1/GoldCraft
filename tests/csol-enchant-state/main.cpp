@@ -2,6 +2,7 @@
 // Exercise the production rule templates, wire format and observer cache.
 // No engine, balance, connection or AMXX callbacks are emulated here.
 #include "../../native/csol/server/ammo_enchant_state.hpp"
+#include "../../native/csol/scenario/custom/death_ray.hpp"
 #include "../../native/csol/server/custom/ammo_enchant_config.hpp"
 #include "../../native/csol/client/scenario/core/enchant_cache.hpp"
 
@@ -411,6 +412,47 @@ void Invalid(std::span<const std::byte> bytes)
 }
 void InvalidPacket(const Packet& packet) { Invalid(Encode(packet).Data()); }
 
+void RayProtocol()
+{
+    CHECK(std::string_view(Name(25)) == "死亡射线弹" && std::string_view(Key(25)) == "laser_round");
+    CHECK(static_cast<std::byte>(Kind::Laser) < ray::Message);
+    for (unsigned actor : {1u,32u})
+        for (unsigned count = 0; count <= ray::Capacity; ++count)
+            for (bool prism : {false,true})
+            {
+                if (!count && prism) continue;
+                ray::Volley volley{actor,count};
+                if (prism) volley.spread = 65535;
+                for (unsigned i = 0; i < count; ++i)
+                {
+                    auto& sample = volley.pellets[i];
+                    if (count > 1) { sample.horizontal = -32767; sample.vertical = 32767; }
+                    if (prism) sample.fork = ray::Depth(float(i)*2048);
+                }
+                const auto payload = ray::Encode(volley);
+                CHECK(payload.size <= 101 && (count > 1 || prism || payload.size == 3));
+                ray::Volley result;
+                CHECK(ray::Decode(payload.Data(), result) && result == volley);
+                CHECK(!ray::Decode(payload.Data().first(payload.size-1), result) && result == volley);
+                auto bad = payload;
+                bad.bytes[1] = std::byte{33};
+                CHECK(!ray::Decode(bad.Data(), result) && result == volley);
+                bad.bytes[1] = std::byte{1};
+                bad.bytes[2] = std::byte{17};
+                CHECK(!ray::Decode(bad.Data(), result) && result == volley);
+            }
+    CHECK(!ray::Encode({1,17}).size && !ray::Encode({0,1}).size);
+    ray::Volley refresh{32, 16};
+    refresh.refresh = true;
+    const auto update = ray::Encode(refresh);
+    ray::Volley decoded;
+    CHECK(update.size == 67 && ray::Decode(update.Data(), decoded) && decoded == refresh);
+    refresh.count = 0;
+    CHECK(!ray::Encode(refresh).size);
+    auto stop = ray::Encode({32});
+    stop.bytes[1] |= std::byte{128};
+    CHECK(!ray::Decode(stop.Data(), decoded) && decoded.count == 16 && decoded.refresh);
+}
 void Protocol()
 {
     Packet reset{Kind::Reset, true, true};
@@ -694,6 +736,7 @@ int main()
     Pools();
     Sessions();
     UpgradesAndCores();
+    RayProtocol();
     Protocol();
     Observers();
     std::printf("checks=%u failures=0 enchants=%d draw_paths=%u rejected_packets=%u observer_views=%u\n",

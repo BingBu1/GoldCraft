@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
+#include <bit>
+#include <cstring>
 #include "ammo_enchant.h"
 #include "scenario/special/raid.h"
 #include "ammo_enchant_state.hpp"
@@ -60,6 +62,10 @@ struct Player
     int viewIndex{}, heldIndex{};
     float nextProgress{}, nextHud{}, nextFeedback{}, nextPreview{};
     int remoteRays{};
+    bool rayCapable{};
+    ray::Volley firing;
+    EHANDLE firingWeapon;
+    int trigger{};
     bool capable{}, laser{}, joined{}, ready{}, progressDirty{}, hudDirty{};
     unsigned bloodRewards{};
 };
@@ -98,6 +104,7 @@ CBasePlayer* Get(const Player& record)
     auto* player = record.entity.Get<CBasePlayer>();
     return player && Human(*player) ? player : nullptr;
 }
+void StopRay(Player& source);
 Player* Registration(CBasePlayer& player, bool create)
 {
     auto* runtime = current.runtime;
@@ -113,9 +120,16 @@ Player* Registration(CBasePlayer& player, bool create)
     {
         if (!create) return nullptr;
         // ClientPutInServer can precede registration of the scenario player.
+        if (record.firing.count)
+        {
+            const auto original = epoch;
+            StopRay(record);
+            if (original != epoch || handle.Get<CBasePlayer>() != &player) return nullptr;
+        }
         const bool same = record.entity.Get() == handle.Get();
         const bool declared = same && record.capable;
         const bool laser = same && record.laser;
+        const bool rayCapable = same && record.rayCapable;
         const bool joined = same && record.joined;
         const bool ready = same && record.ready;
         // A new scenario generation can still use the same network channel.
@@ -131,6 +145,7 @@ Player* Registration(CBasePlayer& player, bool create)
         record.revision[1] = Revision();
         record.capable = declared;
         record.laser = laser;
+        record.rayCapable = rayCapable;
         record.joined = joined;
         record.ready = ready;
         current.members |= std::uint32_t{1} << (index-1);
@@ -161,6 +176,52 @@ bool Send(Player& to, const Packet& packet)
     for (const auto value : body.Data()) WRITE_BYTE(std::to_integer<int>(value));
     MESSAGE_END();
     return true;
+}
+void SendRay(Player& to, CBasePlayer& player, const ray::Payload& body, int actor, bool refresh)
+{
+    if (body.size < 3 || (body.size >= 7 && !g_engfuncs.pfnWriteLong) ||
+        !to.ready || !to.rayCapable || !messageId ||
+        !g_engfuncs.pfnMessageBegin || g_scenarioMessageOpen) return;
+    if (refresh && to.slot != actor && to.observing != actor)
+    {
+        if (to.remoteRays >= Settings().perFrame) return;
+        ++to.remoteRays;
+    }
+    // Only start and stop are reliable. The viewer follows current angles
+    // between shots, so a held automatic weapon needs no per-frame traffic.
+    const ScenarioMessageScope scope;
+    MESSAGE_BEGIN(refresh ? MSG_ONE_UNRELIABLE : MSG_ONE, messageId, nullptr, player.pev);
+    // Keep the three discriminator fields visible to ReAPI. Its message
+    // manager accepts 32 arguments. Pack the remaining bytes in groups of
+    // four so even a 101-byte prism volley uses only 29, with identical wire data.
+    static_assert(sizeof(int) == 4 && std::endian::native == std::endian::little);
+    static_assert(3 + (2 + ray::Capacity * 6) / 4 + 2 <= 32);
+    unsigned at = 0;
+    for (; at < 3; ++at) WRITE_BYTE(std::to_integer<int>(body.bytes[at]));
+    for (; at + 4 <= body.size; at += 4)
+    {
+        int word;
+        std::memcpy(&word, body.bytes.data() + at, sizeof(word));
+        WRITE_LONG(word);
+    }
+    for (; at < body.size; ++at) WRITE_BYTE(std::to_integer<int>(body.bytes[at]));
+    MESSAGE_END();
+}
+void BroadcastRay(const ray::Volley& volley)
+{
+    const auto body = ray::Encode(volley);
+    ForEach([&](Player& viewer, CBasePlayer& player) {
+        SendRay(viewer, player, body, volley.actor, volley.refresh);
+    });
+}
+void StopRay(Player& source)
+{
+    if (!source.firing.count) return;
+    const unsigned actor = source.firing.actor;
+    source.firing = {};
+    source.firingWeapon.Set(nullptr);
+    source.trigger = 0;
+    if (current.enabled && !current.closing) BroadcastRay({actor});
 }
 void Tell(Player& to, int cue)
 {
@@ -223,6 +284,9 @@ void Snapshot(Player& to)
         const bool full = other.slot == to.slot || other.slot == to.observing;
         if (full || other.last.hands[0].id || other.last.hands[1].id)
             StateTo(to, other, full);
+        if (original == epoch && to.rayCapable && other.firing.count)
+            if (auto* viewer = Get(to))
+                SendRay(to, *viewer, ray::Encode(other.firing), other.slot, false);
     });
 }
 
@@ -266,6 +330,13 @@ void Publish(Player& record, CBasePlayer& player, bool force = false)
         state.hands[state.active-1] = {forged, 3, 0, 0, Required(config, 3)};
     if (state.active && !state.hands[state.active-1].id) state.active = 0;
     const int weaponId = state.active || boosted ? int(weapon->m_iId) : 0;
+    if (record.firing.count && (!state.active || state.hands[state.active-1].id != LaserId ||
+        record.firingWeapon.Get<CBasePlayerWeapon>() != weapon || weapon->m_iClip == 0 ||
+        weapon->m_fInReload || weapon->m_fInSpecialReload || !(player.pev->button & record.trigger)))
+    {
+        StopRay(record);
+        if (original != epoch || Get(record) != &player) return;
+    }
     if (state.active || boosted)
     {
         state.viewmodel = Model(player.pev->viewmodel, record.viewName, record.viewIndex);
@@ -346,7 +417,12 @@ void CheckCapability(CBasePlayer& player, bool force)
     const auto* feature = declared ? GET_KEY_VALUE(info, LaserCapability) : nullptr;
     if (original != epoch || handle.Get<CBasePlayer>() != &player) return;
     const bool laser = feature && feature[0] == '1' && !feature[1];
-    const bool refresh = declared && (!record.ready || !record.capable || record.laser != laser);
+    const auto* rayValue = laser ? GET_KEY_VALUE(info, ray::Capability) : nullptr;
+    if (original != epoch || handle.Get<CBasePlayer>() != &player) return;
+    const bool supportsRay = rayValue && rayValue[0] == '1' && !rayValue[1];
+    const bool refresh = declared && (!record.ready || !record.capable ||
+        record.laser != laser || record.rayCapable != supportsRay);
+    record.rayCapable = supportsRay;
     record.laser = laser;
     record.joined = true;
     record.capable = declared;
@@ -358,8 +434,11 @@ void ClearTemporary()
 {
     if (current.bound) fx::Reset();
     current.bound = false;
+    const auto original = epoch;
     for (auto& record : current.players)
     {
+        StopRay(record);
+        if (epoch != original) return;
         // A wave or fast toggle must not refill this recipient's HUD budget.
         record.nextProgress = record.nextFeedback = 0;
         record.hudDirty = true;
@@ -685,6 +764,31 @@ void Restore(CBasePlayer& player, const Carry& state)
 
 namespace fx::Host
 {
+void StopDeathRay(CBasePlayer& player, const CBasePlayerWeapon& weapon)
+{
+    auto* source = Registration(player, false);
+    if (source && source->firing.count && source->firingWeapon.Get<CBasePlayerWeapon>() == &weapon)
+        StopRay(*source);
+}
+void DeathRay(const ray::Volley& volley)
+{
+    if (!current.enabled || !volley.actor || volley.actor > 32 || !volley.count ||
+        g_scenarioMessageOpen || !messageId || !g_engfuncs.pfnMessageBegin ||
+        Settings().perFrame <= 0 || Settings().perSecond <= 0) return;
+    auto& source = current.players[volley.actor];
+    auto* player = Get(source);
+    auto* weapon = player ? Held(*player) : nullptr;
+    const int hand = Active(weapon);
+    if (!hand || source.state.hands[hand-1].id != LaserId) return;
+    const bool continuing = source.firing.count && source.firingWeapon.Get<CBasePlayerWeapon>() == weapon;
+    source.trigger = player->pev->button & (IN_ATTACK | IN_ATTACK2);
+    if (continuing && source.firing == volley) return;
+    source.firingWeapon = weapon;
+    source.firing = volley;
+    auto message = volley;
+    message.refresh = continuing;
+    BroadcastRay(message);
+}
 void Laser(int actor, const Vector& from, const Vector& to, float width, bool split)
 {
     if (!current.enabled || g_scenarioMessageOpen || !messageId || !g_engfuncs.pfnMessageBegin ||
@@ -704,7 +808,7 @@ void Laser(int actor, const Vector& from, const Vector& to, float width, bool sp
     // separately so a crowded frame cannot spend the shooter's own beam.
     const ScenarioMessageScope scope;
     ForEach([&](Player& viewer, CBasePlayer& player) {
-        if (!viewer.ready || !viewer.laser) return;
+        if (!viewer.ready || !viewer.laser || viewer.rayCapable) return;
         if (viewer.slot != actor && viewer.observing != actor)
         {
             if (viewer.remoteRays >= Settings().perFrame) return;
@@ -951,6 +1055,9 @@ void Death(CBasePlayer& player)
     if (!record) return;
     record->pending = {};
     Invalidate(*record);
+    const auto original = epoch;
+    StopRay(*record);
+    if (original != epoch || Get(*record) != &player) return;
     if (current.bound) fx::Died(record->slot);
     // Publish from the next frame, after the host commits deadflag.
     record->hudDirty = true;

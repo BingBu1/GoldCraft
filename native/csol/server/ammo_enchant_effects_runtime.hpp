@@ -203,11 +203,19 @@ struct Contact
     int count{};
     bool head{}, credited{};
 };
+struct RayPellet
+{
+    Point direction{}, end{};
+    Ref first{};
+    float horizontal{}, vertical{};
+};
 struct Shot
 {
     Source src;
     Point origin, direction, end;
     Ref laserVictim{};
+    std::array<RayPellet,ray::Capacity> rays{};
+    unsigned rayCount{};
     float previousFire{};
     int passed{};
     bool impact{}, direct{}, wall{}, emitted{}, eligible{}, attempted{}, sweep{}, delayed{}, rewarded{};
@@ -217,7 +225,7 @@ struct Shot
     // when a shotgun is followed by a burst or a delayed rocket callback.
     void Begin(Source source, Point from)
     {
-        src=source; origin=from; laserVictim={}; direction={}; end={}; previousFire=0; passed=0;
+        rayCount=0; src=source; origin=from; laserVictim={}; direction={}; end={}; previousFire=0; passed=0;
         impact=direct=wall=emitted=attempted=sweep=delayed=rewarded=false;
         eligible=true; traced.reset(); processed.reset();
     }

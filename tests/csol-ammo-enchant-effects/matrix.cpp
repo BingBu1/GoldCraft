@@ -32,6 +32,7 @@ void operator delete[](void* p,std::size_t) noexcept { std::free(p); }
 
 namespace fx=csol::scenario::enchant::fx;
 namespace b=fx::battle;
+namespace ray=csol::scenario::enchant::ray;
 namespace rig
 {
 using namespace b;
@@ -58,7 +59,8 @@ struct Arena
     std::array<CombatData,Capacity> mobs{};
     Stamp lease{};
     int rolls{}, count{}, inDamage{}, maximumDepth{}, kills{}, visuals{}, accrued{}, reads{}, charges{};
-    int contacts{}, ruptures{}, transfers{};
+    int contacts{}, ruptures{}, transfers{}, discharges{};
+    ray::Volley volley{};
     float random{}, wall{20000.f};
     bool revoked{}, resetOnDamage{}, resetOnEffect{}, resetOnTrace{}, noEmit{}, noGround{};
 };
@@ -185,6 +187,11 @@ int Count(const std::array<Zone,N>& zones)
 {
     return int(std::count_if(zones.begin(),zones.end(),[](const Zone& z){return z.kind!=FieldKind::Empty;}));
 }
+}
+void fx::Host::DeathRay(const ray::Volley& volley)
+{
+    ++rig::sim.discharges;
+    rig::sim.volley=volley;
 }
 namespace csol::scenario::enchant::fx::battle::host
 {
@@ -1503,6 +1510,63 @@ inline void Laser(int tier)
     ++suites;
 }
 
+inline void ShotgunRays()
+{
+    // Without a real Pellet boundary even nine traces through one target
+    // belong to one bullet. Separate coincident pellets each own their ray.
+    for (unsigned count : {6u,8u,9u,16u})
+    {
+        auto src=Start(LaserRound,5);
+        sim.config=fx::Config{};
+        Spawn(0,100,0,Kind::Boss,100000);
+        const auto before=allocations;
+        Open(src,count);
+        for (unsigned i=0;i<count;++i)
+        {
+            Pellet(gun,{1,0,0},0,0);
+            Trace(gun,nullptr,{500,0,32},{1,0,0},0,false,false);
+        }
+        CloseShot();
+        CHECK(Mob().strikes==int(count) && Close(Mob().total,21.f*count));
+        CHECK(sim.visuals==1 && Player().xp==1 && Hand(src).stacks==1);
+        CHECK(sim.discharges==1 && sim.volley.count==count && !sim.volley.spread);
+        CHECK(allocations==before);
+        Shoot(src,0,100,false,9);
+        CHECK(Mob().strikes==int(count)+1 && sim.volley.count==1 && Hand(src).stacks==2);
+    }
+    auto src=Start(LaserRound,1);
+    sim.config=fx::Config{};
+    Spawn(0,300,60); Spawn(1,300,-60); Spawn(2,300,0); Spawn(3,600,120);
+    sim.wall=410;
+    Open(src,2);
+    Pellet(gun,{1,.2f,0},-.2f,0);
+    Pellet(gun,{1,-.2f,0},.2f,0);
+    CloseShot();
+    CHECK(Mob().strikes==1 && Mob(1).strikes==1 && !Mob(2).strikes && !Mob(3).strikes);
+    CHECK(sim.volley.pellets[0].horizontal<0 && sim.volley.pellets[1].horizontal>0);
+    src=Start(LaserRound,4);
+    sim.config=fx::Config{};
+    Spawn(1,300,44); Spawn(2,300,-44); Spawn(3,120);
+    Open(src,2);
+    Pellet(gun,{1,0,0},0,0);
+    Deal(0,20000); // Native kill still anchors this pellet's prism.
+    Pellet(gun,{1,0,0},0,0);
+    CloseShot();
+    CHECK(Mob(3).strikes==2 && Mob(1).strikes==2 && Mob(2).strikes==2);
+    CHECK(sim.visuals==3 && sim.discharges==1 && sim.volley.spread);
+    CHECK(sim.volley.pellets[0].fork==400 && sim.volley.pellets[1].fork==480);
+    CHECK(Player().xp==3 && !scene.jobs.count); // One discharge plus the ordinary native kill.
+    // A 16-ray shot through a full wave requires more than one queue drain.
+    src=Start(LaserRound,1);
+    sim.config=fx::Config{};
+    for (int i=0;i<int(Capacity);++i) Spawn(i,100.f+i);
+    Open(src,16);
+    for (int i=0;i<16;++i) Pellet(gun,{1,0,0},0,0);
+    CloseShot();
+    for (int i=0;i<int(Capacity);++i)
+        CHECK(Mob(i).strikes==16 && Close(Mob(i).total,9600));
+    CHECK(sim.visuals==1 && sim.discharges==1 && !scene.jobs.count && Player().xp==1);
+}
 inline void LaserSequence()
 {
     auto src=Start(LaserRound,4);
@@ -2064,6 +2128,7 @@ int main(int argc,char** argv)
     }
     CHECK(rig::suites==125);
     rig::LaserSequence();
+    rig::ShotgunRays();
     rig::IndependentPower(); rig::ResistanceAndSupport(); rig::RetiredPool(); rig::FuryStrike();
     rig::ArmoredWaves(argc==2?argv[1]:nullptr); rig::RepeatedImpacts();
     rig::Boundaries();
