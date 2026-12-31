@@ -2,7 +2,7 @@
 
 当前版本在 CS 1.6 上运行 CSOL 大灾变与 Cry of Fear（CoF）武器。服务端采用 ReHLDS、ReGameDLL_CS 和 AMX Mod X，玩家通过冰桑启动器获取配套的 MetaHookSv 插件。
 
-已有大灾变基础资源的服主可安装纯 CS 累计包 `20261124-CoF-R4`。将 ZIP 解压到服务器目录外的新文件夹，运行 `Update-Server.cmd`。当前开发优先处理 HTTP 下载、换图进度和窗口响应。[累计更新与验收](docs/release-20261123-cof.md) · [当前待办](TODO.md)
+后续服务端累计更新从 **R16d** 开始计算。已有大灾变底图的 R12 至 R16b 服务器先用 R16d 累计包，R16c 可用对应增量包。已装 R16d 无需重复安装。[累计更新规则](docs/release-20261123-cof.md) · [R16d 安装与验收](docs/scenario-nine-maps.md) · [当前待办](TODO.md)
 
 <details>
 <summary>早期 SkyCraft 联动版本的构建、使用与验收记录</summary>
