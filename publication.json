@@ -1,6 +1,7 @@
 {
   "format": 1,
   "files": [
+    "docs/scenario-map-events.md",
     "native/csol/client/scenario/core/death_ray.inl",
     "docs/2026-12-31_死亡射线弹.md",
     "docs/lostcity-ramp.md",

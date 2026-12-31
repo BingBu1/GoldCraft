@@ -18,20 +18,24 @@ new const models[][] = {
     "", "models/monster/zbs_bossS_jun00.mdl", "models/monster/zbs_bossS_jun01.mdl",
     "models/monster/zbs_bossL_big00.mdl", "models/monster/zbs_bossL_big01.mdl",
     "models/monster/zbs_bossL_big02.mdl", "models/monster/bearboss.mdl",
-    "models/monster/lightzombieboss.mdl", "models/monster/zbs_bossL_big06.mdl"
+    "models/monster/lightzombieboss.mdl", "models/monster/zbs_bossL_big06.mdl",
+    "models/monster/zbs_bossL_big03.mdl", "models/monster/zbs_bossL_big05.mdl"
 };
 public plugin_init()
 {
-    register_plugin("Scenario map field checks", "17", "GoldCraft contributors");
+    register_plugin("Scenario map field checks", "18", "GoldCraft contributors");
     new ip[32], level[32];
     get_cvar_string("ip", ip, charsmax(ip)); get_mapname(level, charsmax(level));
     if (!is_dedicated_server() || !equal(ip,"127.0.0.1") ||
         (!equal(level,"zs_chaos") && !equal(level,"zs_nightmare") &&
          !equal(level,"zs_nightmare_event") && !equal(level,"zs_nightmare_lightzombie") &&
          !equal(level,"zs_lostcity") && !equal(level,"zs_2gate") && !equal(level,"zs_trap") &&
+         !equal(level,"zs_trace") && !equal(level,"zs_decoy") &&
          !equal(level,"zs_lastclue") && !equal(level,"zs_deadend") && !equal(level,"zs_angra"))) return;
     register_srvcmd("gc_field_begin","Begin");
     register_srvcmd("gc_field_status","Status");
+    register_srvcmd("gc_evt_watch","EventCensus");
+    if(equal(level,"zs_2gate"))register_srvcmd("gc_evt_probe","EventShot");
     register_srvcmd("gc_field_peer","Peer");
     register_srvcmd("gc_field_motion","Motion");
     register_srvcmd("gc_field_base","BaseControl");
@@ -694,6 +698,66 @@ public Frame()
         else FireAt(lastEntity);
     }
     return FMRES_IGNORED;
+}
+// One controlled shot per explicit request in the gate experiment. Leave
+// spawning, wave timing, monster HP and slot release to normal game code.
+public EventShot()
+{
+    if(read_argc()!=1 || !Single() || !Owned() || !botActor || !survival || !is_user_alive(actor) ||
+        get_member_game(m_bFreezePeriod) || get_member_game(m_bRoundTerminating))return PLUGIN_HANDLED;
+    new Float:from[3], Float:view[3], Float:pos[3], before=coverCount;
+    get_entvar(actor,var_origin,from);
+    get_entvar(actor,var_view_ofs,view);
+    for(new j=0;j<3;j++)from[j]+=view[j];
+    for(new i=0;coverCount==before &&
+        (i=engfunc(EngFunc_FindEntityByString,i,"classname","monster_entity"))>0;)
+    {
+        if(!Monster(i) || Kind(i))continue;
+        get_entvar(i,var_origin,pos);
+        CoverShot(from,pos);
+    }
+    server_print("GC_EVT_SHOT %d %d",coverCount-before,coverCount);
+    return PLUGIN_HANDLED;
+}
+// Explicit, read-only census on the single local test actor. Sample the active
+// monster models and the actual body group after spawn initialization. This
+// command does not alter the selected row, the clock or the pool.
+public EventCensus()
+{
+    if(!Single() || !Owned() || !botActor || !is_user_alive(actor))return PLUGIN_HANDLED;
+    new count, bodyCount;
+    for(new i=0;(i=engfunc(EngFunc_FindEntityByString,i,"classname","monster_entity"))>0;)
+    {
+        if(!Monster(i))continue;
+        new model[96],Float:pos[3],Float:rgb[3],body=get_entvar(i,var_body);
+        get_entvar(i,var_model,model,charsmax(model));
+        get_entvar(i,var_origin,pos);
+        get_entvar(i,var_rendercolor,rgb);
+        if(body==1)++bodyCount;
+        ++count;
+        Emit("census stage=%d ent=%d model=%s body=%d skin=%d maxhp=%.0f xyz=%.0f,%.0f,%.0f rgb=%.0f,%.0f,%.0f",
+            stage,i,model,body,get_entvar(i,var_skin),Float:get_entvar(i,var_max_health),
+            pos[0],pos[1],pos[2],rgb[0],rgb[1],rgb[2]);
+    }
+    new level[32];get_mapname(level,charsmax(level));
+    if(equal(level,"zs_decoy"))
+    {
+        new const targets[][]={"bossroom_trigger","mm_bossroom","bossroom_door","boss_block_wall1"};
+        for(new j=0;j<sizeof targets;j++)
+        {
+            for(new i=0;(i=engfunc(EngFunc_FindEntityByString,i,"targetname",targets[j]))>0;)
+            {
+                if(!pev_valid(i))continue;
+                new Float:pos[3];get_entvar(i,var_origin,pos);
+                Emit("target stage=%d ent=%d name=%s solid=%d next=%.3f xyz=%.0f,%.0f,%.0f",
+                    stage,i,targets[j],get_entvar(i,var_solid),Float:get_entvar(i,var_nextthink),
+                    pos[0],pos[1],pos[2]);
+            }
+        }
+    }
+    Emit("census-end stage=%d live=%d body1=%d",stage,count,bodyCount);
+    server_print("GC_CENSUS %d %d %d",stage,count,bodyCount);
+    return PLUGIN_HANDLED;
 }
 public Status()
 {
