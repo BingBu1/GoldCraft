@@ -2,6 +2,7 @@
 #include "precompiled.h"
 #include "../ammo_enchant_weapon.h"
 #include "../ammo_enchant.h"
+#include "../scenario/special/siren_weapon.hpp"
 #include "weapon_call_guard.h"
 #include "wpn_soulreaperex.h"
 #include "ammo_registry.h"
@@ -272,7 +273,12 @@ void CSOL_UpdateWeaponInventory(CBasePlayer* player)
         auto* weapon=static_cast<CBasePlayerWeapon*>(source->m_pActiveItem->GetWeaponPtr());
         if(weapon && csol::ValidWeaponId(weapon->m_iId))
         {
-            current.id=weapon->m_iId;current.state=1;current.clip=weapon->m_iClip;
+            current.id = weapon->m_iId;
+            current.state = 1;
+            // CSOWpnCur uses the clip field for the Total display. An empty
+            // charge must never look like an empty magazine to the game DLL.
+            current.clip = current.id == csol::raid::SirenWeapon::Id
+                ? csol::raid::SirenCharge(*weapon) : weapon->m_iClip;
             const auto ammo=[source](int id){return CSOL_AmmoCount(*source, id);};
             current.reserve=ammo(weapon->m_iPrimaryAmmoType);current.secondary=ammo(weapon->m_iSecondaryAmmoType);
             // Earned flame shots belong to the weapon, not buckbcs reserve.

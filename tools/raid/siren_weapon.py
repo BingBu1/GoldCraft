@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Fit the recovered siren to the supplied CS gloves and the player's right hand."""
+"""Fit the recovered siren to the paired CSOL character hands and the player's right hand."""
 import hashlib
 import json
 import math
@@ -22,7 +22,10 @@ def read_grip(directory):
     if (rifle.sha256 != '6eb08a5e76210712ad787949e244fd57346b1836a7462f3a436976126e270fa3' or
             player.sha256 != '8361462d88f8cc00dfc62b56bb808865dfed8eaec93d063d2af6fec80cfc80ca'):
         raise ValueError('Grip calibration requires the supplied CS 1.6 rifle rig')
-    return rifle, player
+    donor = Studio.read(directory / 'csol/hands/v_hegrenade.mdl')
+    if donor.sha256 != '7bc4a343f5e165ca1507bb8efa562bf13dd1f8979a0c8c61d0bded31d4ce2f03':
+        raise ValueError('Expected the project CSOL male/female hand template')
+    return rifle, player, donor
 
 
 # Bone 0 carries the stock and right hand. The support arm has a separate
@@ -107,24 +110,19 @@ def slap(joints, frame):
     raise ValueError('Slap outside the authored clip')
 
 
-def gloves(rifle, collection, diffuse):
-    # Keep both hands in the measured idle pose. Mirror their positions from
-    # Studio space to the right-handed Blender view, which also fixes winding.
+def gloves(rifle, donor, collection, diffuse):
+    # Bake both CSOL meshes in the measured grip. The client selects the
+    # hands bodygroup and applies the current character's tattoo textures.
     pose = rifle.sample(0, 0, 0)
-    materials = {}
-    for side, body in zip(('support', 'stock'), rifle.bodyparts[:2], strict=True):
-        model = body['models'][0]
+    hands = next(body for body in donor.bodyparts if body['name'] == 'hands')
+    for group, model in zip(collection, hands['models'], strict=True):
         for piece in model['meshes']:
-            texture = rifle.textures[rifle.skins[0][piece['skinref']]]
-            name = texture['name'].lower()
-            if not name.startswith('view_'):
-                raise ValueError('Expected a hand-only body part')
+            texture = donor.textures[donor.skins[0][piece['skinref']]]
             width, height = texture['width'], texture['height']
-            if name not in materials:
-                raw = texture['pixels']
-                image = Image.frombytes('P', (width, height), raw[:-768])
-                image.putpalette(raw[-768:])
-                materials[name] = diffuse(name, image)
+            raw = texture['pixels']
+            image = Image.frombytes('P', (width, height), raw[:-768])
+            image.putpalette(raw[-768:])
+            material = diffuse(texture['name'], image)
             points, faces, coords, indices = [], [], [], {}
             weights = []
             for triangle in piece['triangles']:
@@ -132,22 +130,23 @@ def gloves(rifle, collection, diffuse):
                 for v, _, s, t in triangle:
                     if v not in indices:
                         indices[v] = len(points)
-                        bone = model['verticesBones'][v]
+                        original = donor.bones[model['verticesBones'][v]]
+                        bone = rifle.bone_index(original['name'])
                         x, y, z = transform(pose[bone], model['vertices'][v])
                         point = Vector((x, -y, z))
-                        weights.append(hand_bone(bone, point) if side == 'support' else 0)
+                        weights.append(hand_bone(bone, point) if bone < 18 else 0)
                         points.append(curl_grip(point, bone))
                     face.append(indices[v])
                     coords.extend((s/width, 1-t/height))
                 faces.append(face)
-            mesh = bpy.data.meshes.new(side)
+            mesh = bpy.data.meshes.new(group.name)
             mesh.from_pydata(points, [], faces)
             mesh.uv_layers.new().data.foreach_set('uv', np.asarray(coords, np.float32))
-            mesh.materials.append(materials[name])
+            mesh.materials.append(material)
             mesh.polygons.foreach_set('use_smooth', [True]*len(faces))
             mesh.update()
-            obj = bpy.data.objects.new(side, mesh)
-            collection.objects.link(obj)
+            obj = bpy.data.objects.new(group.name, mesh)
+            group.objects.link(obj)
             obj['weights'] = weights
     return [Vector((m[0][3], -m[1][3], m[2][3])) for m in pose[:18]]
 
@@ -163,9 +162,8 @@ def motion(name, frame):
                 (.32*raise_stock, .55*raise_stock, -.12*raise_stock))
     t = max(0, frame-9) / 16
     recoil = math.sin(min(t*2.5, 1)*math.pi) * (1-t)**2
-    lower = max(0, (t-.52)/.48)**2
-    return ((-2.1*recoil, -.24*recoil, .55*recoil-8*lower),
-            (-.065*recoil, -.135*recoil+.5*lower, .02*recoil))
+    return ((-2.1*recoil, -.24*recoil, .55*recoil),
+            (-.065*recoil, -.135*recoil, .02*recoil))
 
 
 def tracks(name, length, wrist, joints):
@@ -241,8 +239,11 @@ def write_cards(out, baseline, parts):
     normal, selected = card_art(parts)
     card = 'resource/csol/hud/v1/siren.tga'
     highlight = 'resource/csol/hud/v1/siren_selected.tga'
-    row = dict(name='weapon_siren', title='残损警笛发生器', weapon=card, selected=highlight, ammo='', ammo2='')
     weapons = catalog['weapons']
+    percent = next(w['ammo2'] for w in weapons if w['name'] == 'weapon_beamgun')
+    if not percent:
+        raise ValueError('Missing legendary energy icon')
+    row = dict(name='weapon_siren', title='残损警笛发生器', weapon=card, selected=highlight, ammo=percent, ammo2='')
     if len({entry['name'] for entry in weapons}) != len(weapons):
         raise ValueError('Duplicate weapon in the HUD catalogue')
     index = next((i for i, entry in enumerate(weapons) if entry['name'] == row['name']), len(weapons))
@@ -317,7 +318,10 @@ def compile_weapon(out, compiler, parts, matrix, tracks_by_name, view):
         triangles += (len(rows)-2)//4
         sources.append(out/(part.name+'.smd'))
         sources[-1].write_text('\n'.join(bind+rows)+'\n', encoding='ascii')
-        qc.append(f'$body "{part.name}" "{part.name}"')
+        if not part.name.startswith('cso_hand_'):
+            qc.append(f'$body "{part.name}" "{part.name}"')
+    if view:
+        qc.extend(['$bodygroup "hands"', '{', 'studio "cso_hand_male"', 'studio "cso_hand_female"', '}'])
     for label, frames in tracks_by_name.items():
         rows = nodes.copy()
         angles = [Matrix.Identity(3).to_euler('XYZ') for _ in bones]
@@ -349,23 +353,27 @@ def verify_weapon(binary, triangles, sequences):
     count = 0
     vertices = []
     for body in model.bodyparts:
-        part = body['models'][0]
-        points = np.asarray(part['vertices'])
-        vertices.extend(points)
-        if not 0 < len(points) <= 2048 or len(part['normals']) > 2048:
-            raise ValueError('Exceeded GoldSrc per-model budget')
-        for mesh in part['meshes']:
-            page = model.textures[model.skins[0][mesh['skinref']]]
-            corners = np.asarray(mesh['triangles'])
-            uv = corners[:, :, 2:]
-            if (uv < 0).any() or (uv > [page['width'], page['height']]).any():
-                raise ValueError('Texture outside ' + page['name'])
-            a, b, c = points[corners[:, :, 0]].transpose(1, 0, 2)
-            surface = np.cross(c-a, b-a)
-            normals = np.array(part['normals'])[corners[:, :, 1]].mean(axis=1)
-            if (np.einsum('ij,ij->i', surface, normals) <= 0).any():
-                raise ValueError('Collapsed or flipped face in ' + binary.name)
-            count += len(corners)
+        if body['name'] == 'hands':
+            names = [m['name'] for m in body['models']]
+            if names != ['cso_hand_male', 'cso_hand_female']:
+                raise ValueError('CSOL hands bodygroup mismatch: ' + str(names))
+        for part in body['models']:
+            points = np.asarray(part['vertices'])
+            vertices.extend(points)
+            if not 0 < len(points) <= 2048 or len(part['normals']) > 2048:
+                raise ValueError('Exceeded GoldSrc per-model budget')
+            for mesh in part['meshes']:
+                page = model.textures[model.skins[0][mesh['skinref']]]
+                corners = np.asarray(mesh['triangles'])
+                uv = corners[:, :, 2:]
+                if (uv < 0).any() or (uv > [page['width'], page['height']]).any():
+                    raise ValueError('Texture outside ' + page['name'])
+                a, b, c = points[corners[:, :, 0]].transpose(1, 0, 2)
+                surface = np.cross(c-a, b-a)
+                normals = np.array(part['normals'])[corners[:, :, 1]].mean(axis=1)
+                if (np.einsum('ij,ij->i', surface, normals) <= 0).any():
+                    raise ValueError('Collapsed or flipped face in ' + binary.name)
+                count += len(corners)
     if count != triangles or model.i(164) != len(sequences):
         raise ValueError('Studio geometry or animation lost')
     for i, (label, frames) in enumerate(sequences.items()):

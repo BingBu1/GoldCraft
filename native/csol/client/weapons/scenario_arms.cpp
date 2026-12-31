@@ -7,6 +7,7 @@
 #include "../scenario/core/human_kick.hpp"
 #include "../shared_random.hpp"
 #include "../../weapons/scenario_arms_prediction.hpp"
+#include "../../scenario/custom/siren_wave.hpp"
 #include <event_api.h>
 #include <event_args.h>
 #include <pm_defs.h>
@@ -309,6 +310,12 @@ constinit const WeaponModule SvdModule{
 constinit const WeaponModule WaterModule{
     .ids=WaterIds,.order=34,.ammoKind=hud_style::AmmoKind::Magazine,.ammoSprite=arm::AmmoAtlas,.ammoRect={144,168,124,148},
     .crosshair={6,2,0,1},.crosshairShot=CrosshairShot,.predictedClip=Clip,.predictedReserve=Reserve};
+// The emitter has a single server-owned percentage and no reserve row.
+constexpr int SirenIds[]{siren_wave::WeaponId};
+constinit const WeaponModule SirenModule{
+    .ids=SirenIds,.order=103,.ammoKind=hud_style::AmmoKind::Total,
+    .ammoSprite="sprites/csol/640hud224.spr",.ammoRect={49,73,231,255},.dynamicCrosshair=false};
+const WeaponModuleRegistration SirenRegistration{SirenModule};
 const WeaponModuleRegistration AkRegistration{AkModule}, Mp7Registration{Mp7Module}, SvdRegistration{SvdModule},
     WaterRegistration{WaterModule};
 }

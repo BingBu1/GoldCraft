@@ -7,7 +7,8 @@
 
 // ReGameDLL hintmessage.h DHF_AMMO_EXHAUSTED
 const HintAmmoExhausted = (1 << 15);
-new pulses;
+new pulses, hits;
+new Float:minDamage, Float:maxDamage;
 new Float:impact, Float:swing;
 new const siren[] = "monster_siren_head";
 new const salvage[] = "models/goldcraft/raid/emitter.mdl";
@@ -23,9 +24,23 @@ public plugin_init()
         equal(label, "Nine Maps isolated") && equal(map, "zs_lostcity"))
     {
         register_srvcmd("gc_siren_qa", "Control");
+        RegisterHam(Ham_TakeDamage, "monster_entity", "ObserveDamage");
         register_forward(FM_EmitSound, "Pulse");
         register_forward(FM_PlayerPostThink, "Observe", 1);
     }
+}
+
+public ObserveDamage(victim, inflictor, attacker, Float:damage, bits)
+{
+    if (inflictor != 1 || attacker != 1 || !(bits & DMG_SONIC)) return HAM_IGNORED;
+    new active = get_member(1, m_pActiveItem);
+    if (active > 0 && get_member(active, m_iId) == 1019)
+    {
+        if (!hits || damage < minDamage) minDamage = damage;
+        if (!hits || damage > maxDamage) maxDamage = damage;
+        hits++;
+    }
+    return HAM_IGNORED;
 }
 
 public Observe(id)
@@ -154,10 +169,10 @@ public Control()
         else original = item;
         item = get_member(item, m_pNext);
     }
-    server_print("GC_SIREN ready=%d ent=%d hp=%.1f drops=%d v=%d p=%d seq=%d gun=%d slot1=%d other=%d clip=%d pulses=%d delay=%.3f hint=%d",
+    server_print("GC_SIREN ready=%d ent=%d hp=%.1f drops=%d v=%d p=%d seq=%d gun=%d slot1=%d other=%d clip=%d pulses=%d delay=%.3f hint=%d hits=%d low=%.1f high=%.1f",
                  ready, target, hp, drops, equal(view, "models/goldcraft/raid/v_emitter.mdl"),
                  equal(hand, "models/goldcraft/raid/p_emitter.mdl"), get_entvar(1, var_weaponanim),
                  active > 0 ? get_member(active, m_iId) : 0, count, original, clip, pulses, impact-swing,
-                 bool:(get_member(1, m_flDisplayHistory) & HintAmmoExhausted));
+                 bool:(get_member(1, m_flDisplayHistory) & HintAmmoExhausted), hits, minDamage, maxDamage);
     return PLUGIN_HANDLED;
 }

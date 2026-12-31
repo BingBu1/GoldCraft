@@ -89,38 +89,53 @@ void Signals()
 void SirenSalvage()
 {
     SirenWeapon weapon;
+    CHECK(SirenWeapon::BaseDamage == 1200.f);
     using Action = SirenWeapon::Action;
-    CHECK(weapon.Empty() && weapon.Tick(0, true, false) == Action::None);
-    weapon.phase = SirenWeapon::Phase::Packed;
+    CHECK(weapon.energy == 100 && weapon.Tick(0, true, false) == Action::None);
     weapon.Draw(0, true);
     CHECK(weapon.Tick(.2f, true, false) == Action::None);
     CHECK(weapon.Tick(.4f, true, false) == Action::Idle);
     CHECK(weapon.Tick(.5f, true, false) == Action::None);
     CHECK(weapon.Tick(.6f, false, true) == Action::Return);
     weapon.Holster();
-    CHECK(!weapon.Committed() && !weapon.Empty());
     weapon.Draw(1, false);
+    CHECK(weapon.Tick(1.5f, true, false) == Action::Slap);
     weapon.Holster();
-    CHECK(weapon.Tick(1.7f, true, false) == Action::None);
+    CHECK(weapon.Tick(1.9f, true, false) == Action::None && weapon.energy == 100);
+
     weapon.Draw(2, false);
-    CHECK(weapon.Tick(2.4f, true, false) == Action::Slap && weapon.Committed());
-    CHECK(weapon.Tick(2.69f, false, true) == Action::None);
-    CHECK(weapon.Tick(2.7f, true, false) == Action::Pulse);
-    CHECK(weapon.Tick(2.71f, true, false) == Action::None);
-    CHECK(weapon.Tick(3.23f, false, true) == Action::None);
-    CHECK(weapon.Tick(3.24f, false, false) == Action::Return && weapon.Empty());
-    weapon.Draw(4, false);
-    CHECK(weapon.Tick(5, true, false) == Action::None);
-    weapon.phase = SirenWeapon::Phase::Packed;
-    weapon.Draw(6, false);
-    CHECK(weapon.Tick(7, true, false) == Action::Slap);
+    float impact{};
+    for (int shot = 0; shot < 5; ++shot)
+    {
+        const float time = 2.5f + shot * .9f;
+        CHECK(weapon.Tick(time, true, false) == Action::Slap && weapon.Committed());
+        CHECK(weapon.Tick(time + .29f, false, true) == Action::None && weapon.energy == 100 - shot * 20);
+        impact = time + SirenWeapon::ImpactTime;
+        CHECK(weapon.Tick(impact, true, false) == Action::Pulse && weapon.energy == 80 - shot * 20);
+        CHECK(weapon.Tick(impact, true, false) == Action::None);
+        CHECK(weapon.Tick(time + .83f, false, true) == Action::None);
+        CHECK(weapon.Tick(time + .84f, false, false) == Action::Idle && !weapon.Committed());
+    }
+    CHECK(weapon.Tick(impact + .9f, true, false) == Action::None && weapon.energy == 0);
+    for (int second = 1; second <= 4; ++second)
+    {
+        CHECK(weapon.Tick(impact + second, true, false) == Action::None);
+        CHECK(weapon.energy == second * 5);
+    }
+    CHECK(weapon.Tick(impact + 4.1f, false, false) == Action::None);
+    CHECK(weapon.Tick(impact + 4.2f, true, false) == Action::Slap);
+    CHECK(weapon.Tick(impact + 4.6f, false, false) == Action::Pulse && weapon.energy == 0);
+    weapon.Tick(impact + 6.7f, false, false);
+    CHECK(weapon.energy == 10);
     weapon.Holster();
-    CHECK(weapon.Empty() && weapon.Tick(8, true, false) == Action::None);
-    weapon.phase = SirenWeapon::Phase::Packed;
-    weapon.Draw(9, false);
-    CHECK(weapon.Tick(10, true, false) == Action::Slap);
-    CHECK(weapon.Tick(11, false, false) == Action::Pulse);
-    CHECK(weapon.Tick(11, false, false) == Action::Return && weapon.Empty());
+    CHECK(weapon.Tick(44, true, false) == Action::None && weapon.energy == 10);
+    weapon.Draw(45, false);
+    CHECK(weapon.Tick(45.5f, true, false) == Action::Idle && weapon.energy == 10);
+    CHECK(weapon.Tick(46, false, false) == Action::None && weapon.energy == 15);
+    CHECK(weapon.Tick(46.9f, true, false) == Action::None && weapon.energy == 15);
+    CHECK(weapon.Tick(47, false, false) == Action::None && weapon.energy == 20);
+    CHECK(weapon.Tick(48, true, false, false) == Action::None);
+    CHECK(weapon.Tick(90, true, false) == Action::None && weapon.energy == 100);
 }
 
 void RoundTiming()

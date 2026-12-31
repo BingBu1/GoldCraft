@@ -29,8 +29,11 @@ struct Wave
     std::array<Horn, wave::Horns> horns{};
     wave::Outline tangents{};
     double started{};
-    bool active{};
-} cast;
+};
+// Two casts per player can overlap for the last fraction of an echo.
+// Keep simultaneous infected casts too, in a single bounded draw batch.
+std::array<Wave, 2 * 32 + 2> waves;
+std::size_t nextWave{}, activeWaves{};
 model_t* sprite{};
 pfnUserMsgHook previous{}, previousInit{};
 xcommand_t previousReconnect{};
@@ -52,16 +55,23 @@ void ResolveSprite()
 
 int Receive(const char* name, int size, void* data)
 {
-    if (data && size == wave::MessageBytes)
+    if (data && (size == wave::MessageBytes || size == wave::WeaponBytes))
     {
         std::array<float,10> coordinates;
         std::memcpy(coordinates.data(),data,sizeof coordinates);
-        if (std::all_of(coordinates.begin(), coordinates.end(), [](float v)
+        float pitch{};
+        const bool rifle = size == wave::WeaponBytes;
+        if (rifle) std::memcpy(&pitch, static_cast<const unsigned char*>(data) + wave::MessageBytes, sizeof pitch);
+        if (std::isfinite(pitch) && std::abs(pitch) <= 90.f && std::all_of(coordinates.begin(), coordinates.end(), [](float v)
             { return std::isfinite(v) && std::abs(v) <= 65536.f; }))
         {
             SynchronizeSession();
             ResolveSprite();
-            const auto end = wave::WorldOutline({coordinates[0],coordinates[1],coordinates[2]},coordinates[9]);
+            const auto end = wave::WorldOutline({coordinates[0],coordinates[1],coordinates[2]},
+                                                coordinates[9], rifle ? &pitch : nullptr);
+            auto& cast = waves[nextWave];
+            nextWave = (nextWave + 1) % waves.size();
+            activeWaves = std::min(activeWaves + 1, waves.size());
             const auto* limits = static_cast<const unsigned char*>(data) + sizeof coordinates;
             clipped = frames = segments = 0;
             for (int i = 0; i < wave::Samples; ++i)
@@ -80,7 +90,6 @@ int Receive(const char* name, int size, void* data)
             }
             ++casts;
             cast.started = engine.GetClientTime();
-            cast.active = true;
         }
     }
     return previous ? previous(name,size,data) : 1;
@@ -99,7 +108,7 @@ void Reconnect()
 }
 
 struct Edge { Point left, right; };
-Edge Ribbon(const Horn& horn, int i, float progress, float width)
+Edge Ribbon(const Wave& cast, const Horn& horn, int i, float progress, float width)
 {
     const Point& direction = horn.rays[i];
     const Point& tangent = cast.tangents[i];
@@ -121,12 +130,12 @@ Edge Ribbon(const Horn& horn, int i, float progress, float width)
     return edge;
 }
 
-void PaintRing(triangleapi_t& tri, const Horn& horn, float progress, float opacity)
+void PaintRing(triangleapi_t& tri, const Wave& cast, const Horn& horn, float progress, float opacity)
 {
     if (progress <= 0 || progress >= 1) return;
     std::array<Edge,wave::Samples> edges;
     const float width = 1.6f + 2.4f*progress;
-    for (int i = 0; i < wave::Samples; ++i) edges[i] = Ribbon(horn,i,progress,width);
+    for (int i = 0; i < wave::Samples; ++i) edges[i] = Ribbon(cast,horn,i,progress,width);
     for (int i = 0; i < wave::Samples; ++i)
     {
         const int j = (i+1)%wave::Samples;
@@ -149,6 +158,7 @@ void InitializeSirenWave()
 {
     InitializeSirenShock();
     wave::LocalOutline();
+    wave::LocalOutline<true>();
     InstallChainedUserMessage(wave::Message,Receive,previous);
     InstallChainedUserMessage("InitHUD",Init,previousInit);
     if (api->HookCmd) InstallChainedCommand("reconnect", Reconnect, previousReconnect);
@@ -157,29 +167,43 @@ void InitializeSirenWave()
 void ResetSirenWave()
 {
     ResetSirenShock();
-    cast = {};
+    nextWave = activeWaves = 0;
+    waves.back() = {};
     sprite = nullptr;
     casts = frames = segments = clipped = 0;
 }
 
 void DrawSirenWave()
 {
-    if (!cast.active) return;
-    const float age = float(engine.GetClientTime()-cast.started);
-    if (!(age >= 0 && age < TravelTime+EchoDelay))
+    if (!activeWaves) return;
+    const double now = engine.GetClientTime();
+    // Newest first. Expired waves always form a suffix of this queue.
+    if (now < waves[(nextWave + waves.size() - 1) % waves.size()].started)
     {
-        cast.active = false;
+        activeWaves = 0;
         return;
     }
+    while (activeWaves)
+    {
+        const auto& oldest = waves[(nextWave + waves.size() - activeWaves) % waves.size()];
+        if (now - oldest.started < TravelTime + EchoDelay) break;
+        --activeWaves;
+    }
+    if (!activeWaves) return;
     auto* tri = engine.pTriAPI;
     if (!sprite || !tri || !tri->SpriteTexture(sprite,0)) return;
     tri->RenderMode(kRenderTransAdd);
     tri->CullFace(TRI_NONE);
     tri->Begin(TRI_QUADS);
-    for (const auto& horn : cast.horns)
+    for (std::size_t i = 0; i < activeWaves; ++i)
     {
-        PaintRing(*tri,horn,age/TravelTime,.86f);
-        PaintRing(*tri,horn,(age-EchoDelay)/TravelTime,.48f);
+        const auto& cast = waves[(nextWave + waves.size() - 1 - i) % waves.size()];
+        const float age = float(now - cast.started);
+        for (const auto& horn : cast.horns)
+        {
+            PaintRing(*tri,cast,horn,age/TravelTime,.86f);
+            PaintRing(*tri,cast,horn,(age-EchoDelay)/TravelTime,.48f);
+        }
     }
     tri->End();
     tri->Color4f(1,1,1,1);
@@ -190,9 +214,10 @@ void DrawSirenWave()
 
 void SirenWaveDiagnostics(std::ostream& out)
 {
+    const auto& cast = waves[(nextWave + waves.size() - 1) % waves.size()];
     SirenShockDiagnostics(out);
     out << ",\"sirenWave\":{\"casts\":" << casts << ",\"frames\":" << frames << ",\"segments\":" << segments
-        << ",\"blockedRays\":" << clipped << ",\"active\":" << cast.active << ",\"started\":" << cast.started
+        << ",\"blockedRays\":" << clipped << ",\"active\":" << (activeWaves != 0) << ",\"started\":" << cast.started
         << ",\"sprite\":" << (sprite != nullptr) << ",\"horns\":[";
     for (int h = 0; h < wave::Horns; ++h)
     {

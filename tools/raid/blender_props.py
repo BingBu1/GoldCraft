@@ -342,7 +342,7 @@ def rifle_frame(head):
 
 def siren_weapon():
     global collection
-    rifle, player = weapon.read_grip(args.hands)
+    rifle, player, donor = weapon.read_grip(args.hands)
     collection = bells = bpy.data.collections.new('bells')
     scene.collection.children.link(bells)
     skins = [bpy.data.materials[t['name']] for t in siren.textures]
@@ -354,18 +354,13 @@ def siren_weapon():
     scene.collection.children.link(frame)
     rifle_frame(head)
 
-    collection = arms = bpy.data.collections.new('gloves')
-    scene.collection.children.link(arms)
-    joints = weapon.gloves(rifle, arms, diffuse)
-    # A short cuff follows the forearm as the open palm rotates independently.
-    arm = joints[1] - joints[0]
-    sleeve = Matrix.Translation(joints[1]) @ arm.to_track_quat('Z', 'Y').to_matrix().to_4x4()
-    for start, end, radius in [(-.81, -.61, 1.02), (-.61, .22, 1), (.22, .41, .95)]:
-        ring = drum('Glove cuff', start, end, radius, 'rubber', sleeve, n=10)
-        ring['weights'] = [weapon.BONES.index('cuff')]*len(ring.data.vertices)
+    arms = [bpy.data.collections.new('cso_hand_' + gender) for gender in ('male', 'female')]
+    for group in arms:
+        scene.collection.children.link(group)
+    joints = weapon.gloves(rifle, donor, arms, diffuse)
     wrist = Vector((7.14, -6.82, -6.56))
     view_pose = shift(1.66, .61, -.83)
-    for group in (bells, frame, arms):
+    for group in (bells, frame, *arms):
         for obj in group.objects:
             obj.matrix_world = view_pose @ obj.matrix_world
     wrist = view_pose @ wrist
@@ -374,7 +369,7 @@ def siren_weapon():
     clips = {label: list(weapon.tracks(label, length, wrist, joints))
              for label, length in [('idle', 90), ('draw', 12), ('slap', 25)]}
     for view in (True, False):
-        parts = [bells, frame, arms] if view else [bells, frame]
+        parts = [bells, frame, *arms] if view else [bells, frame]
         matrix = Matrix.Diagonal((1, -1, 1, 1)) if view else weapon.player_mount(player, wrist)
         animations = clips if view else {'idle': [(identity,), (identity,)]}
         binary, triangles = weapon.compile_weapon(out, compiler, parts, matrix, animations, view)
@@ -387,10 +382,10 @@ def siren_weapon():
         print(target.name, verts, triangles, bounds, flush=True)
 
     # Keep the authored first-person pose separately from the field equipment lineup.
-    for group in (bells, frame, arms):
+    for group in (bells, frame, *arms):
         group.hide_render = True
     hud = weapon.write_cards(out, args.hud or args.hands/'csol/hud_v8.json', (bells, frame))
-    return dict(rifle=rifle.sha256, player=player.sha256), hud
+    return dict(rifle=rifle.sha256, player=player.sha256, hands=donor.sha256), hud
 
 
 def emitter():

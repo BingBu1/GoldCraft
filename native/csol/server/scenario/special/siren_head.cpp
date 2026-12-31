@@ -5,7 +5,7 @@
 #include "../../ammo_enchant_player.h"
 #include "siren_terrain.h"
 #include "special_combat.h"
-#include "../../../scenario/custom/siren_wave.hpp"
+#include "siren_wave_cast.hpp"
 #include "../../../scenario/custom/siren_shock.hpp"
 #include "../core/game_rules_gate.h"
 #include "../core/scenario_drops.h"
@@ -68,7 +68,6 @@ void EmitWave(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const Mode
     const float originalFrame = self.pev->frame;
     const float yaw = self.pev->angles.y;
     const Vector center = self.pev->origin + Vector(0,0,wave::SourceHeight);
-    const auto targets = wave::WorldOutline({center.x,center.y,center.z}, yaw);
     std::array<Vector, wave::Horns> horns;
     self.pev->frame = float(clip.strike) * 256.f / clip.last;
     for (int h = 0; h < wave::Horns; ++h)
@@ -77,32 +76,7 @@ void EmitWave(CSOLMonsterSpawnCall& call, CCSOLScenarioMonster& self, const Mode
         if (!current()) return;
     }
     self.pev->frame = originalFrame;
-    std::array<std::array<int, wave::Samples>, wave::Horns> reach{};
-    for (int h = 0; h < wave::Horns; ++h)
-    {
-        if (!std::isfinite(horns[h].LengthSquared())) return;
-        if (!state.Intact(h)) continue;
-        TraceResult throat{};
-        UTIL_TraceLine(center, horns[h], dont_ignore_monsters, dont_ignore_glass, self.edict(), &throat);
-        if (!current()) return;
-        if (throat.fStartSolid || throat.fAllSolid || throat.flFraction < 1) continue;
-        for (int i = 0; i < wave::Samples; ++i)
-        {
-            TraceResult tr{};
-            UTIL_TraceLine(horns[h], Vector(targets[i].data()), dont_ignore_monsters,
-                           dont_ignore_glass, self.edict(), &tr);
-            if (!current()) return;
-            if (!tr.fAllSolid && !tr.fStartSolid)
-                reach[h][i] = int(255.f * std::clamp(tr.flFraction,0.f,state.Range(1.f)));
-        }
-    }
-    MESSAGE_BEGIN(MSG_PAS, model.waveMessage, center);
-    for (const Vector& p : {center, horns[0], horns[1]})
-        for (int axis = 0; axis < 3; ++axis) WRITE_LONG(std::bit_cast<std::int32_t>(p[axis]));
-    WRITE_LONG(std::bit_cast<std::int32_t>(yaw));
-    for (const auto& limits : reach)
-        for (int limit : limits) WRITE_BYTE(limit);
-    MESSAGE_END();
+    wave::Cast(model.waveMessage, self.edict(), center, yaw, horns, state, current);
 }
 
 bool TouchArm(const Vector& a, const Vector& b, const Vector& lo, const Vector& hi, Vector& at)

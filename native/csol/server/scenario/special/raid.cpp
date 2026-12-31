@@ -17,7 +17,8 @@
 #include "../../custom/gameplay_settings.h"
 #include "../../custom/challenge_environment.h"
 #include "../../custom/scenario_coin_wallet.h"
-#include "../../../scenario/custom/siren_wave.hpp"
+#include "siren_wave_cast.hpp"
+#include "siren_model.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -63,7 +64,7 @@ constexpr std::array colors{0xcf6aff, 0x50feff, 0xffaf31, 0xff6137, 0xff6137};
 struct Media
 {
     std::weak_ptr<const CSOLScenarioEntityAccess> owner;
-    int beam{};
+    int beam{}, wave{};
     string_t rifle{};
     std::uint64_t retiredRound{};
 } media;
@@ -313,7 +314,8 @@ void Strike(CBasePlayer &player, Sweep kind, const Vector &from, const Vector &t
         }
         if (kind == Sweep::Sonic)
         {
-            if (delta.LengthSquared() > 670 * 670 || DotProduct(delta, line) < delta.Length() * .72f ||
+            if (delta.LengthSquared() > siren_wave::WeaponRange * siren_wave::WeaponRange ||
+                DotProduct(delta, line) < delta.Length() * siren_wave::WeaponFanCos ||
                 !Sight(from, center, player.edict()))
                 continue;
             if (!Current(stamp) || !caster.Get() || pool.ResolveLease(i, victims[i], true) != m) return;
@@ -322,7 +324,7 @@ void Strike(CBasePlayer &player, Sweep kind, const Vector &from, const Vector &t
         // champion or boss leases. A raid pulse must not retrigger a weapon.
         CSOLAmmoEnchantDamageGuard guard;
         room.clearing = kind != Sweep::Sonic;
-        m->TakeDamage(player.pev, player.pev, kind == Sweep::Sonic ? m->pev->max_health * .9f : m->pev->health,
+        m->TakeDamage(player.pev, player.pev, kind == Sweep::Sonic ? SirenWeapon::BaseDamage : m->pev->health,
                       kind == Sweep::Sonic ? DMG_SONIC : (DMG_SHOCK | DMG_ALWAYSGIB | 0x40000000));
         if (epoch == stamp) room.clearing = false;
     }
@@ -375,6 +377,7 @@ void Announce(const char *text)
 void Precache(const std::shared_ptr<const CSOLScenarioEntityAccess> &access)
 {
     media = {};
+    siren_wave::LocalOutline<true>();
     if (!access || !access->Allowed() || !g_engfuncs.pfnGetFileSize || !g_engfuncs.pfnPrecacheModel) return;
     if (GET_FILE_SIZE(siren_wave::Sprite) <= 0 || !access->Allowed()) return;
     media.beam = PRECACHE_MODEL(siren_wave::Sprite);
@@ -389,6 +392,7 @@ void Precache(const std::shared_ptr<const CSOLScenarioEntityAccess> &access)
     }
     for (const auto *model : models)
         if (PRECACHE_MODEL(model) <= 0 || !access->Allowed()) return;
+    if (const auto *model = siren::CurrentModel(access)) media.wave = model->waveMessage;
     media.owner = access;
 }
 void RefreshLights(CBasePlayer *player)
@@ -422,8 +426,7 @@ class SirenRifle final : public CBasePlayerWeapon
         info.iSlot = PRIMARY_WEAPON_SLOT - 1;
         info.iPosition = 0;
         info.iMaxAmmo1 = info.iMaxAmmo2 = -1;
-        info.iMaxClip = 1;
-        info.iFlags = ITEM_FLAG_EXHAUSTIBLE;
+        info.iMaxClip = WEAPON_NOCLIP;
         return info;
     }
     int iItemSlot() override { return PRIMARY_WEAPON_SLOT; }
@@ -440,21 +443,20 @@ class SirenRifle final : public CBasePlayerWeapon
         pev->solid = SOLID_NOT;
         pev->effects |= EF_NODRAW;
         m_iId = SirenWeapon::Id;
-        m_iClip = 1;
+        m_iClip = WEAPON_NOCLIP;
         m_iPrimaryAmmoType = 0; // reserved empty ammo index, no shared reserve
         m_iSecondaryAmmoType = -1;
-        state.phase = SirenWeapon::Phase::Packed;
         CBasePlayerWeapon::Spawn();
     }
     int AddToPlayer(CBasePlayer *player) override { return CBasePlayerItem::AddToPlayer(player); }
     int AddDuplicate(CBasePlayerItem *) override { return FALSE; }
     BOOL CanDrop() override { return FALSE; }
     BOOL UseDecrement() override { return TRUE; }
-    BOOL IsUseable() override { return m_iClip == 1; }
+    BOOL IsUseable() override { return TRUE; }
     BOOL CanHolster() override { return !state.Committed(); }
     BOOL CanDeploy() override
     {
-        return IsUseable() && !state.Empty() && !state.Committed() && Owner() && room.carrier.Get() != m_pPlayer;
+        return !state.Committed() && Owner() && room.carrier.Get() != m_pPlayer;
     }
     BOOL Deploy() override
     {
@@ -471,6 +473,7 @@ class SirenRifle final : public CBasePlayerWeapon
         state.Holster();
         CBasePlayerItem::Holster(skip);
     }
+    int Charge() const { return state.energy; }
     void ItemPostFrame() override;
     void RetireRifle()
     {
@@ -537,7 +540,7 @@ void RegisterSirenWeapon()
 {
     // World rules precache the assets before WeaponsPrecache clears the registry.
     const auto access = media.owner.lock();
-    if (!access || !access->Allowed()) return;
+    if (!media.wave || !access || !access->Allowed()) return;
     const auto info = SirenRifle::Definition();
     if (!CSOL_RegisterItemInfo(info)) return;
     media.rifle = ALLOC_STRING(info.pszName);
@@ -555,6 +558,12 @@ void RegisterSirenWeapon()
 const char *SirenWorldModel(const CBasePlayerItem *item)
 {
     return dynamic_cast<const SirenRifle *>(item) ? models[Emitter] : nullptr;
+}
+
+int SirenCharge(const CBasePlayerItem &item)
+{
+    const auto *rifle = dynamic_cast<const SirenRifle *>(&item);
+    return rifle ? rifle->Charge() : WEAPON_NOCLIP;
 }
 
 void Reset(CCSOLScenarioSession &session)
@@ -1095,24 +1104,23 @@ void Lighting()
     }
 }
 
-void FireDevice(CBasePlayer &p, Agent &a)
+void FireDevice(CBasePlayer &p, Agent &a, int message)
 {
     const auto stamp = epoch;
-    Vector aim;
-    UTIL_MakeVectorsPrivate(p.pev->v_angle, aim, nullptr, nullptr);
-    if (!Current(stamp) || a.owner.Get() != &p) return;
+    const auto current = [&] {
+        return Current(stamp) && a.owner.Get() == &p && a.rifle.Get<SirenRifle>() == p.m_pActiveItem;
+    };
+    const Vector angles = p.pev->v_angle;
+    Vector aim, right, up;
+    UTIL_MakeVectorsPrivate(angles, aim, right, up);
+    if (!current()) return;
     const auto eye = p.pev->origin + p.pev->view_ofs;
-    Ring(eye, 0xff9950, 380);
-    for (float turn : {-.9f, -.45f, 0.f, .45f, .9f})
-    {
-        if (!Current(stamp)) return;
-        const Vector ray = (aim + Vector(-aim.y, aim.x, 0) * turn).Normalize();
-        TraceResult tr{};
-        UTIL_TraceLine(eye, eye + ray * 670, ignore_monsters, p.edict(), &tr);
-        if (!Current(stamp)) return;
-        Beam(eye, tr.vecEndPos, 0xffcf80, TE_BEAMPOINTS);
-    }
-    if (Current(stamp) && a.owner.Get() == &p) Strike(p, Sweep::Sonic, eye, eye + aim);
+    // siren_left and siren_right in the view model's frame-9 forward/right/up basis.
+    const std::array<Vector, siren_wave::Horns> horns{
+        eye + aim * 23.224f + right * 5.041f + up * .467f,
+        eye + aim * 16.811f + right * 6.637f - up * 1.230f};
+    siren_wave::Cast(message, p.edict(), eye, angles.y, horns, {}, current, &angles.x);
+    if (current()) Strike(p, Sweep::Sonic, eye, eye + aim);
 }
 
 void SirenRifle::ItemPostFrame()
@@ -1120,7 +1128,14 @@ void SirenRifle::ItemPostFrame()
     auto &p = *m_pPlayer;
     const int buttons = p.pev->button;
     const bool cancel = (buttons & IN_ATTACK2) || p.m_pTank || p.m_bIsDefusing;
-    const auto action = state.Tick(gpGlobals->time, (buttons & IN_ATTACK) && p.m_bCanShoot, cancel);
+    const float now = gpGlobals->time;
+    // Revalidate the release before the state machine debits any charge.
+    if (state.ImpactDue(now) && (!Owner() || !special::Playable(room.runtime.lock())))
+    {
+        state.phase = SirenWeapon::Phase::Ready;
+        return;
+    }
+    const auto action = state.Tick(now, (buttons & IN_ATTACK) != 0, cancel, p.m_bCanShoot);
     if (action == SirenWeapon::Action::None) return;
     auto *a = Owner();
     if (!a) return;
@@ -1129,13 +1144,7 @@ void SirenRifle::ItemPostFrame()
     switch (action)
     {
     case SirenWeapon::Action::Return:
-        if (state.Empty())
-        {
-            a->rifle.Set(nullptr);
-            RetireRifle();
-        }
-        else
-            p.SelectLastItem();
+        p.SelectLastItem();
         break;
     case SirenWeapon::Action::Idle:
         SendWeaponAnim(0, 0);
@@ -1144,13 +1153,14 @@ void SirenRifle::ItemPostFrame()
         SendWeaponAnim(2, 0);
         break;
     case SirenWeapon::Action::Pulse:
-        if (m_iClip != 1 || !special::Playable(room.runtime.lock())) return;
-        m_iClip = 0;
+    {
+        const int message = media.wave;
         p.SetAnimation(PLAYER_ATTACK1);
         if (!call.Current()) return;
         EMIT_SOUND(p.edict(), CHAN_WEAPON, "siren_head/shockwave.wav", 1, ATTN_NORM);
-        if (call.Current() && Owner() == a) FireDevice(p, *a);
+        if (call.Current() && Owner() == a) FireDevice(p, *a, message);
         break;
+    }
     case SirenWeapon::Action::None:
         break;
     }
@@ -1367,7 +1377,7 @@ void Input(CBasePlayer &p)
         if (!EquipRifle(p, a) || !Current(stamp) || a.owner.Get() != &p) return;
         if (item.Get() && item.Get() == room.props[drop].Get()) Retire(drop);
         if (Current(stamp) && a.owner.Get() == &p)
-            Tell(p, "[残损警笛] 主武器 1 · 左键拍击喇叭释放一次震荡波，右键收起。");
+            Tell(p, "[残损警笛] 主武器 1 · 左键拍击消耗 20% 能量，持枪每秒恢复 5%，右键收起。");
     }
     else if (press && !room.carrier.Get() && Near(p, Core, 85))
     {

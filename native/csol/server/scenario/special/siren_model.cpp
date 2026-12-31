@@ -217,7 +217,7 @@ void CSOL_PrecacheSirenHead(const std::shared_ptr<const CSOLScenarioEntityAccess
     if (waveHorns && g_engfuncs.pfnGetAttachment && g_engfuncs.pfnRegUserMsg &&
         GET_FILE_SIZE(csol::siren_wave::Sprite) > 0 && access->Allowed() &&
         PRECACHE_MODEL(csol::siren_wave::Sprite) > 0 && access->Allowed())
-        candidate.waveMessage = std::max(0, REG_USER_MSG(csol::siren_wave::Message, csol::siren_wave::MessageBytes));
+        candidate.waveMessage = std::max(0, REG_USER_MSG(csol::siren_wave::Message, -1));
     if (!access->Allowed()) return;
     if (!candidate.waveMessage)
         ALERT(at_console,"[Special Infected] Siren Head wave visuals unavailable (horns, sprite or message).\n");

@@ -5,6 +5,8 @@
 #include "../../native/csol/scenario/custom/siren_shock.hpp"
 #include "../../native/csol/scenario/custom/siren_wave.hpp"
 #include <event_api.h>
+#include <triangleapi.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -48,6 +50,54 @@ void StockReconnect()
           line.find("\"fovPull\":0") != std::string::npos &&
           line.find("\"sirenWave\":{\"casts\":0") != std::string::npos,
           "old map presentation still present at native reconnect");
+}
+
+void CheckOverlappingWaves()
+{
+    using namespace csol::client;
+    static model_t sprite{};
+    static unsigned vertices;
+    std::strcpy(sprite.name, wave::Sprite);
+    sprite.type = mod_sprite;
+    sprite.numframes = 1;
+    engine.pEventAPI->EV_FindModelIndex = [](const char* name) { return std::strcmp(name, wave::Sprite) ? 0 : 1; };
+    engine.hudGetModelByIndex = [](int index) { return index == 1 ? &sprite : nullptr; };
+    triangleapi_t tri{};
+    tri.SpriteTexture = [](model_t* image, int) { return int(image == &sprite); };
+    tri.RenderMode = tri.Begin = [](int) {};
+    tri.CullFace = [](TRICULLSTYLE) {};
+    tri.End = [] {};
+    tri.Color4f = [](float, float, float, float) {};
+    tri.TexCoord2f = [](float, float) {};
+    tri.Vertex3fv = [](float*) { ++vertices; };
+    engine.pTriAPI = &tri;
+
+    std::array<unsigned char, wave::WeaponBytes> packet{};
+    std::fill(packet.begin() + 40, packet.begin() + wave::MessageBytes, 255);
+    const auto send = [&](int size) { messages.at(wave::Message)(wave::Message, size, packet.data()); };
+    const auto sample = [&](float time, int rings) {
+        clockTime = time;
+        vertices = 0;
+        DrawSirenWave();
+        Check(vertices == rings * wave::Horns * wave::Samples * 4, "unexpected simultaneous ring count");
+    };
+    clockTime = 50;
+    send(wave::MessageBytes);
+    sample(50.1f, 1);
+    const float pitch = -25.f;
+    std::memcpy(packet.data() + wave::MessageBytes, &pitch, sizeof pitch);
+    send(wave::WeaponBytes);
+    send(wave::WeaponBytes - 1);
+    const float invalid = 120.f;
+    std::memcpy(packet.data() + wave::MessageBytes, &invalid, sizeof invalid);
+    send(wave::WeaponBytes);
+    sample(50.2f, 3);
+    sample(50.3f, 4);
+    sample(50.9f, 1);
+    sample(51, 0);
+    ResetSirenWave();
+    engine.pTriAPI = nullptr;
+    clockTime = 60.25f;
 }
 
 void Hit(unsigned generation, unsigned seed = 7, float release = 60.f)
@@ -105,6 +155,7 @@ int main()
 
     InitializeSirenWave();
     InitializeSirenWave();
+    CheckOverlappingWaves();
     reconnect.function();
     Check(nativeCalls == 1 && stops == 0,"ordinary reconnect changed");
     Hit(1);
