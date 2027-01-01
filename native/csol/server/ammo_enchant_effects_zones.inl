@@ -6,7 +6,7 @@ namespace csol::scenario::enchant::fx::battle
 // bounded PVS events and changing the visual budget cannot affect a tick.
 template<std::size_t N>
 Zone& Acquire(std::array<Zone,N>& fields,int limit, const Source& src, FieldKind kind,
-              Point from, Point to,float duration,float radius, float damage, int perOwner=0)
+              Point from, Point to,float duration,float radius, float damage, int perOwner=0, Zone* displaced=nullptr)
 {
     const int count=std::clamp(limit,1,static_cast<int>(N));
     int free=-1, oldest=0, mine=-1, owned=0;
@@ -22,6 +22,7 @@ Zone& Acquire(std::array<Zone,N>& fields,int limit, const Source& src, FieldKind
         }
     }
     auto& z=fields[perOwner && owned>=perOwner ? mine : free>=0 ? free : oldest];
+    if (displaced && z.kind!=FieldKind::Empty) *displaced=z;
     z={src,++scene.nextZone,kind,from,to,scene.now,scene.now+duration,scene.now,scene.now+.5f,radius,damage,radius};
     return z;
 }
@@ -30,14 +31,6 @@ inline void Fog(const Source& src,Point at)
     const auto& cfg=Rules().nano;
     Acquire(scene.fields,int(scene.fields.size()),src,FieldKind::NanoFog,at,at,cfg.a_duration,cfg.a_radius,cfg.a_heal);
     Visual(src,Event::ProcA,at,at,0,0,cfg.a_radius,cfg.a_duration);
-}
-inline void Hole(const Source& src, Point at,float damage)
-{
-    const auto& cfg=Rules().gravity;
-    const int level=Lv(src);
-    Acquire(scene.holes,scene.policy.singularities,src,FieldKind::Hole,at,at,
-        cfg.duration[level],cfg.radius[level],damage,1);
-    Visual(src,Event::Attach,at,at,0,0,cfg.radius[level],cfg.duration[level]);
 }
 inline void Gas(const Source& src,const Target& t,float damage)
 {
@@ -284,6 +277,20 @@ inline void Collapse(const Zone& z)
         });
     }
     Visual(src,Event::End,z.from,z.from,0,0,z.radius);
+}
+inline void Hole(const Source& src, Point at,float damage)
+{
+    const auto& cfg=Rules().gravity;
+    const int level=Lv(src);
+    Zone old{};
+    auto& hole=Acquire(scene.holes,scene.policy.singularities,src,FieldKind::Hole,at,at,
+        cfg.duration[level],cfg.radius[level],damage,1,&old);
+    const auto stamp=hole.stamp;
+    // Expire a displaced hole exactly once, with its own center, owner and
+    // pull count. Publish the replacement before any reentrant callbacks.
+    if (old.kind==FieldKind::Hole && Owner(old.src)) Collapse(old);
+    if (Session(src.epoch) && hole.stamp==stamp && hole.kind==FieldKind::Hole)
+        Visual(src,Event::Attach,at,at,0,0,hole.radius,hole.end-hole.start);
 }
 inline void GasTick(Zone& z)
 {

@@ -374,12 +374,20 @@ inline float Strength(const Source& src)
 
 inline float ImpactWeight(int id)
 {
-    const auto& p=Rules().power;
+    const auto& cfg=Rules();
+    const auto& p=cfg.power;
+    // Only the accepted direct hit gets this weight. Splash, fragments and
+    // charged beams already have their own damage and must not inherit it.
     switch (id)
     {
+    case Gravity: return p.impact*cfg.gravity.direct_mult;
+    case Behead: return p.support*cfg.behead.direct_mult;
+    case Bounce: return p.impact*cfg.bounce.direct_mult;
+    case Split: return p.impact*cfg.split.direct_mult;
+    case Beam: return p.impact*cfg.beam.direct_mult;
     case Pact: case Pierce: case Execute: case Finale: case Overclock: case Roulette:
         return p.focused;
-    case Cryo: case Behead: case Fury: case Holy: case Midas: case Nano: case Mark: case Shock:
+    case Cryo: case Fury: case Holy: case Midas: case Nano: case Mark: case Shock:
         return p.support;
     default: return p.impact;
     }

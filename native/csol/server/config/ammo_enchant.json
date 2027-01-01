@@ -213,6 +213,7 @@
         "pulse": 3.5
       },
       "parameters": {
+        "direct_mult": 1.25,
         "lv1_chance": 0.14,
         "lv2_chance": 0.17,
         "lv3_chance": 0.2,
@@ -253,6 +254,7 @@
         "pulse": 6
       },
       "parameters": {
+        "direct_mult": 1.4,
         "lv1_refund": 1,
         "lv2_refund": 2,
         "lv3_refund": 2,
@@ -564,6 +566,7 @@
         "pulse": 8
       },
       "parameters": {
+        "direct_mult": 2,
         "lv1_chance": 0.26,
         "lv2_chance": 0.31,
         "lv3_chance": 0.36,
@@ -620,6 +623,7 @@
         "pulse": 9
       },
       "parameters": {
+        "direct_mult": 2,
         "lv1_chance": 0.18,
         "lv2_chance": 0.24,
         "lv3_chance": 0.3,
@@ -725,6 +729,7 @@
         "pulse": 4
       },
       "parameters": {
+        "direct_mult": 1.8,
         "lv1_duration": 4,
         "lv2_duration": 3.2,
         "lv3_duration": 2.5,
@@ -814,6 +819,7 @@
         "pulse": 12
       },
       "parameters": {
+        "level_scale": 3.5,
         "lv1_width": 8,
         "lv2_width": 14,
         "lv3_width": 20,
@@ -836,6 +842,7 @@
         "pulse": 12
       },
       "parameters": {
+        "level_scale": 2.5,
         "lv1_width": 8,
         "lv2_width": 14,
         "lv3_width": 20,

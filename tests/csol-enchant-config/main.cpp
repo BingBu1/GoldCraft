@@ -358,6 +358,17 @@ void PreviousCatalog(const fs::path& base)
           Read(file).find("death_ray_round")==std::string::npos, "no forced rewrite or merge");
     CloseConfig();
     Config both;
+    Check(ParseConfig(R"({"version":1,"enchants":{"laser_round":{"parameters":{"damage":0.06}},)"
+                      R"("death_ray_round":{"parameters":{"damage":0.06}}}})",both,error) &&
+          both.effects.laser.level_scale==3.5f && both.effects.deathRay.level_scale==2.5f &&
+          both.effects.bounce.direct_mult==2 && both.effects.split.direct_mult==2 &&
+          both.effects.beam.direct_mult==1.8f && both.effects.behead.direct_mult==1.4f &&
+          both.effects.gravity.direct_mult==1.25f, "R17b parameters inherit balance without rewriting");
+    Check(ParseConfig(R"({"version":1,"enchants":{"laser_round":{"parameters":{"level_scale":0}},)"
+                      R"("ricochet_core":{"parameters":{"direct_mult":1}}}})",both,error) &&
+          !both.effects.laser.level_scale && both.effects.bounce.direct_mult==1 &&
+          both.effects.deathRay.level_scale==2.5f && both.effects.split.direct_mult==2,
+          "optional per-enchantment rollback is independent");
     Check(ParseConfig(R"({"version":1,"enchants":{"laser_round":{"parameters":{"damage":0.08}},)"
                       R"("death_ray_round":{"enabled":false,"parameters":{"a_range":320,"b_radius":70}}}})",
                       both,error) && both.entries[25].enabled && !both.entries[26].enabled &&

@@ -508,6 +508,14 @@ inline LaserContact LaserRay(Shot& shot, Point from, Point direction, float widt
     return first;
 }
 
+// A shot owns one tier bonus. Split just that increment over the emitted
+// pellets, including misses. Never multiply it again for each victim or FX.
+inline float RayMultiplier(const Source& src,float scale,unsigned pellets)
+{
+    const float growth=Rules().power.Tier(Lv(src))*scale;
+    return src.slot.powerMult*(1.f+(pellets==1 ? growth : growth/float(pellets)));
+}
+
 inline void FireLaser(Shot& shot)
 {
     const auto& src=shot.src;
@@ -516,7 +524,8 @@ inline void FireLaser(Shot& shot)
     if (!(direction.Squared()>.99f)) return;
     const auto& cfg=Rules().laser;
     const float width=cfg.width[Lv(src)];
-    const float power=cfg.damage*src.slot.powerMult;
+    const float multiplier=RayMultiplier(src,cfg.level_scale,1);
+    const float power=cfg.damage*multiplier;
     const auto first=LaserRay(shot,shot.origin,direction,width,power,false);
     if (!Matches(src)) return;
     if (first.target && A(src))
@@ -546,7 +555,7 @@ inline void FireLaser(Shot& shot)
             {
                 auto& burn=StateFor(target.ref).laserBurn;
                 const bool ignite=burn.until<=scene.now;
-                SetDose(burn,src,cfg.b_duration,cfg.b_damage*src.slot.powerMult);
+                SetDose(burn,src,cfg.b_duration,cfg.b_damage*multiplier);
                 if (ignite) Visual(src,Event::Attach,target.at,target.at,0,target.entity,0,cfg.b_duration);
             }
         }
@@ -557,12 +566,13 @@ inline void FireLaser(Shot& shot)
 // A pellet may traverse many targets. Its first contact seeds at most one
 // awakening. Overlapping stars or blast radii cannot multiply the bonus on
 // the same victim within this discharge. Native and main-ray hits are intact.
-inline void RayAwakening(const Source& src, const LaserContact& hit, std::bitset<Capacity>& affected)
+inline void RayAwakening(const Source& src,const LaserContact& hit,float rayPower,
+                         std::bitset<Capacity>& affected)
 {
     const auto& cfg=Rules().deathRay;
     const auto at=hit.at;
     const bool blast=B(src);
-    const float power=cfg.damage*src.slot.powerMult*(blast ? cfg.b_damage : cfg.a_damage);
+    const float power=rayPower*(blast ? cfg.b_damage : cfg.a_damage);
     ray::ImpactFx fx{unsigned(src.actor),blast};
     const auto pack=[](float v) { return static_cast<std::int16_t>(std::clamp(v*2,-32768.f,32767.f)); };
     fx.point={pack(at.x),pack(at.y),pack(at.z)};
@@ -605,8 +615,8 @@ inline void FireDeathRay(Shot& shot)
     if (shot.delayed || !Owner(src,true) || !shot.origin.Finite()) return;
     const auto& cfg=Rules().deathRay;
     const float width=cfg.width[Lv(src)];
-    const float power=cfg.damage*src.slot.powerMult;
     ray::Volley volley{unsigned(src.actor),std::max(1u,shot.rayCount)};
+    const float power=cfg.damage*RayMultiplier(src,cfg.level_scale,volley.count);
     std::bitset<Capacity> centers, affected;
     bool connected=false;
     for (unsigned i=0;i<volley.count;++i)
@@ -644,7 +654,7 @@ inline void FireDeathRay(Shot& shot)
         if ((A(src) || B(src)) && !centers[hit.target.index])
         {
             centers.set(hit.target.index);
-            RayAwakening(src,hit,affected);
+            RayAwakening(src,hit,power,affected);
             if (!Matches(src)) return;
         }
     }

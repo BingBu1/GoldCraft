@@ -76,6 +76,7 @@ struct Levels
     P(b_siege, 2, 1, 5, false)
 
 #define GC_FX_GRAVITY(L,P) \
+    P(direct_mult, 1.25f, .1f, 4, false) \
     L(chance, .14f, .17f, .20f, 0, 1, false) \
     L(icd, 2.2f, 1.9f, 1.6f, .1f, 60, false) \
     L(duration, 1.2f, 1.8f, 2.2f, .1f, 20, false) \
@@ -92,6 +93,7 @@ struct Levels
     P(b_reserve, 2, 0, 100, true)
 
 #define GC_FX_BEHEAD(L,P) \
+    P(direct_mult, 1.4f, .1f, 4, false) \
     L(refund, 1, 2, 2, 0, 10, true) \
     L(radius, 0, 110, 110, 0, 1000, false) \
     L(focus, 0, 0, .08f, 0, .5f, false) \
@@ -224,6 +226,7 @@ struct Levels
     P(b_chain, 4, 1, 10, true)
 
 #define GC_FX_BOUNCE(L,P) \
+    P(direct_mult, 2, .1f, 4, false) \
     L(chance, .26f, .31f, .36f, 0, 1, false) \
     L(icd, .20f, .16f, .12f, .03f, 60, false) \
     L(radius, 260, 320, 320, 1, 1000, false) \
@@ -244,6 +247,7 @@ struct Levels
     P(b_bypass, 1, 0, 1, true)
 
 #define GC_FX_SPLIT(L,P) \
+    P(direct_mult, 2, .1f, 4, false) \
     L(chance, .18f, .24f, .3f, 0, 1, false) \
     L(icd, .40f, .32f, .25f, .03f, 60, false) \
     L(count, 3, 4, 5, 1, 12, true) \
@@ -285,6 +289,7 @@ struct Levels
     P(b_damage, .4f, 0, 5, false)
 
 #define GC_FX_BEAM(L,P) \
+    P(direct_mult, 1.8f, .1f, 4, false) \
     L(duration, 4, 3.2f, 2.5f, .1f, 60, false) \
     L(damage, 2.8f, 3.6f, 4.5f, 0, 10, false) \
     L(width, 8, 15, 18, 1, 100, false) \
@@ -318,6 +323,7 @@ struct Levels
     P(b_siege, 2, 1, 5, false)
 
 #define GC_FX_LASER(L,P) \
+    P(level_scale, 3.5f, 0, 6, false) \
     L(width, 8, 14, 20, 1, 60, true) \
     P(damage, .06f, .001f, .3f, false) \
     P(a_damage, .5f, .01f, 1, false) \
@@ -328,6 +334,7 @@ struct Levels
     P(b_damage, .10f, .001f, 1, false)
 
 #define GC_FX_DEATH_RAY(L,P) \
+    P(level_scale, 2.5f, 0, 6, false) \
     L(width, 8, 14, 20, 1, 60, true) \
     P(damage, .06f, .001f, .3f, false) \
     P(a_range, 224, 16, 1024, true) \
