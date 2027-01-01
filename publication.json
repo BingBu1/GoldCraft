@@ -22,6 +22,7 @@
     "tools/rooms/raid_update.py",
     "tools/rooms/classic_challenge_update.py",
     "tools/rooms/arsenal_balance_update.py",
+    "tools/rooms/raid_panel_update.py",
     "tools/rooms/dual_laser_update.py",
     "docs/release-20261229-r15.md",
     "tools/enchant/generate_enchant_debris.py",
