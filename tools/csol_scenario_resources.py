@@ -11,6 +11,7 @@ import re
 import struct
 import subprocess
 from csol_material_stage import resource_name
+from csol_hud_resources import raid_panel_contract
 
 
 def digest(path):
@@ -168,6 +169,8 @@ def skill_contract_sources(source):
         names.append('native/csol/server/scenario/monsters/scenario_zombie_bomb.h')
     if 'csol::part_effects::Sprites' in session:
         names.append('native/csol/scenario_part_effects.hpp')
+    if 'csol::raid::prompt::Images' in session:
+        names.append('native/csol/scenario/custom/raid_panel_images.hpp')
     return names
 
 
@@ -394,6 +397,7 @@ def main():
     smoke_event = smoke_event_contract(source_root)
     dialogue, dialogue_info = dialogue_contract(source_root, common, args.dialogue_reader, args.wave_resource)
     respawn_ui, respawn_ui_info = respawn_ui_contract(source_root)
+    panel = raid_panel_contract(source_root)
     champions, champion_info = champion_contract(source_root, common, args.champion_reader, args.wave_resource)
     catalog = command(args.catalog_reader, '--catalog', common)
     boss_models = select_boss_models(catalog, boss[0], boss[1]) if boss else []
@@ -426,6 +430,7 @@ def main():
     entries += skill_entries + [{'path': name} for name in sorted(skills) if not name.endswith('.mdl')]
     entries += [{'path': name} for name in sorted(dialogue)]
     entries += [{'path': name} for name in sorted(respawn_ui)]
+    entries += [{'path': name} for name in sorted(panel)]
     models += skill_models
     previous = json.loads(args.previous_plan.read_text(encoding='utf-8-sig'))
     if previous.get('blocked'):
@@ -455,6 +460,8 @@ def main():
         row = dict(source=str(source), destination=name, bytes=source.stat().st_size,
                    sha256=digest(source),
                    reuse='verified-wall-scheme-v1' if derived_wall_scheme else 'verified-common')
+        if name in panel and row['sha256'] != panel[name][1]:
+            raise ValueError(f'Wrong ZBS use-key panel image: {name}')
         old = rows.get(name.lower())
         if old and (old['sha256'] != row['sha256'] or old['bytes'] != row['bytes']):
             raise ValueError(f'Conflicting previous boss resource: {name}')
@@ -489,6 +496,9 @@ def main():
             scriptSha256=digest(smoke_event[1]))
     if dialogue_info:
         result['dialogueClosure'] = dialogue_info
+    if panel:
+        result['raidPanelClosure'] = dict(resources=sorted(panel),
+            headerSha256=digest(source_root / 'native/csol/scenario/custom/raid_panel_images.hpp'))
     if respawn_ui_info:
         result['respawnUiClosure'] = respawn_ui_info
     if champion_info:

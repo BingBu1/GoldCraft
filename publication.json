@@ -3,6 +3,7 @@
   "files": [
     "docs/scenario-map-events.md",
     "native/csol/client/scenario/core/death_ray.inl",
+    "native/csol/client/scenario/core/raid_panel.inl",
     "docs/2026-12-31_死亡射线弹.md",
     "docs/lostcity-ramp.md",
     "docs/scenario-raid.md",
@@ -118,6 +119,7 @@
     "tests/csol-beam-entity/precompiled.h",
     "tests/csol-beam-entity/weapons.h",
     "amxx/tests/csol/scenario_boss_field.sma",
+    "amxx/tests/csol/raid_panel_field.sma",
     "amxx/tests/csol/trap_full_clock.sma",
     "docs/2026-12-22_大灾变首领与活动图验收.md",
     "amxx/tests/csol/scenario_machinegun_commands.sma",

@@ -101,7 +101,10 @@ struct Agent
     Prototype prototype;
     EHANDLE rifle;
     bool pressed{}, consume{};
-    float nextTip{}, tuning{}, lastTune{};
+    float nextTip{}, tuning{}, lastTune{}, nextCheck{};
+    prompt::Sender sender;
+    prompt::Reason reason{};
+    bool panel{};
 };
 struct Contract
 {
@@ -213,6 +216,26 @@ void Tell(CBasePlayer &p, const char *text, int where = HUD_PRINTTALK)
 {
     if (!scenario::g_scenarioMessageOpen && Survivor(&p)) ClientPrint(p.pev, where, text);
 }
+void Refused(CBasePlayer &p, prompt::Reason reason, const char *text)
+{
+    const int slot = p.entindex();
+    if (slot >= 1 && slot <= 32)
+    {
+        auto &a = room.agents[slot];
+        if (a.owner.Get() == &p && gpGlobals->time < a.offer.expiry)
+        {
+            a.reason = reason;
+            // For a synchronous refusal the signer is still in range.
+            // Keep the chat fallback for late wallet replies and older clients.
+            if (a.panel && prompt::Contract(a.sender.last.page) &&
+                reason != prompt::Reason::Cancelled && reason != prompt::Reason::NoCoins)
+                return;
+        }
+    }
+    // A debit can finish after the customer has left the terminal.
+    Tell(p, text);
+}
+bool SendPrompt(CBasePlayer &p, int id, prompt::Frame frame);
 bool Sight(const Vector &a, const Vector &b, edict_t *ignore, edict_t *target = nullptr)
 {
     TraceResult tr{};
@@ -576,7 +599,13 @@ void Reset(CCSOLScenarioSession &session)
     const auto runtime = room.runtime.lock();
     const auto carrier = room.carrier;
     std::array<EHANDLE, 33> rifles;
-    for (std::size_t i = 1; i < rifles.size(); ++i) rifles[i] = room.agents[i].rifle;
+    std::array<Participant, 33> recipients{};
+    for (std::size_t i = 1; i < rifles.size(); ++i)
+    {
+        const auto &agent = room.agents[i];
+        rifles[i] = agent.rifle;
+        if (agent.panel && agent.sender.last.page != prompt::Page::Hidden) recipients[i] = agent.owner;
+    }
     active = false;
     ++epoch;
     room = {};
@@ -602,6 +631,14 @@ void Reset(CCSOLScenarioSession &session)
         if (!session.Map().EntityAccessAllowed()) return;
         auto *p = handle.Get<CSOLRaidArtifact>();
         if (p && !(p->pev->flags & FL_KILLME)) UTIL_Remove(p);
+    }
+    // Hide after retiring the old objects. A message callback may start a
+    // new round, in which case no further old prompts may be sent.
+    for (const auto &recipient : recipients)
+    {
+        if (recipient.life < 0) continue;
+        if (active || !session.Map().EntityAccessAllowed()) return;
+        if (auto *p = recipient.Get()) SendPrompt(*p, session.Messages().MessageId(), {});
     }
 }
 bool Enabled()
@@ -726,7 +763,8 @@ void FinishForge(int slot, int userid, const Wallet::Intent &intent, Wallet::Res
     if (!granted)
     {
         if (p)
-            Tell(*p, result == Wallet::Result::Insufficient ? "[黑市] 需要 50 战利品金币。"
+            Refused(*p, result == Wallet::Result::Insufficient ? prompt::Reason::NoCoins : prompt::Reason::Cancelled,
+                    result == Wallet::Result::Insufficient ? "[黑市] 需要 50 战利品金币。"
                                                             : "[黑市] 交易取消，请确认武器与站位后再试。");
         return;
     }
@@ -813,7 +851,7 @@ void Buy(CBasePlayer &p)
 {
     if (!Gun(p) || !enchant::Enabled())
     {
-        Tell(p, "[黑市] 需开启附魔并手持主枪或副枪。");
+        Refused(p, prompt::Reason::NoGun, "[黑市] 需开启附魔并手持主枪或副枪。");
         return;
     }
     const auto stamp = epoch;
@@ -876,7 +914,7 @@ void ContractAt(CBasePlayer &p, Deal deal)
     if (deal == Deal::Blood)
     {
         if (room.defense && CSGameRules()->GetRoundRemainingTime() <= 60.f)
-            Tell(p, "[血契] 本波不足 60 秒，请选择另一项。");
+            Refused(p, prompt::Reason::TooLate, "[血契] 本波不足 60 秒，请选择另一项。");
         else if (SpawnPair(*room.session) && Current(stamp))
         {
             room.bloodUntil = gpGlobals->time + 60;
@@ -884,7 +922,7 @@ void ContractAt(CBasePlayer &p, Deal deal)
             Announce("[贪婪血契] 双特感来袭！坚持 60 秒，解锁三倍战利品和免费觉醒。");
         }
         else if (Current(stamp))
-            Tell(p, "[血契] 双特感暂时无法入场，可稍后再试。");
+            Refused(p, prompt::Reason::NoSpawn, "[血契] 双特感暂时无法入场，可稍后再试。");
     }
     else if (deal == Deal::Link)
     {
@@ -894,7 +932,7 @@ void ContractAt(CBasePlayer &p, Deal deal)
             Announce("[共生雷链] 持续 90 秒。保持视线，拉开扫荡，超过 450 会过载自伤。");
         }
         else if (Current(stamp))
-            Tell(p, "[雷链] 请让一名队友进入 450 范围并保持视线。");
+            Refused(p, prompt::Reason::NoPartner, "[雷链] 请让一名队友进入 450 范围并保持视线。");
     }
     else
         Buy(p);
@@ -987,20 +1025,22 @@ bool Pistol(CBasePlayer &p)
     return p.SwitchWeapon(sidearm) && Current(stamp) && owner.Get<CBasePlayer>() == &p &&
            p.m_pActiveItem == sidearm;
 }
-void Carry(CBasePlayer &p)
+void Carry(CBasePlayer &p, bool panel)
 {
     const auto stamp = epoch;
     Participant owner;
     owner.Bind(p);
     if (!Pistol(p))
     {
-        if (Current(stamp) && owner.Get() == &p) Tell(p, "[净化核心] 请先准备可用的副武器。");
+        if (Current(stamp) && owner.Get() == &p && (!panel || p.m_rgpPlayerItems[PISTOL_SLOT]))
+            Tell(p, "[净化核心] 请先准备可用的副武器。");
         return;
     }
     if (!Item(Core) || room.carrier.Get()) return;
     room.carrier.Bind(p);
     p.ResetMaxSpeed();
-    if (Current(stamp) && owner.Get() == &p) Tell(p, "[净化核心] 移速降低 17%，仅限副武器。再按 E 放下。");
+    if (!panel && Current(stamp) && owner.Get() == &p)
+        Tell(p, "[净化核心] 移速降低 17%，仅限副武器。再按 E 放下。");
 }
 void Night(float now, float elapsed, bool night)
 {
@@ -1181,7 +1221,7 @@ Prop NearbyWeapon(CBasePlayer &p, float range)
     return Count;
 }
 
-void Tips(CBasePlayer &p, Agent &a, float now)
+void LegacyTips(CBasePlayer &p, Agent &a, float now)
 {
     if (now < a.nextTip || a.offer.holding) return;
     a.nextTip = now + .8f;
@@ -1212,6 +1252,113 @@ void Tips(CBasePlayer &p, Agent &a, float now)
     }
     else if (!a.rifle.Get() && Current(stamp) && NearbyWeapon(p, 92) != Count)
         Tell(p, "特殊主武器 · 残损警笛发生器 · E 拾取", HUD_PRINTCENTER);
+}
+
+// One candidate per recipient, in Input's precedence order. The existing
+// Near() is the authority on both distance and line of sight. Do not call
+// Pistol() here; that would actually switch weapons while drawing a hint.
+prompt::Frame Focus(CBasePlayer &p, const Agent &a, float now, bool &emitter)
+{
+    using prompt::Page;
+    const auto stamp = epoch;
+    const auto *carrier = room.carrier.Get();
+    const auto battery = room.defense ? std::uint8_t(room.energy.reserve) : prompt::NoBattery;
+    if (carrier == &p && Item(Core)) return {Page::Carry, battery};
+
+    const bool signing = a.offer.holding && !room.spent && !room.order.token;
+    const bool tuning = a.lastTune > 0 && now - a.lastTune <= .25f && room.exposed <= now;
+    if (!tuning && !signing)
+    {
+        if (!a.rifle.Get() && NearbyWeapon(p, 88) != Count)
+        {
+            emitter = true;
+            return {};
+        }
+        if (!Current(stamp)) return {};
+        if (!carrier && Near(p, Core, 85))
+        {
+            const auto *pistol = p.m_rgpPlayerItems[PISTOL_SLOT];
+            return {pistol && !(pistol->pev->flags & FL_KILLME) ? Page::Lift : Page::Sidearm, battery};
+        }
+    }
+    if (!Current(stamp)) return {};
+    const bool shield = !signing && !room.landAt && Near(p, Obelisk, 108);
+    if (!Current(stamp)) return {};
+    if (shield && now >= room.exposed)
+        return {Page::Shield, 0, {}, tuning ? prompt::Held(Page::Shield, now - a.tuning) : prompt::Idle};
+
+    const bool mine = room.order.token && room.order.owner.Get() == &p;
+    if ((!room.spent || room.order.token) && Near(p, Altar, mine ? 120 : 100))
+    {
+        if (room.order.token) return {mine ? Page::Paying : Page::Busy};
+        if (now >= a.offer.expiry) return {Page::Altar};
+        const auto page = a.offer.selection == Deal::Blood ? Page::Blood :
+                          a.offer.selection == Deal::Link ? Page::Link : Page::Forge;
+        return {page, 0, a.reason, signing ? prompt::Held(page, now - a.offer.heldSince) : prompt::Idle};
+    }
+    if (!Current(stamp)) return {};
+    if (shield)
+        return {Page::Weak, std::uint8_t(std::clamp(std::ceil((room.exposed - now) * 10.f), 1.f, 100.f))};
+    if (carrier && Near(p, Core, 85)) return {Page::Occupied, battery};
+    return {};
+}
+
+bool SendPrompt(CBasePlayer &p, int id, prompt::Frame frame)
+{
+    if (id < 64 || id > 255 || !prompt::Valid(frame) || scenario::g_scenarioMessageOpen ||
+        !g_engfuncs.pfnMessageBegin || !g_engfuncs.pfnWriteByte || !g_engfuncs.pfnMessageEnd)
+        return false;
+    const scenario::ScenarioMessageScope scope;
+    MESSAGE_BEGIN(MSG_ONE, id, nullptr, p.pev);
+    for (const auto byte : prompt::Encode(frame)) WRITE_BYTE(byte);
+    MESSAGE_END();
+    return true;
+}
+
+void Tips(CBasePlayer &p, Agent &a, float now)
+{
+    using prompt::Page;
+    const auto stamp = epoch;
+    if (now >= a.nextCheck)
+    {
+        bool enabled = false;
+        if (g_engfuncs.pfnGetInfoKeyBuffer && g_engfuncs.pfnInfoKeyValue)
+        {
+            auto *info = GET_INFO_BUFFER(p.edict());
+            if (!Current(stamp) || a.owner.Get() != &p) return;
+            const auto *key = info ? GET_KEY_VALUE(info, prompt::Capability) : nullptr;
+            if (!Current(stamp) || a.owner.Get() != &p) return;
+            enabled = key && key[0] == '1' && key[1] == 0;
+        }
+        a.nextCheck = now + prompt::Refresh;
+        if (enabled != a.panel)
+        {
+            a.panel = enabled;
+            a.sender = {};
+            a.nextTip = 0;
+        }
+    }
+    if (a.panel)
+    {
+        if (a.sender.last.page == Page::Hidden && !Item(Core) && !Item(Obelisk) &&
+            !Item(Altar) && !Item(Emitter) && !Item(Spare)) return;
+        bool emitter = false;
+        const auto frame = Focus(p, a, now, emitter);
+        if (!Current(stamp) || a.owner.Get() != &p) return;
+        if (a.sender.Due(frame, now))
+        {
+            if (!SendPrompt(p, room.session->Messages().MessageId(), frame) ||
+                !Current(stamp) || a.owner.Get() != &p) return;
+            a.sender.Sent(frame, now);
+        }
+        if (emitter && now >= a.nextTip)
+        {
+            a.nextTip = now + prompt::Refresh;
+            Tell(p, "特殊主武器 · 残损警笛发生器 · E 拾取", HUD_PRINTCENTER);
+        }
+        return;
+    }
+    LegacyTips(p, a, now);
 }
 
 bool Descend(Vector ground, float now)
@@ -1358,7 +1505,7 @@ void Input(CBasePlayer &p)
     {
         a.consume = false;
         a.lastTune = a.tuning = 0;
-        if (a.offer.holding && a.offer.Release(gpGlobals->time) && Near(p, Altar, 100))
+        if (a.offer.holding && a.offer.Release(gpGlobals->time) && !a.panel && Near(p, Altar, 100))
             ShowOffer(p, a.offer.selection);
         return;
     }
@@ -1382,14 +1529,14 @@ void Input(CBasePlayer &p)
     else if (press && !room.carrier.Get() && Near(p, Core, 85))
     {
         a.consume = true;
-        Carry(p);
+        Carry(p, a.panel);
     }
     else if ((press || a.lastTune > 0) && !room.landAt && room.exposed <= now && Near(p, Obelisk, 108))
     {
         if (press || a.lastTune == 0 || now - a.lastTune > .25f) a.tuning = now;
         a.lastTune = now;
         a.consume = true;
-        if (now - a.tuning >= 1.5f) OpenShield(now);
+        if (now - a.tuning >= prompt::TuneSeconds) OpenShield(now);
     }
     else if ((press || a.offer.holding) && !room.spent && !room.order.token && Near(p, Altar, 100))
     {
@@ -1397,7 +1544,8 @@ void Input(CBasePlayer &p)
         if (press)
         {
             a.offer.Press(now);
-            ShowOffer(p, a.offer.selection);
+            a.reason = {};
+            if (!a.panel) ShowOffer(p, a.offer.selection);
         }
         else if (a.offer.Confirm(now))
             ContractAt(p, a.offer.selection);

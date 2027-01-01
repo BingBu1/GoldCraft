@@ -21,6 +21,7 @@
 #include <VGUI/ISurface.h>
 #include <VGUI/ISystem.h>
 #include <IVGUI2Extension.h>
+#include "raid_panel.inl"
 
 namespace csol::client
 {
@@ -164,6 +165,7 @@ void ReleaseFuelImages()
 }
 void ReleaseImages()
 {
+    raid_panel::Invalidate(surface);
     head_name::VideoInit(surface);
     ReleaseFuelImages();
     if (surface) for (int texture : textures) if (texture) surface->DeleteTextureByID(texture);
@@ -404,6 +406,7 @@ void Paint()
             top += lineHeight;
         }
     }
+    if (state.Active()) raid_panel::Paint(*surface, height);
     surface->PopMakeCurrent(root);
 }
 class Overlay final : public IVGUI2Extension_BaseUICallbacks
@@ -413,7 +416,7 @@ public:
     void Initialize(CreateInterfaceFn*, int) override {}
     void Start(cl_enginefuncs_s*, int) override {}
     void Shutdown() override
-    { ResetScenarioRoundHud(); ReleaseImages(); surface = nullptr; guiSystem = nullptr; fonts = {}; }
+    { ResetScenarioRoundHud(); ReleaseImages(); raid_panel::smooth = 0; surface = nullptr; guiSystem = nullptr; fonts = {}; }
     void Key_Event(int&, int&, const char*&, VGUI2Extension_CallbackContext*) override {}
     void CallEngineSurfaceAppProc(void*&, void*&, VGUI2Extension_CallbackContext*) override {}
     void CallEngineSurfaceWndProc(void*&, unsigned int&, unsigned int&, long&, VGUI2Extension_CallbackContext*) override {}
@@ -429,6 +432,7 @@ int Receive(const char* name, int size, void* data)
     SynchronizeSession();
     if (data && size >= 0)
     {
+        if (raid_panel::Receive(data, size)) return 1;
         hud::Message message;
         const auto result = hud::DecodeMP({static_cast<const std::byte*>(data), std::size_t(size)}, message);
         if (result == hud::ParseResult::Malformed) { ++malformed; return 1; }
@@ -469,7 +473,7 @@ int Sync(const char* name, int size, void* data)
 int Init(const char* name, int size, void* data)
 { ResetScenarioRoundHud(); return previousInit ? previousInit(name, size, data) : 1; }
 int ResetLife(const char* name, int size, void* data)
-{ head_name::ResetLife(); state.ClearPresentation(); localLines = {}; hidden = 0; requested = false; return previousReset ? previousReset(name, size, data) : 1; }
+{ raid_panel::Reset(); head_name::ResetLife(); state.ClearPresentation(); localLines = {}; hidden = 0; requested = false; return previousReset ? previousReset(name, size, data) : 1; }
 int Hide(const char* name, int size, void* data)
 { if (data && size == 1) hidden = *static_cast<unsigned char*>(data); return previousHide ? previousHide(name, size, data) : 1; }
 void Install(const char* name, pfnUserMsgHook hook, pfnUserMsgHook& previous)
@@ -480,6 +484,7 @@ void Install(const char* name, pfnUserMsgHook hook, pfnUserMsgHook& previous)
 void InitializeScenarioRoundHud()
 {
     maneuver::Initialize();
+    raid_panel::Initialize();
     head_name::Initialize();
     Install("MPToCL", Receive, previousMP); Install("ValueSync", Sync, previousSync);
     Install("InitHUD", Init, previousInit); Install("ResetHUD", ResetLife, previousReset);
@@ -503,6 +508,7 @@ unsigned ScenarioPresentationSession()
 void ResetScenarioRoundHud()
 {
     if (!++presentationSession) ++presentationSession;
+    raid_panel::Reset();
     head_name::Reset();
     maneuver::Reset();
     state.Reset(); messages = {}; lines.clear(); localLines = {}; catalogLoaded = false;
@@ -517,6 +523,7 @@ void ScenarioRoundHudFrame()
     if (state.Active())
     {
         LoadCatalog(); Prepare();
+        raid_panel::Prepare(surface, privateFont != nullptr);
         head_name::Prepare(surface, privateFont ? fonts[unsigned(hud::Font::Default)] : 0);
     }
     else if (catalogLoaded || std::any_of(localLines.begin(), localLines.end(), [](const auto& text) { return !text.empty(); })) Prepare();
@@ -556,7 +563,7 @@ bool ShowScenarioRoundHudText(unsigned channel, std::wstring_view text,
 }
 void ShutdownScenarioRoundHud()
 {
-    ResetScenarioRoundHud(); ReleaseImages();
+    ResetScenarioRoundHud(); ReleaseImages(); raid_panel::smooth = 0;
     if (extension && surface) extension->UnregisterBaseUICallbacks(&overlay);
     if (privateFont) RemoveFontMemResourceEx(privateFont);
     privateFont = nullptr; fonts = {}; extension = nullptr; surface = nullptr; guiSystem = nullptr;
@@ -564,6 +571,7 @@ void ShutdownScenarioRoundHud()
 }
 void ScenarioRoundHudDiagnostics(std::ostream& out)
 {
+    raid_panel::Diagnostics(out);
     head_name::Diagnostics(out);
     out << "scenarioRound active=" << state.Active() << " prepared=" << prepared
         << " messageRows=" << messages.rows.size() << " localizedRows=" << lines.size()

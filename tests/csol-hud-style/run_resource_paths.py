@@ -25,6 +25,31 @@ def load(name, path):
     return module
 
 
+def check_raid_panel(fixture):
+    group = hud.raid_panel_contract()
+    assert len(group) == 12
+    marker = fixture / 'dlls/mp.dll'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_bytes(b'older')
+    assert not hud.verify(fixture)['raidPanel']
+    marker.write_bytes(b'_gcrp\x00')
+    fonts = {'resource/csol/wall/v1/WallUpgradeScheme.res', 'resource/font/df_gb_y9.ttf'}
+    assert set(hud.verify(fixture)['missing']) == group.keys() | fonts
+    marker.unlink()
+    # Correct dimensions and a well-formed TGA cannot stand in for the
+    # authenticated panel art, even if the other eleven files are missing.
+    for name, ((w, h), _) in group.items():
+        path = fixture / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(struct.pack('<2xB9xHHBB', 2, w, h, 32, 40) + bytes(w*h*4))
+        report = hud.verify(fixture)
+        assert report['raidPanel'] and report['invalidFormat'] == [name] and not report['success']
+        assert set(report['missing']) == (group.keys() | fonts) - {name}
+        path.unlink()
+    assert hud.verify(fixture)['success']
+    return 4 + 2 * len(group)
+
+
 def check_watergun(fixture):
     images = {'resource/csol/hud/watergun/' + name + '.tga': size for name, size in
               (('weapon', (170, 45)), ('selected', (170, 45)), ('ammo', (24, 24)))}
@@ -108,6 +133,8 @@ def main():
     constants, images = hud.contract()
     paths = [ROOT / 'native/csol/hud_style.cpp', ROOT / 'native/csol/hud_style.hpp',
              ROOT / 'native/csol/scenario/custom/phase_art.hpp',
+             ROOT / 'native/csol/server/scenario/core/scenario_session.cpp',
+             ROOT / 'native/csol/scenario/custom/raid_panel_images.hpp',
              ROOT / 'native/csol/weapons/scenario_arms.hpp', ROOT / 'native/csol/weapons/scenario_arms_hud.hpp',
              ROOT / 'native/csol/server/weapons/wpn_scenario_arms.cpp',
              ROOT / 'tests/csol-hud-style/resource_paths.cpp', ROOT / 'tools/csol_hud_resources.py',
@@ -218,6 +245,7 @@ def main():
         assert complete['success'] and complete['scenarioArms'] and complete['resources'] == legacy['resources'] + 18
         checks += 1
         checks += check_watergun(fixture)
+        checks += check_raid_panel(fixture)
         name = next(iter(modern))
         path = fixture / name
         image = path.read_bytes()

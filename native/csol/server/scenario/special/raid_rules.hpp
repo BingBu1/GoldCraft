@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../../../scenario/custom/raid_panel.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -183,14 +184,14 @@ struct Offer
     }
     bool Release(float now)
     {
-        const bool advance = holding && cycle && now < expiry && now - heldSince < 1.2f;
+        const bool advance = holding && cycle && now < expiry && now - heldSince < prompt::SignSeconds;
         holding = false;
         if (advance) selection = Deal((int(selection) + 1) % 3);
         return advance;
     }
     bool Confirm(float now)
     {
-        if (!holding || now >= expiry || now - heldSince < 1.2f) return false;
+        if (!holding || now >= expiry || now - heldSince < prompt::SignSeconds) return false;
         holding = false;
         return true;
     }

@@ -7,6 +7,7 @@
 #include "../special/scp682.h"
 #include "../special/siren_head.h"
 #include "../special/raid.h"
+#include "../../../scenario/custom/raid_panel_images.hpp"
 #include "human_kick.h"
 #include "../../custom/gameplay_settings.h"
 #include "scenario_player_runtime.h"
@@ -251,10 +252,13 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     hudPaths.emplace(csol::scenario_hud::MessagePath);
     hudPaths.emplace(csol::scenario_hud::LocalizationPath);
     hudPaths.emplace(csol::scenario_hud::FontPath);
+    if (!classic)
+        for (const auto& image : csol::raid::prompt::Images) hudPaths.emplace(image.path);
     if (classic) hudPaths.emplace(csol::scenario::classic::HudBackground);
     // Medicine also works when the optional character skill host is disabled.
     hudPaths.emplace(classic ? csol::scenario::classic::RecoveryTexture :
         csol::scenario::classic::ModernRecoveryTexture);
+    hudPaths.emplace("resource/csol/wall/v1/WallUpgradeScheme.res");
     for (const auto& image : csol::scenario_respawn_ui::Outcomes) hudPaths.emplace(image.path);
     for (const auto& image : csol::scenario_respawn_ui::RetryImages) hudPaths.emplace(image.path);
     hudPaths.emplace(csol::scenario_respawn_ui::ItemSprite);

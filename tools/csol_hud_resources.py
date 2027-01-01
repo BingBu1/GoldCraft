@@ -119,6 +119,27 @@ def scenario_arms_contract(source=ROOT):
     return dimensions, lists, sprites
 
 
+def raid_panel_contract(source=ROOT):
+    """Read exactly the 3x3 frame and three ZBS children promised by this server."""
+    root = Path(source) / 'native/csol'
+    session = root / 'server/scenario/core/scenario_session.cpp'
+    if 'csol::raid::prompt::Images' not in session.read_text('utf-8-sig'):
+        return {}  # This older tree has no use-key panel.
+    header = (root / 'scenario/custom/raid_panel_images.hpp').read_text('utf-8-sig')
+    rows = re.findall(r'Image\{"(resource/(?:control/Frame|Hud/ZBS)/[a-zA-Z0-9_]+\.tga)",\s*'
+                      r'(\d+),\s*(\d+),\s*"([0-9a-f]{64})"\}', header)
+    if len(rows) != 12 or header.count('Image{') != 12 or len({row[0].lower() for row in rows}) != 12:
+        raise ValueError('Incomplete ZBS use-key panel resource contract')
+    result = {}
+    for i, (name, w, h, digest) in enumerate(rows):
+        size = ((1 if i % 3 == 1 else 24, 1 if i // 3 == 1 else 24) if i < 9
+                else (76, 76) if i < 11 else (30, 30))
+        if (int(w), int(h)) != size or len(name.encode('ascii')) > 63:
+            raise ValueError('Invalid ZBS use-key panel image: ' + name)
+        result[name] = (size, digest)
+    return result
+
+
 def verify(directory, source=ROOT):
     directory = Path(directory).resolve(strict=True)
     constants, images = contract(source)
@@ -225,6 +246,36 @@ def verify(directory, source=ROOT):
             images[paths[-1]] = (get('PhaseIconSize') * get('NightAnimationColumns'),
                                 get('PhaseIconSize') * get('NightAnimationRows'))
             paths = sorted(set(paths))
+    # A partial group must fail even on an older installation. A new
+    # server DLL needs the group even if no panel file has arrived yet.
+    panel = raid_panel_contract(source)
+    enabled_panel = False
+    for marker in panel:
+        try:
+            file_info(marker)
+        except FileNotFoundError:
+            continue
+        enabled_panel = True
+        break
+    if panel and not enabled_panel:
+        try:
+            dll, info = file_info('dlls/mp.dll')
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISREG(info.st_mode) and info.st_size:
+                import mmap
+                with dll.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+                    enabled_panel = binary.find(b'_gcrp\0') >= 0
+    panel_fonts = {
+        'resource/csol/wall/v1/WallUpgradeScheme.res':
+            (222, '570c4a2ea8238ca635195c8a788afb18050f0bfb4deff516459552d1ffef3bf2'),
+        'resource/font/df_gb_y9.ttf':
+            (3422064, '59eeaf021f611ce21ec41ce245d19efeabe90710c57d36f01b28d6069c320d55'),
+    } if enabled_panel else {}
+    if enabled_panel:
+        images.update({name: size for name, (size, _) in panel.items()})
+        paths = sorted(set(paths) | panel.keys() | panel_fonts.keys())
     missing, invalid, malformed = [], [], []
     for name in paths:
         try:
@@ -234,11 +285,19 @@ def verify(directory, source=ROOT):
             continue
         if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
             missing.append(name)
+        elif name in panel_fonts:
+            size, expected = panel_fonts[name]
+            if info.st_size != size or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                malformed.append(name)
         elif name in images:
             with path.open('rb') as stream:
                 header = stream.read(18)
             if len(header) != 18 or struct.unpack_from('<HH', header, 12) != images[name]:
                 invalid.append(name)
+            elif name in panel:
+                if (info.st_size > 65536 or header[:3] != bytes((0, 0, 2)) or header[16] != 32 or
+                        hashlib.sha256(path.read_bytes()).hexdigest() != panel[name][1]):
+                    malformed.append(name)
             elif name in arm_images or name in soul_images or name in water_images:
                 width, height = images[name]
                 if (header[:3] != bytes((0, 0, 2)) or header[16] != 32 or
@@ -290,7 +349,7 @@ def verify(directory, source=ROOT):
                 malformed.append(name)
     result = dict(success=not missing and not invalid and not malformed, root=str(directory), catalog=constants['CatalogPath'],
                   catalogSha256=hashlib.sha256(data).hexdigest(), resources=len(paths), missing=missing, invalidDimensions=invalid,
-                  scenarioArms=arms, waterGun=water, soulReaperEX=soul, invalidFormat=malformed,
+                  scenarioArms=arms, waterGun=water, soulReaperEX=soul, raidPanel=enabled_panel, invalidFormat=malformed,
                   boundary='Server download closure and fixed image dimensions; client VFS mounting/rendering require live verification')
     return result
 
