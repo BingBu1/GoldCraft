@@ -655,7 +655,7 @@ index ad9fa47..ea525bf 100644
  
  modtype_t Mod_GetType(int modelindex)
 diff --git a/rehlds/engine/net_chan.cpp b/rehlds/engine/net_chan.cpp
-index 9203888..d9d0b53 100644
+index 9203888..3f9ad8a 100644
 --- a/rehlds/engine/net_chan.cpp
 +++ b/rehlds/engine/net_chan.cpp
 @@ -27,6 +27,8 @@
@@ -677,8 +677,15 @@ index 9203888..d9d0b53 100644
  }
  
  qboolean Netchan_CanPacket(netchan_t *chan)
-@@ -269,7 +274,8 @@ void Netchan_UpdateFlow(netchan_t *chan)
+@@ -267,9 +272,15 @@ void Netchan_UpdateFlow(netchan_t *chan)
+ }
+ 
  void Netchan_Transmit(netchan_t *chan, int length, byte *data)
++{
++	GoldCraft_TransmitPayload(chan, length, data);
++}
++
++bool GoldCraft_TransmitPayload(netchan_t *chan, int length, byte *data)
  {
  #ifdef REHLDS_FIXES
 -	byte send_buf[MAX_UDP_PACKET];
@@ -687,7 +694,7 @@ index 9203888..d9d0b53 100644
  #else
  	byte send_buf[NET_MAX_MESSAGE];
  #endif
-@@ -285,6 +291,10 @@ void Netchan_Transmit(netchan_t *chan, int length, byte *data)
+@@ -285,13 +296,17 @@ void Netchan_Transmit(netchan_t *chan, int length, byte *data)
  	sb_send.data = send_buf;
  	sb_send.buffername = "Netchan_Transmit";
  	sb_send.maxsize = sizeof(send_buf);
@@ -698,7 +705,15 @@ index 9203888..d9d0b53 100644
  	sb_send.flags = 0;
  	sb_send.cursize = 0;
  
-@@ -512,6 +522,10 @@ void Netchan_Transmit(netchan_t *chan, int length, byte *data)
+ 	// check for message overflow
+ 	if (chan->message.flags & 2) {
+ 		Con_Printf("%s:Outgoing message overflow\n", NET_AdrToString(chan->remote_address));
+-		return;
++		return false;
+ 	}
+ 
+ 	// if the remote side dropped the last reliable message, resend it
+@@ -512,8 +527,13 @@ void Netchan_Transmit(netchan_t *chan, int length, byte *data)
  	int max_send_size = MAX_ROUTEABLE_PACKET;
  	if (!send_resending)
  		max_send_size = sb_send.maxsize;
@@ -707,8 +722,30 @@ index 9203888..d9d0b53 100644
 +		max_send_size = sb_send.maxsize;
 +#endif
  
- 	if ((max_send_size - sb_send.cursize) >= length) {
+-	if ((max_send_size - sb_send.cursize) >= length) {
++	const bool fits = (max_send_size - sb_send.cursize) >= length;
++	if (fits) {
  		SZ_Write(&sb_send, data, length);
+ 	}
+ 	else {
+@@ -537,7 +557,8 @@ void Netchan_Transmit(netchan_t *chan, int length, byte *data)
+ 	chan->flow[FLOW_OUTGOING].current++;
+ 	Netchan_UpdateFlow(chan);
+ 
+-	if (!g_pcls.demoplayback)
++	const bool transmit = !g_pcls.demoplayback;
++	if (transmit)
+ 	{
+ 		COM_Munge2(sb_send.data + 8, sb_send.cursize - 8, (unsigned char)(chan->outgoing_sequence - 1));
+ 
+@@ -569,6 +590,7 @@ void Netchan_Transmit(netchan_t *chan, int length, byte *data)
+ 				   , send_reliable ? 1 : 0
+ 				   , (float)(chan == &g_pcls.netchan ? g_pcl.time : g_psv.time));
+ 	}
++	return transmit && fits && length > 0;
+ }
+ 
+ fragbuf_t *Netchan_FindBufferById(fragbuf_t **pplist, int id, qboolean allocate)
 diff --git a/rehlds/engine/net_ws.cpp b/rehlds/engine/net_ws.cpp
 index b9c52b1..8490cd9 100644
 --- a/rehlds/engine/net_ws.cpp
@@ -1582,7 +1619,7 @@ index ceffd0d..fb4b7db 100644
  void SV_WriteMovevarsToClient(sizebuf_t *message, struct movevars_s *movevars);
  void SV_WriteDeltaDescriptionsToClient(sizebuf_t *msg);
 diff --git a/rehlds/engine/sv_main.cpp b/rehlds/engine/sv_main.cpp
-index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d56c1269f 100644
+index dfd68c2bc0fb929be8874053cb0f66dc865a8235..60778ca98dc224486c8e0cb936a89ea472f7f83d 100644
 --- a/rehlds/engine/sv_main.cpp
 +++ b/rehlds/engine/sv_main.cpp
 @@ -27,6 +27,21 @@
@@ -1621,7 +1658,27 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  // independent of the netchan inactivity timeout. This defeats the oxware "svc_stufftext
  // reconnect filter" phantom-slot exploit: the cheat blocks the engine's "reconnect" command
  // on changelevel and keeps the netchan warm, so the normal sv_timeout (which keys off
-@@ -461,6 +477,9 @@ void SV_ClearPacketEntities(client_frame_t *frame)
+@@ -400,6 +416,11 @@ void SV_ReallocateDynamicData(void)
+ 	g_moved_from = (vec3_t *)Mem_ZeroMalloc(sizeof(vec3_t) * nSize);
+ }
+ 
++// Keep the full identity beside each client's history without growing the
++// engine's public frame or client structures.
++static_assert(SINGLEPLAYER_BACKUP == 8 && MULTIPLAYER_BACKUP == 64);
++static goldcraft::packet_entities::DeltaHistory g_deltaHistory[MAX_CLIENTS];
++
+ void SV_AllocClientFrames(void)
+ {
+ 	client_t *cl = g_psvs.clients;
+@@ -414,6 +435,7 @@ void SV_AllocClientFrames(void)
+ #endif
+ 		}
+ 		cl->frames = (client_frame_t *)Mem_ZeroMalloc(sizeof(client_frame_t) * SV_UPDATE_BACKUP);
++		g_deltaHistory[i].reset();
+ 	}
+ }
+ 
+@@ -461,6 +483,9 @@ void SV_ClearPacketEntities(client_frame_t *frame)
  
  void SV_AllocPacketEntities(client_frame_t *frame, int numents)
  {
@@ -1631,7 +1688,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	if (frame)
  	{
  #ifdef REHLDS_OPT_PEDANTIC
-@@ -655,17 +674,17 @@ void SV_FindModelNumbers(void)
+@@ -655,17 +680,17 @@ void SV_FindModelNumbers(void)
  {
  	sv_playermodel = -1;
  
@@ -1654,7 +1711,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  			sv_playermodel = i;
  #endif
  	}
-@@ -775,7 +794,7 @@ qboolean SV_BuildSoundMsg(edict_t *entity, int channel, const char *sample, int
+@@ -775,7 +800,7 @@ qboolean SV_BuildSoundMsg(edict_t *entity, int channel, const char *sample, int
  	else
  	{
  		sound_num = SV_LookupSoundIndex(sample);
@@ -1663,7 +1720,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		{
  			Con_Printf("%s: %s not precached (%d)\n", __func__, sample, sound_num);
  			return FALSE;
-@@ -802,7 +821,7 @@ qboolean SV_BuildSoundMsg(edict_t *entity, int channel, const char *sample, int
+@@ -802,7 +827,7 @@ qboolean SV_BuildSoundMsg(edict_t *entity, int channel, const char *sample, int
  		MSG_WriteBits((uint32)(attenuation * 64.0f), 8);
  	MSG_WriteBits(channel, 3);
  	MSG_WriteBits(ent, MAX_EDICT_BITS);
@@ -1672,7 +1729,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	MSG_WriteBitVec3Coord(origin);
  	if (field_mask & SND_FL_PITCH)
  		MSG_WriteBits(pitch, 8);
-@@ -826,48 +845,19 @@ int SV_HashString(const char *string, int iBounds)
+@@ -826,48 +851,19 @@ int SV_HashString(const char *string, int iBounds)
  
  int EXT_FUNC SV_LookupSoundIndex(const char *sample)
  {
@@ -1726,7 +1783,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	}
  
  	g_psv.sound_precache_hashedlookup_built = TRUE;
-@@ -892,7 +882,7 @@ void SV_AddSampleToHashedLookupTable(const char *pszSample, int iSampleIndex)
+@@ -892,7 +888,7 @@ void SV_AddSampleToHashedLookupTable(const char *pszSample, int iSampleIndex)
  	g_psv.sound_precache_hashedlookup[index] = iSampleIndex;
  }
  
@@ -1735,7 +1792,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  {
  	if (Host_IsSinglePlayerGame() || client->proxy)
  	{
-@@ -928,7 +918,13 @@ qboolean SV_ValidClientMulticast(client_t *client, int soundLeaf, int to)
+@@ -928,7 +924,13 @@ qboolean SV_ValidClientMulticast(client_t *client, int soundLeaf, int to)
  		return TRUE;
  	}
  
@@ -1749,7 +1806,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	if (mask[(bitNumber - 1) >> 3] & (1 << ((bitNumber - 1) & 7)))
  	{
  		return TRUE;
-@@ -976,7 +972,7 @@ void SV_Multicast(edict_t *ent, vec_t *origin, int to, qboolean reliable)
+@@ -976,7 +978,7 @@ void SV_Multicast(edict_t *ent, vec_t *origin, int to, qboolean reliable)
  			}
  		}
  
@@ -1758,7 +1815,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		{
  			sizebuf_t *pBuffer = &client->netchan.message;
  			if (!reliable)
-@@ -1210,6 +1206,10 @@ void SV_SendServerinfo_internal(sizebuf_t *msg, client_t *client)
+@@ -1210,6 +1212,10 @@ void SV_SendServerinfo_internal(sizebuf_t *msg, client_t *client)
  	client->connected = TRUE;
  	client->fully_connected = FALSE;
  	client->movevars = sv_movevars;
@@ -1769,7 +1826,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  }
  
  void SV_SendResources(sizebuf_t *msg)
-@@ -1219,6 +1219,7 @@ void SV_SendResources(sizebuf_t *msg)
+@@ -1219,6 +1225,7 @@ void SV_SendResources(sizebuf_t *msg)
  
  void EXT_FUNC SV_SendResources_internal(sizebuf_t *msg)
  {
@@ -1777,7 +1834,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	unsigned char nullbuffer[32];
  	Q_memset(nullbuffer, 0, sizeof(nullbuffer));
  
-@@ -1237,12 +1238,13 @@ void EXT_FUNC SV_SendResources_internal(sizebuf_t *msg)
+@@ -1237,12 +1244,13 @@ void EXT_FUNC SV_SendResources_internal(sizebuf_t *msg)
  	MSG_WriteBits(g_psv.num_resources, RESOURCE_INDEX_BITS);
  
  #ifdef REHLDS_FIXES
@@ -1793,7 +1850,16 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		MSG_WriteBits(r->type, 4);
  		MSG_WriteBitString(r->szFileName);
  		MSG_WriteBits(r->nIndex, RESOURCE_INDEX_BITS);
-@@ -1597,6 +1599,13 @@ void SV_New_f(void)
+@@ -1470,6 +1478,8 @@ void SV_WriteSpawn(sizebuf_t *msg)
+ 		MSG_WriteHiresAngle(msg, sv_player->v.v_angle[0]);
+ 		MSG_WriteHiresAngle(msg, sv_player->v.v_angle[1]);
+ 		MSG_WriteHiresAngle(msg, 0.0f);
++		// Signon has no shared snapshot baseline, including after changelevel.
++		host_client->delta_sequence = -1;
+ 		SV_WriteClientdataToMessage(host_client, msg);
+ #ifndef SWDS
+ 		if (g_psv.loadgame)
+@@ -1597,6 +1607,13 @@ void SV_New_f(void)
  		return;
  	}
  
@@ -1807,7 +1873,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	MSG_WriteByte(&msg, svc_stufftext);
  	MSG_WriteString(&msg, va("fullserverinfo \"%s\"\n", Info_Serverinfo()));
  	for (i = 0, client = g_psvs.clients; i < g_psvs.maxclients; i++, client++)
-@@ -1626,6 +1635,8 @@ void SV_SendRes_f(void)
+@@ -1626,6 +1643,8 @@ void SV_SendRes_f(void)
  		if (g_psvs.maxclients <= 1 || host_client->m_sendrescount <= 1)
  		{
  			host_client->m_sendrescount++;
@@ -1816,7 +1882,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  			SV_SendResources(&msg);
  			Netchan_CreateFragments(true, &host_client->netchan, &msg);
  			Netchan_FragSend(&host_client->netchan);
-@@ -2412,6 +2423,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
+@@ -2412,6 +2431,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
  
  	if (reconnect)
  	{
@@ -1824,7 +1890,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  #ifndef REHLDS_FIXES
  		Steam_NotifyClientDisconnect(client);
  #endif
-@@ -2438,6 +2450,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
+@@ -2438,6 +2458,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
  
  	host_client = client;
  	client->userid = g_userid++;
@@ -1832,7 +1898,15 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	if (nAuthProtocol == 3)
  	{
  		char szSteamAuthBuf[1024];
-@@ -2545,7 +2558,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
+@@ -2498,6 +2519,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
+ 	SV_ClearFrames(&host_client->frames);
+ 
+ 	host_client->frames = (client_frame_t *)Mem_ZeroMalloc(sizeof(client_frame_t) * SV_UPDATE_BACKUP);
++	g_deltaHistory[nClientSlot].reset();
+ 	host_client->resourcesneeded.pPrev = &host_client->resourcesneeded;
+ 	host_client->resourcesneeded.pNext = &host_client->resourcesneeded;
+ 	host_client->resourcesonhand.pPrev = &host_client->resourcesonhand;
+@@ -2545,7 +2567,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
  	host_client->m_bSentNewResponse = FALSE;
  	g_GameClients[host_client - g_psvs.clients]->SetSpawnedOnce(false);
  	// Client (re)established its connection, so it obeyed the level-change "reconnect" command.
@@ -1841,7 +1915,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	// download/spawn, so downloading players are never affected.
  	g_GameClients[host_client - g_psvs.clients]->SetReconnectDeadline(0.0);
  #endif // REHLDS_FIXES
-@@ -2564,6 +2577,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
+@@ -2564,6 +2586,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
  	Q_strncpy(host_client->userinfo, userinfo, MAX_INFO_STRING);
  #endif
  	host_client->userinfo[MAX_INFO_STRING - 1] = 0;
@@ -1849,7 +1923,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  
  	SV_ExtractFromUserinfo(host_client);
  	Info_SetValueForStarKey(host_client->userinfo, "*sid", va("%lld", host_client->network_userid.m_SteamID), MAX_INFO_STRING);
-@@ -4014,8 +4028,8 @@ void SV_CheckTimeouts(void)
+@@ -4014,8 +4037,8 @@ void SV_CheckTimeouts(void)
  			continue;
  #ifdef REHLDS_FIXES
  		// Force-drop a client that was inactivated on level change but never re-initiated its
@@ -1860,7 +1934,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		// the netchan warm to block the "reconnect" command (oxware svc_stufftext filter ->
  		// phantom slot) cannot dodge it the way it dodges the normal sv_timeout.
  		double reconnectDeadline = g_GameClients[i]->GetReconnectDeadline();
-@@ -4026,7 +4040,7 @@ void SV_CheckTimeouts(void)
+@@ -4026,7 +4049,7 @@ void SV_CheckTimeouts(void)
  				// Reconnect finished normally; stand down.
  				g_GameClients[i]->SetReconnectDeadline(0.0);
  			}
@@ -1869,7 +1943,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  			{
  				Con_DPrintf("Dropping %s: failed to reconnect within %.0fs after level change\n", cl->name, sv_reconnect_timeout.value);
  				g_GameClients[i]->SetReconnectDeadline(0.0);
-@@ -4108,6 +4122,7 @@ void EXT_FUNC SV_WriteFullClientUpdate_internal(IGameClient *client, char *info,
+@@ -4108,6 +4131,7 @@ void EXT_FUNC SV_WriteFullClientUpdate_internal(IGameClient *client, char *info,
  	MD5Final(digest, &ctx);
  #endif
  
@@ -1877,7 +1951,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	MSG_WriteByte(sb, svc_updateuserinfo);
  	MSG_WriteByte(sb, cl - g_psvs.clients);
  	MSG_WriteLong(sb, cl->userid);
-@@ -4142,17 +4157,23 @@ void SV_SendFullClientUpdateForAll(client_t *client)
+@@ -4142,17 +4166,23 @@ void SV_SendFullClientUpdateForAll(client_t *client)
  
  void SV_FullClientUpdate(client_t *cl, sizebuf_t *sb)
  {
@@ -1904,7 +1978,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  }
  
  void EXT_FUNC SV_EmitEvents_api(IGameClient *cl, packet_entities_t *pack, sizebuf_t *ms)
-@@ -4338,6 +4359,8 @@ void SV_AddToFatPVS(vec_t *org, mnode_t *node)
+@@ -4338,6 +4368,8 @@ void SV_AddToFatPVS(vec_t *org, mnode_t *node)
  	}
  	if (node->contents != CONTENTS_SOLID)
  	{
@@ -1913,7 +1987,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		unsigned char *pvs = Mod_LeafPVS((mleaf_t *)node, g_psv.worldmodel);
  		for (int i = 0; i < fatbytes; i++)
  			fatpvs[i] |= pvs[i];
-@@ -4357,6 +4380,7 @@ unsigned char* EXT_FUNC SV_FatPVS(float *org)
+@@ -4357,6 +4389,7 @@ unsigned char* EXT_FUNC SV_FatPVS(float *org)
  		Sys_Error("%s: MAX_MAP_LEAFS limit exceeded\n", __func__);
  
  	Q_memset(fatpvs, 0, fatbytes);
@@ -1921,7 +1995,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	SV_AddToFatPVS(org, g_psv.worldmodel->nodes);
  	return fatpvs;
  }
-@@ -4395,6 +4419,8 @@ void SV_AddToFatPAS(vec_t *org, mnode_t *node)
+@@ -4395,6 +4428,8 @@ void SV_AddToFatPAS(vec_t *org, mnode_t *node)
  		return;
  	}
  
@@ -1930,7 +2004,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	int leafnum = (mleaf_t *)node - g_psv.worldmodel->leafs;
  	pas = CM_LeafPAS(leafnum);
  
-@@ -4417,6 +4443,7 @@ unsigned char* EXT_FUNC SV_FatPAS(float *org)
+@@ -4417,6 +4452,7 @@ unsigned char* EXT_FUNC SV_FatPAS(float *org)
  		Sys_Error("%s: MAX_MAP_LEAFS limit exceeded\n", __func__);
  
  	Q_memset(fatpas, 0, fatpasbytes);
@@ -1938,7 +2012,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	SV_AddToFatPAS(org, g_psv.worldmodel->nodes);
  	return fatpas;
  }
-@@ -4585,10 +4612,44 @@ int SV_CreatePacketEntities(sv_delta_t type, client_t *client, packet_entities_t
+@@ -4585,10 +4621,44 @@ int SV_CreatePacketEntities(sv_delta_t type, client_t *client, packet_entities_t
  	return g_RehldsHookchains.m_SV_CreatePacketEntities.callChain(SV_CreatePacketEntities_api, type, GetRehldsApiClient(client), to, msg);
  }
  
@@ -1983,7 +2057,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	edict_t *ent;
  	client_frame_t *fromframe;
  	packet_entities_t *from;		// Entity packet for that frame
-@@ -4612,9 +4673,12 @@ int SV_CreatePacketEntities_internal(sv_delta_t type, client_t *client, packet_e
+@@ -4612,9 +4682,12 @@ int SV_CreatePacketEntities_internal(sv_delta_t type, client_t *client, packet_e
  		// This is the frame that we are going to delta update from
  		fromframe = &client->frames[SV_UPDATE_MASK & client->delta_sequence];
  		from = &fromframe->entities;
@@ -1998,7 +2072,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  
  		MSG_WriteByte(msg, svc_deltapacketentities);    // This is a delta
  		MSG_WriteShort(msg, to->num_entities);          // This is how many ents are in the new packet
-@@ -4840,7 +4904,7 @@ int EXT_FUNC SV_CheckVisibility(edict_t *entity, unsigned char *pset)
+@@ -4840,7 +4913,7 @@ int EXT_FUNC SV_CheckVisibility(edict_t *entity, unsigned char *pset)
  			if (pset[leaf >> 3] & (1 << (leaf & 7)))
  				return 1;
  		}
@@ -2007,7 +2081,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	}
  	else
  	{
-@@ -4861,7 +4925,7 @@ int EXT_FUNC SV_CheckVisibility(edict_t *entity, unsigned char *pset)
+@@ -4861,7 +4934,7 @@ int EXT_FUNC SV_CheckVisibility(edict_t *entity, unsigned char *pset)
  			return 2;
  		}
  
@@ -2016,7 +2090,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	}
  }
  
-@@ -4901,6 +4965,7 @@ void EXT_FUNC SV_EmitPings_internal(client_t *client, sizebuf_t *msg)
+@@ -4901,6 +4974,7 @@ void EXT_FUNC SV_EmitPings_internal(client_t *client, sizebuf_t *msg)
  void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
  {
  	client_frame_t *frame = &client->frames[SV_UPDATE_MASK & client->netchan.outgoing_sequence];
@@ -2024,7 +2098,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  
  	unsigned char *pvs = NULL;
  	unsigned char *pas = NULL;
-@@ -4928,6 +4993,8 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
+@@ -4928,6 +5002,8 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
  	int e;
  	for (e = 1; e <= g_psvs.maxclients; e++)
  	{
@@ -2033,7 +2107,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		client_t *cl = &g_psvs.clients[e - 1];
  		if ((!cl->active && !cl->spawned) || cl->proxy)
  			continue;
-@@ -4939,7 +5006,7 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
+@@ -4939,7 +5015,7 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
  
  	for (; e < g_psv.num_edicts; e++)
  	{
@@ -2042,7 +2116,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		{
  			Con_DPrintf("Too many entities in visible packet list.\n");
  			break;
-@@ -4982,9 +5049,9 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
+@@ -4982,9 +5058,9 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
  					// Prevent crash "Cache_UnlinkLRU: NULL link" on client-side
  					// if aiment with sprite model will be to render as a studio model
  					edict_t *ent = &g_psv.edicts[entityState.aiment];
@@ -2055,7 +2129,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  					{
  						entityState.aiment = 0;
  						entityState.movetype = MOVETYPE_NONE;
-@@ -4999,9 +5066,9 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
+@@ -4999,9 +5075,9 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
  
  			// Prevent spam "Non-sprite set to glow!" in console on client-side
  			if (entityState.rendermode == kRenderGlow
@@ -2068,7 +2142,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  			{
  				entityState.rendermode = kRenderNormal;
  			}
-@@ -5026,6 +5093,7 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
+@@ -5026,6 +5102,7 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
  #endif
  
  	SV_EmitPacketEntities(client, pack, msg);
@@ -2076,11 +2150,19 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	SV_EmitEvents(client, pack, msg);
  	if (sendping)
  		SV_EmitPings(client, msg);
-@@ -5042,12 +5110,12 @@ void SV_CleanupEnts(void)
+@@ -5042,12 +5119,20 @@ void SV_CleanupEnts(void)
  
  qboolean SV_SendClientDatagram(client_t *client)
  {
 -	unsigned char buf[MAX_DATAGRAM];
++	// Decide before clientdata and weapondata are written or the frame slot
++	// is reused. Entity deltas must have the very same valid reference.
++	const int outgoing = client->netchan.outgoing_sequence;
++	auto &history = g_deltaHistory[client - g_psvs.clients];
++	if (!client->proxy && client->delta_sequence != -1)
++		client->delta_sequence = history.reference(outgoing, client->netchan.incoming_acknowledged,
++			client->delta_sequence, SV_UPDATE_MASK);
++
 +	unsigned char buf[goldcraft::packet_entities::max_message];
  	sizebuf_t msg;
  
@@ -2091,7 +2173,17 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	msg.cursize = 0;
  	msg.flags = SIZEBUF_ALLOW_OVERFLOW;
  
-@@ -5121,6 +5189,7 @@ void SV_UpdateUserInfo(client_t *client)
+@@ -5096,7 +5181,8 @@ qboolean SV_SendClientDatagram(client_t *client)
+ 		SZ_Clear(&msg);
+ 	}
+ 
+-	Netchan_Transmit(&client->netchan, msg.cursize, buf);
++	const bool included = GoldCraft_TransmitPayload(&client->netchan, msg.cursize, buf);
++	history.store(outgoing, SV_UPDATE_MASK, included && !client->proxy);
+ 
+ #ifdef REHLDS_FIXES
+ 	DELTA_ClearTimeBaseOverride();
+@@ -5121,6 +5207,7 @@ void SV_UpdateUserInfo(client_t *client)
  
  void SV_UpdateToReliableMessages(void)
  {
@@ -2099,7 +2191,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	int i;
  	client_t *client;
  
-@@ -5417,26 +5486,10 @@ void SV_ExtractFromUserinfo(client_t *cl)
+@@ -5417,26 +5504,10 @@ void SV_ExtractFromUserinfo(client_t *cl)
  
  int SV_ModelIndex(const char *name)
  {
@@ -2130,7 +2222,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  }
  
  void EXT_FUNC SV_AddResource_hook(resourcetype_t type, const char *name, int size, unsigned char flags, int index)
-@@ -5451,29 +5504,16 @@ void EXT_FUNC SV_AddResource(resourcetype_t type, const char *name, int size, un
+@@ -5451,29 +5522,16 @@ void EXT_FUNC SV_AddResource(resourcetype_t type, const char *name, int size, un
  
  void SV_AddResource_internal(resourcetype_t type, const char *name, int size, unsigned char flags, int index)
  {
@@ -2170,7 +2262,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  }
  
  size_t SV_CountResourceByType(resourcetype_t type, resource_t **pResourceList, size_t nListMax, size_t *nWidthFileNameMax)
-@@ -5486,14 +5526,15 @@ size_t SV_CountResourceByType(resourcetype_t type, resource_t **pResourceList, s
+@@ -5486,14 +5544,15 @@ size_t SV_CountResourceByType(resourcetype_t type, resource_t **pResourceList, s
  
  	resource_t *r;
  #ifdef REHLDS_FIXES
@@ -2188,7 +2280,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		if (r->type != type)
  			continue;
  
-@@ -5765,17 +5806,18 @@ void SV_CreateResourceList(void)
+@@ -5765,17 +5824,18 @@ void SV_CreateResourceList(void)
  	event_t *ep;
  
  	g_psv.num_resources = 0;
@@ -2210,7 +2302,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	}
  #else // REHLDS_FIXES
  #ifdef REHLDS_CHECKS
-@@ -5794,11 +5836,13 @@ void SV_CreateResourceList(void)
+@@ -5794,11 +5854,13 @@ void SV_CreateResourceList(void)
  #endif // REHLDS_FIXES
  
  #ifdef REHLDS_CHECKS
@@ -2226,7 +2318,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		if (**s == '!')
  		{
  			if (!ffirstsent)
-@@ -5816,17 +5860,19 @@ void SV_CreateResourceList(void)
+@@ -5816,17 +5878,19 @@ void SV_CreateResourceList(void)
  		}
  	}
  #ifdef REHLDS_CHECKS
@@ -2249,7 +2341,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	}
  	for (i = 0; i < sv_decalnamecount; i++)
  		SV_AddResource(t_decal, sv_decalnames[i].name, Draw_DecalSize(i), 0, i);
-@@ -5839,6 +5885,16 @@ void SV_CreateResourceList(void)
+@@ -5839,6 +5903,16 @@ void SV_CreateResourceList(void)
  
  		SV_AddResource(t_eventscript, (char *)ep->filename, ep->filesize, RES_FATALIFMISSING, i);
  	}
@@ -2266,7 +2358,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  }
  
  void SV_ClearCaches(void)
-@@ -6022,7 +6078,7 @@ void SV_BroadcastCommand(char *fmt, ...)
+@@ -6022,7 +6096,7 @@ void SV_BroadcastCommand(char *fmt, ...)
  {
  	va_list argptr;
  	char string[1024];
@@ -2275,7 +2367,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	sizebuf_t msg;
  
  	if (!g_psv.active)
-@@ -6046,7 +6102,7 @@ void SV_BroadcastCommand(char *fmt, ...)
+@@ -6046,7 +6120,7 @@ void SV_BroadcastCommand(char *fmt, ...)
  	for (int i = 0; i < g_psvs.maxclients; ++i)
  	{
  		client_t *cl = &g_psvs.clients[i];
@@ -2284,7 +2376,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		{
  			SZ_Write(&cl->netchan.message, msg.data, msg.cursize);
  		}
-@@ -6059,6 +6115,17 @@ void SV_BuildReconnect(sizebuf_t *msg)
+@@ -6059,6 +6133,17 @@ void SV_BuildReconnect(sizebuf_t *msg)
  	MSG_WriteString(msg, "reconnect\n");
  }
  
@@ -2302,7 +2394,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  NOXREF void SV_ReconnectAllClients(void)
  {
  	NOXREFCHECK;
-@@ -6119,89 +6186,76 @@ void SetCStrikeFlags(void)
+@@ -6119,89 +6204,76 @@ void SetCStrikeFlags(void)
  #ifdef REHLDS_FIXES
  void PrecacheModelTexture(const char *s, studiohdr_t *pStudioHeader)
  {
@@ -2431,7 +2523,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	size_t j = 0;
  	for (size_t i = 0; i < (size_t)g_psv.num_resources; i++)
  	{
-@@ -6251,6 +6305,7 @@ void SV_ActivateServer(int runPhysics)
+@@ -6251,6 +6323,7 @@ void SV_ActivateServer(int runPhysics)
  
  void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
  {
@@ -2439,7 +2531,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	int i;
  	unsigned char data[NET_MAX_PAYLOAD];
  	sizebuf_t msg;
-@@ -6319,8 +6374,7 @@ void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
+@@ -6319,8 +6392,7 @@ void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
  			Netchan_Clear(&cl->netchan);
  			if (g_psvs.maxclients > 1)
  			{
@@ -2449,7 +2541,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  			}
  			else
  			{
-@@ -6356,6 +6410,7 @@ void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
+@@ -6356,6 +6428,7 @@ void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
  
  void SV_ServerShutdown(void)
  {
@@ -2457,7 +2549,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	Steam_NotifyOfLevelChange();
  	gGlobalVariables.time = g_psv.time;
  
-@@ -6368,6 +6423,7 @@ void SV_ServerShutdown(void)
+@@ -6368,6 +6441,7 @@ void SV_ServerShutdown(void)
  
  int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
  {
@@ -2465,7 +2557,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	client_t *cl;
  	edict_t *ent;
  	int i;
-@@ -6448,6 +6504,7 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
+@@ -6448,6 +6522,7 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
  
  	SV_AllocClientFrames();
  	Q_memset(&g_psv, 0, sizeof(server_t));
@@ -2473,7 +2565,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  
  #ifdef REHLDS_OPT_PEDANTIC
  	g_rehlds_sv.modelsMap.clear();
-@@ -6594,18 +6651,8 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
+@@ -6594,18 +6669,8 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
  		CM_CalcPAS(g_psv.worldmodel);
  	}
  
@@ -2493,7 +2585,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	g_psv.sound_precache[0] = pr_strings;
  	g_psv.model_precache[0] = pr_strings;
  #ifndef REHLDS_FIXES
-@@ -6613,14 +6660,13 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
+@@ -6613,14 +6678,13 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
  
  	for (i = 1; i < g_psv.worldmodel->numsubmodels; i++)
  	{
@@ -2511,7 +2603,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		}
  #endif
  	}
-@@ -6649,6 +6695,8 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
+@@ -6649,6 +6713,8 @@ int SV_SpawnServer(qboolean bIsDemo, char *server, char *startspot)
  
  void SV_LoadEntities(void)
  {
@@ -2520,7 +2612,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  #ifdef REHLDS_FIXES
  	if (sv_use_entity_file.value > 0.0f)
  	{
-@@ -7821,11 +7869,9 @@ void SV_InactivateClients(void)
+@@ -7821,11 +7887,9 @@ void SV_InactivateClients(void)
  			cl->m_bSentNewResponse = FALSE;
  
  #ifdef REHLDS_FIXES
@@ -2535,7 +2627,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  #endif // REHLDS_FIXES
  
  			SZ_Clear(&cl->netchan.message);
-@@ -8172,6 +8218,7 @@ void SV_SetMaxclients(void)
+@@ -8172,6 +8236,7 @@ void SV_SetMaxclients(void)
  	g_psvs.clients = (client_t *)Hunk_AllocName(sizeof(client_t) * g_psvs.maxclientslimit, "clients");
  	for (i = 0, cl = g_psvs.clients; i < g_psvs.maxclientslimit; i++, cl++)
  	{
@@ -2543,7 +2635,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  		Q_memset(cl, 0, sizeof(client_t));
  
  		cl->resourcesneeded.pPrev = &cl->resourcesneeded;
-@@ -8311,6 +8358,7 @@ void EXT_FUNC SV_Frame_Internal()
+@@ -8311,6 +8376,7 @@ void EXT_FUNC SV_Frame_Internal()
  	gGlobalVariables.frametime = host_frametime;
  	g_psv.oldtime = g_psv.time;
  	SV_CheckCmdTimes();
@@ -2551,7 +2643,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	SV_ReadPackets();
  	if (SV_IsSimulating())
  	{
-@@ -8351,6 +8399,8 @@ void SV_RegisterDelta(char *name, char *loadfile)
+@@ -8351,6 +8417,8 @@ void SV_RegisterDelta(char *name, char *loadfile)
  	p->delta = pdesc;
  	p->next = g_sv_delta;
  	g_sv_delta = p;
@@ -2560,7 +2652,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  
  #if (defined(REHLDS_OPT_PEDANTIC) || defined(REHLDS_FIXES)) && defined REHLDS_JIT
  	g_DeltaJitRegistry.CreateAndRegisterDeltaJIT(pdesc);
-@@ -8417,6 +8467,15 @@ void SV_InitEncoders(void)
+@@ -8417,6 +8485,15 @@ void SV_InitEncoders(void)
  
  void SV_Init(void)
  {
@@ -2576,7 +2668,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	Cmd_AddCommand("banid", SV_BanId_f);
  	Cmd_AddCommand("removeid", SV_RemoveId_f);
  	Cmd_AddCommand("listid", SV_ListId_f);
-@@ -8553,6 +8612,7 @@ void SV_Init(void)
+@@ -8553,6 +8630,7 @@ void SV_Init(void)
  	Cvar_RegisterVariable(&sv_rehlds_hull_centering);
  	Cvar_RegisterVariable(&sv_rcon_condebug);
  	Cvar_RegisterVariable(&sv_rehlds_userinfo_transmitted_fields);
@@ -2584,7 +2676,7 @@ index dfd68c2bc0fb929be8874053cb0f66dc865a8235..41daced06d18be99bb01812fb473384d
  	Cvar_RegisterVariable(&sv_rehlds_attachedentities_playeranimationspeed_fix);
  	Cvar_RegisterVariable(&sv_rehlds_local_gametime);
  	Cvar_RegisterVariable(&sv_rehlds_send_mapcycle);
-@@ -8605,6 +8665,7 @@ void SV_Init(void)
+@@ -8605,6 +8683,7 @@ void SV_Init(void)
  	{
  		client_t *cl = &g_psvs.clients[i];
  		SV_ClearFrames(&cl->frames);

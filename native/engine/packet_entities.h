@@ -22,6 +22,10 @@ inline bool GoldCraft_PacketAddressEnabled(netadr_t address) {
     }
     return false;
 }
+// Same wire path as Netchan_Transmit. Reports inclusion of a nonempty
+// unreliable payload, never receipt or acknowledgement by the peer.
+bool GoldCraft_TransmitPayload(netchan_t *channel, int length, byte *data);
+
 // Reserve the maximum existing reliable payload plus both stream headers, so
 // a complete snapshot and its same-frame identities fit one bounded message.
 constexpr int GoldCraft_PacketDatagramBytes =

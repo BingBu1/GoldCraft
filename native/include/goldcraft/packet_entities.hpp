@@ -18,6 +18,37 @@ constexpr std::uint32_t sequence_mask = 0x7fffffff;
 constexpr double expiry_seconds = 2.0;
 static_assert(max_fragments <= 64);
 
+// HL 10210 consumes a one-byte delta reference. Anchor the byte to the full
+// ACK before checking the age so an outage cannot alias a fresh frame at 256.
+// Only distances 1..mask-1 are decodable by the original parser.
+constexpr int delta_frame(int outgoing, int acknowledged, int requested, int mask) noexcept {
+    if (requested < 0 || requested > 255 || acknowledged <= 0 ||
+        outgoing <= acknowledged || (mask != 7 && mask != 63))
+        return -1;
+    const int pending = outgoing - acknowledged;
+    const int behind = (acknowledged - requested) & 255;
+    if (pending >= mask || behind >= acknowledged || behind >= mask - pending)
+        return -1;
+    return acknowledged - behind;
+}
+
+// A reliable-only packet can advance the channel without sending a snapshot.
+// A frame number, unlike a ring index or a low byte, identifies the actual slot.
+class DeltaHistory {
+  public:
+    constexpr void reset() noexcept { frames_.fill(0); }
+    constexpr void store(int sequence, int mask, bool included) noexcept {
+        if (mask == 7 || mask == 63)
+            frames_[sequence & mask] = included && sequence > 0 ? sequence : 0;
+    }
+    constexpr int reference(int outgoing, int ack, int requested, int mask) const noexcept {
+        const int frame = delta_frame(outgoing, ack, requested, mask);
+        return frame > 0 && frames_[frame & mask] == frame ? requested : -1;
+    }
+  private:
+    std::array<int, 64> frames_{};
+};
+
 inline std::uint32_t read(std::span<const std::uint8_t> bytes, std::size_t at, unsigned width) noexcept {
     std::uint32_t value = 0;
     for (unsigned i = 0; i < width; ++i) value |= std::uint32_t(bytes[at + i]) << (8 * i);

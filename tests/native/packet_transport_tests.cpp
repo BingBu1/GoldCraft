@@ -7,6 +7,94 @@
 
 using namespace goldcraft::packet_entities;
 namespace {
+// Enumerate every encodable reference over the two engine history sizes.
+// The reference is the last occurrence of its low byte at or before the ACK.
+unsigned history_checks() {
+    static_assert(delta_frame(307, 245, 245, 63) == 245);
+    static_assert(delta_frame(308, 245, 245, 63) == -1);
+    static_assert(delta_frame(308, 306, 245, 63) == -1);
+    static_assert(delta_frame(512, 511, 255, 63) == 511);
+    static_assert(delta_frame(513, 512, 0, 63) == 512);
+    static_assert(delta_frame(513, 256, 0, 63) == -1);
+    static_assert(delta_frame(2, 1, 0, 63) == -1);
+    static_assert(delta_frame(2, 0, 0, 63) == -1);
+    static_assert(delta_frame(7, 8, 6, 63) == -1);
+    static_assert(delta_frame(9, 8, 8, 0) == -1);
+    static_assert(delta_frame(9, 8, 8, 1) == -1);
+    static_assert(delta_frame(0x7fffffff, 0x7ffffffe, 254, 63) == 0x7ffffffe);
+    unsigned checks = 0;
+    for (int mask : {7, 63}) {
+        for (int ack = 1; ack <= 512; ++ack) {
+            for (int length : {0, 1, 2, 6, 7, 8, 31, 61, 62, 63, 64, 65, 127, 255, 256, 257, 513}) {
+                const int outgoing = ack + length;
+                for (int requested = -1; requested <= 256; ++requested) {
+                    int want = -1;
+                    if (length && requested >= 0 && requested <= 255) {
+                        int frame = (ack / 256) * 256 + requested;
+                        if (frame > ack) frame -= 256;
+                        if (frame > 0 && frame > outgoing - mask) want = frame;
+                    }
+                    assert(delta_frame(outgoing, ack, requested, mask) == want);
+                    ++checks;
+                }
+            }
+        }
+    }
+    return checks;
+}
+unsigned slot_checks() {
+    static_assert(sizeof(DeltaHistory) == 64 * sizeof(int));
+    unsigned checks = 0;
+    for (int mask : {7, 63}) {
+        DeltaHistory first, other;
+        first.store(1, mask, true);
+        assert(first.reference(2, 1, 1, mask) == 1);
+        assert(other.reference(2, 1, 1, mask) == -1);
+        // Same low byte and same slot, but an entirely different full sequence.
+        assert(first.reference(258, 257, 1, mask) == -1);
+        first.store(257, mask, true);
+        assert(first.reference(258, 257, 1, mask) == 1);
+        assert(first.reference(2, 1, 1, mask) == -1);
+        first.store(257, mask, false);
+        assert(first.reference(258, 257, 1, mask) == -1);
+        first.store(1, mask, true);
+        other.store(1, mask, true);
+        first.reset(); // reconnect
+        assert(first.reference(2, 1, 1, mask) == -1);
+        assert(other.reference(2, 1, 1, mask) == 1);
+        other.reset(); // map change
+        assert(other.reference(2, 1, 1, mask) == -1);
+        // Across four byte wraps, alternate two clients. Every 11th packet
+        // lacks a snapshot and every 13th is channel traffic without a frame.
+        for (int seq = 1; seq <= 1024; ++seq) {
+            if (seq % 13) first.store(seq, mask, seq % 11 != 0);
+            other.store(seq, mask, seq % 2 == 0);
+            for (int delay : {0, 1, 5, 6, 61, 62, 63, 255, 256}) {
+                const int ack = seq - delay;
+                for (int byte = 0; byte <= 255; ++byte) {
+                    int wantFirst = -1, wantOther = -1;
+                    // Derive expected values independently from the recent
+                    // packet timeline, never from the implementation's ring.
+                    for (int n = ack; n > 0 && n > seq + 1 - mask; --n) {
+                        if ((n & 255) != byte) continue;
+                        if (n % 13 && n % 11) wantFirst = byte;
+                        if (n % 2 == 0) wantOther = byte;
+                        break;
+                    }
+                    assert(first.reference(seq + 1, ack, byte, mask) == wantFirst);
+                    assert(other.reference(seq + 1, ack, byte, mask) == wantOther);
+                    checks += 2;
+                }
+            }
+        }
+    }
+    DeltaHistory invalid;
+    for (int mask : {-1, 0, 1, 64, 255, 0x7fffffff}) {
+        invalid.store(256, mask, true);
+        assert(invalid.reference(257, 256, 0, mask) == -1);
+    }
+    return checks;
+}
 Reassembler receiver;
 std::array<std::uint8_t, max_message> payload;
 using Datagram = std::array<std::uint8_t, wire_bytes>;
@@ -18,6 +106,8 @@ Datagram packet(std::size_t size, unsigned sequence, unsigned index, std::size_t
 }
 }
 int main() {
+    const auto history = history_checks();
+    const auto slots = slot_checks();
     {
         goldcraft::transport_detail::ReceiveBuffer<32> queue;
         std::array<std::uint8_t,32> bytes{};
@@ -102,6 +192,8 @@ int main() {
     assert(!encode(payload, 1, max_fragments, native));
     ++cases;
     std::cout << "{\"packetTransport\":true,\"cases\":" << cases
+              << ",\"historyChecks\":" << history
+              << ",\"slotChecks\":" << slots
               << ",\"maxBytes\":" << max_message << ",\"maxFragments\":" << max_fragments
               << ",\"reorderDuplicateLossExpiryWrapSourceChecks\":true,\"passed\":true}\n";
 }

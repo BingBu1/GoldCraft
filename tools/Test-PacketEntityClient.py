@@ -68,7 +68,7 @@ class Engine:
         # engine work and needlessly slows large real server captures.
         for rva in (0x1bfdd0,0x1da430,0x1da3e0,0x1bb020,0x2ad9c8,0x1bafc0,0x2ad9ce,
                     0x1d26e0,0x1bc070,0x1bb8c0,0x1a2fa0,0x1fa050,0x1a0ce0,0x19e9c0,
-                    0x1f6100,0x1a0c40,0x1a6b80,0x2ab707,0x19d8e0,0x1edd10,0x1d9f30,
+                    0x1f6100,0x1a0c40,0x1a6b80,0x2ab707,0x1bbfa0,0x1edd10,0x1d9f30,
                     0x19fd20,0x1c0090,0x1aa750):
             self.mu.hook_add(UC_HOOK_CODE,self.hook,begin=self.base+rva,end=self.base+rva)
 
@@ -150,7 +150,9 @@ class Engine:
         elif rva == 0x1d26e0:
             self.rejections.append(self.string(arg(0))); raise EngineError(self.rejections[-1])
         elif rva in (0x1bc070,0x1bb8c0): self.warnings.append(self.string(arg(0))); self.ret()
-        elif rva in (0x1a2fa0,0x1fa050,0x1a0ce0,0x19e9c0,0x1f6100,0x1a0c40,0x1a6b80,0x2ab707,0x19d8e0,0x1edd10,0x1d9f30): self.ret()
+        elif rva in (0x1a2fa0,0x1fa050,0x1a0ce0,0x19e9c0,0x1f6100,0x1a0c40,0x1a6b80,0x2ab707,0x1edd10,0x1d9f30): self.ret()
+        # Run the actual CL_FlushEntityPacket, substituting only its timed display.
+        elif rva == 0x1bbfa0: self.warnings.append(self.string(arg(1))); self.ret()
         elif rva == 0x19fd20: self.publications += 1
         elif rva == 0x1c0090: self.delta_calls += 1
         elif rva == 0x1aa750:
@@ -313,6 +315,38 @@ def body_stain_snapshots(path, stock_client=None, offset=288):
         checks["nativeMovementFlagsUnaffected"] = engine.integer(engine.entities + player * 3000 + 688 + 268) == 1
     return checks
 
+
+def history_recovery(path):
+    """Exercise the stock rejection and the full-update path across byte wrap."""
+    checks = {}
+    for gap in (1, 62, 63, 64, 81, 255):
+        engine = Engine(path)
+        base = 245
+        sequence = base + gap
+        engine.parse(full(16), base)
+        count, _, _, _ = engine.parse(delta(16, base), sequence, True)
+        valid = engine.integer(engine.base + 0x1282a80)
+        if gap < 63:
+            ok = count == 16 and engine.publications == 2 and valid == sequence and not engine.warnings
+        else:
+            ok = (not count and not valid and engine.publications == 1 and
+                  engine.warnings == ["WARNING:  CL_FlushEntityPacket"])
+        checks[f"stockDeltaGap{gap}"] = ok and engine.canaries()
+
+        if gap < 63:
+            continue
+        # Same loss, but send a fresh snapshot before a slot can be reused.
+        engine = Engine(path)
+        engine.parse(full(16), base)
+        count, _, states, _ = engine.parse(full(17), sequence)
+        ok = (count == 17 and engine.publication_matches(states) and
+              engine.integer(engine.base + 0x1282a80) == sequence)
+        count, _, states, _ = engine.parse(delta(17, sequence & 255), sequence + 1, True)
+        checks[f"fullThenDeltaGap{gap}"] = (ok and count == 17 and engine.publication_matches(states) and
+            engine.publications == 3 and not engine.warnings and engine.canaries())
+    return checks
+
+
 def run(args):
     path = args.engine.resolve(strict=True)
     if not path.is_relative_to(ROOT): raise ValueError("Use the workspace copy")
@@ -350,6 +384,7 @@ def run(args):
     stock_client = args.stock_client.resolve(strict=True) if args.stock_client else None
     if stock_client and not stock_client.is_relative_to(ROOT):
         raise ValueError("Use the workspace stock client")
+    checks.update(history_recovery(path))
     checks.update(body_stain_snapshots(path))
     if stock_client:
         checks.update({"withStockOverrides_" + key: value for key, value
