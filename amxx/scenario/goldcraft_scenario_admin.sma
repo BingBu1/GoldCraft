@@ -284,7 +284,8 @@ new const g_EnchantEffects[][] = {
     "停火充能，蓄满发射贯穿光束",
     "附魔伤害随机浮动，偶发核爆",
     "给敌人装上定时炸弹",
-    "按住开火持续发射死亡射线，霰弹逐粒贯穿，升级扩大判定"
+    "每枪发射贯穿激光，升级加宽光束",
+    "按住开火不断束，霰弹逐粒贯穿，升级加宽"
 };
 new const g_EnchantA[][] = {
     "",
@@ -312,7 +313,8 @@ new const g_EnchantA[][] = {
     "光束沿途留下灼烧区域",
     "附魔伤害保底提高至一倍",
     "炸弹可传给附近幸存的普通怪",
-    "首个敌人处向左右分出两道细激光"
+    "首个敌人处向左右分出两道细激光",
+    "命中首敌后向六个方向贯穿"
 };
 new const g_EnchantB[][] = {
     "",
@@ -340,7 +342,8 @@ new const g_EnchantB[][] = {
     "连杀或命中特感返还部分充能",
     "核爆附加范围冲击波",
     "爆炸对特感和首领造成双倍伤害",
-    "连续命中同一目标升温，满热追加灼烧"
+    "连续命中同一目标升温，满热追加灼烧",
+    "命中首敌引发微型绿色爆炸"
 };
 
 
@@ -1549,7 +1552,7 @@ BuildEnchantHome(menu, hand, const data[CsolEnchantState], const balance[])
     menu_additem(menu, "主武器槽详情", "main");
     menu_additem(menu, "副武器槽详情", "side");
     menu_additem(menu, "返回玩家菜单", "player");
-    menu_additem(menu, "预览图鉴    25 种弹药", "gallery");
+    menu_additem(menu, "预览图鉴    26 种弹药", "gallery");
 }
 
 BuildEnchantDetails(menu, hand, const data[CsolEnchantState])

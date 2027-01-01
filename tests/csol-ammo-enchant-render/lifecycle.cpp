@@ -15,7 +15,12 @@ unsigned assertions{}, cleaned{}, modelReads{}, laserReads{}, laserDraws{};
 float lastStart{}, lastWidth{};
 event_api_t laserEvents{};
 cl_entity_t localView{}, players[33]{};
-model_t models[13]{};
+model_t models[14]{};
+TEMPENTITY green{};
+BEAM hex[6]{};
+unsigned ends{};
+float spokeWidths[6]{}, spokeLight[6]{};
+std::array<std::array<float, 3>, 6> tips{};
 metahook_api_t host{};
 pfnUserMsgHook handler{};
 cvar_t capability{};
@@ -56,6 +61,11 @@ void SetupRay()
     sprite(10, ray::Beam, 5);
     sprite(11, ray::Muzzle, 2);
     sprite(12, ray::Impact, 12);
+    sprite(13, w::stage_files::SpritePaths[3], 12);
+    rayFx.R_DefaultSprite = [](float* at, int model, float fps) {
+        Check(at[0] == -1 && at[1] == 4 && at[2] == 9.5f && model == 13 && fps == 32, "blast position and frames");
+        return &green;
+    };
     engine.GetClientTime = [] { return seconds; };
     engine.pEfxAPI = &rayFx;
     engine.GetViewAngles = [](float* a) { a[0] = a[2] = 0; a[1] = yaw; };
@@ -66,9 +76,20 @@ void SetupRay()
         r[0] = f[1]; r[1] = -f[0]; r[2] = u[0] = u[1] = 0;
         u[2] = 1;
     };
-    rayFx.R_BeamPoints = [](float*, float*, int model, float life, float width, float amplitude,
+    rayFx.R_BeamPoints = [](float* from, float* to, int model, float life, float width, float amplitude,
         float brightness, float speed, int start, float fps, float red, float green, float blue)
     {
+        if (life == .24f)
+        {
+            Check(ends < 6 && from[0] == -1 && from[1] == 4 && from[2] == 9.5f &&
+                model == 10 && width >= .08f && width <= 1.35f && !amplitude && brightness == 1 &&
+                green >= .24f && green <= 1 && red == .52f*green && blue == .12f*green,
+                "hex beam parameters");
+            spokeWidths[ends] = width;
+            spokeLight[ends] = green;
+            std::copy_n(to, 3, tips[ends].begin());
+            return &hex[ends++];
+        }
         Check(model == 10 && life == .15f && (width == 1.2f || width == .6f) && !amplitude &&
             brightness == 1 && speed == 5 && !start && fps == 10 &&
             red == .72f && green == 1 && blue == .11f, "sfpistol, not material tint");
@@ -117,13 +138,13 @@ void Setup()
     engine.pfnGetCvarPointer = [](const char*) -> cvar_t* { return nullptr; };
     engine.pfnRegisterVariable = [](const char* name, const char* text, int flags)
     {
-        Check((!std::strcmp(name, "_gc_ench") || !std::strcmp(name, "_gc_lsr") || !std::strcmp(name, "_gc_ray")) && !std::strcmp(text, "1") && flags == FCVAR_USERINFO,
+        Check((!std::strcmp(name, "_gc_ench") || !std::strcmp(name, "_gc_lsr") || !std::strcmp(name, "_gc_ray") || !std::strcmp(name, "_gc_r26")) && !std::strcmp(text, "1") && flags == FCVAR_USERINFO,
             "version capability");
         capability.flags = flags;
         return &capability;
     };
     engine.Cvar_SetValue = [](const char* key, float value)
-        { Check((!std::strcmp(key, "_gc_ench") || !std::strcmp(key, "_gc_lsr") || !std::strcmp(key, "_gc_ray")) && value == 1, "capability set"); };
+        { Check((!std::strcmp(key, "_gc_ench") || !std::strcmp(key, "_gc_lsr") || !std::strcmp(key, "_gc_ray") || !std::strcmp(key, "_gc_r26")) && value == 1, "capability set"); };
     engine.GetLocalPlayer = [] { return players + 1; };
     engine.GetViewModel = [] { return &localView; };
     engine.GetEntityByIndex = [](int id)
@@ -155,12 +176,13 @@ void Setup()
         if (!std::strcmp(name, ray::Beam)) return absent ? 0 : 10;
         if (!std::strcmp(name, ray::Muzzle)) return 11;
         if (!std::strcmp(name, ray::Impact)) return 12;
+        if (!std::strcmp(name, w::stage_files::SpritePaths[3])) return 13;
         Check(!std::strcmp(name, w::LaserSprite), "laser precache lookup");
         ++laserReads;
         return 9;
     };
     engine.hudGetModelByIndex = [](int index) {
-        Check(index >= 9 && index <= 12, "server sprite index");
+        Check(index >= 9 && index <= 13, "server sprite index");
         return &models[index];
     };
 }
@@ -227,7 +249,7 @@ void Timeline(const w::Packet& packet)
         if (!due) continue;
         const auto sample = bomb && played == 5 ? w::audio::Explosion :
             second && played ? second->cue : w::audio::Cues[packet.id];
-        const int file = bomb && played == 5 ? 25 : second && played ? second->sample : packet.id == w::LaserId ? 30 : packet.id;
+        const int file = bomb && played == 5 ? 25 : second && played ? second->sample : packet.id >= w::LaserId ? 30 : packet.id;
         char path[40];
         std::snprintf(path, sizeof(path), "goldcraft/ench/e%02d.wav", file);
         Check(!std::strcmp(cue.path, path) && !std::strcmp(cue.path, w::audio::Paths[sample.sample]) &&
@@ -511,7 +533,10 @@ void DeathRay(clientdata_t data, w::Packet self)
     self.active = self.player = 1;
     self.viewmodel = 2;
     self.weaponmodel = 3;
-    self.slots[0] = {25, 4, 1};
+    w::Packet reset{w::Kind::Reset, true, false};
+    reset.dual = true;
+    Send(reset);
+    self.slots[0] = {w::DeathRayId, 4, 1};
     auto peer = self;
     peer.kind = w::Kind::Peer;
     peer.player = 32;
@@ -562,9 +587,11 @@ void DeathRay(clientdata_t data, w::Packet self)
     frame();
     Check(starts == 1 && !death_ray::active && death_ray::rejectedRefresh, "late spread cannot resurrect ray");
 
+    style.id = w::DeathRayId;
     style.style = {0x1020FE, 0xABCDEF, 1.f, 2};
     Send(style);
-    Check(cache.styles[25] == style.style, "explicit custom material loaded");
+    Check(cache.styles[26] == style.style && cache.styles[25] == w::DefaultStyle(25),
+        "independent death ray material loaded");
     yaw = 0;
     ray::Volley spread{1, 16, 14417};
     for (int i = 0; i < 16; ++i)
@@ -641,7 +668,7 @@ void DeathRay(clientdata_t data, w::Packet self)
     frame();
     const auto old = starts;
     Check(old == 54, "fresh shot before reset");
-    Send({w::Kind::Reset, true, false});
+    Send(reset);
     Check(!death_ray::active && beams[old - 1].die == seconds, "protocol reset stops");
     absent = true;
     Send(self);
@@ -654,6 +681,64 @@ void DeathRay(clientdata_t data, w::Packet self)
     Check(!death_ray::active && !death_ray::assets.beam, "video reset forgets resources");
     frame();
     Check(starts == old && death_ray::assets.beam == 10 && pushes == pops, "fresh resource lookup");
+    const unsigned cold = modelQueries;
+    auto impact = [](ray::ImpactFx hit) {
+        auto p = ray::EncodeImpact(hit);
+        Check(handler(w::Message, int(p.size), p.bytes.data()) == 1, "impact decoded");
+    };
+    ray::ImpactFx fan{1, false, {-2, 8, 19}, {896, 448, 224, 40, 160, 320}};
+    view.vieworg[0] = 199;
+    view.vieworg[1] = 4;
+    view.vieworg[2] = 9.5f;
+    impact(fan);
+    Check(spokeWidths[0] == .08f && spokeLight[0] == .24f &&
+        spokeWidths[3] == 1.35f && spokeLight[3] == 1,
+        "only a spoke crossing the eye is narrowed even with a distant center");
+    Check(ends == 6 && death_ray::hexHits == 1 && death_ray::spokes == 6, "six spokes");
+    for (unsigned i = 0; i < 6; ++i)
+    {
+        const float r = fan.lengths[i] * .25f;
+        Check((hex[i].flags & FBEAM_FADEOUT) && tips[i][2] == 9.5f &&
+            std::fabs(tips[i][0] + 1 - r * std::cos(i * 1.04719755f)) < .001f &&
+            std::fabs(tips[i][1] - 4 - r * std::sin(i * 1.04719755f)) < .001f,
+            "60 degree spacing and server-clipped length");
+    }
+    ends = 0;
+    fan.lengths[0] = 0;
+    impact(fan);
+    Check(ends == 5 && death_ray::spokes == 11, "occluded spoke omitted");
+    fan.blast = true;
+    impact(fan);
+    const auto& st = green.entity.curstate;
+    Check(death_ray::bursts == 1 && st.rendercolor.g == 255 && st.rendercolor.b == 84 &&
+        st.rendercolor.r == 35 && st.renderamt == 220 && st.rendermode == kRenderTransAdd &&
+        st.scale == .25f && green.flags == FTENT_SPRANIMATE && green.die == seconds + .375f,
+        "small tinted additive explosion");
+    view.vieworg[0] = 31;
+    impact(fan);
+    Check(st.scale == .04f, "point-blank blast remains small in the viewport");
+    view.vieworg[0] = -1;
+    impact(fan);
+    Check(st.scale == .01f, "zero distance cannot use an engine default scale");
+    view.vieworg[0] = 899;
+    impact(fan);
+    Check(st.scale == .40f && death_ray::bursts == 4, "distant blast has a world scale cap");
+    std::fill_n(view.vieworg, 3, 0.f);
+    Check(!death_ray::active && starts == old && modelQueries == cold, "impact cannot fire or load models");
+    Ray({1, 1});
+    frame();
+    self.slots[0].id = w::LaserId;
+    Send(self);
+    Check(!death_ray::active && starts == old + 1 && beams[old].die == seconds, "swap to pulse retires held beam");
+    Send({w::Kind::Reset, true, false});
+    Send(self);
+    frame();
+    impact(fan);
+    Check(death_ray::bursts == 4, "old session ignores late impact");
+    Ray({1, 1});
+    frame();
+    Check(starts == old + 2 && death_ray::active == 1, "R17 type 8 still tracks slot 25");
+    Ray({1});
     std::printf("ray beams=%u traces=%u particles=%u pushed=%u popped=%u\n",
         starts, traced, muzzleUpdates, pushes, pops);
 }

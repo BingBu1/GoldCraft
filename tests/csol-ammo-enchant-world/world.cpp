@@ -446,7 +446,8 @@ void Coverage()
 void Audio()
 {
     using csol::scenario::enchant::PreviewAudio;
-    static_assert(!PreviewAudio(0).path && !PreviewAudio(-1).path && !PreviewAudio(26).path && PreviewAudio(25).sample == 29);
+    static_assert(!PreviewAudio(0).path && !PreviewAudio(-1).path && !PreviewAudio(27).path &&
+        PreviewAudio(25).sample == 29 && PreviewAudio(26).sample == 29);
     static_assert(PreviewAudio(24).pitch == 100);
     // Derive the public names from the specification, not the implementation.
     // Crossing both wire-index cutoffs also catches model/sample mixups.
@@ -511,6 +512,11 @@ void Audio()
         Time(66.3f);
         Fire(1, 25, Event::ProcA);
         CHECK(soundCount == 30 && lastSample == 29 && lastVolume == 228 && lastPitch == 100);
+        CHECK(tempCount == visuals && lastOrigin[0] == source.x);
+        Time(67);
+        Fire(1, 26);
+        Fire(1, 26, Event::ProcB);
+        CHECK(soundCount == 31 && lastSample == 29 && lastVolume == 228 && lastPitch == 100);
         CHECK(tempCount == visuals && lastOrigin[0] == source.x);
     }
     distinct = false;
@@ -588,7 +594,7 @@ void Audio()
     Fire(1, 3);
     world::FlushSounds();
     CHECK(soundCount == 7);
-    std::puts("PASS 30 indexed PVS voices, 25 preview paths, volumes, pitches, origins and continuous streams.");
+    std::puts("PASS 30 indexed PVS voices, 26 preview paths, volumes, pitches, origins and continuous streams.");
 }
 void Cadence()
 {
@@ -1213,7 +1219,7 @@ void Lifecycle()
     }
     CHECK(!csol::scenario::g_scenarioMessageOpen);
     world::Emit(1, 4, Event::Hit, source, {0, 0, std::numeric_limits<float>::quiet_NaN()});
-    Fire(1, 26);
+    Fire(1, 27);
     Fire(33, 4);
     CHECK(!messages);
     resetOnStart = true;
@@ -1295,7 +1301,7 @@ void Stress()
     CHECK(allocations == oldAlloc);
     CHECK(tempCount > 10000 && tempCount <= 32 * 8 * 60 && soundCount <= 16 * 60);
     std::sort(us, us + frames);
-    std::printf("PASS 25 ids, PVS packets, indexed audio, cancellation, 8/16/4 limits.\n");
+    std::printf("PASS 26 ids, PVS packets, indexed audio, cancellation, 8/16/4 limits.\n");
     std::printf("Synthetic 60s, %d 32-slot frames, %d emits, %d TE, %d sound, "
         "0 operator new calls, us/frame median=%.3f p95=%.3f p99=%.3f.\n",
         frames, frames * iterations, tempCount, soundCount, us[frames/2], us[frames*95/100], us[frames*99/100]);

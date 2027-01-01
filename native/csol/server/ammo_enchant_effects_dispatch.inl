@@ -216,7 +216,7 @@ inline void HitEffects(Shot& shot,const HitPlan& hit,float dealt,bool dead)
             earned=true;
         }
         break;
-    case Pierce: case Beam: case LaserRound: break; // Dispatched once, after native penetration and pellets.
+    case Pierce: case Beam: case LaserRound: case DeathRayRound: break; // Dispatched once, after native penetration and pellets.
     case Midas: case Plague: case Nano: break; // Killed or allied Trace only.
     }
     if (earned && (!src.slot.perShotOnly || !shot.rewarded))
@@ -470,7 +470,7 @@ struct LaserContact
 
 // One pass over the frame's live list per ray. The same monster may overlap
 // both forks or the main beam, but receives only one bonus per actual pellet.
-inline LaserContact LaserRay(Shot& shot, Point from, Point direction, float width, float power, bool split, bool legacy)
+inline LaserContact LaserRay(Shot& shot, Point from, Point direction, float width, float power, bool split, bool emit=true)
 {
     const auto& src=shot.src;
     const Point end=host::Stop(from,from+direction*16384.f);
@@ -503,7 +503,7 @@ inline LaserContact LaserRay(Shot& shot, Point from, Point direction, float widt
         if (!first.target || depth<first.depth)
             first={target.ref,point,depth};
     }
-    if (legacy && Matches(src))
+    if (emit && Matches(src))
         Visual(src,split?Event::ProcA:Event::Hit,from,end,split?0:src.actor,0,width);
     return first;
 }
@@ -512,58 +512,24 @@ inline void FireLaser(Shot& shot)
 {
     const auto& src=shot.src;
     if (shot.delayed || !Owner(src,true) || !shot.origin.Finite()) return;
+    const auto direction=shot.direction.Unit();
+    if (!(direction.Squared()>.99f)) return;
     const auto& cfg=Rules().laser;
     const float width=cfg.width[Lv(src)];
     const float power=cfg.damage*src.slot.powerMult;
-    const bool prism=A(src);
-    ray::Volley volley{unsigned(src.actor),std::max(1u,shot.rayCount)};
-    LaserContact first;
-    for (unsigned i=0;i<volley.count;++i)
+    const auto first=LaserRay(shot,shot.origin,direction,width,power,false);
+    if (!Matches(src)) return;
+    if (first.target && A(src))
     {
-        auto direction=shot.direction;
-        auto& display=volley.pellets[i];
-        if (shot.rayCount)
-        {
-            const auto& pellet=shot.rays[i];
-            direction=pellet.direction;
-            shot.laserVictim=pellet.first;
-            shot.end=pellet.end;
-            display.horizontal=ray::Offset(pellet.horizontal);
-            display.vertical=ray::Offset(pellet.vertical);
-        }
-        else direction=direction.Unit();
-        if (!(direction.Squared()>.99f)) return;
-        if (i)
-        {
-            // Damage and armor are resolved per pellet, including on a boss.
-            // A double volley can hit the whole wave more times than the job
-            // ring can hold. Drain before entering its final wave of space.
-            if (scene.jobs.count+Capacity>scene.jobs.pending.size())
-            {
-                Drain();
-                if (!Matches(src)) return;
-            }
-            shot.processed.reset();
-        }
-        // Preserve one legacy discharge, one sound and one focus/XP step.
-        const auto hit=LaserRay(shot,shot.origin,direction,width,power,false,i==0);
-        if (!Matches(src)) return;
-        if (!hit.target) continue;
-        if (!first.target || hit.depth<first.depth) first=hit;
-        if (!prism) continue;
-        volley.spread=static_cast<std::uint16_t>(cfg.a_spread*65535.f);
-        display.fork=ray::Depth(hit.depth);
         Point side=Point{-direction.y,direction.x,0}.Unit();
         if (side.Squared()<.99f) side={1,0,0};
         for (float sign : {-1.f,1.f})
         {
             const Point fork=(direction+side*(sign*cfg.a_spread)).Unit();
-            LaserRay(shot,hit.at,fork,width*.5f,power*cfg.a_damage,true,i==0);
+            LaserRay(shot,first.at,fork,width*.5f,power*cfg.a_damage,true);
             if (!Matches(src)) return;
         }
     }
-    Host::DeathRay(volley);
-    if (!Matches(src)) return;
     if (B(src))
     {
         auto& hand=Hand(src);
@@ -587,16 +553,111 @@ inline void FireLaser(Shot& shot)
     }
     if (first.target) Gain(src);
 }
+
+// A pellet may traverse many targets. Its first contact seeds at most one
+// awakening. Overlapping stars or blast radii cannot multiply the bonus on
+// the same victim within this discharge. Native and main-ray hits are intact.
+inline void RayAwakening(const Source& src, const LaserContact& hit, std::bitset<Capacity>& affected)
+{
+    const auto& cfg=Rules().deathRay;
+    const auto at=hit.at;
+    const bool blast=B(src);
+    const float power=cfg.damage*src.slot.powerMult*(blast ? cfg.b_damage : cfg.a_damage);
+    ray::ImpactFx fx{unsigned(src.actor),blast};
+    const auto pack=[](float v) { return static_cast<std::int16_t>(std::clamp(v*2,-32768.f,32767.f)); };
+    fx.point={pack(at.x),pack(at.y),pack(at.z)};
+    if (!blast)
+    {
+        for (unsigned n=0;n<ray::Hex.size();++n)
+        {
+            const Point axis{ray::Hex[n][0],ray::Hex[n][1],0};
+            const Point end=host::Stop(at,at+axis*cfg.a_range);
+            if (!Matches(src) || !end.Finite()) return;
+            const float depth=std::clamp((end-at).Dot(axis),0.f,cfg.a_range);
+            fx.lengths[n]=static_cast<std::uint16_t>(depth*4+.5f);
+        }
+    }
+    const float radius=blast ? cfg.b_radius : cfg.a_range+cfg.a_width;
+    Within(at,radius,[&](const Target& t,float) {
+        if (affected[t.ref.index] || (!blast && t.ref==hit.target)) return;
+        if (!blast)
+        {
+            bool found=false;
+            for (unsigned n=0;n<ray::Hex.size();++n)
+            {
+                const Point axis{ray::Hex[n][0],ray::Hex[n][1],0};
+                const float depth=(t.at-at).Dot(axis);
+                if (!fx.lengths[n] || depth<0 || depth>fx.lengths[n]*.25f) continue;
+                const auto p=at+axis*depth;
+                if ((t.Nearest(p)-p).Squared()<=Square(cfg.a_width)) { found=true; break; }
+            }
+            if (!found) return;
+        }
+        if (!host::Visible(at,t.at) || !Matches(src)) return;
+        affected.set(t.ref.index);
+        Queue(src,t.ref,power);
+    });
+    if (Matches(src)) Host::DeathRayImpact(fx);
+}
+inline void FireDeathRay(Shot& shot)
+{
+    const auto& src=shot.src;
+    if (shot.delayed || !Owner(src,true) || !shot.origin.Finite()) return;
+    const auto& cfg=Rules().deathRay;
+    const float width=cfg.width[Lv(src)];
+    const float power=cfg.damage*src.slot.powerMult;
+    ray::Volley volley{unsigned(src.actor),std::max(1u,shot.rayCount)};
+    std::bitset<Capacity> centers, affected;
+    bool connected=false;
+    for (unsigned i=0;i<volley.count;++i)
+    {
+        auto direction=shot.direction;
+        auto& display=volley.pellets[i];
+        if (shot.rayCount)
+        {
+            const auto& pellet=shot.rays[i];
+            direction=pellet.direction;
+            shot.laserVictim=pellet.first;
+            shot.end=pellet.end;
+            display.horizontal=ray::Offset(pellet.horizontal);
+            display.vertical=ray::Offset(pellet.vertical);
+        }
+        else direction=direction.Unit();
+        if (!(direction.Squared()>.99f)) return;
+        if (i)
+        {
+            // Damage and armor are resolved per pellet, including on a boss.
+            // A double volley can hit the whole wave more times than the job
+            // ring can hold. Drain before entering its final wave of space.
+            if (scene.jobs.count+2*Capacity>scene.jobs.pending.size())
+            {
+                Drain();
+                if (!Matches(src)) return;
+            }
+            shot.processed.reset();
+        }
+        // Preserve one legacy discharge, one sound and one XP step.
+        const auto hit=LaserRay(shot,shot.origin,direction,width,power,false,i==0);
+        if (!Matches(src)) return;
+        if (!hit.target) continue;
+        connected=true;
+        if ((A(src) || B(src)) && !centers[hit.target.index])
+        {
+            centers.set(hit.target.index);
+            RayAwakening(src,hit,affected);
+            if (!Matches(src)) return;
+        }
+    }
+    Host::DeathRay(volley);
+    if (connected) Gain(src);
+}
 inline void End(Shot& shot)
 {
     const auto& src=shot.src;
     if (!shot.eligible || !Matches(src)) return;
     shot.eligible=false;
-    if (src.slot.id==LaserRound)
-    {
-        FireLaser(shot);
-        return;
-    }
+    if (src.slot.id==LaserRound) { FireLaser(shot); return; }
+    if (src.slot.id==DeathRayRound) { FireDeathRay(shot); return; }
     if (!shot.impact && !shot.direct) return;
     const auto& cfg=Rules();
     const int level=Lv(src);

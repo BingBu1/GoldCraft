@@ -202,7 +202,7 @@ void Grammar()
         }), "registered effect ID");
         Check(branchA && branchB && levels >= 3, "level and both awakening parameter groups present");
     }
-    Check(counts == std::array{0, 11, 11, 3}, "three complete distinct packs");
+    Check(counts == std::array{0, 11, 12, 3}, "three complete distinct packs");
     Check(loaded == defaults, "effect validation restores every field");
     const char* sample = R"({
         "version": 1,
@@ -329,6 +329,9 @@ void PreviousCatalog(const fs::path& base)
     Check(std::string_view(Key(25)) == "laser_round" && laser.enabled && laser.pack == 2 &&
           Settings().effects.laser.a_damage == .5f && Settings().effects.laser.b_hits == 5,
           "laser round has its arsenal pack and both awakening parameters");
+    Check(std::string_view(Key(26)) == "death_ray_round" && Settings().entries[26].enabled &&
+          Settings().entries[26].pack == 2 && Settings().effects.deathRay.a_range == 224 &&
+          Settings().effects.deathRay.b_radius == 96, "held beam defaults for 24 entries");
     Check(SaveSwitches(ConfigRevision(), true, true) && Wait(error) == SaveResult::Saved,
           "switches on the old catalog remain editable");
     CloseConfig();
@@ -338,6 +341,31 @@ void PreviousCatalog(const fs::path& base)
           Read(file).find(oldAcid) != std::string::npos && Read(file).find(oldBomb) != std::string::npos,
           "reopen inherits laser defaults and preserves prior custom overrides");
     CloseConfig();
+    old.pop_back();
+    old.pop_back();
+    old += R"(,"laser_round":{"enabled":false,"pack":3,"style":{"primary":"#B8FF1C"},)"
+           R"("parameters":{"b_hits":7,"damage":0.11,"a_spread":0.3}}}})";
+    Write(file, old);
+    Check(OpenConfig(game,error) && Read(file)==old && !Settings().entries[25].enabled &&
+          Settings().entries[25].pack==3 && Settings().effects.laser.b_hits==7 &&
+          Settings().effects.laser.damage==.11f && Settings().entries[25].style.primary==0xB8FF1C &&
+          Settings().entries[26].enabled && Settings().effects.deathRay.damage==.06f,
+          "25-entry file remains byte-exact with an independent held beam");
+    Check(SaveSwitches(ConfigRevision(),true,true) && Wait(error)==SaveResult::Saved,
+          "25-entry flags remain writable");
+    CloseConfig();
+    Check(OpenConfig(game,error) && Settings().glint && Settings().effects.laser.b_hits==7 &&
+          Read(file).find("death_ray_round")==std::string::npos, "no forced rewrite or merge");
+    CloseConfig();
+    Config both;
+    Check(ParseConfig(R"({"version":1,"enchants":{"laser_round":{"parameters":{"damage":0.08}},)"
+                      R"("death_ray_round":{"enabled":false,"parameters":{"a_range":320,"b_radius":70}}}})",
+                      both,error) && both.entries[25].enabled && !both.entries[26].enabled &&
+          both.effects.laser.damage==.08f && both.effects.deathRay.damage==.06f &&
+          both.effects.deathRay.a_range==320 && both.effects.deathRay.b_radius==70,
+          "independent power, parameters and enable flags");
+    Invalid(R"({"version":1,"enchants":{"death_ray_round":{"parameters":{"b_hits":5}}}})");
+    Invalid(R"({"version":1,"enchants":{"laser_round":{"parameters":{"a_range":160}}}})");
 }
 
 void Persistence(const fs::path& base)

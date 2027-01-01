@@ -17,7 +17,7 @@
 namespace
 {
 using namespace csol::scenario::enchant;
-static_assert(Count == 25 && std::is_trivially_copyable_v<Carry>);
+static_assert(Count == 26 && std::is_trivially_copyable_v<Carry>);
 static_assert(std::string_view(Message) == "GCEnchant" && sizeof(Message) <= 15);
 static_assert(std::string_view(Capability) == "_gc_ench");
 unsigned checks{}, draws{}, badPackets{}, views{};
@@ -147,7 +147,7 @@ void PricesAndXp()
 void Pools()
 {
     Config rules;
-    CHECK(PoolSize(rules, 1) == 11 && PoolSize(rules, 2) == 11 && PoolSize(rules, 3) == 3);
+    CHECK(PoolSize(rules, 1) == 11 && PoolSize(rules, 2) == 12 && PoolSize(rules, 3) == 3);
     Carry state;
     for (const int hand : {INT_MIN, -1, 0, 3, INT_MAX})
         Reject(rules, state, Order(Action::Roll, hand, 1, 40));
@@ -414,7 +414,47 @@ void InvalidPacket(const Packet& packet) { Invalid(Encode(packet).Data()); }
 
 void RayProtocol()
 {
-    CHECK(std::string_view(Name(25)) == "死亡射线弹" && std::string_view(Key(25)) == "laser_round");
+    CHECK(std::string_view(Name(25)) == "激光弹" && std::string_view(Key(25)) == "laser_round");
+    CHECK(std::string_view(Name(26)) == "死亡射线弹" && std::string_view(Key(26)) == "death_ray_round");
+    CHECK(std::string_view(Branch(25,1)) == "棱镜分光" && std::string_view(Branch(25,2)) == "熔芯聚焦");
+    CHECK(std::string_view(Branch(26,1)) == "六角扩散" && std::string_view(Branch(26,2)) == "微型绿爆");
+    Config rules;
+    Carry both;
+    for (int hand : {1,2})
+    {
+        const int id = 24 + hand;
+        Accept(rules,both,Order(Action::Roll,hand,2,40),id);
+        Accept(rules,both,Order(Action::Select,hand,id));
+        CHECK(Award(rules,both.hands[hand-1],180));
+        Accept(rules,both,Order(Action::Awaken,hand,hand,280));
+    }
+    CHECK(Same(both.hands[0],{25,4,1}) && Same(both.hands[1],{26,4,2}));
+    for (unsigned actor : {1u,32u})
+        for (bool blast : {false,true})
+        {
+            ray::ImpactFx hit{actor,blast,{-32768,32767,-9}};
+            if (!blast) hit.lengths={0,1,65,128,896,4096};
+            auto message=ray::EncodeImpact(hit);
+            ray::ImpactFx decoded{};
+            CHECK(message.size==(blast ? 8u : 20u));
+            CHECK(ray::DecodeImpact(message.Data(),decoded) && decoded==hit);
+            for (unsigned n=0;n<message.size;++n)
+                CHECK(!ray::DecodeImpact(message.Data().first(n),decoded) && decoded==hit);
+            ++message.size;
+            CHECK(!ray::DecodeImpact(message.Data(),decoded));
+            --message.size;
+            if (!blast)
+            {
+                message.bytes[19]=std::byte{0x11};
+                CHECK(!ray::DecodeImpact(message.Data(),decoded) && decoded==hit);
+                hit.lengths[0]=4097;
+                CHECK(!ray::EncodeImpact(hit).size);
+                message.bytes[19]=std::byte{0x10};
+            }
+            message.bytes[1]=std::byte{33};
+            CHECK(!ray::DecodeImpact(message.Data(),decoded));
+        }
+    CHECK(!ray::EncodeImpact({}).size && !ray::EncodeImpact({33}).size);
     CHECK(static_cast<std::byte>(Kind::Laser) < ray::Message);
     for (unsigned actor : {1u,32u})
         for (unsigned count = 0; count <= ray::Capacity; ++count)
@@ -519,7 +559,7 @@ void Protocol()
         CHECK(Wire(notice).tip == code);
     }
     const auto audition = Encode(sample);
-    constexpr unsigned char expectedSample[] = {6,25,3,0x34,0x12};
+    constexpr unsigned char expectedSample[] = {6,26,3,0x34,0x12};
     for (std::size_t i = 0; i < audition.size; ++i)
         CHECK(audition.bytes[i] == std::byte(expectedSample[i]));
     for (sample.id = 0; sample.id <= 255; ++sample.id)
@@ -543,8 +583,14 @@ void Protocol()
         std::array bytes{std::byte(code), std::byte{0}};
         Invalid(bytes);
     }
+    CHECK(!Wire(reset).dual);
+    reset.dual = true;
+    CHECK(Wire(reset).dual && Wire(reset).glint);
+    reset.glint = false;
+    CHECK(Wire(reset).dual && !Wire(reset).glint);
     for (unsigned bits = 4; bits < 256; ++bits)
     {
+        if (bits == 5 || bits == 7) continue;
         std::array bytes{std::byte{0}, std::byte(bits)};
         Invalid(bytes);
     }

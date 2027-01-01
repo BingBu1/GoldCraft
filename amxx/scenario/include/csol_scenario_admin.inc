@@ -65,7 +65,7 @@ enum
 {
     ENCHANT_ROLL = 0, ENCHANT_REROLL, ENCHANT_SELECT, ENCHANT_UPGRADE,
     ENCHANT_AWAKEN, ENCHANT_ENABLE, ENCHANT_GLINT,
-    // Free preview, never a grant. value = id (1..25) + 32 * mode (1 visual, 2 sound, 3 both).
+    // Free preview, never a grant. value = id (1..26) + 32 * mode (1 visual, 2 sound, 3 both).
     ENCHANT_PREVIEW = 7
 };
 native bool:csol_enchant_read(id, userid, hand, data[CsolEnchantState]);

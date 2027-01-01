@@ -20,12 +20,12 @@ struct Effects;
 struct Slot
 {
     std::uint64_t generation{}; // Connection generation, independent of respawn.
-    int slot{}, id{}, level{}, branch{}; // slot 1/2, id 1..25, level 1..4, branch 0/1/2.
+    int slot{}, id{}, level{}, branch{}; // slot 1/2, id 1..26, level 1..4, branch 0/1/2.
     float procMult{1}, powerMult{1};
     bool perShotOnly{};
     int pactShots{10};
     explicit operator bool() const noexcept
-    { return generation && slot >= 1 && slot <= 2 && id >= 1 && id <= 25 && level >= 1 && level <= 4; }
+    { return generation && slot >= 1 && slot <= 2 && id >= 1 && id <= 26 && level >= 1 && level <= 4; }
 };
 struct Projectile
 {
@@ -60,7 +60,8 @@ namespace Host
 Policy Rules();
 void StopDeathRay(CBasePlayer& player, const CBasePlayerWeapon& weapon);
 void DeathRay(const ray::Volley& volley);
-void Laser(int actor, const Vector& from, const Vector& to, float width, bool split);
+void DeathRayImpact(const ray::ImpactFx& hit);
+void Laser(int actor, const Vector& from, const Vector& to, float width, bool split, bool fallback);
 Slot SlotFor(CBasePlayer& player, const CBasePlayerWeapon* weapon, int slot = 0);
 void GainXP(CBasePlayer& player, Slot owner, int xp);
 void Feedback(CBasePlayer& player, Cue cue);

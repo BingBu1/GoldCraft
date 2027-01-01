@@ -3,6 +3,7 @@
 
 #include "../../../scenario/custom/action_hud_layout.hpp"
 #include "../../../scenario/custom/ammo_enchant.hpp"
+#include "../../../scenario/custom/death_ray.hpp"
 #include <VGUI/ISurface.h>
 #include <algorithm>
 #include <array>
@@ -769,10 +770,35 @@ struct Demo
         case 24: Bomb(); break;
         case 25:
         {
-            // One continuous stroke for the whole catalogue sample.
+            const float phase = Cycle(t * 2.f);
+            const float radius = 2 + 2 * std::min(2, int(t * 2.f));
+            const float alpha = 1 - phase;
+            v.Rect(Muzzle.x, Muzzle.y - radius, 275, radius * 2, main, 184 * alpha);
+            v.Rect(Muzzle.x, Muzzle.y - 1, 275, 2, White, 255 * alpha);
+            v.Star(hit, 13 * alpha, accent);
+            break;
+        }
+        case 26:
+        {
+            // Two separate impacts on one continuous catalogue beam.
             v.Rect(Muzzle.x, Muzzle.y - 1.2f, 275, 2.4f, main, 255);
             v.Star(Muzzle, 10, main, 225);
             v.Star(hit, 3 + Cycle(t * 10) * 3, accent, 230);
+            const float phase = Cycle(t * 2);
+            const float intensity = 1 - phase;
+            if (t < 1)
+            {
+                const float r = 58 * Travel(phase * 3);
+                for (const auto& axis : scenario::enchant::ray::Hex)
+                    v.Beam(hit, hit + Pt{axis[0], axis[1]} * r, main, intensity);
+            }
+            else
+            {
+                const float r = 36 * Travel(phase * 2);
+                v.Glow(hit, r, r, 0x18ff46, 32 * intensity);
+                v.Spray(hit, phase, 0x7affe0, 53, 14);
+                v.Ring(hit, r, r * .78f, 0x50ff81, 214 * intensity);
+            }
             return;
         }
         }

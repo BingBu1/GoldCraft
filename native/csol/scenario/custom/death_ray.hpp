@@ -11,6 +11,7 @@
 namespace csol::scenario::enchant::ray
 {
 inline constexpr char Capability[] = "_gc_ray";
+inline constexpr char DualCapability[] = "_gc_r26";
 inline constexpr char Beam[] = "sprites/smoke.spr";
 inline constexpr char Muzzle[] = "sprites/muzzleflash27.spr";
 inline constexpr char Impact[] = "sprites/smoke_ia.spr";
@@ -48,6 +49,64 @@ struct Payload
     unsigned size{};
     std::span<const std::byte> Data() const noexcept { return {bytes.data(), size}; }
 };
+// Discrete hit effects never extend a held ray. One visual per unique
+// first victim, independent of the number of pellets that touched it.
+// Horizontal directions are shared with the authoritative collision tests.
+inline constexpr std::byte ImpactMessage{9};
+inline constexpr float Sin60 = .8660254037844386f;
+inline constexpr std::array<std::array<float, 2>, 6> Hex{{
+    {1,0}, {.5f,Sin60}, {-.5f,Sin60}, {-1,0}, {-.5f,-Sin60}, {.5f,-Sin60}
+}};
+struct ImpactFx
+{
+    unsigned actor{};
+    bool blast{};
+    std::array<std::int16_t, 3> point{}; // half units
+    std::array<std::uint16_t, 6> lengths{}; // quarter units, clipped on the server
+    constexpr bool operator==(const ImpactFx&) const = default;
+};
+inline Payload EncodeImpact(const ImpactFx& hit) noexcept
+{
+    Payload out;
+    if (!hit.actor || hit.actor > 32) return out;
+    out.bytes[out.size++] = ImpactMessage;
+    out.bytes[out.size++] = std::byte(hit.actor | (hit.blast ? 128 : 0));
+    const auto word = [&](std::uint16_t n) {
+        out.bytes[out.size++] = std::byte(n & 255);
+        out.bytes[out.size++] = std::byte(n >> 8);
+    };
+    for (auto v : hit.point) word(v);
+    if (!hit.blast)
+        for (auto length : hit.lengths)
+        {
+            if (length > 4096) return {};
+            word(length);
+        }
+    return out;
+}
+inline bool DecodeImpact(std::span<const std::byte> bytes, ImpactFx& hit) noexcept
+{
+    if (bytes.size() < 2 || bytes[0] != ImpactMessage) return false;
+    ImpactFx next;
+    const unsigned tag = std::to_integer<unsigned>(bytes[1]);
+    next.actor = tag & 127;
+    next.blast = (tag & 128) != 0;
+    if (!next.actor || next.actor > 32 || bytes.size() != (next.blast ? 8u : 20u)) return false;
+    unsigned off = 2;
+    const auto word = [&]() {
+        const auto value = std::to_integer<unsigned>(bytes[off]) |
+            (std::to_integer<unsigned>(bytes[off + 1]) << 8);
+        off += 2;
+        return static_cast<std::uint16_t>(value);
+    };
+    for (auto& v : next.point) v = std::bit_cast<std::int16_t>(word());
+    if (!next.blast)
+        for (auto& length : next.lengths)
+            if ((length = word()) > 4096) return false;
+    hit = next;
+    return true;
+}
+
 inline Payload Encode(const Volley& volley) noexcept
 {
     Payload out;

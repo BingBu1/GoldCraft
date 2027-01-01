@@ -324,6 +324,8 @@ struct MessageLog
     static inline std::vector<Entry> traffic;
     struct Ray { int to; ench::ray::Volley volley; bool reliable; };
     static inline std::vector<Ray> rays;
+    static inline std::vector<std::pair<int, ench::ray::ImpactFx>> impacts;
+    static inline bool pulses{};
     static inline ench::ray::Payload bytes;
     static inline int recipient{}, mode{}, legacy{}, starts{}, stops{}, updates{};
     static inline bool reliable{};
@@ -337,11 +339,14 @@ struct MessageLog
     {
         traffic.clear();
         rays.clear();
+        impacts.clear();
+        pulses = false;
         mode = legacy = starts = stops = updates = 0;
         g_engfuncs.pfnInfoKeyValue = [](char*,const char* key) -> char* {
             return const_cast<char*>(!std::strcmp(key,ench::Capability) ||
                 (mode && !std::strcmp(key,ench::LaserCapability)) ||
-                (mode == 2 && !std::strcmp(key,ench::ray::Capability)) ? "1" : "");
+                (mode >= 2 && !std::strcmp(key,ench::ray::Capability)) ||
+                (mode == 3 && !std::strcmp(key,ench::ray::DualCapability)) ? "1" : "");
         };
         g_engfuncs.pfnMessageBegin = [](int dest,int id,const float*,edict_t* target) {
             Require(!recipient, "no nested enchant message");
@@ -369,7 +374,14 @@ struct MessageLog
         };
         g_engfuncs.pfnMessageEnd = [] {
             if (!recipient) return;
-            if (bytes.size && bytes.bytes[0] == ench::ray::Message)
+            if (bytes.size && bytes.bytes[0] == ench::ray::ImpactMessage)
+            {
+                ench::ray::ImpactFx hit;
+                Require(!reliable && parameters == bytes.size && parameters <= 20 &&
+                    ench::ray::DecodeImpact(bytes.Data(),hit), "clipped impact packet");
+                impacts.emplace_back(recipient,hit);
+            }
+            else if (bytes.size && bytes.bytes[0] == ench::ray::Message)
             {
                 ench::ray::Volley volley;
                 Require(ench::ray::Decode(bytes.Data(),volley), "real death ray message");
@@ -388,7 +400,7 @@ struct MessageLog
                 Require(ench::Decode(bytes.Data(),packet), "decoder accepts real wire payload");
                 if (packet.kind == ench::Kind::Laser)
                 {
-                    Require(!reliable && recipient == 2, "legacy beam recipient");
+                    Require(!reliable && (pulses || recipient == 2), "legacy beam recipient");
                     ++legacy;
                 }
                 else Require(reliable, "equipment delivered reliably");
@@ -666,11 +678,11 @@ void RayTraffic(Fixture& fixture, CBasePlayer& second, CBasePlayerWeapon& gun)
     const auto oldUp = gpGlobals->v_up;
     const auto priorClip = gun.m_iClip;
     auto loadout = old;
-    loadout.hands[0] = {LaserId, 1, 0};
+    loadout.hands[0] = {DeathRayId, 1, 0};
     Restore(first, loadout);
     MessageLog log;
-    log.mode = 2;
-    RefreshCapability(first); // _gc_ray
+    log.mode = 3;
+    RefreshCapability(first); // dual catalogue
     log.mode = 1;
     RefreshCapability(second); // R16d
     static int draw;
@@ -703,6 +715,14 @@ void RayTraffic(Fixture& fixture, CBasePlayer& second, CBasePlayerWeapon& gun)
     first.pev->button = IN_ATTACK;
     frame();
     Check(rays.empty(), "no ray from attack button alone");
+    bool dualReset = false, dualSlot = false, legacyHidden = false;
+    for (const auto& [to, packet] : log.traffic)
+    {
+        if (packet.kind == Kind::Reset && to == 1 && packet.dual) dualReset = true;
+        if (packet.kind == Kind::Self && to == 1 && packet.slots[0].id == DeathRayId) dualSlot = true;
+        if (packet.kind == Kind::Peer && to == 2 && packet.player == 1 && !packet.slots[0].id) legacyHidden = true;
+    }
+    Check(dualReset && dualSlot && legacyHidden, "dual handshake and R16d slot filtering");
     fire(1);
     check(1,1);
     Check(rays.empty() && log.legacy == 1, "old client sees legacy only");
@@ -718,6 +738,11 @@ void RayTraffic(Fixture& fixture, CBasePlayer& second, CBasePlayerWeapon& gun)
     RefreshCapability(second);
     check(2,16);
     Check(rays.empty(), "capability upgrade replays current spread exactly once");
+    bool mapped = false;
+    for (const auto& [to, packet] : log.traffic)
+        if (to == 2 && packet.kind == Kind::Peer && packet.player == 1 && packet.slots[0].id == LaserId)
+            mapped = true;
+    Check(mapped, "R17 holds a type 8 ray on 25");
     const auto legacy = log.legacy;
     auto paired = [&](unsigned count) { check(1,count); check(2,count); Check(rays.empty(), "paired ray transition"); };
     first.pev->button = 0;
@@ -805,6 +830,41 @@ void RayTraffic(Fixture& fixture, CBasePlayer& second, CBasePlayerWeapon& gun)
         Check(rays.empty(), "release, empty, reload, holster, death and wave require a fresh shot");
     }
     Check(log.legacy == legacy, "legacy beam suppressed for both upgraded clients");
+    const auto oldTime = gpGlobals->time;
+    gpGlobals->time += 2;
+    frame();
+    ray::ImpactFx hit{1, false, {20, -10, 40}, {896, 80, 0, 123, 16, 36}};
+    fx::Host::DeathRayImpact(hit);
+    Require(log.impacts.size() == 1 && log.impacts[0].first == 1 &&
+        log.impacts[0].second == hit, "only dual client sees clipped fan");
+    log.mode = 3;
+    RefreshCapability(second);
+    hit.blast = true;
+    hit.lengths = {};
+    fx::Host::DeathRayImpact(hit);
+    Require(log.impacts.size() == 3 && log.impacts[1].first == 1 && log.impacts[2].first == 2 &&
+        log.impacts[1].second == hit && log.impacts[2].second == hit, "dual pair sees one blast each");
+    loadout.hands[0] = {DeathRayId, 4, 2};
+    loadout.hands[1] = {LaserId, 4, 1};
+    Restore(first, loadout);
+    first.pev->button = IN_ATTACK;
+    frame();
+    fire(1);
+    paired(1);
+    std::swap(loadout.hands[0], loadout.hands[1]);
+    Restore(first, loadout);
+    paired(0);
+    log.pulses = true;
+    log.traffic.clear();
+    fire(16);
+    Check(log.legacy == legacy + 2 && rays.empty() && log.traffic.size() >= 2,
+        "shotgun pulse is one type 7 per viewer, no held beam");
+    first.pev->button = 0;
+    frame();
+    Check(rays.empty(), "pulse has no held-beam stop");
+    gpGlobals->time = oldTime;
+    std::printf("dual slot replay, fan and blast: %zu impacts, %d pulses\n",
+        log.impacts.size(), log.legacy - legacy);
     std::printf("death-ray SDK legacy=%d starts=%d stops=%d updates=%d\n",
         log.legacy, log.starts, log.stops, log.updates);
     first.pev->button = priorButtons;

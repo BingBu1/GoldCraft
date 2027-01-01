@@ -808,8 +808,8 @@
       "enabled": true,
       "pack": 2,
       "style": {
-        "primary": "#B8FF1C",
-        "secondary": "#B9FA1E",
+        "primary": "#FF405C",
+        "secondary": "#FFF4DA",
         "speed": 1.72,
         "pulse": 12
       },
@@ -824,6 +824,27 @@
         "b_timeout": 1,
         "b_duration": 2,
         "b_damage": 0.1
+      }
+    },
+    "death_ray_round": {
+      "enabled": true,
+      "pack": 2,
+      "style": {
+        "primary": "#B8FF1C",
+        "secondary": "#B9FA1E",
+        "speed": 1.72,
+        "pulse": 12
+      },
+      "parameters": {
+        "lv1_width": 8,
+        "lv2_width": 14,
+        "lv3_width": 20,
+        "damage": 0.06,
+        "a_range": 224,
+        "a_width": 10,
+        "a_damage": 0.5,
+        "b_radius": 96,
+        "b_damage": 1
       }
     }
   }

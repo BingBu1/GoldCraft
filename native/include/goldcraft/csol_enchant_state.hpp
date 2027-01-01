@@ -4,7 +4,7 @@
 
 namespace csol::scenario::enchant
 {
-inline constexpr int MenuLastId = 25;
+inline constexpr int MenuLastId = 26;
 
 // All IDs use the server's 1-based catalog. A paid quotation belongs to
 // this player and hand and must be verified again before delivery.

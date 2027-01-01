@@ -61,6 +61,8 @@ struct Arena
     int rolls{}, count{}, inDamage{}, maximumDepth{}, kills{}, visuals{}, accrued{}, reads{}, charges{};
     int contacts{}, ruptures{}, transfers{}, discharges{};
     ray::Volley volley{};
+    ray::ImpactFx fx{};
+    int effects{};
     float random{}, wall{20000.f};
     bool revoked{}, resetOnDamage{}, resetOnEffect{}, resetOnTrace{}, noEmit{}, noGround{};
 };
@@ -187,6 +189,11 @@ int Count(const std::array<Zone,N>& zones)
 {
     return int(std::count_if(zones.begin(),zones.end(),[](const Zone& z){return z.kind!=FieldKind::Empty;}));
 }
+}
+void fx::Host::DeathRayImpact(const ray::ImpactFx& hit)
+{
+    ++rig::sim.effects;
+    rig::sim.fx=hit;
 }
 void fx::Host::DeathRay(const ray::Volley& volley)
 {
@@ -1516,7 +1523,7 @@ inline void ShotgunRays()
     // belong to one bullet. Separate coincident pellets each own their ray.
     for (unsigned count : {6u,8u,9u,16u})
     {
-        auto src=Start(LaserRound,5);
+        auto src=Start(DeathRayRound,3);
         sim.config=fx::Config{};
         Spawn(0,100,0,Kind::Boss,100000);
         const auto before=allocations;
@@ -1528,13 +1535,13 @@ inline void ShotgunRays()
         }
         CloseShot();
         CHECK(Mob().strikes==int(count) && Close(Mob().total,21.f*count));
-        CHECK(sim.visuals==1 && Player().xp==1 && Hand(src).stacks==1);
+        CHECK(sim.visuals==1 && Player().xp==1 && !Hand(src).stacks);
         CHECK(sim.discharges==1 && sim.volley.count==count && !sim.volley.spread);
         CHECK(allocations==before);
         Shoot(src,0,100,false,9);
-        CHECK(Mob().strikes==int(count)+1 && sim.volley.count==1 && Hand(src).stacks==2);
+        CHECK(Mob().strikes==int(count)+1 && sim.volley.count==1 && !Hand(src).stacks);
     }
-    auto src=Start(LaserRound,1);
+    auto src=Start(DeathRayRound,1);
     sim.config=fx::Config{};
     Spawn(0,300,60); Spawn(1,300,-60); Spawn(2,300,0); Spawn(3,600,120);
     sim.wall=410;
@@ -1544,20 +1551,20 @@ inline void ShotgunRays()
     CloseShot();
     CHECK(Mob().strikes==1 && Mob(1).strikes==1 && !Mob(2).strikes && !Mob(3).strikes);
     CHECK(sim.volley.pellets[0].horizontal<0 && sim.volley.pellets[1].horizontal>0);
-    src=Start(LaserRound,4);
+    src=Start(DeathRayRound,4);
     sim.config=fx::Config{};
-    Spawn(1,300,44); Spawn(2,300,-44); Spawn(3,120);
+    Spawn(1,175,129.904f); Spawn(2,175,-129.904f); Spawn(3,120);
     Open(src,2);
     Pellet(gun,{1,0,0},0,0);
-    Deal(0,20000); // Native kill still anchors this pellet's prism.
+    Deal(0,20000); // A native kill still anchors the first six-way effect.
     Pellet(gun,{1,0,0},0,0);
     CloseShot();
-    CHECK(Mob(3).strikes==2 && Mob(1).strikes==2 && Mob(2).strikes==2);
-    CHECK(sim.visuals==3 && sim.discharges==1 && sim.volley.spread);
-    CHECK(sim.volley.pellets[0].fork==400 && sim.volley.pellets[1].fork==480);
-    CHECK(Player().xp==3 && !scene.jobs.count); // One discharge plus the ordinary native kill.
+    CHECK(Mob(3).strikes==3 && Mob(1).strikes==1 && Mob(2).strikes==1);
+    CHECK(sim.visuals==1 && sim.discharges==1 && !sim.volley.spread);
+    CHECK(sim.effects==2 && !sim.fx.blast && sim.fx.point[0]==240);
+    CHECK(Player().xp==3 && !scene.jobs.count);
     // A 16-ray shot through a full wave requires more than one queue drain.
-    src=Start(LaserRound,1);
+    src=Start(DeathRayRound,1);
     sim.config=fx::Config{};
     for (int i=0;i<int(Capacity);++i) Spawn(i,100.f+i);
     Open(src,16);
@@ -1566,6 +1573,101 @@ inline void ShotgunRays()
     for (int i=0;i<int(Capacity);++i)
         CHECK(Mob(i).strikes==16 && Close(Mob(i).total,9600));
     CHECK(sim.visuals==1 && sim.discharges==1 && !scene.jobs.count && Player().xp==1);
+}
+inline void DualLasers()
+{
+    for (int tier=1;tier<=5;++tier)
+    {
+        const auto src=Start(DeathRayRound,tier);
+        sim.config=fx::Config{};
+        Spawn(0,100,0,Kind::Boss,100000);
+        const auto heap=allocations;
+        Open(src,16);
+        for (int i=0;i<16;++i) Pellet(gun,{1,0,0},0,0);
+        CloseShot();
+        const int extra=tier==5;
+        CHECK(Mob().strikes==16+extra && Close(Mob().total,21.f*(16+extra)));
+        CHECK(!sim.volley.spread && sim.discharges==1 && sim.volley.count==16);
+        CHECK(sim.effects==int(tier>=4) && sim.fx.blast==(tier==5));
+        CHECK(!Hand(src).stacks && !M().laserBurn.until && Player().xp==1 && allocations==heap);
+        ++suites;
+        const auto pulse=Start(LaserRound,tier);
+        Open(pulse,16);
+        for (int i=0;i<16;++i) Pellet(gun,{1,.5f,0},.5f,0);
+        CHECK(!gun.rayCount);
+        CloseShot();
+        CHECK(Mob().strikes==1 && Close(Mob().total,600) && sim.effects==0 && !sim.discharges);
+        CHECK(sim.visuals==(tier==4 ? 3 : 1) && Hand(pulse).stacks==int(tier==5));
+    }
+    auto src=Start(DeathRayRound,4);
+    sim.config=fx::Config{};
+    for (unsigned i=0;i<6;++i)
+        Spawn(int(i)+1,100+ray::Hex[i][0]*160,ray::Hex[i][1]*160);
+    Spawn(7,100,130); // Between two arms.
+    Spawn(8,230,225.17f); // On an arm outside its maximum length.
+    Shoot(src);
+    CHECK(sim.effects==1 && !sim.fx.blast && sim.fx.point[0]==200);
+    for (int i=0;i<6;++i)
+    {
+        CHECK(sim.fx.lengths[i]==896);
+        CHECK(Close(Mob(i+1).total,i==0 ? 900.f : 300.f));
+    }
+    CHECK(!Mob(7).strikes && !Mob(8).strikes && Close(Mob().total,700));
+    src=Start(DeathRayRound,4);
+    sim.wall=150;
+    Spawn(1,175,129.904f);
+    Shoot(src);
+    CHECK(sim.effects==1 && !Mob(1).strikes && sim.fx.lengths[0]==200 && sim.fx.lengths[1]==400);
+    src=Start(DeathRayRound,5);
+    sim.wall=125;
+    Spawn(1,100,108); Spawn(2,100,109); Spawn(3,145,30);
+    Shoot(src);
+    CHECK(sim.effects==1 && sim.fx.blast && Close(Mob().total,1300) && Close(Mob(1).total,600));
+    CHECK(!Mob(2).strikes && !Mob(3).strikes && !M().laserBurn.until);
+    // Two different first contacts, one overlapping bystander. Both visuals
+    // are valid, the bystander receives just one separate blast component.
+    src=Start(DeathRayRound,5);
+    Spawn(0,300,60); Spawn(1,300,-60); Spawn(2,300,0);
+    Open(src,3);
+    Pellet(gun,{1,.2f,0},-.2f,0);
+    Pellet(gun,{1,-.2f,0},.2f,0);
+    Pellet(gun,{1,-.2f,0},.2f,0);
+    CloseShot();
+    CHECK(sim.effects==2 && Mob().strikes==2 && Mob(1).strikes==3 && Mob(2).strikes==1);
+    CHECK(Player().xp==1 && !scene.jobs.count && sim.maximumDepth==1);
+    const auto saved=gun.src;
+    gun.Begin(saved,Player().hero.at); gun.delayed=true;
+    Deal(0,10); CloseShot();
+    CHECK(sim.effects==2 && sim.discharges==1);
+    for (int tier : {4,5})
+    {
+        src=Start(DeathRayRound,tier);
+        sim.wall=40;
+        Open(src); CloseShot();
+        CHECK(!sim.effects && sim.discharges==1 && !Player().xp);
+        sim.wall=500; sim.resetOnEffect=true;
+        Open(src); CloseShot();
+        CHECK(!Session(src.epoch) && !sim.effects && sim.discharges==1 && !scene.jobs.count);
+    }
+    src=Start(DeathRayRound,5);
+    sim.config=fx::Config{};
+    for (int i=0;i<int(Capacity);++i) Spawn(i,100.f+i,0,Kind::Boss,100000);
+    Open(src,16);
+    for (int i=0;i<16;++i) Pellet(gun,{1,0,0},0,0);
+    CloseShot();
+    for (int i=0;i<int(Capacity);++i) CHECK(Mob(i).strikes==(i<=108 ? 17 : 16));
+    CHECK(sim.effects==1 && !scene.jobs.count && scene.jobs.peak<scene.jobs.pending.size());
+    auto pulse=Start(LaserRound,5);
+    auto other=SourceFor(DeathRayRound,4,1,2);
+    Shoot(pulse); Shoot(other);
+    const auto secondary=gun.src;
+    Shoot(pulse);
+    CHECK(Hand(pulse).stacks==2 && !Hand(other).stacks && sim.effects==1 && sim.discharges==1);
+    ReloadStart(pulse);
+    CHECK(!Hand(pulse).stacks);
+    CHECK(Matches(secondary) && Matches(gun.src));
+    Replace(1,2);
+    CHECK(!Matches(secondary) && Matches(gun.src) && !scene.jobs.count);
 }
 inline void LaserSequence()
 {
@@ -2063,7 +2165,7 @@ inline void BombFrequency()
         }
     }
 }
-inline void Stress(bool lasers,bool acidBomb=false)
+inline void Stress(bool lasers,bool acidBomb=false,bool deathRay=false)
 {
     Reset();
     sim.config=fx::Config{};
@@ -2075,7 +2177,7 @@ inline void Stress(bool lasers,bool acidBomb=false)
         Join(i+1);
         auto& src=loadout[i];
         src=acidBomb ? SourceFor(i%4<2?Acid:Bomb,4+i%2,i+1) :
-            lasers ? SourceFor(LaserRound,4+i%2,i+1) : SourceFor(kinds[i%4],4,i+1);
+            lasers ? SourceFor(deathRay?DeathRayRound:LaserRound,4+i%2,i+1) : SourceFor(kinds[i%4],4,i+1);
         src.slot.perShotOnly=(i%8)>=4;
         src.slot.procMult=src.slot.perShotOnly?1.f:.5f;
         src.slot.powerMult=src.slot.perShotOnly?1.f:.8f;
@@ -2101,7 +2203,18 @@ inline void Stress(bool lasers,bool acidBomb=false)
             const int count=src.slot.perShotOnly?9:1;
             const int victim=(frame*13+i*17)%int(Capacity);
             if (T(victim).hp<=0) Spawn(victim,70.f+victim%17*29,victim/17*28.f,T(victim).kind,100000.f);
-            Shoot(src,victim,30,frame%25==0,count);
+            if (deathRay)
+            {
+                Open(src,count);
+                for (int pellet=0;pellet<count;++pellet)
+                {
+                    const auto aim=(T(victim).at-gun.origin).Unit();
+                    Pellet(gun,aim,0,0);
+                }
+                Deal(victim,30,frame%25==0,count);
+                CloseShot();
+            }
+            else Shoot(src,victim,30,frame%25==0,count);
             ++shots; pellets+=count;
         }
         times[frame]=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-timestamp).count();
@@ -2126,7 +2239,8 @@ int main(int argc,char** argv)
     {
         rig::Core(tier); rig::Elemental(tier); rig::Arsenal(tier); rig::Laser(tier);
     }
-    CHECK(rig::suites==125);
+    rig::DualLasers();
+    CHECK(rig::suites==130);
     rig::LaserSequence();
     rig::ShotgunRays();
     rig::IndependentPower(); rig::ResistanceAndSupport(); rig::RetiredPool(); rig::FuryStrike();
@@ -2138,6 +2252,8 @@ int main(int argc,char** argv)
     rig::Stress(false,true);
     std::printf("laser prism/focus ");
     rig::Stress(true);
+    std::printf("death ray hex/blast ");
+    rig::Stress(true,false,true);
     rig::MedicalReplacement(); rig::FogLifecycle();
     rig::OverclockMissile(false); rig::OverclockMissile(true);
     rig::OldEffects(); rig::FlagsAndCooldown(); rig::RageClock();

@@ -327,6 +327,15 @@ struct Levels
     P(b_duration, 2, .25f, 10, false) \
     P(b_damage, .10f, .001f, 1, false)
 
+#define GC_FX_DEATH_RAY(L,P) \
+    L(width, 8, 14, 20, 1, 60, true) \
+    P(damage, .06f, .001f, .3f, false) \
+    P(a_range, 224, 16, 1024, true) \
+    P(a_width, 10, 1, 60, true) \
+    P(a_damage, .5f, .01f, 3, false) \
+    P(b_radius, 96, 16, 512, true) \
+    P(b_damage, 1, .01f, 3, false)
+
 #define GC_FX_REGISTRY(X) \
     X(1, Arc, arc, GC_FX_ARC) \
     X(2, Cryo, cryo, GC_FX_CRYO) \
@@ -352,7 +361,8 @@ struct Levels
     X(22, Beam, beam, GC_FX_BEAM) \
     X(23, Roulette, roulette, GC_FX_ROULETTE) \
     X(24, Bomb, bomb, GC_FX_BOMB) \
-    X(25, LaserRound, laser, GC_FX_LASER)
+    X(25, LaserRound, laser, GC_FX_LASER) \
+    X(26, DeathRayRound, deathRay, GC_FX_DEATH_RAY)
 
 #define GC_FX_LEVEL(name, l1, l2, l3, lo, hi, integral) Levels name{l1,l2,l3};
 #define GC_FX_PARAM(name, value, lo, hi, integral) float name{value};
@@ -431,10 +441,11 @@ enum class EffectId : int
 #undef GC_FX_ROULETTE
 #undef GC_FX_BOMB
 #undef GC_FX_LASER
+#undef GC_FX_DEATH_RAY
 
 inline bool Valid(const Config& config)
 {
-    for (int id = 1; id <= int(EffectId::LaserRound); ++id)
+    for (int id = 1; id <= int(EffectId::DeathRayRound); ++id)
         if (!Visit(config, id, [](const Field& field, float value)
             {
                 return std::isfinite(value) && value >= field.minimum && value <= field.maximum &&
@@ -443,6 +454,8 @@ inline bool Valid(const Config& config)
     const auto& p=config.power;
     return config.laser.width.first < config.laser.width.second &&
         config.laser.width.second < config.laser.width.third &&
+        config.deathRay.width.first < config.deathRay.width.second &&
+        config.deathRay.width.second < config.deathRay.width.third &&
         p.first<=p.second && p.second<=p.third && p.third<=p.awakened &&
         config.roulette.a_floor <= config.roulette.ceiling.third &&
         config.behead.b_focus <= config.behead.stacks && config.pact.a_duration <= config.pact.a_cooldown;

@@ -16,7 +16,8 @@ inline constexpr char Capability[] = "_gc_ench";
 inline constexpr char LaserCapability[] = "_gc_lsr";
 inline constexpr char LaserSprite[] = "sprites/goldcraft/ench/ef_laserfist_laserbeam.spr";
 inline constexpr int LaserId = 25;
-inline constexpr int Count = LaserId;
+inline constexpr int DeathRayId = 26;
+inline constexpr int Count = DeathRayId;
 
 struct Style
 {
@@ -60,7 +61,8 @@ inline constexpr Descriptor Catalog[] = {
     {"charge_beam", "蓄能光束弹", "灼热激光带", "能量回流", 2, {0x00FFCC,0x80FFFF,.82f,4}},
     {"roulette_gamble", "轮盘狂赌弹", "庄家保底", "筹码核爆", 3, {0xFF00FF,0x00FF88,1.68f,17}},
     {"living_bomb", "活体炸弹", "连锁引信", "定向破甲弹", 3, {0xFF2400,0xFFEE00,1.15f,10}},
-    {"laser_round", "死亡射线弹", "棱镜分光", "熔芯聚焦", 2, {0xB8FF1C,0xB9FA1E,1.72f,12}},
+    {"laser_round", "激光弹", "棱镜分光", "熔芯聚焦", 2, {0xFF405C,0xFFF4DA,1.72f,12}},
+    {"death_ray_round", "死亡射线弹", "六角扩散", "微型绿爆", 2, {0xB8FF1C,0xB9FA1E,1.72f,12}},
 };
 static_assert(std::size(Catalog) == Count + 1);
 constexpr bool ValidId(int id) { return id >= 1 && id <= Count; }
@@ -110,6 +112,7 @@ struct Packet
     std::array<std::int16_t, 6> beam{};
     int width{};
     bool split{};
+    bool dual{}; // Reset bit 2, negotiated by _gc_r26. R17 used ID 25 for type 8.
 };
 constexpr std::size_t WireSize(Kind kind)
 {
@@ -144,7 +147,7 @@ inline Payload Encode(const Packet& packet)
     switch (packet.kind)
     {
         case Kind::Reset:
-            put(int(packet.enabled) | (packet.glint ? 2 : 0)); break;
+            put(int(packet.enabled) | (packet.glint ? 2 : 0) | (packet.dual ? 4 : 0)); break;
         case Kind::Style:
             put(packet.id); put(packet.style.primary, 4); put(packet.style.secondary, 4);
             real(packet.style.speed); real(packet.style.pulse); break;
@@ -191,7 +194,8 @@ inline bool Decode(std::span<const std::byte> bytes, Packet& output)
         case Kind::Reset:
         {
             const unsigned bits = get();
-            if (bits > 3) return false;
+            if (bits > 3 && bits != 5 && bits != 7) return false;
+            packet.dual = (bits & 4) != 0;
             packet.enabled = (bits & 1) != 0;
             packet.glint = (bits & 2) != 0;
             break;

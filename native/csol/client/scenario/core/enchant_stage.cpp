@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "enchant_stage.hpp"
 #include "../../../scenario/custom/ammo_enchant.hpp"
+#include "../../../scenario/custom/death_ray.hpp"
 #include "../../../scenario/custom/enchant_stage_files.hpp"
 #include <algorithm>
 #include <array>
@@ -1266,6 +1267,35 @@ struct Scene
             glow(c,11,11,secondary*energy);
             break;
         }
+        case 26:
+        {
+            const V end=c+(c-muzzle)*1.39f;
+            const float age=t-.5f*std::floor(t*2);
+            beam(muzzle,end,1.2f,primary*1.9f);
+            glow(muzzle,8,8,primary*1.7f);
+            glow(c,7,7,secondary*1.9f);
+            if (t<1)
+            {
+                const float strength=ramp(.35f,.09f,age);
+                const float radius=96*ease(age*12);
+                for (const auto& axis:scenario::enchant::ray::Hex)
+                {
+                    const V tip=c+V{axis[0],axis[1],0}*radius;
+                    beam(c,tip,2,primary*(1.7f*strength));
+                    glow(tip,5,5,secondary*strength);
+                }
+            }
+            else
+            {
+                constexpr V green{.081f,1,.22f};
+                const int frame=int(age*32);
+                if (frame<SpriteFrames[3])
+                    image(tile(4,frame),flashLayer(c),right*38,up*38,green*2.6f);
+                burst(c,age,green,18,.82f,8);
+                glow(c,21,21,green*(2.3f*pulse(age,.32f)));
+            }
+            break;
+        }
         }
     }
 
@@ -1295,12 +1325,12 @@ struct Scene
         V p=stance(t);
         const bool bounce=id==16;
         const V left=bounce ? V{-68,44,61} : V{-70,49,43};
-        const bool straight=id==17 || id==22 || id==25;
+        const bool straight=id==17 || id==22 || id==25 || id==26;
         const V back=straight ? impact+(impact-muzzle)*1.09f :
                      bounce ? V{87,36,22} : V{87,33,43};
         const float leftTime=id==1?.0f : id==8?.427f : bounce?.154f : -1.f;
         const float backTime=id==1?.072f : id==8?.369f : bounce?.063f :
-                             id==17?.056f : (id==22 || id==25)?.023f : id==18?.098f : -1.f;
+                             id==17?.056f : (id==22 || id==25 || id==26)?.023f : id==18?.098f : -1.f;
         room();
         gong(left,leftTime>=0?pulse(t-leftTime,.29f):0.f);
         gong(back,backTime>=0?pulse(t-backTime,.29f):0.f);

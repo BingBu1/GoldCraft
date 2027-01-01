@@ -282,9 +282,9 @@ void Impulse(Ref ref,Point velocity,bool launch)
 void Effect(const Source& src,Event event,Point from,Point to,int start,int end,float radius,float duration)
 {
     if (!Owner(src)) return;
-    if (src.slot.id==LaserRound && (event==Event::Hit || event==Event::ProcA))
+    if (IsRay(src.slot.id) && (event==Event::Hit || event==Event::ProcA))
     {
-        Host::Laser(src.actor,sdk::V(from),sdk::V(to),radius,event==Event::ProcA);
+        Host::Laser(src.actor,sdk::V(from),sdk::V(to),radius,event==Event::ProcA,src.slot.id==DeathRayRound);
         // The two forks share the main discharge. Revalidate after the
         // visual callback, which can retire the owner or change the map.
         if (event==Event::ProcA || !Owner(src)) return;
@@ -436,7 +436,7 @@ struct Effects
         scope.state_=&shot;
         shot.Begin(src,sdk::P(at));
         shot.delayed=delayed!=nullptr;
-        if (!delayed) battle::Begin(shot,sdk::Describe(*player,src.actor,src.slot.id==battle::LaserRound));
+        if (!delayed) battle::Begin(shot,sdk::Describe(*player,src.actor,battle::IsRay(src.slot.id)));
     }
     static bool TeammateShot(const entvars_t* attacker)
     {
@@ -793,7 +793,7 @@ void ReloadStarted(CBasePlayer& p,const CBasePlayerWeapon& weapon)
     if (!src.slot) return;
     battle::ReloadStart(src);
     // The CoF 870 uses its own reload stage and keeps both SDK flags clear.
-    if (src.slot.id==battle::LaserRound) Host::StopDeathRay(p,weapon);
+    if (src.slot.id==battle::DeathRayRound) Host::StopDeathRay(p,weapon);
 }
 void Reloaded(CBasePlayer& p,CBasePlayerWeapon& weapon)
 {

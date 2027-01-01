@@ -58,15 +58,15 @@ inline constexpr Cue Cues[] = {
     {Nano,      163, 100}, {Lock,    170, 100}, {Shock,   210, 100}, {Bounce,  173, 100},
     {Pierce,    184, 100}, {Split,   183, 100}, {Execute, 187, 100}, {Final,   200, 100},
     {Overclock, 176, 100}, {Beam,    207, 100}, {Jackpot, 198, 100}, Fuse(2.f),
-    {Laser,     192, 100}
+    {Laser,     192, 100}, {Laser,    192, 100}
 };
 inline constexpr int LastId = int(sizeof(Cues) / sizeof(*Cues)) - 1;
-static_assert(LastId == 25 && SampleCount == Beep + 7);
+static_assert(LastId == 26 && SampleCount == Beep + 7);
 static_assert([] {
     for (int i = 1; i <= LastId; ++i)
     {
         const auto cue = Cues[i];
-        if (cue.sample != (i == 25 ? int(Laser) : i - 1) || !Paths[cue.sample][0] || !cue.volume || cue.pitch != 100)
+        if (cue.sample != (i >= 25 ? int(Laser) : i - 1) || !Paths[cue.sample][0] || !cue.volume || cue.pitch != 100)
             return false;
     }
     return true;

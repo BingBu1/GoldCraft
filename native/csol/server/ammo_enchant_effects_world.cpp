@@ -33,7 +33,7 @@ enum Fragment { Ice, Fleck, Brass, Coin, Stone };
 // Sheet numbers 1..24 match EffectId. The next four are follow-up events.
 // 31 is index-alpha smoke. The other three helpers are for the preview.
 enum FollowUp { BombBlast = 25, Collapse, Ignite, Thunder };
-static_assert(int(Effect::LaserRound) == audio::LastId && int(Effect::Bomb) + 1 == BombBlast);
+static_assert(int(Effect::DeathRayRound) == audio::LastId && int(Effect::Bomb) + 1 == BombBlast);
 static_assert(std::size(stage_files::SpritePaths) == 32 && std::size(stage_files::ModelPaths) == 5);
 static_assert(std::size(stage_files::SpriteFrames) == std::size(stage_files::SpritePaths));
 static_assert(std::size(stage_files::SpriteHeights) == std::size(stage_files::SpritePaths));
@@ -750,7 +750,7 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     int sourceIndex, int destIndex, float radius, float duration, int level, int branch)
 {
     if (g_scenarioMessageOpen || !budget.live || ownerSlot < 1 || ownerSlot > MAX_CLIENTS ||
-        id < int(Effect::Arc) || id > int(Effect::LaserRound)) return;
+        id < int(Effect::Arc) || id > int(Effect::DeathRayRound)) return;
     const Policy policy = Host::Rules();
     if (!policy.effects || policy.perSecond <= 0 || policy.perFrame <= 0) return;
     // Count valid continuous hits even in a saturated frame. Otherwise
@@ -781,7 +781,8 @@ void Emit(int ownerSlot, int id, Event event, const Vector& from, const Vector& 
     switch (effect)
     {
     case Effect::LaserRound:
-        // A dedicated per-shot message owns the beam. Sheet 25 is a bomb.
+    case Effect::DeathRayRound:
+        // Dedicated packets own both beams. Sheets 25 and 26 are unrelated explosions.
         if (event == Event::Hit) fx.Sound(cue, a, .28f);
         break;
     case Effect::Arc: // Arc lightning. Entity endpoints follow the actual linked targets.

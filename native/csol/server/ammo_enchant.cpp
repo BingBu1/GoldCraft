@@ -6,6 +6,7 @@
 #include "scenario/special/raid.h"
 #include "ammo_enchant_state.hpp"
 #include "ammo_enchant_effects.h"
+#include "ammo_enchant_effects_world.h"
 #include "ammo_enchant_weapon.h"
 #include "../scenario/custom/challenge_cycle.hpp"
 #include "custom/ammo_enchant_config.hpp"
@@ -62,7 +63,7 @@ struct Player
     int viewIndex{}, heldIndex{};
     float nextProgress{}, nextHud{}, nextFeedback{}, nextPreview{};
     int remoteRays{};
-    bool rayCapable{};
+    bool rayCapable{}, dual{};
     ray::Volley firing;
     EHANDLE firingWeapon;
     int trigger{};
@@ -130,6 +131,7 @@ Player* Registration(CBasePlayer& player, bool create)
         const bool declared = same && record.capable;
         const bool laser = same && record.laser;
         const bool rayCapable = same && record.rayCapable;
+        const bool dual = same && record.dual;
         const bool joined = same && record.joined;
         const bool ready = same && record.ready;
         // A new scenario generation can still use the same network channel.
@@ -146,6 +148,7 @@ Player* Registration(CBasePlayer& player, bool create)
         record.capable = declared;
         record.laser = laser;
         record.rayCapable = rayCapable;
+        record.dual = dual;
         record.joined = joined;
         record.ready = ready;
         current.members |= std::uint32_t{1} << (index-1);
@@ -235,6 +238,15 @@ void Notify(CBasePlayer& player, const char* text)
     if (!g_scenarioMessageOpen && Human(player) && g_engfuncs.pfnMessageBegin)
         ClientPrint(player.pev, HUD_PRINTTALK, text);
 }
+// R16d knew only the pulse as 25. R17 and R17a reused that number
+// for the held beam. Never send 26, or a misleading branch, to either.
+int DisplayId(const Player& to, int id)
+{
+    if (id < LaserId || to.dual) return id;
+    if (!to.laser) return 0;
+    if (to.rayCapable) return id == DeathRayId ? LaserId : 0;
+    return id == LaserId ? LaserId : 0;
+}
 void StateTo(Player& recipient, const Player& source, bool full)
 {
     Packet p{full ? Kind::Self : Kind::Peer};
@@ -244,10 +256,14 @@ void StateTo(Player& recipient, const Player& source, bool full)
     p.weaponmodel = source.last.weaponmodel;
     p.slots[0] = source.last.hands[0];
     p.slots[1] = source.last.hands[1];
-    if (!recipient.laser)
+    if (!recipient.dual)
     {
         for (auto& slot : p.slots)
-            if (slot.id == LaserId) slot = {};
+        {
+            const int id = DisplayId(recipient, slot.id);
+            if (!id) slot = {};
+            else if (slot.id != id) { slot.id = id; slot.branch = 0; }
+        }
         if (p.active && !p.slots[p.active - 1].id) p.active = 0;
     }
     Send(recipient, p);
@@ -263,6 +279,7 @@ void Snapshot(Player& to)
     Packet reset{Kind::Reset};
     reset.enabled = current.enabled;
     reset.glint = current.enabled && Settings().glint;
+    reset.dual = current.enabled && to.dual;
     Send(to, reset);
     if (epoch != original || !current.enabled) return;
     if (reset.glint)
@@ -271,9 +288,10 @@ void Snapshot(Player& to)
         for (int id = 1; id <= Count; ++id)
         {
             const auto& def = Settings().entries[id];
-            if (!def.enabled || (id == LaserId && !to.laser) || def.style == DefaultStyle(id)) continue;
+            const int display = DisplayId(to, id);
+            if (!def.enabled || !display || def.style == DefaultStyle(id)) continue;
             Packet style{Kind::Style};
-            style.id = id;
+            style.id = display;
             style.style = def.style;
             Send(to, style);
             if (epoch != original) return;
@@ -330,7 +348,7 @@ void Publish(Player& record, CBasePlayer& player, bool force = false)
         state.hands[state.active-1] = {forged, 3, 0, 0, Required(config, 3)};
     if (state.active && !state.hands[state.active-1].id) state.active = 0;
     const int weaponId = state.active || boosted ? int(weapon->m_iId) : 0;
-    if (record.firing.count && (!state.active || state.hands[state.active-1].id != LaserId ||
+    if (record.firing.count && (!state.active || state.hands[state.active-1].id != DeathRayId ||
         record.firingWeapon.Get<CBasePlayerWeapon>() != weapon || weapon->m_iClip == 0 ||
         weapon->m_fInReload || weapon->m_fInSpecialReload || !(player.pev->button & record.trigger)))
     {
@@ -420,8 +438,12 @@ void CheckCapability(CBasePlayer& player, bool force)
     const auto* rayValue = laser ? GET_KEY_VALUE(info, ray::Capability) : nullptr;
     if (original != epoch || handle.Get<CBasePlayer>() != &player) return;
     const bool supportsRay = rayValue && rayValue[0] == '1' && !rayValue[1];
+    const auto* dualValue = supportsRay ? GET_KEY_VALUE(info, ray::DualCapability) : nullptr;
+    if (original != epoch || handle.Get<CBasePlayer>() != &player) return;
+    const bool dual = dualValue && dualValue[0] == '1' && !dualValue[1];
     const bool refresh = declared && (!record.ready || !record.capable ||
-        record.laser != laser || record.rayCapable != supportsRay);
+        record.laser != laser || record.rayCapable != supportsRay || record.dual != dual);
+    record.dual = dual;
     record.rayCapable = supportsRay;
     record.laser = laser;
     record.joined = true;
@@ -640,10 +662,10 @@ bool MenuAction(CBasePlayer& player, const MenuOrder& order)
             g_scenarioMessageOpen || !messageId || !g_engfuncs.pfnMessageBegin || !gpGlobals)
             return false;
         Packet preview{Kind::Preview};
-        preview.id = order.value % 32;
-        if (preview.id == LaserId && !record->laser) return false;
+        const int requested = order.value % 32;
+        preview.id = DisplayId(*record, requested);
         preview.previewMode = order.value / 32;
-        if (!Available(rules, preview.id) || gpGlobals->time < record->nextPreview) return false;
+        if (!preview.id || !Available(rules, requested) || gpGlobals->time < record->nextPreview) return false;
         const auto original = epoch;
         const auto connection = record->generation;
         // Reserve before crossing the host callback. A nested click cannot
@@ -779,7 +801,7 @@ void DeathRay(const ray::Volley& volley)
     auto* player = Get(source);
     auto* weapon = player ? Held(*player) : nullptr;
     const int hand = Active(weapon);
-    if (!hand || source.state.hands[hand-1].id != LaserId) return;
+    if (!hand || source.state.hands[hand-1].id != DeathRayId) return;
     const bool continuing = source.firing.count && source.firingWeapon.Get<CBasePlayerWeapon>() == weapon;
     source.trigger = player->pev->button & (IN_ATTACK | IN_ATTACK2);
     if (continuing && source.firing == volley) return;
@@ -789,7 +811,26 @@ void DeathRay(const ray::Volley& volley)
     message.refresh = continuing;
     BroadcastRay(message);
 }
-void Laser(int actor, const Vector& from, const Vector& to, float width, bool split)
+void DeathRayImpact(const ray::ImpactFx& hit)
+{
+    if (!current.enabled || g_scenarioMessageOpen || !messageId || !g_engfuncs.pfnMessageBegin ||
+        !hit.actor || hit.actor > 32 || !world::TrySpend(int(hit.actor))) return;
+    const auto body = ray::EncodeImpact(hit);
+    if (!body.size) return;
+    const ScenarioMessageScope scope;
+    ForEach([&](Player& viewer, CBasePlayer& player) {
+        if (!viewer.ready || !viewer.dual) return;
+        if (viewer.slot != int(hit.actor) && viewer.observing != int(hit.actor))
+        {
+            if (viewer.remoteRays >= Settings().perFrame) return;
+            ++viewer.remoteRays;
+        }
+        MESSAGE_BEGIN(MSG_ONE_UNRELIABLE, messageId, nullptr, player.pev);
+        for (const auto value : body.Data()) WRITE_BYTE(std::to_integer<int>(value));
+        MESSAGE_END();
+    });
+}
+void Laser(int actor, const Vector& from, const Vector& to, float width, bool split, bool fallback)
 {
     if (!current.enabled || g_scenarioMessageOpen || !messageId || !g_engfuncs.pfnMessageBegin ||
         !(width > 0 && width <= 60) || Settings().perFrame <= 0 || Settings().perSecond <= 0) return;
@@ -808,7 +849,7 @@ void Laser(int actor, const Vector& from, const Vector& to, float width, bool sp
     // separately so a crowded frame cannot spend the shooter's own beam.
     const ScenarioMessageScope scope;
     ForEach([&](Player& viewer, CBasePlayer& player) {
-        if (!viewer.ready || !viewer.laser || viewer.rayCapable) return;
+        if (!viewer.ready || !viewer.laser || (fallback && viewer.rayCapable)) return;
         if (viewer.slot != actor && viewer.observing != actor)
         {
             if (viewer.remoteRays >= Settings().perFrame) return;

@@ -19,14 +19,16 @@ struct Actor
 };
 struct Resources
 {
-    int beam{};
+    int beam{}, blast{};
     model_t* muzzle{};
     model_t* impact{};
 };
 Resources assets;
 std::array<Actor, 33> actors;
 std::uint32_t active{};
-bool inputKnown{}, pressing{};
+bool inputKnown{}, pressing{}, dual{};
+unsigned hexHits{}, spokes{}, bursts{};
+int HeldId() noexcept { return dual ? wire::DeathRayId : wire::LaserId; }
 unsigned created{}, traces{}, rejectedRefresh{};
 
 void Prepare() noexcept
@@ -42,6 +44,7 @@ void Prepare() noexcept
     find(ray::Beam, 5, &assets.beam);
     assets.muzzle = find(ray::Muzzle, 2);
     assets.impact = find(ray::Impact, 12);
+    find(wire::stage_files::SpritePaths[3], wire::stage_files::SpriteFrames[3], &assets.blast);
     if (renderer) ray_particles::smokeMask.Prepare(assets.impact);
 }
 
@@ -131,6 +134,56 @@ Vec Along(Vec origin, float amount, const Vec& direction) noexcept
     return origin;
 }
 
+// One-shot engine effects have their own short lifetime. They neither lease
+// a tracked beam nor restart a shot when an unreliable impact arrives late.
+void Impact(const ray::ImpactFx& hit) noexcept
+{
+    const auto* fx = engine.pEfxAPI;
+    if (!dual || !cache.enabled || !fx || !ResourceReadsAllowed()) return;
+    Vec from{hit.point[0] * .5f, hit.point[1] * .5f, hit.point[2] * .5f};
+    // Keep a point-blank awakening readable without covering the scope.
+    // View-relative sizing applies only to these one-shot custom particles.
+    const Vec eye{view.vieworg[0] - from[0], view.vieworg[1] - from[1], view.vieworg[2] - from[2]};
+    if (hit.blast)
+    {
+        if (!assets.blast || !fx->R_DefaultSprite || !engine.GetClientTime) return;
+        if (auto* spark = fx->R_DefaultSprite(from.data(), assets.blast, 32))
+        {
+            spark->flags = FTENT_SPRANIMATE;
+            auto& state = spark->entity.curstate;
+            state.rendermode = kRenderTransAdd;
+            state.rendercolor = {35, 255, 84};
+            state.renderamt = 220;
+            // The sheet is 160 units across. Limit its angular diameter up close.
+            state.scale = std::clamp(std::sqrt(Squared(eye)) * .00125f, .01f, .40f);
+            spark->die = engine.GetClientTime() + wire::stage_files::SpriteFrames[3] / 32.f;
+            ++bursts;
+        }
+        return;
+    }
+    if (!assets.beam || !fx->R_BeamPoints) return;
+    ++hexHits;
+    for (unsigned i = 0; i < ray::Hex.size(); ++i)
+    {
+        if (!hit.lengths[i]) continue;
+        const Vec axis{ray::Hex[i][0], ray::Hex[i][1], 0};
+        const float length = hit.lengths[i] * .25f;
+        auto to = Along(from, length, axis);
+        // A spoke can pass directly in front of the camera even with the
+        // impact far away. Measure the closest point on the clipped segment.
+        const float depth = std::clamp(eye[0]*axis[0] + eye[1]*axis[1], 0.f, length);
+        const float distance = std::sqrt(Squared(Along(eye, -depth, axis)));
+        const float width = std::clamp(distance * .008f, .08f, 1.35f);
+        const float light = std::clamp(distance * .006f, .24f, 1.f);
+        if (auto* beam = fx->R_BeamPoints(from.data(), to.data(), assets.beam,
+            .24f, width, 0, 1, 5, 0, 10, .52f * light, light, .12f * light))
+        {
+            beam->flags |= FBEAM_FADEOUT;
+            ++spokes;
+        }
+    }
+}
+
 Vec Trace(Vec from, const Vec& direction) noexcept
 {
     auto to = Along(from, 8192.f, direction);
@@ -174,7 +227,7 @@ void Track(unsigned actor, float now, const cl_entity_t* player) noexcept
     const bool camera = unsigned(cache.owner) == actor && !CameraIsThirdPerson();
     const auto* pose = camera ? engine.GetViewModel() : engine.GetEntityByIndex(actor);
     if ((own && unsigned(cache.owner) != actor) ||
-        equipment.Current().id != wire::LaserId || !pose || !pose->model ||
+        equipment.Current().id != HeldId() || !pose || !pose->model ||
         (pose->curstate.effects & EF_NODRAW) ||
         (camera ? !cache.Equipped() :
             !pose->player || pose->curstate.weaponmodel != equipment.weaponmodel ||

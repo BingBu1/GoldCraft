@@ -119,7 +119,7 @@ void EnchantCases(HMODULE module, HMODULE provider)
     cell state[]{4*sizeof(cell),1,71,2,4};
     cell text[]{4*sizeof(cell),24,2,128,47};
     cell order[]{8*sizeof(cell),1,71,2,revision,0,3,42,0};
-    cell test[]{6*sizeof(cell),1,71,2,24,4,2};
+    cell test[]{6*sizeof(cell),1,71,2,26,4,2};
     cell empty[]{0};
     for (auto native:{read,label,submit,debug})
         Check(!native(&vm,nullptr) && !native(&vm,empty),"all enchant natives validate argument byte counts");
@@ -148,14 +148,21 @@ void EnchantCases(HMODULE module, HMODULE provider)
     {
         preview[3]=hand;
         preview[6]=value;
-        const bool valid=(value>=33 && value<=56) || (value>=65 && value<=88) || (value>=97 && value<=120);
+        const bool valid=(value>=33 && value<=58) || (value>=65 && value<=90) || (value>=97 && value<=122);
         const int prior=counter(10);
         Check(submit(&vm,preview)==int(valid) && counter(10)==prior+int(valid) &&
             (!valid || (counter(11)==hand && counter(12)==7 && counter(13)==value &&
                 !counter(14) && !counter(15) && counter(16)==revision)),
             "only complete zero-cost preview values reach the provider");
     }
-    preview[6]=120;
+    for (int id : {25,26})
+    {
+        cell choice[]{8*sizeof(cell),1,71,1,revision,2,id,0,0};
+        const int prior=counter(10);
+        Check(submit(&vm,choice)==1 && counter(10)==prior+1 && counter(12)==2 && counter(13)==id,
+            "both laser choices reach MP without changing IDs");
+    }
+    preview[6]=122;
     for (const auto& [index,value] : std::array<std::array<cell,2>,15>{{
         {0,7*sizeof(cell)}, {1,0}, {2,72}, {3,0}, {3,3}, {5,8}, {6,0x121}, {6,0x10021},
         {6,0x7fffffff}, {6,cell(0x80000021u)}, {6,cell(0x80000000u)}, {7,1}, {7,-1}, {8,1}, {8,2}}})
@@ -171,7 +178,7 @@ void EnchantCases(HMODULE module, HMODULE provider)
     Check(!submit(&vm,preview) && counter(16)==1, "preview revision is passed verbatim for provider rejection");
     const int before=counter(10);
     for (const auto& fields : std::array<std::array<int,4>,12>{{
-        {-1,0,0,0}, {7,0,0,0}, {0,0,42,0}, {0,1,42,1}, {1,0,0,1}, {2,25,0,0},
+        {-1,0,0,0}, {7,0,0,0}, {0,0,42,0}, {0,1,42,1}, {1,0,0,1}, {2,27,0,0},
         {2,3,1,0}, {3,1,0,1}, {4,3,0,0}, {4,1,-1,0}, {5,2,0,0}, {6,0,1,0}}})
     {
         std::copy(fields.begin(), fields.end(), order+5);
@@ -191,7 +198,7 @@ void EnchantCases(HMODULE module, HMODULE provider)
     Check(!submit(&vm,order) && counter(10)==before+1,"MP final check refuses a slot reused after native lookup");
     setCallback(nullptr);setUserid(71);
     Check(submit(&vm,order)==1 && counter(12)==5 && counter(13)==1,"authorized setting request forwarded");
-    Check(debug(&vm,test)==1 && counter(18)==2 && counter(19)==24 && counter(20)==4 && counter(21)==2,"authorized full awakening grant");
+    Check(debug(&vm,test)==1 && counter(18)==2 && counter(19)==26 && counter(20)==4 && counter(21)==2,"authorized full awakening grant");
     test[6]=0;
     Check(!debug(&vm,test) && counter(17)==1,"grant requires a valid branch at max level");
     test[3]=test[4]=test[5]=0;

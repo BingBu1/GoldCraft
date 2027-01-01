@@ -23,7 +23,8 @@ constexpr int Players = 32;
 constexpr int Arc=1, Cryo=2, Acid=3, Blast=4, Gravity=5, Behead=6, Fury=7, Pact=8,
     Fire=9, Plague=10, Holy=11, Midas=12, Nano=13, Mark=14, Shock=15, Bounce=16,
     Pierce=17, Split=18, Execute=19, Finale=20, Overclock=21, Beam=22, Roulette=23, Bomb=24,
-    LaserRound=int(EffectId::LaserRound);
+    LaserRound=int(EffectId::LaserRound), DeathRayRound=int(EffectId::DeathRayRound);
+constexpr bool IsRay(int id) { return id==LaserRound || id==DeathRayRound; }
 constexpr float Step=.25f;
 using Source = Projectile;
 using Stamp = std::uint64_t;

@@ -14,6 +14,8 @@
 
 namespace custom_menu_test
 {
+constexpr int EnchantCount = csol::scenario::enchant::Count;
+constexpr int GallerySize = EnchantCount + (EnchantCount+5)/6;
 struct Field { std::string key, comment; int type; float value, minimum, maximum; int nextMap{}, available{1}; };
 
 using Snapshot = std::array<cell, 23>; // CsolEnchantState
@@ -93,6 +95,13 @@ cell AMX_NATIVE_CALL CvarFloat(AMX*, cell* params)
     if (id >= 10) return std::bit_cast<cell>(state->ammoRefillCvars.at(id - 10));
     return std::bit_cast<cell>(id >= 7 ? state->nightEquipmentCvars.at(id - 7) : state->blindBoxCvars.at(id - 3));
 }
+cell AMX_NATIVE_CALL Append(AMX* amx, cell* params)
+{
+    auto value = Read(amx, params[1]);
+    const auto suffix = Read(amx, params[3]);
+    value.append(suffix, 0, params[4] > 0 ? std::size_t(params[4]) : suffix.size());
+    return Write(amx, params[1], value, params[2]);
+}
 cell AMX_NATIVE_CALL ParsePurchaseOffer(AMX* amx, cell* params)
 {
     if (params[0] != 5 * sizeof(cell))
@@ -132,6 +141,20 @@ cell AMX_NATIVE_CALL Create(AMX* amx, cell* params)
     return handle;
 }
 bool CompleteUtf8(std::string_view text);
+// AMXX newmenus.cpp counts a disabled text row, with an empty item key.
+cell AMX_NATIVE_CALL MenuItems(AMX*,cell* p)
+{
+    const auto& menu = state->menus.at(p[1]);
+    Check(!menu.destroyed, "count a live menu");
+    return static_cast<cell>(menu.items.size());
+}
+cell AMX_NATIVE_CALL MenuText(AMX* amx,cell* p)
+{
+    auto& menu = state->menus.at(p[1]);
+    Check(!menu.destroyed && (menu.perPage || menu.items.size()<10), "disabled row fits");
+    menu.items.emplace_back(Read(amx,p[2]),"");
+    return 1;
+}
 cell AMX_NATIVE_CALL Blank(AMX*,cell* p)
 {
     auto& menu = state->menus.at(p[1]);
@@ -152,10 +175,11 @@ cell AMX_NATIVE_CALL EnchantDisplay(AMX* amx,cell* p)
     auto& menu = state->menus.at(p[2]);
     if (menu.handler=="EnchantMenuHandler")
     {
-        const bool grants = menu.items.size()==25 && menu.items.back().second=="manage";
-        const bool gallery = menu.items.size()==28 && menu.items.back().second=="home";
+        const bool grants = menu.items.size()==EnchantCount+1 && menu.items.back().second=="manage";
+        const bool gallery = menu.items.size()==GallerySize && menu.items.back().second=="home";
         const bool paged = grants || gallery;
-        Check(p[3]>=0 && p[3]<(paged?4:1), "show only an existing page");
+        const int pages = paged ? int(menu.items.size()+6)/7 : 1;
+        Check(p[3]>=0 && p[3]<pages, "show only an existing page");
         Check(ExitKey(menu)==10 && state->menuNames.at(p[2]).at(4)=="关闭",
             "0 closes every enchant page");
         Check(menu.perPage==7 ? (paged || menu.items.size()<=7) :
@@ -163,8 +187,9 @@ cell AMX_NATIVE_CALL EnchantDisplay(AMX* amx,cell* p)
              menu.items[7].second=="adminback"), "all actions fit without unintended paging");
         // Each formatted line (including colors, page counters and newline)
         // must fit AMXX's 255-byte buffer before menu transport starts.
-        Check(menu.title.size()+(paged?10:6)<255 && CompleteUtf8(menu.title),
-            "complete Chinese enchant title fits the AMXX formatter");
+        const bool fits = menu.title.size()+(paged?10:6)<255 && CompleteUtf8(menu.title);
+        if (!fits) std::fprintf(stderr, "enchant title (%zu bytes) %s\n",menu.title.size(),menu.title.c_str());
+        Check(fits, "complete Chinese enchant title fits the AMXX formatter");
         const std::size_t items = menu.perPage ? menu.perPage : menu.items.size();
         for (std::size_t first=0; first<menu.items.size(); first+=items)
         {
@@ -319,11 +344,12 @@ const AMX_NATIVE_INFO overrides[]{
     {"get_user_userid",Userid},{"client_print",Notice},{"console_print",ConsoleNotice},{"min",Minimum},{"clamp",Clamp},
     {"get_cvar_pointer",CustomCvarPointer},{"get_pcvar_float",CvarFloat},
     {"menu_create",Create},{"csol_scenario_coin_balance",CoinBalance},
+    {"menu_items",MenuItems},{"menu_addtext2",MenuText},
     {"menu_addblank2",Blank},{"menu_display",EnchantDisplay},
     {"menu_setprop",Property},{"client_cmd",Command},{"engclient_cmd",EngineCommand},{"formatex",Format},
     {"set_task",Task},{"remove_task",RemoveTask},{"float",Float},{"floatround",FloatRound},{"str_to_float",FloatString},
     {"floatcmp",FloatCmp},{"floatadd",FloatAdd},{"floatsub",FloatSub},{"floatmul",FloatMul},{"floatdiv",FloatDiv},
-    {"read_args",Args},{"remove_quotes",Quotes},{"trim",Trim},{"parse",ParsePurchaseOffer},
+    {"read_args",Args},{"remove_quotes",Quotes},{"trim",Trim},{"add",Append},{"parse",ParsePurchaseOffer},
     {"csol_admin_weapon_api_version",One},{"csol_custom_api_version",One},{"csol_custom_info",Info},{"csol_custom_read",Entry},{"csol_custom_edit",Edit},
     {nullptr,nullptr}};
 struct VM
@@ -507,7 +533,7 @@ void EnchantExitCases()
         v.Click("give");
         const auto& names=v.s.menuNames.at(v.s.shown);
         Check(v.Current().perPage==7 && names.at(2)=="上一页" && names.at(3)=="下一页" &&
-            v.Item("g8")==7 && v.Item("g24")==23, "grant pages retain 8/9 and all weapon choices");
+            v.Item("g8")==7 && v.Item("g24")==23 && v.Item("g25")==24 && v.Item("g26")==25, "grant pages retain 8/9 and all weapon choices");
     }
 }
 void PreviewCases()
@@ -526,13 +552,14 @@ void PreviewCases()
         const int reads=v.s.balanceReads;
         v.Click("gallery");
         const auto& names=v.s.menuNames.at(v.s.shown);
-        Check(v.Current().items.size()==28 && names.at(2)=="上一页" && names.at(3)=="下一页",
-            "four pages of six bullets use AMXX pagination");
+        Check(v.Current().items.size()==GallerySize && names.at(2)=="上一页" && names.at(3)=="下一页",
+            "six bullets per page plus a final partial page use AMXX pagination");
         for (int id=1;id<=catalog::Count;++id)
         {
             const int page=(id-1)/6, item=id-1+page;
             Check(v.Current().items[item].first.find(catalog::Name(id))!=std::string::npos &&
-                v.Current().items[page*7+6].second=="home", "each page maps the displayed IDs and returns on key 7");
+                v.Current().items[std::min(page*7+6,GallerySize-1)].second=="home",
+                "each page maps the displayed IDs and ends with a return row");
             const auto sent=v.s.orders.size();
             v.Call("EnchantMenuHandler",{1,v.s.shown,item});
             Check(v.Current().title.find(catalog::Name(id))!=std::string::npos &&
@@ -553,9 +580,9 @@ void PreviewCases()
             Check(v.s.menuPage==page && v.Current().items[item].second=="preview",
                 "card back restores the matching gallery page");
         }
-        v.Call("EnchantMenuHandler",{1,v.s.shown,27});
-        Check(v.Item("gallery")==6 && v.s.orders.size()==72 && v.s.hands==before,
-            "gallery back restores operating hand after 72 independent mode checks");
+        v.Call("EnchantMenuHandler",{1,v.s.shown,GallerySize-1});
+        Check(v.Item("gallery")==6 && v.s.orders.size()==3*EnchantCount && v.s.hands==before,
+            "gallery back restores operating hand after all three modes per bullet");
     }
     for (int hand : {1,2}) for (int mode=1;mode<=3;++mode)
     {
@@ -592,7 +619,7 @@ void PreviewCases()
     for (int hand : {1,2})
     {
         VM v; v.EnableEnchant(); auto& d=v.s.hands[hand-1];
-        d[Id]=24; d[Level]=4; d[Branch]=2;
+        d[Id]=EnchantCount; d[Level]=4; d[Branch]=2;
         v.Enchant(); if (hand==1) v.Click("switch");
         const auto operating=v.Current().title;
         v.Click(hand==1?"main":"side");
@@ -601,7 +628,7 @@ void PreviewCases()
             "equipped detail adds key 3 without moving keys 1 and 2");
         v.Click("preview"); v.Click("next"); v.Click("sound"); v.Click("prev");
         Check(v.s.orders==std::vector<Order>{{1,71,hand,9,7,97,0,0},{1,71,hand,9,7,65,0,0},
-            {1,71,hand,9,7,88,0,0}}, "full catalog wraps in both directions and uses combined playback by default");
+            {1,71,hand,9,7,64+EnchantCount,0,0}}, "full catalog wraps in both directions and uses combined playback by default");
         v.Click("back");
         Check(v.Current().title==details, "return to the original equipped branch after browsing");
         v.Click("other");
@@ -635,7 +662,7 @@ void PreviewCases()
             (v.s.orders.empty() || v.s.orders.front()==Order{1,71,1,9,7,33,0,0}),
             "reject changed owners and never automatically resubmit an old preview");
         if (variant==9)
-            Check(v.Current().items.size()==28, "stale revision refreshes the catalog without replay");
+            Check(v.Current().items.size()==GallerySize, "stale revision refreshes the catalog without replay");
         else if (variant==10)
             Check(v.Item("visual")==0 && v.Current().title.find("暂未播放")!=std::string::npos,
                 "a rejected preview shows retry feedback without claiming playback");
@@ -812,12 +839,12 @@ void EnchantCases()
     }
     {
         VM v; v.EnableEnchant(); v.Management(); v.Click("enchant"); v.Click("adminswitch"); v.Click("give");
-        Check(v.Current().items.size()==25 && v.Current().perPage==7, "all 24 admin grants and a return row are paged");
-        v.Click("g24"); v.Debug({"amx_enchant_give","1","16","4","2"});
+        Check(v.Current().items.size()==EnchantCount+1 && v.Current().perPage==7, "all admin grants and a return row are paged");
+        v.Click("g26"); v.Debug({"amx_enchant_give","1","25","4","2"});
         v.Debug({"amx_enchant_level","2"}); v.Debug({"amx_enchant_core"});
-        Check(v.s.debugOrders==std::vector<DebugOrder>{{1,71,2,24,1,0},{1,71,1,16,4,2},{1,71,2,0,0,0},{1,71,0,0,0,0}},
+        Check(v.s.debugOrders==std::vector<DebugOrder>{{1,71,2,26,1,0},{1,71,1,25,4,2},{1,71,2,0,0,0},{1,71,0,0,0,0}},
             "menu, give, level and core commands target the requesting administrator only");
-        for (auto bad : {"01","1;quit","-2","0","25","999999999999999999999"}) v.Debug({"amx_enchant_give","1",bad});
+        for (auto bad : {"01","1;quit","-2","0","27","999999999999999999999"}) v.Debug({"amx_enchant_give","1",bad});
         v.Debug({"amx_enchant_give","2","23","4"}); v.Debug({"amx_enchant_give","1","23","3","2"});
         v.Debug({"amx_enchant_level","3"}); v.Debug({"amx_enchant_core","1"});
         v.s.flags=0; v.Debug({"amx_enchant_give","1","2"}); v.Debug({"amx_enchant_core"});

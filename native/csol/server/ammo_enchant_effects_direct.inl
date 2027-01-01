@@ -278,6 +278,7 @@ inline void Begin(Shot& shot,const Hero& user)
             Probability(cfg.overclock.a_chance)) host::Ammo(src.actor,src.consumed,0,src.weapon);
         break;
     case LaserRound:
+    case DeathRayRound:
         // Projectiles may not produce a trace until much later.
         shot.direction=user.forward;
         break;
@@ -318,7 +319,7 @@ inline void Medical(Shot& shot,const Hero& p)
 // a piercing bullet or a skipped player can report several contacts.
 inline void Pellet(Shot& shot, Point direction, float horizontal, float vertical)
 {
-    if (shot.src.slot.id!=LaserRound || !shot.eligible || shot.delayed ||
+    if (shot.src.slot.id!=DeathRayRound || !shot.eligible || shot.delayed ||
         shot.rayCount==shot.rays.size() || !direction.Finite() ||
         !std::isfinite(horizontal) || !std::isfinite(vertical)) return;
     shot.rays[shot.rayCount++]={direction.Unit(),{},{},horizontal,vertical};
@@ -451,7 +452,7 @@ inline float Modify(HitPlan& h, Shot* shot, const Packet* secondary,
         if (!shot->direct)
         {
             shot->direction=h.direction; shot->end=h.point;
-            if (src.slot.id==LaserRound) shot->laserVictim=target.ref;
+            if (IsRay(src.slot.id)) shot->laserVictim=target.ref;
             shot->direct=true;
         }
         // Multiple pellets can flush separate multi-damage transactions.
@@ -466,7 +467,7 @@ inline float Modify(HitPlan& h, Shot* shot, const Packet* secondary,
         }
         // These effects own their entire bonus through the beam or DOT and
         // detonation. Keep the accepted impact for Commit, including kills.
-        if (src.slot.id==LaserRound || src.slot.id==Acid) return weapon;
+        if (IsRay(src.slot.id) || src.slot.id==Acid) return weapon;
         strength=Strength(src)*ImpactWeight(src.slot.id);
         auto& user=scene.people[src.actor];
         auto& hand=Hand(src);
