@@ -1100,6 +1100,13 @@ void LayoutCases(const char* catalog)
     Check(menu.perPage==5 && menu.items.size()==visible.size(), "only retired fields disappear from the five-row settings list");
     for (std::size_t i = 0; i < visible.size(); ++i)
         Check(menu.items.at(i).second == std::to_string(visible[i]), "visible setting preserves its native provider index");
+    for (const auto& [key, name] : {std::pair{"special_boost","特感强化"}, std::pair{"raid_devices","地图装置"}})
+    {
+        const auto row = std::find_if(visible.begin(), visible.end(),
+            [&](int field) { return v.s.fields[field].key == key; });
+        Check(row != visible.end() && menu.items.at(row - visible.begin()).first.find(name) != std::string::npos,
+            "compiled settings menu displays both named raid controls");
+    }
     const int refundRow = static_cast<int>(std::find(visible.begin(),visible.end(),refundIndex)-visible.begin());
     Check(menu.title.size()<255&&CompleteUtf8(menu.title),"actual AMXX255-byte title remains complete UTF8");
     Check(menu.items[0].first.find("范围踢击")!=std::string::npos&&

@@ -75,6 +75,13 @@ struct Shell
     bool armored{};
     float vulnerableUntil{};
 
+    // Enabling mid-fight must not resurrect an already crossed quarter
+    // or leave a low-health target stuck behind an unreachable floor.
+    void ResumeAt(float health, float maximum)
+    {
+        *this = {};
+        while (stage < 3 && health <= Floor(maximum)) ++stage;
+    }
     bool Down(float now) const { return now < vulnerableUntil; }
     // The next quarter is a real health boundary. Regeneration cannot earn
     // an old boundary twice, and a single large hit cannot consume two.
@@ -152,6 +159,8 @@ struct RiftClock
         first = second;
     }
 };
+
+inline constexpr float PurifierInterval = .75f;
 
 struct CoreCharge
 {

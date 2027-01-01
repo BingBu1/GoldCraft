@@ -38,6 +38,7 @@ bool Available(custom::Feature feature)
     if (feature == custom::Feature::SpecialInfected)
         return CSOL_Scp682Ready() || CSOL_SirenHeadReady();
     if (feature == custom::Feature::Blood) return CSOL_BodyStainDeltaReady();
+    if (feature == custom::Feature::SpecialBoost || feature == custom::Feature::RaidDevices) return true;
     // Consumers register their capability as they are integrated. Publishing
     // a configuration flag alone cannot claim an unimplemented gameplay path.
     return feature == custom::Feature::Kick || feature == custom::Feature::TimeCycle || feature == custom::Feature::DamageRefundCap ||

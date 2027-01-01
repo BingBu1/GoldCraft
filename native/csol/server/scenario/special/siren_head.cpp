@@ -155,7 +155,18 @@ private:
     } pellets_;
     csol::raid::Horns horns_;
     Vector mouth_[2]{};
-    bool markers_{},announceBreak_{};
+    bool markers_{},announceBreak_{},boosted_{};
+    void SyncBoost()
+    {
+        const bool enabled = csol::raid::SpecialBoost();
+        if (enabled == boosted_) return;
+        boosted_ = enabled;
+        horns_ = {};
+        pellets_ = {};
+        markers_ = announceBreak_ = false;
+        nextMarker_ = 0;
+    }
+    void BeforeHit(CCSOLScenarioMonster&, float) override { SyncBoost(); }
     float nextMarker_{};
     void Injured(CCSOLScenarioMonster& self, CBasePlayer*, float now, float) override;
     void Die(CCSOLScenarioMonster& self, const std::shared_ptr<CCSOLScenarioRuntime>& runtime,
@@ -1256,6 +1267,7 @@ void SirenBehavior::Think(CCSOLScenarioMonster& self)
     self.pev->nextthink = now+ThinkInterval;
     if (!csol::special::Playable(runtime) || (removeAt_ > 0 && now >= removeAt_))
     { ReleaseGrip(); self.Pool()->Free(self); return; }
+    SyncBoost();
     if (announceBreak_)
     {
         announceBreak_=false;
@@ -1298,7 +1310,7 @@ void SirenBehavior::Think(CCSOLScenarioMonster& self)
     frame_ = std::min(float(clip.last),frame_+elapsed*clip.fps);
     RenderFrame(self,now,frame_ < clip.last ? 1.f : 0.f);
     if (!Cues(call,self,frame_)) return;
-    if (csol::raid::Enabled() && playing==Shockwave && model_.waveMessage && !struck_ && horns_.Window(frame_,clip.strike))
+    if (boosted_ && playing==Shockwave && model_.waveMessage && !struck_ && horns_.Window(frame_,clip.strike))
     {
         const bool pulse=now>=nextMarker_;
         if (!markers_)

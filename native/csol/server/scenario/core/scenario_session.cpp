@@ -252,8 +252,7 @@ bool CCSOLScenarioSession::Precache(csol::scenario::RulesProfile profile, std::s
     hudPaths.emplace(csol::scenario_hud::MessagePath);
     hudPaths.emplace(csol::scenario_hud::LocalizationPath);
     hudPaths.emplace(csol::scenario_hud::FontPath);
-    if (!classic)
-        for (const auto& image : csol::raid::prompt::Images) hudPaths.emplace(image.path);
+    for (const auto& image : csol::raid::prompt::Images) hudPaths.emplace(image.path);
     if (classic) hudPaths.emplace(csol::scenario::classic::HudBackground);
     // Medicine also works when the optional character skill host is disabled.
     hudPaths.emplace(classic ? csol::scenario::classic::RecoveryTexture :

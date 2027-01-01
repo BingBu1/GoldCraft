@@ -133,6 +133,7 @@ struct Round
     Reaction shield;
     Contract order;
     bool defense{}, night{}, spent{}, triple{}, contractBusy{}, extinguished{}, clearing{};
+    bool boost{}, devices{};
 } room;
 std::uint64_t epoch{}, nextToken{};
 bool active{};
@@ -641,9 +642,21 @@ void Reset(CCSOLScenarioSession &session)
         if (auto *p = recipient.Get()) SendPrompt(*p, session.Messages().MessageId(), {});
     }
 }
-bool Enabled()
+bool SpecialBoost()
 {
-    return active;
+    return active && room.boost;
+}
+bool HasShield()
+{
+    return active && room.devices && !room.landAt && Item(Obelisk);
+}
+bool HasPurifier()
+{
+    return active && room.devices && Item(Core);
+}
+bool Purifies(CBasePlayer &p, const CBasePlayerWeapon &gun)
+{
+    return active && room.devices && Powered(p) && enchant::ClassifyScenarioEnchantWeapon(gun).hand;
 }
 bool Modified(CBasePlayer &p)
 {
@@ -676,7 +689,7 @@ float Interval(CBasePlayer &p, const CBasePlayerWeapon &weapon)
     if (!active || !enchant::ClassifyScenarioEnchantWeapon(weapon).hand) return 1;
     const auto *proto = Forged(p, weapon);
     const float scale = proto ? (proto->cost == 1 ? 1.2f : .85f) : 1.f;
-    return Powered(p) ? scale * .75f : scale;
+    return Powered(p) ? scale * PurifierInterval : scale;
 }
 int ElementFor(CBasePlayer &p, const CBasePlayerWeapon &gun)
 {
@@ -791,7 +804,7 @@ bool GrantForge(CBasePlayer &p, const Wallet::Intent &intent)
     const auto stamp = epoch;
     const auto valid = [&]
     {
-        return Current(stamp) && intent.token && room.order.token == intent.token && !room.order.success &&
+        return Current(stamp) && room.devices && intent.token && room.order.token == intent.token && !room.order.success &&
                !room.spent && intent.price == Price && intent.roundGeneration == room.generation &&
                intent.mapGeneration == room.session->Map().SpawnPoints().Generation() &&
                room.order.owner.Get() == &p && room.order.paidGun.Get<CBasePlayerWeapon>() == p.m_pActiveItem &&
@@ -908,7 +921,7 @@ void ShowOffer(CBasePlayer &p, Deal deal)
 }
 void ContractAt(CBasePlayer &p, Deal deal)
 {
-    if (room.spent || room.contractBusy || room.order.token) return;
+    if (!room.devices || room.spent || room.contractBusy || room.order.token) return;
     const auto stamp = epoch;
     room.contractBusy = true;
     if (deal == Deal::Blood)
@@ -1058,7 +1071,7 @@ void Night(float now, float elapsed, bool night)
             return;
         }
     }
-    if (!night || room.extinguished) return;
+    if (!night || !room.devices || room.extinguished) return;
     auto *core = Item(Core);
     if (!core)
     {
@@ -1560,7 +1573,7 @@ void Input(CBasePlayer &p)
 
 void Salvage(CCSOLScenarioMonster &victim)
 {
-    if (!media.rifle || !active || !Current(epoch) || victim.Pool() != &room.session->Monsters()) return;
+    if (!media.rifle || !SpecialBoost() || !Current(epoch) || victim.Pool() != &room.session->Monsters()) return;
     const auto stamp = epoch;
     const bool full = Item(Emitter) && Item(Spare);
     Vector ground;
@@ -1584,6 +1597,63 @@ void Salvage(CCSOLScenarioMonster &victim)
     }
 }
 
+namespace
+{
+// Switches are process-local live CVARs. Keep the same round generation,
+// event budget, completed contracts and already equipped salvage across edits.
+bool ApplyControls(bool boost, bool devices, float now)
+{
+    const auto stamp = epoch;
+    room.tick = now;
+    if (room.boost && !boost)
+    {
+        room.boost = false;
+        Retire(Emitter);
+        if (!Current(stamp)) return false;
+        Retire(Spare);
+        if (!Current(stamp)) return false;
+    }
+    room.boost = boost;
+    if (room.devices == devices) return true;
+    if (devices)
+    {
+        if (!room.clock.duration)
+        {
+            const float seconds = room.defense ? CSGameRules()->GetRoundRemainingTime() : 150.f;
+            const int count = RANDOM_LONG(1, 2);
+            if (!Current(stamp)) return false;
+            const float jitter = RANDOM_FLOAT(0, 1);
+            if (!Current(stamp)) return false;
+            room.clock.Start(now, seconds, count, jitter);
+        }
+        room.devices = true;
+        return true;
+    }
+
+    room.devices = false;
+    room.landAt = room.exposed = room.riftEnd = 0;
+    room.shield = {};
+    for (auto &a : room.agents)
+    {
+        a.offer = {};
+        a.reason = {};
+        a.tuning = a.lastTune = 0;
+    }
+    // Invalidate interactions and pending forge delivery before calling out.
+    // An unpaid order cannot be granted against a newly placed altar.
+    if (!room.order.success) room.order = {};
+    for (Prop id : {Obelisk, Core, Altar})
+    {
+        Retire(id);
+        if (!Current(stamp)) return false;
+    }
+    if (room.carrier.life >= 0) Release();
+    if (!Current(stamp)) return false;
+    Lighting();
+    return Current(stamp);
+}
+}
+
 void Frame(CCSOLScenarioSession &session, Phase phase, int alive)
 {
     if (active && room.session != &session)
@@ -1592,22 +1662,29 @@ void Frame(CCSOLScenarioSession &session, Phase phase, int alive)
         ++epoch;
         room = {};
     }
-    if (active && (!Current(epoch) || !enchant::Enabled())) Reset(session);
+    if (active && !Current(epoch)) Reset(session);
     if (session.Map().State() != CSOLScenarioMapState::RoundActive) return;
+    const float now = gpGlobals->time;
+    using scenario::custom::Feature;
+    const bool boost = CSOL_CustomFeatureEnabled(Feature::SpecialBoost);
+    const bool devices = CSOL_CustomFeatureEnabled(Feature::RaidDevices);
     if (alive <= 0)
     {
         if (active)
         {
+            // Always retire disabled items, even while the team waits to respawn.
+            // Starting a new event clock still requires a living player.
+            if (((room.boost && !boost) || (room.devices && !devices)) &&
+                !ApplyControls(room.boost && boost, room.devices && devices, now)) return;
             room.bloodUntil = room.linkUntil = 0;
             if (room.carrier.life >= 0) Release();
             if (active) Lighting();
         }
         return;
     }
-    const float now = gpGlobals->time;
     if (!active)
     {
-        if (session.Difficulty().Classic() || !enchant::Enabled() || !session.Map().Tables() ||
+        if ((!boost && !devices) || !session.Map().Tables() ||
             media.retiredRound == session.Map().RoundGeneration() ||
             media.owner.lock() != session.Map().EntityAccess())
             return;
@@ -1617,18 +1694,11 @@ void Frame(CCSOLScenarioSession &session, Phase phase, int alive)
         room.runtime = runtime;
         room.generation = session.Map().RoundGeneration();
         room.defense = session.Map().Tables()->scenarioType == 0;
-        const float seconds = room.defense ? CSGameRules()->GetRoundRemainingTime() : 150.f;
-        const int count = RANDOM_LONG(1, 2);
-        if (!special::Playable(runtime) || runtime->session.get() != &session) return;
-        const float jitter = RANDOM_FLOAT(0, 1);
-        if (!special::Playable(runtime) || runtime->session.get() != &session ||
-            session.Map().RoundGeneration() != room.generation)
-            return;
-        room.clock.Start(now, seconds, count, jitter);
         room.tick = now;
         active = true;
         ++epoch;
     }
+    if ((room.boost != boost || room.devices != devices) && !ApplyControls(boost, devices, now)) return;
     const auto stamp = epoch;
     if (now < room.tick && room.night == (phase == Phase::Night)) return;
     const float elapsed = std::clamp(now - room.tick + .1f, 0.f, .5f);
@@ -1637,7 +1707,7 @@ void Frame(CCSOLScenarioSession &session, Phase phase, int alive)
     if (!Current(stamp)) return;
     Lighting();
     if (!Current(stamp)) return;
-    Events(now);
+    if (room.devices) Events(now);
     if (!Current(stamp)) return;
     if (room.bloodUntil && now >= room.bloodUntil) PayBlood();
     if (!Current(stamp)) return;

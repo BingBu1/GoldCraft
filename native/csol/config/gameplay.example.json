@@ -705,6 +705,21 @@
                     "comment": "主副武器一次满弹的CS金钱总价。已有满弹无需扣款。"
                 }
             }
+        },
+        "special_infected": {
+            "enabled": false,
+            "comment": "自动在幸存者附近的可达暗处刷出特别感染者，原图 BOSS 战期间暂停。",
+            "values": {}
+        },
+        "special_boost": {
+            "enabled": true,
+            "comment": "警笛头喇叭反制、躯干护甲与残损发生器掉落，SCP-682 分段适应和破壳。自动刷出单独控制。",
+            "values": {}
+        },
+        "raid_devices": {
+            "enabled": true,
+            "comment": "护盾共鸣方尖碑、移动净化核心和赌局祭坛。关闭后收回场上装置，保留已签契约。",
+            "values": {}
         }
     }
 }

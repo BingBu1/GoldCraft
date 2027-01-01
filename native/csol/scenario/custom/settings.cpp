@@ -59,6 +59,8 @@ constexpr std::array<FeatureDescriptor, FeatureCount> FeatureRows{{
     {Feature::NightEquipment, "night_equipment", "csol_custom_night_equipment", "允许玩家在永夜期间购买提灯和照明弹。", true, Scope::Immediate},
     {Feature::AmmoRefill, "ammo_refill", "csol_custom_ammo_refill", "允许存活玩家在任意地点一次补满主副武器的弹匣和备弹。", true, Scope::Immediate},
     {Feature::SpecialInfected, "special_infected", "csol_custom_special_infected", "自动在幸存者附近的可达暗处刷出特别感染者，原图 BOSS 战期间暂停。", false, Scope::Immediate},
+    {Feature::SpecialBoost, "special_boost", "csol_custom_special_boost", "警笛头喇叭反制、躯干护甲与残损发生器掉落，SCP-682 分段适应和破壳。自动刷出单独控制。", true, Scope::Immediate},
+    {Feature::RaidDevices, "raid_devices", "csol_custom_raid_devices", "护盾共鸣方尖碑、移动净化核心和赌局祭坛。关闭后收回场上装置，保留已签契约。", true, Scope::Immediate},
 }};
 
 // Bounds are host configuration/overflow limits, not recovered CSOL values.

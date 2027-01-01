@@ -3,6 +3,7 @@
 // Only a named test character can be positioned. No synthetic HUD packets.
 #include <amxmodx>
 #include <fakemeta>
+#include <hamsandwich>
 #include <reapi>
 
 new bool:enabled, user, serial, lastPage, lastValue, lastReason, lastHeld, sent, bad;
@@ -23,6 +24,8 @@ public plugin_init()
     if (!is_dedicated_server() || !equal(ip, "127.0.0.1") || !get_cvar_num("sv_lan") ||
         !equal(label, "Nine Maps isolated") || !equal(map, "zs_lostcity")) return;
     enabled = true;
+    RegisterHookChain(RG_CBasePlayerWeapon_ItemPostFrame, "BeforeFrame", false);
+    RegisterHookChain(RG_CBasePlayerWeapon_ItemPostFrame, "AfterFrame", true);
     register_srvcmd("gc_panel_qa", "Control");
 }
 public plugin_cfg()
@@ -30,6 +33,8 @@ public plugin_cfg()
     if (!enabled) return;
     new id = get_user_msgid("MPToCL");
     if (id > 0) RegisterMessage(id, "Observe", 1);
+    id = get_user_msgid("GCEnchant");
+    if (id > 0) RegisterMessage(id, "Timing", 1);
 }
 bool:Local()
 {
@@ -42,6 +47,57 @@ bool:Local()
     get_user_name(1, name, charsmax(name));
     return equal(ip, "127.0.0.1") && equal(name, "RoomTester") &&
         (!user || (get_user_userid(1) == user && pev_serial(1) == serial));
+}
+// Observe the final server cooldown only after a real USP round leaves
+// the magazine. Observe the matching private timing message independently.
+new frameGun, frameSerial, frameClip, shots, timingWeapon, timingUpdates, timingActive;
+new Float:lastCooldown, Float:timingScale = 1.0;
+public BeforeFrame(ent)
+{
+    frameGun = 0;
+    if (user && is_user_alive(1) && ent > MaxClients && ent == get_member(1, m_pActiveItem) &&
+        pev_valid(ent) == 2 && get_member(ent, m_iId) == CSW_USP)
+    {
+        frameGun = ent;
+        frameSerial = pev_serial(ent);
+        frameClip = get_member(ent, m_Weapon_iClip);
+    }
+    return HC_CONTINUE;
+}
+public AfterFrame(ent)
+{
+    if (ent == frameGun && frameGun && frameClip > 0 && pev_valid(ent) == 2 &&
+        pev_serial(ent) == frameSerial && get_member(ent, m_Weapon_iClip) < frameClip && Local())
+    {
+        lastCooldown = Float:get_member(ent, m_Weapon_flNextPrimaryAttack);
+        shots++;
+    }
+    frameGun = 0;
+    return HC_CONTINUE;
+}
+public Timing(msg, dest, id)
+{
+    if (dest != MSG_ONE || id != 1 || !user || !is_user_connected(id) ||
+        get_user_userid(id) != user || pev_serial(id) != serial || GetMessageArgsNum() < 2 ||
+        GetMessageArgType(1) != ArgByte) return HC_CONTINUE;
+    new kind = GetMessageData(MsgArg, 1);
+    if (!kind && GetMessageArgsNum() == 2)
+    {
+        timingActive = GetMessageData(MsgArg, 2) & 1;
+        timingWeapon = 0;
+        timingScale = 1.0;
+    }
+    if (kind == 4 && GetMessageArgsNum() == 15 && GetMessageData(MsgArg, 2) == id)
+    {
+        for (new i = 2; i <= 15; i++)
+            if (GetMessageArgType(i) != ArgByte) return HC_CONTINUE;
+        timingWeapon = GetMessageData(MsgArg, 6) | (GetMessageData(MsgArg, 7) << 8);
+        new bits;
+        for (new i; i < 4; i++) bits |= GetMessageData(MsgArg, 8 + i) << (8 * i);
+        timingScale = Float:bits;
+        timingUpdates++;
+    }
+    return HC_CONTINUE;
 }
 public Observe(msg, dest, id)
 {
@@ -136,6 +192,119 @@ bool:VisitPickup()
     free_tr2(trace);
     return false;
 }
+// Probe the very same spawned life on each hit. Never touch a naturally
+// scheduled special, or a slot recycled by the director after a reset.
+new const specials[][] = { "monster_siren_head", "monster_scp682" };
+new probe[2], probeSerial[2];
+
+bool:BattleReady()
+{
+    return get_member_game(m_bGameStarted) && !get_member_game(m_bFreezePeriod) &&
+        !get_member_game(m_bRoundTerminating);
+}
+
+bool:ProbeAlive(which)
+{
+    new ent = probe[which], name[32];
+    if (ent <= MaxClients || pev_valid(ent) != 2 || pev_serial(ent) != probeSerial[which] ||
+        (get_entvar(ent, var_flags) & FL_KILLME) || get_entvar(ent, var_deadflag) != DEAD_NO ||
+        get_entvar(ent, var_health) <= 0.0) return false;
+    get_entvar(ent, var_classname, name, charsmax(name));
+    return equal(name, specials[which]) != 0;
+}
+
+bool:SpawnProbe(which)
+{
+    if (ProbeAlive(which) || rg_find_ent_by_class(-1, specials[which]) > MaxClients) return false;
+    new Float:origin[3], Float:point[3], Float:down[3], Float:view[3], Float:normal[3];
+    get_entvar(1, var_origin, origin);
+    get_entvar(1, var_v_angle, view);
+    new tr = create_tr2();
+    for (new n; n < 24; n++)
+    {
+        new Float:yaw = view[1] + float(n % 12) * 30.0;
+        new Float:radius = n < 12 ? 350.0 : 180.0;
+        point[0] = origin[0] + floatcos(yaw, degrees) * radius;
+        point[1] = origin[1] + floatsin(yaw, degrees) * radius;
+        point[2] = origin[2] + 24.0;
+        engfunc(EngFunc_TraceLine, origin, point, DONT_IGNORE_MONSTERS, 1, tr);
+        new Float:fraction;
+        get_tr2(tr, TR_flFraction, fraction);
+        if (fraction < 1.0 || get_tr2(tr, TR_StartSolid)) continue;
+        down = point;
+        down[2] -= 256.0;
+        engfunc(EngFunc_TraceLine, point, down, DONT_IGNORE_MONSTERS, 1, tr);
+        get_tr2(tr, TR_vecPlaneNormal, normal);
+        get_tr2(tr, TR_flFraction, fraction);
+        if (get_tr2(tr, TR_StartSolid) || fraction >= 1.0 || normal[2] < 0.7) continue;
+        get_tr2(tr, TR_vecEndPos, point);
+        point[2] += 2.0;
+        if (!Local()) break;
+        new ent = rg_create_entity(specials[which]);
+        if (is_nullent(ent)) break;
+        probe[which] = ent;
+        probeSerial[which] = pev_serial(ent);
+        set_entvar(ent, var_origin, point);
+        dllfunc(DLLFunc_Spawn, ent);
+        if (ProbeAlive(which)) break;
+    }
+    free_tr2(tr);
+    return ProbeAlive(which);
+}
+
+// 14 / 15: body damage and combat death. 16 / 17 / 18: cross a shell
+// threshold, repeat the bullet and try a heavy knife hit. 19: observe only.
+// Damage, thresholds, AI, death, loot, and their timing stay in the game DLL.
+ProbeSpecial(action)
+{
+    new which = action >= 16 ? 1 : 0;
+    if (!BattleReady())
+    {
+        server_print("GC_PANEL ok=0 probe=%d battle=0", action);
+        return;
+    }
+    new expected = get_member(1, m_rgpPlayerItems, action == 18 ? KNIFE_SLOT : PISTOL_SLOT);
+    if (action != 19 && expected > MaxClients && pev_valid(expected) == 2 &&
+        expected != get_member(1, m_pActiveItem))
+        rg_switch_weapon(1, expected);
+    new active = get_member(1, m_pActiveItem);
+    new weapon = active > MaxClients ? get_member(active, m_iId) : 0;
+    new bool:ok = action == 19 || (active == expected && active > MaxClients &&
+        (action == 18 || weapon == CSW_USP));
+    if (ok && (action == 14 || action == 16)) ok = SpawnProbe(which);
+    ok = ok && ProbeAlive(which) && Local();
+    new ent = probe[which], seq = -1, drops, model[96];
+    new Float:before, Float:maximum, Float:after, Float:amount;
+    if (ok)
+    {
+        before = get_entvar(ent, var_health);
+        maximum = get_entvar(ent, var_max_health);
+        switch (action)
+        {
+            case 14, 17: amount = 100.0;
+            case 15: amount = maximum * 4.0;
+            case 16: amount = maximum * 0.4;
+            case 18: amount = 40.0;
+        }
+        if (amount > 0.0)
+            ExecuteHamB(Ham_TakeDamage, ent, 1, 1, amount, action == 18 ? DMG_SLASH : DMG_BULLET);
+        if (ProbeAlive(which))
+        {
+            after = get_entvar(ent, var_health);
+            seq = get_entvar(ent, var_sequence);
+        }
+        else if (action != 15) ok = false;
+    }
+    for (new prop = -1; (prop = rg_find_ent_by_class(prop, "gc_raid_artifact")) > MaxClients;)
+    {
+        if (pev_valid(prop) != 2 || (get_entvar(prop, var_flags) & FL_KILLME)) continue;
+        get_entvar(prop, var_model, model, charsmax(model));
+        if (equal(model, "models/goldcraft/raid/emitter.mdl")) drops++;
+    }
+    server_print("GC_PANEL ok=%d probe=%d ent=%d serial=%d weapon=%d t=%.2f hp=%.2f max=%.2f input=%.2f after=%.2f delta=%.2f seq=%d drops=%d",
+        ok, action, ent, probeSerial[which], weapon, get_gametime(), before, maximum, amount, after, before - after, seq, drops);
+}
+
 public Control()
 {
     if (!Local())
@@ -150,6 +319,18 @@ public Control()
         user = get_user_userid(1);
         serial = pev_serial(1);
         get_entvar(1, var_origin, home);
+    }
+    if (action == 20)
+    {
+        server_print("GC_PANEL ok=1 timing=1 time=%.3f shots=%d cooldown=%.5f speed=%.3f channel=%d gun=%d scale=%.4f updates=%d",
+            get_gametime(), shots, lastCooldown, Float:get_entvar(1, var_maxspeed), timingActive,
+            timingWeapon, timingScale, timingUpdates);
+        return PLUGIN_HANDLED;
+    }
+    if (action >= 14 && action <= 19)
+    {
+        ProbeSpecial(action);
+        return PLUGIN_HANDLED;
     }
     new ok = 1, ids[3], model[96], Float:pt[3], Float:vel[3];
     for (new ent = -1; (ent = rg_find_ent_by_class(ent, "gc_raid_artifact")) > 0;)
@@ -179,8 +360,8 @@ public Control()
         }
     }
     else if (action) ok = 0;
-    server_print("GC_PANEL ok=%d cap=%d t=%.2f ob=%d core=%d altar=%d pistol=%d page=%d value=%d reason=%d held=%d sent=%d bad=%d",
+    server_print("GC_PANEL ok=%d cap=%d t=%.2f ob=%d core=%d altar=%d pistol=%d page=%d value=%d reason=%d held=%d sent=%d bad=%d battle=%d",
         ok, str_to_num(feature), get_gametime(), ids[0], ids[1], ids[2],
-        get_member(1, m_rgpPlayerItems, PISTOL_SLOT), lastPage, lastValue, lastReason, lastHeld, sent, bad);
+        get_member(1, m_rgpPlayerItems, PISTOL_SLOT), lastPage, lastValue, lastReason, lastHeld, sent, bad, BattleReady());
     return PLUGIN_HANDLED;
 }

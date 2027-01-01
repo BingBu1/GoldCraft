@@ -251,7 +251,7 @@ float CSOL_MasteryShotTime(const CBasePlayerWeapon& weapon, float duration)
     using namespace csol::scenario::enchant;
     const auto* modifiers = Timing(weapon);
     float scale = modifiers ? modifiers->shotInterval : 1.0f;
-    if (Enabled() && weapon.m_pPlayer)
+    if (weapon.m_pPlayer)
         scale = CombinedTime(scale, fx::Status(*weapon.m_pPlayer, weapon).shotTime);
     return duration * scale;
 }

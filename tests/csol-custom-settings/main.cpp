@@ -64,6 +64,23 @@ void Defaults()
 {
     auto value = Read(Document());
     Check(value && value->Enabled(Feature::Kick), "kick defaults enabled");
+    const auto oldRoom = Read(R"({"version":7,"features":{"special_infected":{"enabled":false,"comment":"keep","values":{}}}})");
+    Check(oldRoom->Enabled(Feature::SpecialBoost) && oldRoom->Enabled(Feature::RaidDevices) &&
+        !oldRoom->Enabled(Feature::SpecialInfected), "old rooms inherit both defaults without enabling automatic spawns");
+    for (unsigned mask = 0; mask != 4; ++mask)
+    {
+        Draft draft(*oldRoom);
+        Error error;
+        SnapshotPtr snapshot;
+        Require(draft.Set(Feature::SpecialBoost, bool(mask & 1), error) &&
+            draft.Set(Feature::RaidDevices, bool(mask & 2), error) && draft.Finish(snapshot, error),
+            "independent raid switches are accepted");
+        const auto stored = Read(Serialize(*snapshot));
+        Check(stored->Enabled(Feature::SpecialBoost) == bool(mask & 1) &&
+            stored->Enabled(Feature::RaidDevices) == bool(mask & 2) &&
+            !stored->Enabled(Feature::SpecialInfected) && stored->Comment(Feature::SpecialInfected) == "keep",
+            "all four combinations preserve the existing director policy");
+    }
     for (const auto& descriptor : Features())
     {
         Check(value->Enabled(descriptor.id) == descriptor.defaultValue, "feature getter matches documented transition default");

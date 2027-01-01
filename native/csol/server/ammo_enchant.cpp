@@ -61,6 +61,7 @@ struct Player
     Hud lastHud;
     int slot{}, observing{}, lastTarget{}, weapon{}, viewName{}, heldName{};
     int viewIndex{}, heldIndex{};
+    int purifierGun{}, purifierView{};
     float nextProgress{}, nextHud{}, nextFeedback{}, nextPreview{};
     int remoteRays{};
     bool rayCapable{}, dual{};
@@ -75,7 +76,7 @@ struct Map
     CCSOLScenarioRuntime* runtime{};
     std::array<Player, 33> players{};
     std::uint32_t members{};
-    bool enabled{}, bound{}, closing{};
+    bool enabled{}, bound{}, closing{}, purifierTiming{};
 };
 Map current;
 EHANDLE switchOwner;
@@ -273,6 +274,7 @@ void Snapshot(Player& to)
 {
     to.ready = false;
     to.lastTarget = 0;
+    to.purifierGun = to.purifierView = 0;
     to.hudDirty = true;
     if (!to.capable || !current.runtime || g_scenarioMessageOpen) return;
     const auto original = epoch;
@@ -328,6 +330,48 @@ int Model(int name, int& cached, int& index)
     }
     return index;
 }
+// With enchants off, only the owner's existing empty-slot prediction
+// channel is needed. Never publish saved slots, glints or other players.
+void PurifierTiming(Player& record, CBasePlayer& player)
+{
+    if (!record.capable || !record.joined) return;
+    const auto original = epoch;
+    auto* gun = Held(player);
+    int id = 0, model = 0;
+    if (gun && raid::Purifies(player, *gun))
+    {
+        id = int(gun->m_iId);
+        model = Model(player.pev->viewmodel, record.viewName, record.viewIndex);
+        if (original != epoch || Get(record) != &player) return;
+    }
+    if (!model || id <= 0 || id > 65535) id = model = 0;
+    if (id == record.purifierGun && model == record.purifierView) return;
+    const auto push = [&](const Packet& message)
+    {
+        return Send(record, message) && original == epoch && Get(record) == &player && !current.enabled;
+    };
+    if (!id || !record.purifierGun)
+    {
+        Packet sync{Kind::Reset};
+        sync.enabled = id != 0;
+        if (!push(sync)) return;
+    }
+    if (id)
+    {
+        Packet self{Kind::Self};
+        self.player = record.slot;
+        self.viewmodel = model;
+        if (!push(self)) return;
+        Packet timing{Kind::Hud};
+        timing.player = record.slot;
+        timing.hud.weapon = id;
+        timing.hud.shotTime = raid::PurifierInterval;
+        if (!push(timing)) return;
+    }
+    record.purifierGun = id;
+    record.purifierView = model;
+}
+
 void Publish(Player& record, CBasePlayer& player, bool force = false)
 {
     if (!current.enabled || !record.generation) return;
@@ -448,7 +492,11 @@ void CheckCapability(CBasePlayer& player, bool force)
     record.laser = laser;
     record.joined = true;
     record.capable = declared;
-    if (!declared) record.ready = false;
+    if (!declared)
+    {
+        record.ready = false;
+        record.purifierGun = record.purifierView = 0;
+    }
     if (refresh && current.enabled) Snapshot(record);
 }
 
@@ -1051,7 +1099,18 @@ void Frame(CCSOLScenarioRuntime& runtime)
                 Notify(*player, result == SaveResult::Saved ? "[附魔] 设置已保存并生效。" : "[附魔] 保存失败，已保留旧设置。");
         }
     }
-    if (!current.enabled || original != epoch) return;
+    if (original != epoch) return;
+    if (!current.enabled)
+    {
+        if (g_scenarioMessageOpen) return;
+        const bool present = raid::HasPurifier();
+        if (present || current.purifierTiming)
+        {
+            current.purifierTiming = present;
+            ForEach(PurifierTiming);
+        }
+        return;
+    }
     Bind();
     for (auto& viewer : current.players) viewer.remoteRays = 0;
     if (current.bound) fx::Frame();
@@ -1105,11 +1164,13 @@ void Death(CBasePlayer& player)
 }
 void PackEntity(const edict_s& ent, entity_state_s& state)
 {
-    if (!current.bound || !current.enabled || !(ent.v.flags & FL_MONSTER) || ent.free || !ent.pvPrivateData) return;
+    if (!current.runtime || current.closing || !(ent.v.flags & FL_MONSTER) || ent.free || !ent.pvPrivateData) return;
+    const bool effects = current.bound && current.enabled;
+    if (!effects && !raid::HasShield()) return;
     auto* monster = dynamic_cast<CCSOLScenarioMonster*>(static_cast<CBaseEntity*>(ent.pvPrivateData));
     if (!monster || monster->Pool() != &current.runtime->session->Monsters() ||
         !monster->Pool()->EntityAccessAllowed() || !monster->Pool()->Borrowed(*monster)) return;
-    fx::Pack(*monster, state);
+    if (effects) fx::Pack(*monster, state);
     raid::Aura(*monster, state);
 }
 }

@@ -311,9 +311,11 @@ private:
     }
     csol::raid::Shell shell_;
     csol::raid::Shell::Change pendingShell_{};
-    bool prone_{};
+    bool prone_{}, boosted_{};
+    void SyncBoost(CCSOLScenarioMonster& monster, float now);
     void BeforeHit(CCSOLScenarioMonster& monster, float now) override
     {
+        SyncBoost(monster, now);
         if (!prone_) Heal(monster,now);
     }
 
@@ -1684,6 +1686,29 @@ void ReptileBehavior::Move(CSOLMonsterSpawnCall& call, const CCSOLScenarioNaviga
     path_.Reset();
 }
 
+void ReptileBehavior::SyncBoost(CCSOLScenarioMonster& monster, float now)
+{
+    const bool enabled = csol::raid::SpecialBoost();
+    if (enabled == boosted_) return;
+    boosted_ = enabled;
+    pendingShell_ = {};
+    if (enabled)
+    {
+        shell_.ResumeAt(monster.pev->health, monster.pev->max_health);
+        return;
+    }
+    shell_ = {};
+    monster.pev->renderfx = kRenderFxNone;
+    monster.pev->renderamt = 0;
+    if (!prone_) return;
+    // A disabled knockdown cannot leave the live monster in its death clip.
+    prone_ = false;
+    regen_.Pause(now);
+    Animate(monster, Idle, now);
+    recovery_.Placed(monster.pev->origin);
+    nextRoute_ = nextTarget_ = sample_ = now;
+}
+
 void ReptileBehavior::Counter(CCSOLScenarioMonster& monster,CBasePlayer*,float& amount,float now,
                               csol::raid::Type type,bool direct,bool,bool heavy)
 {
@@ -1781,7 +1806,8 @@ void ReptileBehavior::Think(CCSOLScenarioMonster& monster)
         return;
     }
     if (pose_ == Death && now >= removeAt_) { monster.Pool()->Free(monster); return; }
-    if (!ShellTick(call,monster,now) || !Advance(call, now)) return;
+    if (pose_ != Death) SyncBoost(monster, now);
+    if ((boosted_ && !ShellTick(call,monster,now)) || !Advance(call, now)) return;
     if (pose_ != Death && Heal(monster,now))
     {
         EMIT_SOUND_DYN(monster.edict(), CHAN_ITEM, BreathSound, .5f, ATTN_NORM, 0, 80);

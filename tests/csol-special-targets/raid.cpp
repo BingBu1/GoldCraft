@@ -25,6 +25,19 @@ void Check(bool pass, int line)
 
 void Adaptation()
 {
+    for (int remaining = 1; remaining <= 10000; ++remaining)
+    {
+        Shell resumed;
+        resumed.armored = true;
+        resumed.vulnerableUntil = 100;
+        resumed.damage[1] = 800;
+        resumed.ResumeAt(float(remaining), 10000);
+        CHECK(!resumed.armored && !resumed.Down(1) && !resumed.damage[1]);
+        CHECK(resumed.Floor(10000) < remaining && resumed.Floor(10000) + 2500 >= remaining);
+        float shot = 1;
+        resumed.Apply(shot, float(remaining), 10000, 1, Type::Shot, true, false);
+        CHECK(shot == 1);
+    }
     Shell shell;
     using Change = Shell::Change;
     float hp = 10000.f;
@@ -200,13 +213,30 @@ void Contracts()
     cache.Apply(self);
     e::Packet rate{e::Kind::Hud};
     rate.player = 1;
-    rate.hud = {0, 0, 0, 28, .75f, 1.f};
+    rate.hud = {0, 0, 0, 28, PurifierInterval, 1.f};
     cache.Apply(rate);
     CHECK(!cache.Equipped() && cache.players[1].hud.shotTime == .75f);
     self.viewmodel = 0;
     cache.Apply(self);
     cache.Apply(rate);
     CHECK(cache.players[1].hud.shotTime == 1.f && cache.armed == 0);
+    const auto receive = [&](const e::Packet& input)
+    {
+        e::Packet packet{};
+        CHECK(e::Decode(e::Encode(input).Data(), packet));
+        cache.Apply(packet);
+    };
+    receive(start);
+    self.viewmodel = 13;
+    receive(self);
+    receive(rate);
+    CHECK(cache.enabled && !cache.glint && !cache.Equipped() && !cache.armed);
+    CHECK(cache.players[1].hud.shotTime == .75f && cache.players[1].hud.weapon == 28);
+    CHECK(cache.players[2].hud.shotTime == 1.f);
+    receive(e::Packet{e::Kind::Reset});
+    CHECK(!cache.enabled && cache.players[1].hud.shotTime == 1.f && !cache.players[1].detailed);
+    receive(rate);
+    CHECK(cache.players[1].hud.shotTime == 1.f && !cache.armed);
 }
 }
 

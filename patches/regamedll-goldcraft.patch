@@ -1556,7 +1556,7 @@ index daee11d..9e86b18 100644
 -	state->iuser4 = ent->v.iuser4;
 +	state->iuser4 = ent->v.iuser4 | (player ? CSOL_LanternPlayerState(*ent, state->weaponmodel) : 0);
 +	if (!player) CSOL_PackScenarioDropMarker(*ent, *host, *state);
-+	if (!player && (ent->v.flags & FL_MONSTER) && csol::scenario::enchant::Enabled())
++	if (!player && (ent->v.flags & FL_MONSTER))
 +		csol::scenario::enchant::PackEntity(*ent, *state);
 +	state->fuser4 = CSOL_PackBodyStain(*ent, static_cast<unsigned>(e), player != 0, ent == host, host);
 +	if (player)

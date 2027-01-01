@@ -595,7 +595,7 @@ BOOL Combat::TakeDamage(CCSOLScenarioMonster& monster, entvars_t* source, entvar
     if (!hit.Current()) return FALSE;
     amount = raid::Damage(monster,player,amount,gun);
     if (!std::isfinite(amount) || amount <= 0) return FALSE;
-    if (raid::Enabled())
+    if (raid::SpecialBoost())
     {
         const bool heavy = (blade && amount >= 35.f) ||
             (blast && amount >= 25.f && dynamic_cast<CGrenade*>(hit.Inflictor()));

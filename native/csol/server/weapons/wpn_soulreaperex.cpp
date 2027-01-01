@@ -715,7 +715,7 @@ void CSoulReaperEX::Input(bool left, bool right, bool reload)
     const auto step = v.Input(left, right, reload);
     // This weapon bypasses CBasePlayerWeapon::ItemPostFrame. Only its
     // ordinary shot uses the gun interval, never the energy attacks.
-    if (step.action == Action::Shoot && csol::scenario::enchant::Enabled())
+    if (step.action == Action::Shoot)
     {
         using namespace csol::scenario::enchant;
         v.primary = v.secondary = s::Cycle * CombinedTime(1.f, fx::Status(*m_pPlayer, *this).shotTime);

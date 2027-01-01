@@ -215,6 +215,30 @@ void Negative()
 void Writer()
 {
     Init(); Negative();
+    constexpr auto boost = custom::Feature::SpecialBoost;
+    constexpr auto devices = custom::Feature::RaidDevices;
+    const auto autoSpawn = CSOL_CustomFeatureEnabled(custom::Feature::SpecialInfected);
+    Check(CSOL_CustomFeatureEnabled(boost) && CSOL_CustomFeatureEnabled(devices),
+        "both raid options start enabled independently of automatic spawning");
+    for (auto feature : {boost, devices})
+    {
+        csol::GameplaySetting field;
+        const auto version = Status().revision;
+        const int id = static_cast<int>(feature);
+        Require(service->Read(id, field) && field.available && !field.nextMap && field.value == 1 &&
+            field.type == csol::GameplayValueType::Boolean, "live raid control is an available boolean");
+        Require(service->Edit(1, 71, version, id, 0) == csol::GameplayEditResult::Queued,
+            "administrator can persist a raid switch");
+        Wait(version, true);
+        Check(!Disk()->Enabled(feature) && !CSOL_CustomFeatureEnabled(feature) &&
+            CSOL_CustomFeatureEnabled(devices) == (feature == boost) &&
+            CSOL_CustomFeatureEnabled(custom::Feature::SpecialInfected) == autoSpawn,
+            "saving one option preserves the other option and director");
+    }
+    Set("csol_custom_special_boost", "1");
+    Check(CSOL_CustomFeatureEnabled(boost) && !CSOL_CustomFeatureEnabled(devices) && !Disk()->Enabled(boost),
+        "temporary special boost does not enable devices or change disk");
+    Set("csol_custom_special_boost", "0");
     Check(CSOL_ReadAmmoRefillPrice() == 2000, "ammo offer is enabled at its default price");
     Set("csol_custom_ammo_refill_price", "2500");
     Check(CSOL_ReadAmmoRefillPrice() == 2500, "valid live ammo price is applied immediately");
@@ -440,6 +464,10 @@ void Writer()
 void Reader()
 {
     Init();
+    Check(!CSOL_CustomFeatureEnabled(custom::Feature::SpecialBoost) &&
+        !CSOL_CustomFeatureEnabled(custom::Feature::RaidDevices) &&
+        !Disk()->Enabled(custom::Feature::SpecialBoost) && !Disk()->Enabled(custom::Feature::RaidDevices),
+        "fresh service restores both raid switches from the same gameplay document");
     Check(!CSOL_CustomSettings()->Enabled(custom::Feature::Kick) && !CSOL_CustomFeatureEnabled(custom::Feature::Kick) && !policies.back(),
         "independent second process initializes policy from persisted off value");
     Check(CSOL_CustomSettings()->Integer(custom::Setting::MiddaySeconds) == 240 &&

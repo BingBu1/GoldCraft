@@ -778,6 +778,12 @@ float LethalDamage(CBasePlayer& p,float amount,bool swallowed)
 }
 Hud Status(CBasePlayer& p,const CBasePlayerWeapon& weapon)
 {
+    if (!Enabled())
+    {
+        Hud timing{};
+        if (raid::Purifies(p,weapon)) timing.shotTime=raid::PurifierInterval;
+        return timing;
+    }
     const auto src=sdk::Capture(p,&weapon);
     auto value=src.slot?battle::Presentation(src,sdk::Describe(p,src.actor)):Hud{};
     value.shotTime*=raid::Interval(p,weapon);
