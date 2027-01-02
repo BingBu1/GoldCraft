@@ -1,6 +1,13 @@
 {
   "format": 1,
   "files": [
+    "tools/source_models/bundle.py",
+    "tools/source_models/prepare.py",
+    "tools/source_models/rig.py",
+    "tools/source_models/source1.py",
+    "tools/source_models/source2.py",
+    "tools/source_models/studio.py",
+    "docs/source-models.md",
     "native/csol/character_compact.hpp",
     "tests/character-compact/check.cpp",
     "tools/fastdl/character_cache.cpp",

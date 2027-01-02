@@ -29,7 +29,9 @@ private:
         FILETIME modified;
         DWORD high,low;
         bool writeable;
+        fs::path overlay;
     };
+    void PrepareSourceModels();
     std::vector<File> files;
     std::vector<fs::path> directories;
     std::unordered_map<std::wstring,std::size_t> byName;

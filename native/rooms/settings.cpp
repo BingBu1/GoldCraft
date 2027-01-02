@@ -300,7 +300,7 @@ void Settings::ResetSlot(unsigned i,bool initial) const {
     unsigned copies=0;
     for (std::size_t n=0;n<files.size();++n) if (!keep[n]) {
         const auto& meta=files[n];
-        const auto src=root/L"cs"/meta.name;
+        const auto src=meta.overlay.empty()?root/L"cs"/meta.name:meta.overlay;
         WIN32_FILE_ATTRIBUTE_DATA current{};
         Check(GetFileAttributesExW(src.c_str(),GetFileExInfoStandard,&current) &&
             current.nFileSizeHigh==meta.high && current.nFileSizeLow==meta.low &&
@@ -311,6 +311,56 @@ void Settings::ResetSlot(unsigned i,bool initial) const {
     }
     std::printf("Slot %u checked in %llu ms, %u copies, %u stale entries archived in %llu ms.\n",
         i+1,examined-start,copies,unsigned(obsolete.size()),Now()-examined);
+}
+void Settings::PrepareSourceModels() {
+    const auto input=root/"SourceModels";
+    if (!fs::exists(input)) return;
+    Check(Directory(input),"invalid SourceModels directory");
+    const auto tools=root/"ModelTools";
+    const auto exe=tools/"python.exe",script=tools/"prepare.py";
+    Check(Directory(tools) && Plain(exe) && Plain(script),"SourceModels requires ModelTools");
+    STARTUPINFOW startup{};
+    startup.cb=sizeof(startup);
+    PROCESS_INFORMATION child{};
+    auto command=L"\""+exe.wstring()+L"\" -I -B -X utf8 \""+script.wstring()+L"\"";
+    Check(CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,
+        nullptr,tools.c_str(),&startup,&child),"could not launch ModelTools");
+    CloseHandle(child.hThread);
+    DWORD code{};
+    const bool ok=WaitForSingleObject(child.hProcess,INFINITE)==WAIT_OBJECT_0 &&
+        GetExitCodeProcess(child.hProcess,&code) && !code;
+    CloseHandle(child.hProcess);
+    Check(ok,"model import failed, see .bingsang-rooms/model-error.txt");
+    const auto cache=storage/"source-models";
+    Check(Directory(cache),"invalid source model cache");
+    const Config active(cache/"active.json");
+    for (auto& entry:active.doc.GetObject()) {
+        std::string slot(entry.name.GetString(),entry.name.GetStringLength());
+        Check(!slot.empty() && slot.size()<=42 && slot.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_")==std::string::npos &&
+            entry.value.IsObject() && entry.value.HasMember("output") && entry.value["output"].IsString(),
+            "invalid model slot");
+        const std::string digest=entry.value["output"].GetString();
+        Check(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==std::string::npos,
+            "invalid source model digest");
+        auto target=fs::path("cstrike")/"models";
+        if (!slot.starts_with("v_") && !slot.starts_with("w_") && !slot.starts_with("p_"))
+            target/=(fs::path("player")/slot);
+        target/=(slot+".mdl");
+        auto found=byName.find(target.native());
+        Check(found!=byName.end(),"missing target model");
+        const auto model=cache/(digest+".mdl");
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        Check(Plain(model) && GetFileAttributesExW(model.c_str(),GetFileExInfoStandard,&info) &&
+            !info.nFileSizeHigh && info.nFileSizeLow>=244 && info.nFileSizeLow<=goldcraft::http::max_file_size,
+            "missing or oversized converted model");
+        auto& file=files[found->second];
+        file.modified=info.ftLastWriteTime;
+        file.low=info.nFileSizeLow;
+        file.high=0;
+        file.overlay=model;
+    }
+    std::printf("Prepared %u imported models. See .bingsang-rooms/source-models/report.txt\n",
+        unsigned(active.doc.MemberCount()));
 }
 void Settings::Prepare() {
     const auto start=Now();
@@ -347,6 +397,7 @@ void Settings::Prepare() {
         return false;
     };
     Walk(base,{},collect);
+    PrepareSourceModels();
     for (unsigned i=0;i<capacity;++i) ResetSlot(i,true);
     std::printf("Prepared %u isolated slots, %u files, %u map selections in %llu ms.\n",capacity,unsigned(files.size()),
         unsigned(std::count_if(grades.begin(),grades.end(),[](Byte g){return g!=0;})),Now()-start);
