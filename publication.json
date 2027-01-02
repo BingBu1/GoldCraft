@@ -16,6 +16,8 @@
     "tools/fastdl/Update-Characters.ps1",
     "docs/character-compact.md",
     "docs/scenario-map-events.md",
+    "docs/scenario-trapgate.md",
+    "tools/rooms/trapgate_update.py",
     "tools/trapgate/encounters.py",
     "tools/trapgate/geometry.py",
     "tools/trapgate/prepare.py",
