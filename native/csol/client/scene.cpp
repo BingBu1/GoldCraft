@@ -75,7 +75,7 @@ cvar_t* colorSettings[6]{};
 GLuint program{},quadVAO{},quadVBO{};
 struct Uniforms { GLint world,projection,bones,uv,color,eye,light,lightColor,ambient,shade,fullbright,masked,environment,environmentAdd,gamma,lighting,flatshade,stainUv; } uniform{};
 GLint contactStainCount{-1}, contactStains{-1};
-GLint enchantParams{-1};
+GLint enchantParams{-1}, sourceBump{-1}, sourceSelfIllum{-1};
 struct State
 {
     Asset* asset{};model_t* model{};int frame=-1,sequence=-1;double time=-1,start{},reviveTime{},action{};
@@ -291,22 +291,60 @@ layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec2 texcoord;
 layout(location=3) in ivec2 bone;
+layout(location=4) in vec4 extra[6];
 uniform vec4 bones[384];uniform mat4 world,projection;uniform vec4 uvTransform;
 out vec3 worldPosition,worldNormal;out vec2 uv;
-void main(){int p=bone.x*3,n=bone.y*3;vec4 v=vec4(position,1);
-worldPosition=vec3(dot(v,bones[p]),dot(v,bones[p+1]),dot(v,bones[p+2]));
-worldNormal=normalize(vec3(dot(normal,bones[n].xyz),dot(normal,bones[n+1].xyz),dot(normal,bones[n+2].xyz)));
+vec3 pointAt(int p, vec4 v) {
+    return vec3(dot(v,bones[p]),dot(v,bones[p+1]),dot(v,bones[p+2]));
+}
+void influence(vec4 a, vec4 b, vec3 primary, vec3 direction) {
+    if(b.w<=0.0)return;
+    int j=int(b.z)*3;
+    worldPosition+=b.w*(pointAt(j,vec4(a.xyz,1))-primary);
+    worldNormal+=b.w*(pointAt(j,vec4(a.w,b.xy,0))-direction);
+}
+void main(){
+    int p=bone.x*3, n=bone.y<0?p:bone.y*3;
+    vec3 primary=pointAt(p,vec4(position,1));
+    vec3 direction=pointAt(n,vec4(normal,0));
+    worldPosition=primary;
+    worldNormal=direction;
+    if(bone.y<0) {
+        influence(extra[0],extra[1],primary,direction);
+        influence(extra[2],extra[3],primary,direction);
+        influence(extra[4],extra[5],primary,direction);
+    }
+    worldNormal=normalize(worldNormal);
 uv=texcoord*uvTransform.xy+uvTransform.zw;gl_Position=projection*world*vec4(worldPosition,1);}
 )";
     const auto fs = std::string("#version 330 core\n") + goldcraft::studio_stain::Shader + goldcraft::studio_enchant::Shader + R"(
 in vec3 worldPosition,worldNormal;in vec2 uv;out vec4 outputColor;
-uniform sampler2D diffuse,stainTexture;uniform samplerCube environmentMap;uniform vec4 color,stainUvTransform;
+uniform bool sourceBump,sourceSelfIllum;
+uniform sampler2D diffuse,stainTexture,sourceNormals;uniform samplerCube environmentMap;
+uniform samplerCube environmentMap;uniform vec4 color,stainUvTransform;
 uniform vec3 eye,light,lightColor;uniform float ambient,shade,environmentAdd;
 uniform vec4 gammaSettings; // display gamma, texture gamma, light gamma, gamma blending
 uniform vec2 lightingSettings; // brightness, lambert
 uniform bool fullbright,masked,environment,flatshade;
 void main(){vec4 tex=texture(diffuse,uv);if(masked && tex.a<0.5)discard;
-vec3 rgb=tex.rgb;if(environment){vec3 r=reflect(worldPosition-eye,normalize(worldNormal));r.z=-r.z;rgb=(rgb+environmentAdd)*texture(environmentMap,r).rgb;}
+vec3 rgb=tex.rgb;
+vec3 surfaceNormal=normalize(worldNormal);
+vec3 reflection=vec3(0);
+if(sourceBump) {
+    vec3 dpdx=dFdx(worldPosition), dpdy=dFdy(worldPosition);
+    vec2 du=dFdx(uv), dv=dFdy(uv);
+    vec3 tx=cross(dpdy,surfaceNormal), ty=cross(surfaceNormal,dpdx);
+    vec3 tangent=tx*du.x + ty*dv.x, bitangent=tx*du.y + ty*dv.y;
+    float scale=inversesqrt(max(max(dot(tangent,tangent),dot(bitangent,bitangent)),1e-12));
+    vec4 map=texture(sourceNormals,uv);
+    vec3 n=map.xyz*2.0-1.0;
+    surfaceNormal=normalize((tangent*n.x + bitangent*n.y)*scale+surfaceNormal*n.z);
+    vec3 v=normalize(eye-worldPosition);
+    float rim=1.0-abs(dot(surfaceNormal,v));
+    float spec=max(dot(reflect(light,surfaceNormal),v),0.0);
+    reflection=lightColor*map.a*(0.14*spec+0.23*rim*rim);
+}
+if(environment){vec3 r=reflect(worldPosition-eye,normalize(worldNormal));r.z=-r.z;rgb=(rgb+environmentAdd)*texture(environmentMap,r).rgb;}
 float enchantCoverage=1.0;
 if(stainUvTransform.x!=0.0){
     vec2 p=uv*stainUvTransform.xy+stainUvTransform.zw;
@@ -320,13 +358,15 @@ if(gcContactCount>0 && !fullbright){
 }
 float exponent=gammaSettings.w>0.5?1.0/gammaSettings.x:1.0;
 rgb=pow(max(rgb,vec3(0)),vec3(gammaSettings.y*exponent));
-if(!fullbright){float cosine=dot(normalize(worldNormal),light);float illumination=ambient+shade;
+if(!fullbright){float cosine=dot(surfaceNormal,light);float illumination=ambient+shade;
 if(flatshade)illumination=ambient+shade*0.8;
 else {cosine=(cosine+lightingSettings.y-1.0)/lightingSettings.y;if(cosine>0.0)illumination-=shade*cosine;}
 float brightness=lightingSettings.x;float threshold=brightness<=0.0?0.125:brightness>1.0?0.05:0.125-brightness*brightness*0.075;
 float lv=pow(clamp(illumination/255.0,0.0,1.0),gammaSettings.z);if(brightness>1.0)lv*=brightness;
 lv=lv>threshold?0.125+(lv-threshold)/(1.0-threshold)*0.875:lv/threshold*0.125;
-rgb*=pow(max(lightColor*lv,vec3(0)),vec3(exponent));}
+vec3 studioLight=max(lightColor*lv,vec3(0));
+if(sourceSelfIllum)studioLight=mix(studioLight,vec3(1),tex.a);
+rgb*=pow(studioLight,vec3(exponent));}
 vec3 modulation=gammaSettings.w>0.5?color.rgb:pow(max(color.rgb,vec3(0)),vec3(gammaSettings.x));
 rgb*=modulation;
 if(gcEnchantParams.w>.001){
@@ -334,7 +374,7 @@ if(gcEnchantParams.w>.001){
     if(gammaSettings.w<=0.5)glow=pow(glow,vec3(gammaSettings.x));
     rgb=BlendStudioEnchant(rgb,glow);
 }
-outputColor=vec4(rgb,tex.a*color.a);}
+outputColor=vec4(rgb+reflection,tex.a*color.a);}
 )";
     const auto vertex=Compile(GL_VERTEX_SHADER,vs);GLuint fragment{};
     try {fragment=Compile(GL_FRAGMENT_SHADER,fs.c_str());}catch(...){glDeleteShader(vertex);throw;}
@@ -345,6 +385,9 @@ outputColor=vec4(rgb,tex.a*color.a);}
     contactStainCount=location("gcContactCount");contactStains=location("gcContactStains");
     glUseProgram(program);glUniform1i(location("diffuse"),0);glUniform1i(location("environmentMap"),1);
     glUniform1i(location("stainTexture"),MetaRendererStudioStainTextureUnit);
+    sourceBump=location("sourceBump");
+    sourceSelfIllum=location("sourceSelfIllum");
+    glUniform1i(location("sourceNormals"),4);
     enchantParams=location("gcEnchant[0]");
     glUniform1i(location("studioEnchantTex"),MetaRendererStudioEnchantTextureUnit);
     glGenVertexArrays(1,&quadVAO);glGenBuffers(1,&quadVBO);glBindVertexArray(quadVAO);glBindBuffer(GL_ARRAY_BUFFER,quadVBO);glBufferData(GL_ARRAY_BUFFER,6*sizeof(Vertex),nullptr,GL_STREAM_DRAW);
@@ -645,6 +688,74 @@ struct WorldSubmission
     }
 };
 
+Bones::value_type ViewPose(const SourceView::Sample& a, const SourceView::Sample& b, float t)
+{
+    float dot = 0;
+    for (int i = 0; i < 4; ++i) dot += a.rotation[i] * b.rotation[i];
+    const float weight = dot < 0 ? -t : t;
+    std::array<float,4> q;
+    float length = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+        q[i] = (1-t)*a.rotation[i] + weight*b.rotation[i];
+        length += q[i]*q[i];
+    }
+    const auto [x,y,z,w] = q;
+    const float s = 2.f/length;
+    Bones::value_type local{{
+        {1-s*(y*y+z*z), s*(x*y-z*w), s*(x*z+y*w)},
+        {s*(x*y+z*w), 1-s*(x*x+z*z), s*(y*z-x*w)},
+        {s*(x*z-y*w), s*(y*z+x*w), 1-s*(x*x+y*y)}
+    }};
+    for (int i = 0; i < 3; ++i) local[i][3] = a.position[i] + t*(b.position[i]-a.position[i]);
+    return local;
+}
+
+void UploadView(const SourceView& rig, const State& state)
+{
+    const auto& idle = rig.sequences[rig.idle];
+    const auto& action = unsigned(state.sequence) < rig.sequences.size() ? rig.sequences[state.sequence] : idle;
+    double seconds = std::isfinite(state.action) ? state.action : 0;
+    const auto* clip = &action;
+    if (action.keys.empty() || seconds * action.fps > action.frames-1)
+    {
+        if (!action.keys.empty()) seconds -= (action.frames-1) / double(action.fps);
+        clip = &idle;
+    }
+    const auto count = rig.parents.size();
+    const double sample = std::fmod(seconds * clip->fps, double(std::max(1,clip->frames-1)));
+    const int frame = int(sample);
+    const float t = float(sample-frame);
+    const auto* first = clip->keys.data() + frame*count;
+    const auto* second = clip->frames > 1 ? first + count : first;
+    Bones palette;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const auto local = ViewPose(first[i],second[i],t);
+        auto& matrix = palette[i];
+        const int parent = rig.parents[i];
+        if (parent < 0)
+        {
+            matrix = local;
+            continue;
+        }
+        for (int row = 0; row < 3; ++row)
+        {
+            const auto& p = palette[parent][row];
+            for (int axis = 0; axis < 4; ++axis)
+                matrix[row][axis] = p[0]*local[0][axis] + p[1]*local[1][axis] + p[2]*local[2][axis];
+            matrix[row][3] += p[3];
+        }
+    }
+    glUniform4fv(uniform.bones,GLsizei(count*3),palette[0][0].data());
+    // Source view space is X forward, Y left, Z up. The view FOV is specified at 4:3.
+    const float aspect = float(std::max(1,view.viewport[2])) / float(std::max(1,view.viewport[3]));
+    const float camera[]{0,0,-1,0, -1,0,0,0, 0,1,0,0, 0,0,0,1};
+    const float projection[]{rig.focal/aspect,0,0,0, 0,rig.focal,0,0, 0,0,-1,-1, 0,0,-2,0};
+    glUniformMatrix4fv(uniform.world,1,GL_FALSE,camera);
+    glUniformMatrix4fv(uniform.projection,1,GL_FALSE,projection);
+}
+
 void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubmission* submission)
 {
     const auto& h=asset.Header();
@@ -661,6 +772,43 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubm
     const auto contactCount = ProjectMonsterStains(surfaceEntity, ent->model,
         reinterpret_cast<const float (*)[3][4]>(state.bones.data()), h.numbones, contacts);
     bool drawContacts = false;
+    struct NormalBinding
+    {
+        GLint texture{}, sampler{};
+        bool saved{}, selfIllum{};
+        void Apply(const Material& material)
+        {
+            const bool emit = (material.sourceFlags & 32) != 0;
+            if (selfIllum != emit)
+            {
+                glUniform1i(sourceSelfIllum, emit);
+                selfIllum = emit;
+            }
+            const GLuint normal = material.normalMap;
+            if (!normal && !saved) return;
+            glActiveTexture(GL_TEXTURE4);
+            if (!saved)
+            {
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+                glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
+                if (sampler) glBindSampler(4, 0);
+                saved = true;
+            }
+            glBindTexture(GL_TEXTURE_2D, normal);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(sourceBump, normal != 0);
+        }
+        ~NormalBinding()
+        {
+            if (selfIllum) glUniform1i(sourceSelfIllum, 0);
+            if (!saved) return;
+            glActiveTexture(GL_TEXTURE4);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            if (sampler) glBindSampler(4, sampler);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(sourceBump, 0);
+        }
+    } normals;
     struct StainBinding
     {
         GLuint texture{};
@@ -708,9 +856,18 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubm
             Camera();
             if (world) ++worldStats.cameras;
         }
-        glUniform4fv(uniform.bones,h.numbones*3,reinterpret_cast<const float*>(state.bones.data()));
+        if (viewModel && asset.sourceView) UploadView(*asset.sourceView, state);
+        else glUniform4fv(uniform.bones,h.numbones*3,reinterpret_cast<const float*>(state.bones.data()));
         if (contactCount) glUniform4fv(contactStains, contactCount * 2, contacts[0].point);
-        glUniform3fv(uniform.light,1,state.lightDirection.data());
+        if (viewModel && asset.sourceView)
+        {
+            auto component = [&](const float* axis) {
+                return axis[0]*state.lightDirection[0] + axis[1]*state.lightDirection[1] + axis[2]*state.lightDirection[2];
+            };
+            glUniform3f(uniform.eye,0,0,0);
+            glUniform3f(uniform.light,component(view.forward),-component(view.right),component(view.up));
+        }
+        else glUniform3fv(uniform.light,1,state.lightDirection.data());
         glUniform3fv(uniform.lightColor,1,state.lightColor.data());
         glUniform1f(uniform.ambient,float(state.ambient));
         glUniform1f(uniform.shade,float(state.shade));
@@ -751,8 +908,8 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubm
         if(batch.group<state.body.Groups.size() && state.body.Groups[batch.group].Body>=0)body=state.body.Groups[batch.group].Body;
         int selected=(std::max(0,body)/group.base)%group.nummodels;
         if(viewModel)selected=CharacterHandSubmodel(asset,batch.group,selected,ent->curstate.body);
-        if(batch.submodel!=selected)continue;
-        const int index=skins[skin*h.numskinref+batch.skinref];const auto& m=asset.materials[index];
+        if(!asset.sourceView && batch.submodel!=selected)continue;
+        const int index=asset.TextureIndex(batch,skins.subspan(skin*h.numskinref,h.numskinref));const auto& m=asset.materials[index];
         auto scroll=state.body.Scroll(batch.group);
         const bool transparent=(m.flags&0x20) || (m.special && m.blend!=Blend::Opaque) || m.fade>=0 || m.commonAlpha || m.commonAdd;
         if(transparent!=(pass==1) || (bodyAlpha && materialAlpha==0))continue;
@@ -763,11 +920,22 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubm
         if(m.fade>=0 && state.results[m.fade].Active)state.fades[m.fade].Observe(state.results[m.fade].MarkCompleted);
         if(materialAlpha<=0)continue;
         GLuint texture=m.texture;float width=float(m.width),height=float(m.height);
+        if (!m.sourceFrames.empty() && std::isfinite(state.time))
+        {
+            const double frame = std::max(0.,state.time)*m.sourceRate;
+            texture = m.sourceFrames[size_t(std::fmod(frame,double(m.sourceFrames.size())))];
+        }
+        if (m.sourceFlags)
+        {
+            draw.fullbright = (m.sourceFlags & 1) != 0;
+            for (size_t i = 0; i < 3; ++i) draw.color[i] *= m.sourceTint[i];
+            if (m.sourceFlags & 8) draw.cull = false;
+        }
         texture=SpriteTexture(asset,m,state,ent->curstate.sequence,texture);
         if(viewModel)ApplyHand(m,texture,width,height,scroll.data());
         if (!uploaded) upload();
         const auto* right = viewModel ? engine.pfnGetCvarPointer("cl_righthand") : nullptr;
-        const bool culls = draw.cull && !(right && right->value > 0);
+        const bool culls = !asset.sourceView && draw.cull && !(right && right->value > 0);
         const bool writesDepth = draw.depth && (!postFrame || onlyPass == 0);
         if (submission)
             submission->MaterialState(asset.vao,texture,m,draw,writesDepth,culls,
@@ -805,6 +973,7 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubm
             enchantBinding.Apply(solid ? enchant : nullptr);
             RecordEnchantMaterial(solid, m.enchantArm);
         }
+        if (asset.sourceView || !asset.sourceMesh.empty()) normals.Apply(m);
         if (world) ++worldStats.meshes;
         glDrawElements(GL_TRIANGLES,batch.count,GL_UNSIGNED_INT,(void*)(size_t(batch.offset)*4));
     }

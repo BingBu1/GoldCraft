@@ -25,6 +25,7 @@ class Model:
     parents: list[int]
     origins: np.ndarray
     surfaces: list[Surface]
+    raw: tuple[bytes, bytes, bytes] | None = None
 
 
 def relative(value):
@@ -32,6 +33,51 @@ def relative(value):
     if not name or ":" in name or any(part in ("", ".", "..") for part in name.split("/")):
         raise ValueError(f"Invalid resource name {value!r}")
     return name.lower()
+
+
+def vtf_layout(data):
+    """Verify the 2D DXT mip chain before publishing it to the renderer."""
+    if len(data) < 80 or data[:4] != b"VTF\0":
+        raise ValueError("Truncated VTF header")
+    major, minor, header, width, height, flags, frames = struct.unpack_from("<IIIHHIH", data, 4)
+    fmt, levels, low_format, low_w, low_h, depth = struct.unpack_from("<IBIBBH", data, 52)
+    if major != 7 or minor < 2 or flags & 0x4000 or depth != 1 or fmt not in (13, 14, 15):
+        return None
+    if (not 80 <= header <= len(data) or not 1 <= frames <= 512 or
+            not 1 <= levels <= max(width, height).bit_length() or
+            not 0 < width <= 8192 or not 0 < height <= 8192 or width*height > 16777216):
+        raise ValueError("Invalid VTF dimensions or frames")
+    offset = header
+    if minor == 2:
+        if low_w and low_h:
+            if low_format != 13:
+                raise ValueError("Unsupported VTF thumbnail")
+            offset += ((low_w+3)//4)*((low_h+3)//4)*8
+    else:
+        count = struct.unpack_from("<I", data, 68)[0]
+        if count > 32 or header < 80 + 8*count:
+            raise ValueError("Invalid VTF resource directory")
+        resources = dict(struct.iter_unpack("<II", data[80:80 + 8*count]))
+        offset = resources.get(0x30, 0)
+    size = 0
+    for level in range(levels):
+        w, h = max(1, width >> level), max(1, height >> level)
+        size += ((w+3)//4)*((h+3)//4)*(8 if fmt == 13 else 16)
+    if offset < header or offset + frames*size > len(data) or len(data) > 128 << 20:
+        raise ValueError("Invalid VTF pixel span")
+    return frames
+
+
+def material_settings(text, values):
+    flags = int(text.lstrip().lstrip('"').lower().startswith("unlitgeneric"))
+    for bit, key in enumerate(("$translucent", "$additive", "$nocull", "$alphatest", "$selfillum"), 1):
+        if values.get(key) == "1":
+            flags |= 1 << bit
+    rate = float(values.get("animatedtextureframerate", 0))
+    color = tuple(map(float, values.get("$color2", "1 1 1").strip("[] ").split()))
+    if len(color) != 3 or not all(0 <= x <= 16 for x in color) or not 0 <= rate <= 480:
+        raise ValueError("Invalid material tint or animation rate")
+    return flags, rate, color
 
 
 class Files:
@@ -68,7 +114,7 @@ class Files:
         for _ in range(8):
             text = re.sub(r"//[^\r\n]*", "", material.decode("latin1"))
             values = {k.lower(): a or b for k, a, b in re.findall(
-                r'(?im)^\s*"?(\$basetexture|\$iris|include)"?\s+(?:"([^"]+)"|([^\s}]+))', text)}
+                r'(?im)^\s*"?(\$\w+|animatedtextureframerate|include)"?\s+(?:"([^"]+)"|([^\s}]+))', text)}
             base = values.get("$basetexture") or values.get("$iris")
             if base:
                 texture = relative(base).removesuffix(".vtf")
@@ -78,7 +124,22 @@ class Files:
                 pixels, width, height, floating = load_vtf_texture(data)
                 if floating:
                     raise ValueError(f"HDR material requires an LDR diffuse map {texture}")
-                return Image.frombytes("RGBA", (width, height), bytes(pixels)).convert("RGB")
+                image = Image.frombytes("RGBA", (width, height), bytes(pixels)).convert("RGB")
+                image.info["source"] = material_settings(text, values)
+                frames = vtf_layout(data)
+                if frames:
+                    image.info["vtf"] = data
+                elif struct.unpack_from("<H", data, 24)[0] > 1:
+                    raise ValueError(f"Unsupported animated texture {texture}")
+                if values.get("$bumpmap"):
+                    normal = relative(values["$bumpmap"]).removesuffix(".vtf")
+                    try:
+                        bump = self.get(f"materials/{normal}.vtf")
+                    except FileNotFoundError:
+                        return image
+                    if vtf_layout(bump) == 1:
+                        image.info["bump"] = bump
+                return image
             if "include" not in values:
                 break
             material = self.get(values["include"])
@@ -134,4 +195,4 @@ def source1(folder, path, diffuse=None):
                                     data["weight"], local.reshape(-1, 3), images[mat]))
     origins = [-bone.pose_to_bone[:3] @ bone.pose_to_bone[3] for bone in model.bones]
     return Model([bone.name for bone in model.bones], [bone.parent_id for bone in model.bones],
-                 np.array(origins), surfaces)
+                 np.array(origins), surfaces, (mdl, vvd, vtx))

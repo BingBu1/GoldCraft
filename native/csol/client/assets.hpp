@@ -20,15 +20,33 @@ template<class T> std::span<const T> Range(const std::vector<std::byte>& data, i
 template<size_t N> std::string Name(const char (&text)[N]) { return {text,strnlen(text,N)}; }
 struct Material : MaterialPolicy
 {
-    GLuint texture{}, environment{};
+    GLuint texture{}, environment{}, normalMap{};
     int width{},height{},flags{},hand=-1,originalHeight{},sprite=-1,fade=-1;
     float environmentAdd{};
     unsigned stainArm{};
+    unsigned sourceFlags{};
+    float sourceRate{};
+    std::span<const GLuint> sourceFrames;
+    std::array<float,3> sourceTint{1,1,1};
     bool enchantArm{}, enchantEffect{};
     bool externalTexture{};
 };
 struct Vertex { float position[3],normal[3],uv[2]; int bone,normalBone; };
 struct Batch { unsigned offset{},count{}; int group{},submodel{},skinref{}; };
+struct SourceView
+{
+    struct Sample { float position[3], rotation[4]; };
+    struct Clip
+    {
+        int frames{};
+        float fps{};
+        std::vector<Sample> keys;
+    };
+    std::vector<int> parents;
+    std::vector<Clip> sequences;
+    int idle{};
+    float focal{};
+};
 struct Asset
 {
     std::string name;
@@ -49,7 +67,13 @@ struct Asset
     bool handAdaptationChecked{};
     int adaptedMeshes{},adaptedBones{};
     std::unique_ptr<Asset> adaptedHands;
-    GLuint vao{},vbo{},ibo{};
+    GLuint vao{},vbo{},ibo{},blendVbo{};
+    std::vector<std::byte> sourceMesh;
+    std::unique_ptr<SourceView> sourceView;
+    int TextureIndex(const Batch& mesh, std::span<const int16_t> textures) const
+    {
+        return sourceView ? mesh.skinref : textures[mesh.skinref];
+    }
     ~Asset();
     const studiohdr_t& Header() const { return Range<studiohdr_t>(bytes,0)[0]; }
     template<class T> auto Data(int offset,int count=1) const { return Range<T>(bytes,offset,count); }

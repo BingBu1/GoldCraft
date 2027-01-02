@@ -7,6 +7,7 @@ from PIL import Image
 
 from cryoffear_studio import Studio
 from rig import character, skeleton, weapon
+from draw import render_data, surface_data
 
 
 def chunks(triangles):
@@ -64,7 +65,9 @@ def convert(template, source, slot, options):
     refs = s.i(192) if keep else 0
     parts = []
     local_points = []
-    for i, (mesh, positions, normals, bones) in enumerate(fitted):
+    surfaces = []
+    for i, binding in enumerate(fitted):
+        mesh, positions, normals, bones = binding[:4]
         width, height, pixels = indexed(mesh.image)
         textures.append((f"source_{i}.bmp", 0, width, height, pixels))
         matrices = poses[bones, :3, :3]
@@ -77,8 +80,10 @@ def convert(template, source, slot, options):
             raise ValueError("Invalid geometry or UV coordinates")
         faces = mesh.triangles
         a, b, c = positions[faces].transpose(1, 0, 2)
-        if np.sum(np.cross(b-a, c-a) * normals[faces[:, 0]]) > 0:
+        flip = np.sum(np.cross(b-a, c-a) * normals[faces[:, 0]]) > 0
+        if flip:
             faces = faces[:, ::-1]
+        surfaces.append(surface_data(source, binding, poses, faces, flip))
         for used, ids in chunks(faces):
             record = add(bytes(112))
             parts.append(struct.pack("<64siii", f"import{len(parts)}".encode(), 1, 1, record))
@@ -112,7 +117,10 @@ def convert(template, source, slot, options):
         put(table + i*80, "64s4i", name.encode("latin1"), flags, width, height, add(pixels))
     put(72, "i", len(out))
     result = Studio(out, opaque_controllers=True)
-    return result.data
+    extra = render_data(body, len(s.bodyparts), refs, surfaces)
+    if len(result.data) + len(extra) > 64 * 1024 * 1024:
+        raise ValueError("Source model exceeds the HTTP file limit")
+    return result.data + extra
 
 
 def fit_hitboxes(template, local_points, put):

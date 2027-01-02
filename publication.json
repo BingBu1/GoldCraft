@@ -2,6 +2,8 @@
   "format": 1,
   "files": [
     "tools/source_models/bundle.py",
+    "tools/source_models/draw.py",
+    "tools/source_models/viewmodel.py",
     "tools/source_models/prepare.py",
     "tools/source_models/rig.py",
     "tools/source_models/source1.py",
@@ -1052,6 +1054,7 @@
     "native/csol/character_skill_protocol.hpp",
     "native/csol/character_skill_resources.hpp",
     "native/csol/client/assets.cpp",
+    "native/csol/client/source_mesh.hpp",
     "native/csol/client/assets.hpp",
     "native/csol/client/buy_menu.cpp",
     "native/csol/client/buy_menu.hpp",

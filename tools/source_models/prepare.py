@@ -43,25 +43,40 @@ def inputs(folder):
     return files
 
 
+def discover_model(folder, files):
+    candidates = {name.lower() for name in files if name.lower().endswith((".mdl", ".vmdl_c"))}
+    if not candidates:
+        from source1 import Files
+        for package in Files(folder).packages:
+            candidates.update(name for name, _ in package.glob("*.mdl"))
+    if len(candidates) == 1:
+        return candidates.pop()
+    prefix = folder.name[:2]
+    if prefix in ("v_", "w_", "p_"):
+        choices = [name for name in candidates if Path(name).name.startswith(prefix)]
+        if len(choices) == 1:
+            return choices[0]
+    raise ValueError("Set source in model.json to select one model")
+
+
 def build(folder, template, files, cache):
     from source1 import relative, source1
     from source2 import source2
     from studio import convert
     settings = folder / "model.json"
     options = json.loads(settings.read_text("utf-8-sig")) if settings.exists() else {}
-    candidates = [name for name in files if name.lower().endswith((".mdl", ".vmdl_c"))]
-    source = options.get("source")
-    if not source:
-        if len(candidates) != 1:
-            raise ValueError("Set source in model.json when using VPK or multiple models")
-        source = candidates[0]
-    source = relative(source)
+    source = relative(options.get("source") or discover_model(folder, files))
     if source.endswith(".vmdl_c"):
         model = source2(folder, source, options, HERE / "vrf/Source2Viewer-CLI.exe", cache)
     elif source.endswith(".mdl"):
         model = source1(folder, source, options.get("diffuse"))
     else:
         raise ValueError("Expected .mdl or .vmdl_c")
+    if "view" in options:
+        if not folder.name.startswith("v_"):
+            raise ValueError("Native view requires a first-person slot")
+        from viewmodel import native_view
+        return native_view(template.read_bytes(), model, folder, options["view"])
     return convert(template.read_bytes(), model, folder.name, options)
 
 

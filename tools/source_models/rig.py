@@ -108,7 +108,7 @@ def character(model, template, poses):
         pos += np.einsum("ij,ijk->ik", weights, offsets[joints])
         normals = np.einsum("ijk,ik->ij", linear, surface.normal)
         bones = bound[joints[np.arange(len(joints)), weights.argmax(axis=1)]]
-        yield surface, pos, normals, bones
+        yield surface, pos, normals, bones, bound[joints], weights, None
 
 
 def geometry(body, poses):
@@ -144,6 +144,17 @@ def weapon(model, template, poses, body, options):
     scale = np.ptp(old, axis=0).max() / np.ptp(new, axis=0).max()
     center = (old.max(axis=0) + old.min(axis=0)) * .5
     offset = center - rotation @ ((new.max(axis=0) + new.min(axis=0)) * (.5 * scale))
+    if "mount" in options:
+        mount = np.asarray(options["mount"], dtype=float)
+        if mount.shape != (3, 4) or not np.isfinite(mount).all() or np.linalg.det(mount[:, :3]) <= 0:
+            raise ValueError("Expected a positive 3x4 mount in the target bone's local space")
+        if np.unique(bones).size != 1:
+            raise ValueError("A local mount requires a rigid target body")
+        world = poses[bones[0], :3]
+        rotation = world[:, :3] @ mount[:, :3]
+        offset = world[:, :3] @ mount[:, 3] + world[:, 3]
+        scale = 1.0
+    transform = np.column_stack((rotation * scale, offset))
     for surface in model.surfaces:
         pos = surface.position @ rotation.T * scale + offset
         # Preserve rigid parts (e.g. magazine) using nearest target vertices.
@@ -158,4 +169,5 @@ def weapon(model, template, poses, body, options):
             for source in np.unique(dominant):
                 mask = dominant == source
                 mapping[mask] = np.bincount(mapping[mask]).argmax()
-        yield surface, pos, surface.normal @ rotation.T, mapping
+        normals = surface.normal @ np.linalg.inv(rotation)
+        yield surface, pos, normals, mapping, mapping[:, None], np.ones((len(pos), 1)), transform

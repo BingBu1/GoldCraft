@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime.hpp"
 #include "resource_refresh.hpp"
+#include "source_mesh.hpp"
 #include "gl_state.hpp"
 #include "sequence_guard.hpp"
 #include "model_crc.hpp"
@@ -90,6 +91,7 @@ void __cdecl LoadStudio(model_t* model,void* bytes,const void* caller=nullptr,co
         const auto* source=reinterpret_cast<const studiohdr_t*>(owned.data());
         if(source->id!=0x54534449 || source->version!=10 || source->length<sizeof(studiohdr_t) ||
             std::size_t(source->length)>owned.size())throw std::runtime_error("unsupported or truncated studio model");
+        const bool sourceMesh = source_mesh::Tagged(std::span<const std::byte>(owned).subspan(source->length));
         owned.resize(source->length);
         // This marker only routes SEQ discovery. SequenceLoadScope fully checks
         // the final owned bytes before publishing an owner or calling the engine.
@@ -113,6 +115,18 @@ void __cdecl LoadStudio(model_t* model,void* bytes,const void* caller=nullptr,co
         SequenceLoadScope sequenceLoad(model,owned,requireTagged);
         loadStudio(model,owned.data());
         sequenceLoad.Complete();
+        if (sourceMesh && owner && EnsureGraphics())
+        {
+            try
+            {
+                GLState save;
+                GetAsset(model);
+            }
+            catch (const std::exception& error)
+            {
+                engine.Con_Printf("CSOLSupport: Source mesh %s: %s\n", model->name, error.what());
+            }
+        }
         engine.Con_DPrintf("CSOLSupport: MDL decoded %s\n",model->name);
     }
     catch(const std::exception& e){api->SysError("CSOLSupport: %s: %s",model->name,e.what());std::abort();}

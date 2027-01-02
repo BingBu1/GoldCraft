@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "source_mesh.hpp"
 #include "assets.hpp"
 #include "../scenario/custom/body_stains.hpp"
 #include "scenario/core/enchant_glint.hpp"
@@ -22,7 +23,17 @@ namespace
 {
 std::unordered_map<std::string,std::unique_ptr<Asset>> assets;
 std::unordered_map<const model_t*,Asset*> modelAssets;
-struct CachedImage {GLuint texture{};int width{},height{};};
+struct CachedImage
+{
+    GLuint texture{};
+    int width{},height{};
+    std::vector<GLuint> frames;
+    void Release() const
+    {
+        glDeleteTextures(1,&texture);
+        if (!frames.empty()) glDeleteTextures(GLsizei(frames.size()),frames.data());
+    }
+};
 std::unordered_map<std::string,CachedImage> images;
 struct Environment { GLuint texture{}; float add{}; };
 std::unordered_map<std::string,Environment> environments;
@@ -220,10 +231,60 @@ void Geometry(Asset& asset)
     const auto textures=asset.Data<mstudiotexture_t>(h.textureindex,h.numtextures);
     for(int i=0;i<h.numtextures;++i)if(!asset.materials[i].texture)
         asset.materials[i].texture=EmbeddedTexture(asset,i,textures[i]);
-    std::vector<Vertex> vertices;std::vector<uint32_t> indices;
+    source_mesh::Mesh imported;
+    if (!asset.sourceMesh.empty())
+    {
+        imported.Parse(asset.sourceMesh, asset);
+        for (const auto& surface : imported.surfaces)
+        {
+            const auto key = asset.name + (surface.normalMap ? "#normal/" : "#source/") + std::to_string(surface.texture);
+            auto& image = images[key];
+            if (!image.texture)
+            {
+                glGenTextures(1, &image.texture);
+                glBindTexture(GL_TEXTURE_2D, image.texture);
+                try { surface.Upload(image.frames); }
+                catch (...)
+                {
+                    image.Release();
+                    images.erase(key);
+                    throw;
+                }
+                engine.Con_Printf("CSOLSupport: Source texture %u x %u VTF=%d\n",
+                    surface.width, surface.height, int(surface.compressed));
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                if (GLEW_EXT_texture_filter_anisotropic)
+                {
+                    GLfloat maximum{};
+                    glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maximum);
+                    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(8.f, maximum));
+                }
+                image.width = surface.width;
+                image.height = surface.height;
+            }
+            auto& m = asset.materials[surface.texture];
+            if (surface.normalMap)
+            {
+                m.normalMap = image.texture;
+                continue;
+            }
+            m.sourceFrames = image.frames;
+            m.texture = image.frames.empty() ? image.texture : image.frames.front();
+            m.width = image.width;
+            m.height = image.height;
+            m.externalTexture = true;
+        }
+        asset.batches = std::move(imported.batches);
+        engine.Con_Printf("CSOLSupport: Source mesh %s, %u vertices, %u triangles\n",
+            asset.name.c_str(), unsigned(imported.vertices.size()), unsigned(imported.indices.size()/3));
+    }
+    auto& vertices = imported.vertices;
+    auto& indices = imported.indices;
     auto groups=asset.Data<mstudiobodyparts_t>(h.bodypartindex,h.numbodyparts);
     for(int g=0;g<h.numbodyparts;++g)
     {
+        if (asset.sourceView || (!asset.sourceMesh.empty() && (g == imported.group || g >= imported.originalGroups))) continue;
         const auto& group=groups[g];if(group.base<1 || group.nummodels<1)throw std::runtime_error("invalid bodygroup");
         auto models=asset.Data<mstudiomodel_t>(group.modelindex,group.nummodels);
         for(int s=0;s<group.nummodels;++s)
@@ -257,6 +318,20 @@ void Geometry(Asset& asset)
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,asset.ibo);glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size()*4,indices.data(),GL_STATIC_DRAW);
     for(int i=0;i<3;++i){glEnableVertexAttribArray(i);glVertexAttribPointer(i,i==2?2:3,GL_FLOAT,GL_FALSE,sizeof(Vertex),(void*)(size_t(i)*12));}
     glEnableVertexAttribArray(3);glVertexAttribIPointer(3,2,GL_INT,sizeof(Vertex),(void*)offsetof(Vertex,bone));
+    if (!imported.blend.empty())
+    {
+        using namespace source_mesh;
+        imported.blend.resize(vertices.size());
+        glGenBuffers(1, &asset.blendVbo);
+        glBindBuffer(GL_ARRAY_BUFFER, asset.blendVbo);
+        glBufferData(GL_ARRAY_BUFFER, imported.blend.size()*sizeof(BlendVertex), imported.blend.data(), GL_STATIC_DRAW);
+        for (unsigned i = 0; i < 6; ++i)
+        {
+            glEnableVertexAttribArray(4+i);
+            glVertexAttribPointer(4+i, 4, GL_FLOAT, GL_FALSE, sizeof(BlendVertex),
+                reinterpret_cast<void*>(size_t(i)*4*sizeof(float)));
+        }
+    }
 }
 }
 
@@ -267,7 +342,7 @@ GLuint UploadImage(const Image& image)
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);return id;
 }
-Asset::~Asset(){if(vao)glDeleteVertexArrays(1,&vao);if(vbo)glDeleteBuffers(1,&vbo);if(ibo)glDeleteBuffers(1,&ibo);}
+Asset::~Asset(){if(blendVbo)glDeleteBuffers(1,&blendVbo);if(vao)glDeleteVertexArrays(1,&vao);if(vbo)glDeleteBuffers(1,&vbo);if(ibo)glDeleteBuffers(1,&ibo);}
 std::pair<bool,Asset*> CachedAsset(model_t* model)
 {
     if(!model)return {true,nullptr};
@@ -303,6 +378,13 @@ Asset* GetAsset(model_t* model)
     if(!asset->special && (!h.numtextures || !h.textureindex)){assets.emplace(name,nullptr);modelAssets[model]=nullptr;return nullptr;}
     if(!h.textureindex)throw std::runtime_error("missing texture model companion");
     if(h.numskinref<1 || h.numskinref>4096 || h.numskinfamilies<1 || h.numskinfamilies>4096 || !h.numtextures)throw std::runtime_error("invalid skin dimensions");
+    const auto extra = std::span<const std::byte>(asset->bytes).subspan(h.length);
+    if (source_mesh::Tagged(extra))
+    {
+        asset->sourceMesh.assign(extra.begin(), extra.end());
+        asset->special = true;
+        asset->nativePlayer = false;
+    }
     asset->bytes.resize(h.length);
     asset->Data<mstudiobone_t>(h.boneindex,h.numbones);asset->Data<mstudioattachment_t>(h.attachmentindex,h.numattachments);
     const auto skin=asset->Data<int16_t>(h.skinindex,h.numskinref*h.numskinfamilies);for(auto i:skin)if(i<0 || i>=h.numtextures)throw std::runtime_error("invalid skin table");
@@ -371,6 +453,7 @@ Asset* ViewHandAsset(Asset* original)
         }
         auto adapted=std::make_unique<Asset>();adapted->name=original->name;adapted->source=original->source;
         adapted->bytes=std::move(merged.bytes);adapted->special=true;adapted->profile=original->profile;adapted->revive=original->revive;
+        adapted->sourceMesh=original->sourceMesh;
         adapted->adaptedMeshes=merged.removedMeshes;adapted->adaptedBones=merged.mappedBones;
         adapted->handBodygroups=std::move(merged.bodygroups);
         Materials(*adapted);FindHandModels(*adapted);Geometry(*adapted);
@@ -394,9 +477,9 @@ size_t AssetCount(){return assets.size();}
 void EnsureGeometry(Asset& asset){if(!asset.vao)Geometry(asset);}
 void ClearAssets(bool deleteGraphics)
 {
-    if(!deleteGraphics)for(auto& row:assets)if(row.second){row.second->vao=row.second->vbo=row.second->ibo=0;
-        if(auto* hand=row.second->adaptedHands.get())hand->vao=hand->vbo=hand->ibo=0;}
-    modelAssets.clear();assets.clear();if(deleteGraphics)for(const auto& row:images)glDeleteTextures(1,&row.second.texture);images.clear();
+    if(!deleteGraphics)for(auto& row:assets)if(row.second){row.second->vao=row.second->vbo=row.second->ibo=row.second->blendVbo=0;
+        if(auto* hand=row.second->adaptedHands.get())hand->vao=hand->vbo=hand->ibo=hand->blendVbo=0;}
+    modelAssets.clear();assets.clear();if(deleteGraphics)for(const auto& row:images)row.second.Release();images.clear();
     if(deleteGraphics)for(const auto& row:environments)glDeleteTextures(1,&row.second.texture);environments.clear();common.SetNull();commonLoaded=false;ResetHands(deleteGraphics);
 }
 }
