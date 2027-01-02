@@ -424,12 +424,12 @@ void TestEnchantPreview(test_stamina::Surface& fake)
         clear({w/2-165,h-188,330,80},"buy");
         clear({left,phase.y,phase.width,phase.height},"phase");
         // Longest DFYuanW9-GB horde and night text are 18 and 19 em.
-        // TIPS adds two em. A 32-pixel request measures 33 pixels in GDI.
+        // Titles add four and three em respectively. A 32-pixel request measures 33 pixels in GDI.
         const int ph=phase.fontHeight+(phase.fontHeight==32);
         const int py=phase.y+phase.height+phase.padding;
         for(int i=0;i<2;++i)
         {
-            const int tw=(20+i)*phase.fontHeight+phase.padding;
+            const int tw=22*phase.fontHeight+phase.padding;
             const int tx=(w-tw)/2;
             const int ty=py+i*(ph+2*phase.padding);
             if(tx>=phase.padding && ty+ph+phase.padding<=h)

@@ -95,7 +95,13 @@ unsigned hordeIndex{};
 struct TipSize { int width{}, height{}; };
 std::array<TipSize, NightTips.size()> nightSizes{};
 std::array<TipSize, custom::HordeTips.size()> hordeSizes{};
-TipSize tagSize{};
+struct TipTitle
+{
+    std::wstring_view text;
+    TipSize size{};
+};
+TipTitle hordeTitle{L"尸潮来袭"};
+TipTitle nightTitle{L"夜黑了"};
 ULONGLONG artRetryAfter{};
 bool PhaseVisible(){return known && custom::TimedPhase(display.phase) && nightTexture != 0;}
 bool Owner(){return ownerThread&&ownerThread==GetCurrentThreadId();}
@@ -161,7 +167,8 @@ void Prepare(int width,int height,bool timed)
         for(unsigned i=0;i<Names.size();++i)surface->GetTextSize(preparedFont,Names[i],labelWidth[i],labelHeight[i]);
         const auto measure=[&](const wchar_t* text,TipSize& size)
         {surface->GetTextSize(preparedFont,text,size.width,size.height);};
-        measure(L"TIPS",tagSize);
+        measure(hordeTitle.text.data(), hordeTitle.size);
+        measure(nightTitle.text.data(), nightTitle.size);
         for(unsigned i=0;i<nightSizes.size();++i)measure(NightTips[i].data(),nightSizes[i]);
         for(unsigned i=0;i<hordeSizes.size();++i)measure(custom::HordeTips[i].text.data(),hordeSizes[i]);
         font=preparedFont;layout=next;screenWidth=width;screenHeight=height;prepared=true;seconds=-1;retryAfter=0;
@@ -209,19 +216,19 @@ void PaintPhase()
     }
 }
 
-int PaintTip(std::wstring_view tip, TipSize size, int y)
+int PaintTip(const TipTitle& title, std::wstring_view tip, TipSize size, int y)
 {
     const int padding=layout.padding;
-    const int width=tagSize.width+padding+size.width;
-    const int height=std::max(tagSize.height,size.height);
+    const int width=title.size.width+padding+size.width;
+    const int height=std::max(title.size.height,size.height);
     const int x=(screenWidth-width)/2;
     if(x<padding || y+height+padding>screenHeight)return y;
     surface->DrawSetColor(13,19,28,225);
     surface->DrawFilledRect(x-padding,y-padding/2,x+width+padding,y+height+padding/2);
-    surface->DrawSetTextColor(255,195,132,255);
-    Text(L"TIPS",4,x,y);
+    surface->DrawSetTextColor(255,24,32,255);
+    Text(title.text.data(),int(title.text.size()),x,y);
     surface->DrawSetTextColor(239,244,251,255);
-    Text(tip.data(),int(tip.size()),x+tagSize.width+padding,y);
+    Text(tip.data(),int(tip.size()),x+title.size.width+padding,y);
     return y+height+2*padding;
 }
 void Paint()
@@ -236,9 +243,9 @@ void Paint()
     if(timed)PaintPhase();
     surface->DrawSetTextFont(font);
     int y=layout.y+layout.height+layout.padding;
-    if(horde)y=PaintTip(custom::HordeTips[hordeIndex].text,hordeSizes[hordeIndex],y);
+    if(horde)y=PaintTip(hordeTitle, custom::HordeTips[hordeIndex].text,hordeSizes[hordeIndex],y);
     if(timed && display.phase==custom::Phase::Night && tipUntil>now)
-        PaintTip(NightTips[tipIndex],nightSizes[tipIndex],y);
+        PaintTip(nightTitle, NightTips[tipIndex],nightSizes[tipIndex],y);
     surface->DrawFlushText();surface->PopMakeCurrent(root);++draws;
 }
 class Overlay final:public IVGUI2Extension_BaseUICallbacks

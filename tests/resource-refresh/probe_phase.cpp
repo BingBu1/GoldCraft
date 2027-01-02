@@ -17,8 +17,10 @@ std::vector<std::byte> atlasBytes;
 struct Surface final:fixture::Surface
 {
     int nextTexture{10};unsigned uploads{},createdFonts{},configuredFonts{},filled{},texts{};
-    unsigned flashlightSelectHints{}, flashlightToggleHints{}, tags{}, jokes{}, nightJokes{}, measures{};
-    int textY{}, jokeY{}, nightY{};
+    unsigned flashlightSelectHints{}, flashlightToggleHints{}, hordeTitles{}, nightTitles{}, jokes{}, nightJokes{}, measures{};
+    int textY{}, jokeY{}, nightY{}, hordeTitleY{}, nightTitleY{};
+    std::array<int,4> color{};
+    void DrawSetTextColor(int r, int g, int b, int a) override { color={r,g,b,a}; }
     std::wstring_view hordeText, nightText;
     void DrawSetTextPos(int,int y)override{textY=y;}
     std::map<vgui::HFont,int> heights;
@@ -53,7 +55,12 @@ struct Surface final:fixture::Surface
     {
         ++texts;
         const std::wstring_view label(text, length);
-        tags += label == L"TIPS";
+        if(label == L"尸潮来袭" || label == L"夜黑了")
+        {
+            fixture::Check(color == std::array{255,24,32,255}, "event title is blood red");
+            if(label == L"尸潮来袭") { ++hordeTitles; hordeTitleY=textY; }
+            else { ++nightTitles; nightTitleY=textY; }
+        }
         for(const auto& item:csol::scenario::custom::HordeTips)
             if(label==item.text){++jokes;jokeY=textY;hordeText=label;}
         for(const auto& item:csol::client::NightTips)
@@ -108,14 +115,14 @@ int main(int argc,char** argv)
     Check(until>Now()&&until<=Now()+6&&send(message)==1&&hordeUntil==until,
         "a duplicate reliable delivery does not extend the hint");
     ChallengePhaseFrame();DrawChallengePhase(0);Paint();
-    Check(!known&&prepared&&fake.tags==1&&fake.jokes==1&&fake.filled==1&&fake.texts==2&&
+    Check(!known&&prepared&&fake.hordeTitles==1&&!fake.nightTitles&&fake.jokes==1&&fake.filled==1&&fake.texts==2&&
         test_phase::reads==1&&fake.uploads==0&&fake.rectangles.empty(),
         "clock-off horde uses just the real font, no night atlas or clock icon");
     const auto measured=fake.measures;
     allocation_probe::calls=0;allocation_probe::active=true;
     for(unsigned i=0;i<100;++i){ChallengePhaseFrame();DrawChallengePhase(0);Paint();}
     allocation_probe::active=false;
-    Check(fake.jokes==101&&fake.tags==101&&test_phase::reads==1&&!allocation_probe::calls&&
+    Check(fake.jokes==101&&fake.hordeTitles==101&&test_phase::reads==1&&!allocation_probe::calls&&
         !fake.uploads&&fake.measures==measured,"100 clock-off hint frames reuse measured labels and do no I/O");
     for(auto* menu:{&test_phase::buy,&test_phase::characters,&test_phase::vote})
     {*menu=true;DrawChallengePhase(0);Paint();*menu=false;}
@@ -185,7 +192,9 @@ int main(int argc,char** argv)
     Check(display.phase==custom::Phase::Night&&std::wstring_view(timeText.data())==L"04:30","night countdown starts at four and a half minutes");
     send(message);const auto nightMeasures=fake.measures;
     DrawChallengePhase(0);Paint();
-    Check(fake.jokes==expired+1&&fake.nightJokes==1&&fake.nightY>fake.jokeY,
+    Check(fake.jokes==expired+1&&fake.nightJokes==1&&fake.nightY>fake.jokeY&&
+        fake.hordeTitles==fake.jokes&&fake.nightTitles==1&&
+        fake.hordeTitleY==fake.jokeY&&fake.nightTitleY==fake.nightY,
         "a horde and night entry remain visible on separate rows");
     allocation_probe::calls=0;allocation_probe::active=true;
     for(unsigned i=0;i<100;++i){ChallengePhaseFrame();DrawChallengePhase(0);Paint();}
