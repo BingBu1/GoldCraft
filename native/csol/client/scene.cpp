@@ -333,9 +333,21 @@ uniform vec3 eye,light,lightColor;uniform float ambient,shade,environmentAdd;
 uniform vec4 gammaSettings; // display gamma, texture gamma, light gamma, gamma blending
 uniform vec2 lightingSettings; // brightness, lambert
 uniform bool fullbright,masked,environment,flatshade;
-uniform bool cutSurface;
+uniform int cutSurface;
 void main(){
-if (cutSurface) {
+if (cutSurface==2) {
+    float wave=sin(uv.y*3.7+uv.x*2.0);
+    float ripple=sin(uv.y*7.6-uv.x*5.3+wave)*sin(uv.y*4.8+uv.x*12.0);
+    float edge=abs(uv.x+.13*wave)+.21*ripple;
+    float sheen=1.0-smoothstep(.0,.22,abs(uv.x+.32+.14*wave+.09*ripple));
+    vec3 blood=mix(vec3(.50,.013,.009),vec3(.72,.034,.019),.5+.5*wave);
+    blood*=1.0+.21*ripple;
+    blood+=vec3(.23,.125,.10)*sheen*(.55+.45*sin(uv.y*3.4));
+    float alpha=.96*(1.0-smoothstep(.54,.99,edge));
+    outputColor=vec4(gammaSettings.w>0.5?blood:pow(blood,vec3(2.2)),alpha);
+    return;
+}
+if (cutSurface==1) {
     float radius=uv.x;
     float fiber=sin(uv.y*31.0+radius*6.0)*sin(radius*38.0-uv.y*17.0);
     float core=1.0-smoothstep(.09,.19,radius+.035*fiber);
@@ -1551,7 +1563,50 @@ void StudioEvent(const mstudioevent_t* event,const cl_entity_t* entity)
     }
     catch(const std::exception& error){engine.Con_Printf("CSOLSupport: event: %s\n",error.what());}
 }
-void DrawWorldEffects(){if(enabled && enabled->value && EnsureGL()){GLState save;DrawBeamgunTracers();DrawCannonSmoke();DrawScenarioSmoke();DrawEliteVisuals();DrawFrozenSmoke();DrawBalrog11Flame();DrawParticleEffects();}}
+static void DrawBloodFlow()
+{
+    if (!sever::enabled || sever::enabled->value <= 0)
+    {
+        sever::flow::Clear();
+        return;
+    }
+    if (!program || !renderer || !renderer->GetWorldMatrix() || !renderer->GetProjectionMatrix()) return;
+    int frame;
+    double now, old;
+    studio.GetTimes(&frame, &now, &old);
+    sever::flow::Build(now, renderer->GetWorldMatrix());
+    const auto& batch = sever::flow::batch;
+    if (!batch.size) return;
+
+    Camera();
+    const float identity[]{1,0,0,0, 0,1,0,0, 0,0,1,0};
+    glUniform4fv(uniform.bones, 3, identity);
+    glUniform4f(uniform.uv, 1, 1, 0, 0);
+    glUniform1i(cutSurface, 2);
+    glBindVertexArray(quadVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
+    // Quad() reuses the first six vertices for sprite draws.
+    glBufferData(GL_ARRAY_BUFFER, std::max(6u, batch.size)*sizeof(Vertex), batch.vertices.data(), GL_STREAM_DRAW);
+    Blending(Blend::Alpha);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, batch.size);
+    glUniform1i(cutSurface, 0);
+}
+void DrawWorldEffects()
+{
+    if (!enabled || !enabled->value || !EnsureGL()) return;
+    GLState save;
+    DrawBeamgunTracers();
+    DrawCannonSmoke();
+    DrawScenarioSmoke();
+    DrawEliteVisuals();
+    DrawFrozenSmoke();
+    DrawBalrog11Flame();
+    DrawParticleEffects();
+    DrawBloodFlow();
+}
 bool EnsureGraphics(){return EnsureGL();}
 void InitializeScene()
 {
@@ -1637,6 +1692,9 @@ void SceneFrame()
         <<",\"solid\":"<<cuts.solid<<",\"activity\":"<<cuts.activity
         <<",\"hits\":"<<cuts.hits<<",\"cuts\":"<<cuts.cuts<<",\"released\":"<<cuts.released
         <<",\"live\":"<<cuts.live<<",\"jets\":"<<cuts.jets<<",\"caps\":"<<cuts.caps
+        <<",\"flowSamples\":"<<sever::flow::counts.samples<<",\"flowFrames\":"<<sever::flow::counts.frames
+        <<",\"flowTraces\":"<<sever::flow::counts.traces<<",\"splashFrames\":"<<sever::flow::counts.splashes
+        <<",\"peakFlowVertices\":"<<sever::flow::counts.peakVertices
         <<",\"groups\":["<<cuts.groups[0]<<','<<cuts.groups[1]<<','<<cuts.groups[2]<<','
         <<cuts.groups[3]<<','<<cuts.groups[4]<<"]}";
     file<<",\"studioWorld\":{\"batched\":"<<(studioWorldBatch && studioWorldBatch->value == 1)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "../../assets.hpp"
+#include "blood_flow.hpp"
 #include "../core/body_stains.hpp"
 #include "../../../../include/goldcraft/ragdoll_joint.hpp"
 #include "../../../scenario/monsters/monster_impact.hpp"
@@ -17,6 +18,7 @@ struct Wound
 {
     double start{}, next{}, retryUntil{-1};
     unsigned pulses{};
+    flow::Handle stream;
     int fragment{-1}, token{};
 };
 struct Victim
@@ -67,6 +69,8 @@ inline void Reset()
     for (auto& piece : pieces) piece.motion = nullptr;
     for (auto& victim : victims) victim.id = 0;
     sprayModel = dropModel = -1;
+    flow::Clear();
+    flow::counts = {};
     stats = {};
 }
 inline int Drop(const Bones& bones, int joint, const Point& kick, double now)
@@ -130,8 +134,7 @@ inline void MovePiece(const CutMesh& mesh, unsigned j, Wound& wound, Bones& bone
 
 inline void Spray(const CutJoint& joint, const Bones& bones, Wound& wound, double now)
 {
-    auto* fx = engine.pEfxAPI;
-    if (wound.pulses >= 5 || now < wound.next || now - wound.start > .58 || !fx) return;
+    if (now < wound.start || now - wound.start > flow::Duration + .15 || !enabled || enabled->value <= 0) return;
     Point origin, direction;
     const auto& parent = bones[joint.parent];
     float length = 0;
@@ -145,6 +148,11 @@ inline void Spray(const CutJoint& joint, const Bones& bones, Wound& wound, doubl
     if (!(length > .001f)) return;
     const float scale = 1.f / std::sqrt(length);
     for (auto& x : direction) x *= scale;
+    flow::Feed(wound.stream, origin, direction, now);
+
+    // Fine mist and satellite drops accompany the high-pressure burst.
+    auto* fx = engine.pEfxAPI;
+    if (wound.pulses >= 7 || now < wound.next || now - wound.start > .83 || !fx) return;
     direction[2] += .22f;
     if (sprayModel < 0 && engine.pEventAPI && engine.pEventAPI->EV_FindModelIndex)
     {
@@ -155,14 +163,14 @@ inline void Spray(const CutJoint& joint, const Bones& bones, Wound& wound, doubl
     {
         // The stock sprites are greyscale masks. Tint the plume and give
         // individual drops their own speed and gravity along the stump axis.
-        const float strength = 1.f - .14f * wound.pulses;
+        const float strength = 1.f - .095f * wound.pulses;
         for (int i = 0; i < 4; ++i)
         {
             Point velocity;
             for (int k = 0; k < 3; ++k)
-                velocity[k] = direction[k] * strength * (44.f + 32.f*i) +
-                    10.f * std::sin(float(13*i + 7*k + 5*wound.pulses));
-            auto* jet = fx->R_TempSprite(origin.data(), velocity.data(), (i ? .16f : .23f) * strength,
+                velocity[k] = direction[k] * strength * (54.f + 43.f*i) +
+                    31.f * std::sin(float(13*i + 7*k + 5*wound.pulses));
+            auto* jet = fx->R_TempSprite(origin.data(), velocity.data(), (i ? .055f : .19f) * strength,
                 i ? dropModel : sprayModel, kRenderTransTexture, kRenderFxNone, .93f,
                 i ? .42f : .18f, FTENT_SPRANIMATE | FTENT_FADEOUT | (i ? FTENT_GRAVITY : 0));
             if (!jet) break;
@@ -175,7 +183,7 @@ inline void Spray(const CutJoint& joint, const Bones& bones, Wound& wound, doubl
     else return;
     ++stats.jets;
     ++wound.pulses;
-    wound.next = now + .095;
+    wound.next = now + .115;
 }
 
 inline unsigned Update(const cl_entity_t* entity, const Asset& asset, Bones& bones,
@@ -250,6 +258,7 @@ inline unsigned Update(const cl_entity_t* entity, const Asset& asset, Bones& bon
             if (!dead) ++stats.live;
         }
         wound.start = wound.next = now;
+        wound.stream = flow::Begin(now);
         victim.mask |= mask;
         ++stats.groups[j];
         ++stats.cuts;

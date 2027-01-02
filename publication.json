@@ -1131,6 +1131,7 @@
     "native/csol/client/scenario/core/wall_status.cpp",
     "native/csol/client/scenario/core/wall_status.hpp",
     "native/csol/client/scenario/monsters/cut_mesh.hpp",
+    "native/csol/client/scenario/monsters/blood_flow.hpp",
     "native/csol/client/scenario/monsters/dismemberment.hpp",
     "native/csol/client/scenario/monsters/elite_visuals.cpp",
     "native/csol/client/scenario/monsters/elite_visuals.hpp",
