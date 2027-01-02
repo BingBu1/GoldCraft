@@ -1,6 +1,13 @@
 {
   "format": 1,
   "files": [
+    "native/csol/character_compact.hpp",
+    "tests/character-compact/check.cpp",
+    "tools/fastdl/character_cache.cpp",
+    "tools/fastdl/character_catalog.py",
+    "tools/fastdl/character_patch.py",
+    "tools/fastdl/Update-Characters.ps1",
+    "docs/character-compact.md",
     "docs/scenario-map-events.md",
     "native/csol/client/scenario/core/death_ray.inl",
     "native/csol/client/scenario/core/raid_panel.inl",
