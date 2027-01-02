@@ -64,6 +64,50 @@ int main() try {
         bad.classicMaps|=1u<<28; // 117 does not have classic tables
         CHECK(!Decode({buffer.data(),Encode(bad,buffer)},bad));
     }
+    for (auto classic : {0,1}) {
+        constexpr MapMask finale=MapMask{1}<<TrapgateIndex;
+        auto installed=grades;
+        if (classic) installed[TrapgateIndex]=0; // independent classic installation
+        Lobby mixed(installed,2,finale|(1u<<1));
+        Member leader,oldPeer,viewer;
+        Request q;
+        Set(q.name,"队长");Set(q.title,"终章");
+        CHECK(mixed.Dispatch(leader,q,0) && mixed.Dispatch(viewer,q,0));
+        q.capabilities=ClassicChallenges;
+        CHECK(mixed.Dispatch(oldPeer,q,0));
+        auto request=[&](Member& who,Op op,Id id=0) {
+            q.op=op;q.room=id;q.serial=who.last+1;
+            Check(mixed.Dispatch(who,q,0),"finale dispatch");
+            return who.result;
+        };
+        std::array<Byte,ControlLimit> packet{};
+        auto view=[&](Member& who) {
+            View decoded;
+            auto length=Encode(mixed.Snapshot(who),packet);
+            Check(Decode({packet.data(),length},decoded),"finale view");
+            return decoded;
+        };
+        q.map=TrapgateIndex;q.limit=3;q.grade=1;q.classic=Byte(classic);
+        CHECK(request(oldPeer,Op::Create)==Result::Invalid);
+        CHECK(request(leader,Op::Create)==Result::Ok);
+        const auto id=leader.room;
+        CHECK(view(viewer).list[0].map==TrapgateIndex);
+        CHECK(packet[45]==1 && packet[46]==2 && packet[47]==installed[TrapgateIndex]);
+        const auto before=view(oldPeer);
+        CHECK(!before.count && !before.grades[TrapgateIndex] && !(before.classicMaps&finale));
+        CHECK(packet[45]==0 && packet[46]==2 && packet[47]==0);
+        CHECK(request(oldPeer,Op::Join,id)==Result::Gone);
+        q.map=1;
+        CHECK(request(leader,Op::Change,id)==Result::Ok);
+        CHECK(request(oldPeer,Op::Join,id)==Result::Ok);
+        q.map=TrapgateIndex;
+        CHECK(request(leader,Op::Change,id)==Result::Invalid);
+        auto* room=mixed.Find(id);
+        room->info.phase=Phase::Playing;
+        room->info.map=TrapgateIndex;
+        CHECK(view(oldPeer).current.map==1 && view(leader).current.map==TrapgateIndex);
+        CHECK(room->info.map==TrapgateIndex);
+    }
     Lobby lobby(grades,2,1u<<1);
     Member host,guest,other,fourth;
     Request req;

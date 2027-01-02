@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "precompiled.h"
 #include "scenario_monster_factory.h"
+#include "../../../scenario/monsters/trapgate.hpp"
+#include "../at_attack/giants.h"
 #include "../../../scenario/core/map_support.hpp"
 
 #include <algorithm>
@@ -451,6 +453,28 @@ bool CCSOLMonsterFactory::ResolveSequences(CSOLMonsterSpawnCall& call,
     };
     const bool resolved = csol::scenario::ResolveMonsterSequences(query, &lookup, sequences);
     if (!resolved || !lookup.valid || !call.Current()) return false;
+    const bool little = type.skill < 1000 && csol::at_attack::Little(m_map.Tables(), type.id);
+    if (little || type.id == csol::at_attack::ArmoredId)
+    {
+        using S = csol::scenario::MonsterSequence;
+        const std::pair<S, const char*> labels[] = {{S::Idle, "idle"}, {S::Walk, "walk"},
+            {S::AttackWalk, "attack1"}, {S::AttackRun1, "attack2"}, {S::AttackRun2, "attack3"}};
+        for (int i = 0; i < (little ? 5 : 2); ++i)
+        {
+            sequences[labels[i].first] = static_cast<std::int16_t>(query(&lookup, labels[i].second));
+            if (!lookup.valid) return false;
+        }
+    }
+    // CS2024 uses dash index 160 on the wire. The supplied skin ends at
+    // 159 and has no named dash. Only this rush skin uses its skill run.
+    using Slot = csol::scenario::MonsterSequence;
+    if (type.id == csol::scenario::trapgate::RushGiant && type.skill == 9 &&
+        type.appearance == "trapgate_rush" && sequences[Slot::Dash] < 0)
+    {
+        const int run = query(&lookup, "zbs_skill_run");
+        if (!lookup.valid || !call.Current() || run < 0 || run > 32767) return false;
+        sequences[Slot::Dash] = static_cast<std::int16_t>(run);
+    }
     // MP113D6A40 reads health only AFTER the common sequence queries. Retain
     // the original four separate lookups, including both knife_walk calls.
     if (refreshOberon && call.Current()->pev->health / call.Current()->pev->max_health < 0.5f)
@@ -665,6 +689,7 @@ CSOLMonsterSpawnResult CCSOLMonsterFactory::Create(int team, int requestedType, 
         if (died()) return true;
         if (!step(m_occupancy.ApplyPriority(*call.Current()), "scenario spawn priority registration failed")) return false;
         if (died()) return true;
+        state.littleGiant = type.skill < 1000 && csol::at_attack::Little(m_map.Tables(), type.id);
         if (!step(ResolveSequences(call, type, state.sequences), "scenario spawn sequence cache failed")) return false;
         if (died()) return true;
         call.Current()->pev->weaponmodel = 0;
@@ -672,7 +697,7 @@ CSOLMonsterSpawnResult CCSOLMonsterFactory::Create(int team, int requestedType, 
         const bool differentCategory = previousType &&
             (previousType->appearance == "elite_forceC" || previousType->appearance == "elite_forceT" ||
              previousType->id == 32800 || previousType->id == 32908);
-        bool recreate = type.skill >= 1000 || !previous || differentCategory;
+        bool recreate = type.skill >= 1000 || state.littleGiant || !previous || differentCategory;
         if (!recreate)
         {
             recreate = previous->RecreateForSpawn();

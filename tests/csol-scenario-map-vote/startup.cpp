@@ -417,7 +417,8 @@ void NineTickets()
     const auto classic = collect("zs_chaos", RulesProfile::Classic);
     Check(!HasChoice(classic,117), "classic excludes the modern mother nest ballot");
     const auto visible = collect("zs_angra", modern);
-    Check(HasChoice(visible,117) && advertised.size() == 80, "mother nest and tier four resources");
+    Check(HasChoice(visible,117) && advertised.size() == (HasChoice(visible,60209) ? 82u : 80u),
+        "mother nest and complete resources for the installed tier");
     const int grades[]{5,6,6,4,5,6,6,6}, rounds[]{30,30,20,50,50,2,7,2};
     for (int i = 0; i < 8; ++i)
     {
@@ -486,11 +487,11 @@ void FullInstallation()
         if (!HasChoice(all,id)) std::cerr << "missing " << id << ' ' << name << '\n';
         Check(HasChoice(all,id), "every installed candidate present");
     }
-    Check(all.count == 29 && advertised.size() == 80, "modern catalog and downloaded asset count");
+    Check(all.count == 30 && advertised.size() == 82, "modern catalog and downloaded asset count");
     Check(std::set<std::string>(advertised.begin(), advertised.end()).size()==advertised.size(),
         "no repeated precache when tiers share assets");
     for (const auto& [id, name] : voteMaps) {
-        if (RequiredCatalog(id) != VoteCatalog::Challenges) continue;
+        if (RequiredCatalog(id) < VoteCatalog::Challenges) continue;
         const auto* variant = FindChallenge(id);
         const auto ballot = open(variant ? variant->bsp : name);
         Check(HasChoice(ballot,id) && vote.Connect(32,142) &&
@@ -500,21 +501,23 @@ void FullInstallation()
     }
     const auto classics=open("zs_chaos",RulesProfile::Classic);
     std::cout << "classic=" << unsigned(classics.count) << '\n';
-    Check(classics.count==19,"eleven original and eight classic challenge tickets");
+    Check(classics.count==20 && HasChoice(classics,60209),"twenty classic maps including the finale");
+    Check(LegacyView(classics,VoteCatalog::Challenges).count==19 &&
+          LegacyView(all,VoteCatalog::Challenges).count==29,"v4 keeps both previous slates");
     Check(LegacyView(classics,VoteCatalog::Events).count==11 &&
         LegacyView(classics,VoteCatalog::Expanded).count==11 &&
         LegacyView(classics,VoteCatalog::Base).count==9, "older clients retain the original classic ballots");
     for (const auto& [id, name] : voteMaps)
         Check(HasChoice(classics,id)==bool(FindClassicMap(id)), "classic whitelist and real file check");
     for (const auto& [asset,size] : std::array{
-        std::pair{ChallengePresentationResource,20},std::pair{EventPresentationResource,18},
+        std::pair{FinalePresentationResource,29},std::pair{ChallengePresentationResource,20},std::pair{EventPresentationResource,18},
         std::pair{ExpandedPresentationResource,14}})
     {
         Reset("zs_chaos");
         missingFile=asset;
         Check(CSOL_PrecacheScenarioMapVote() && Start(), "lower tier remains playable");
         const auto lower=vote.View(0,0,globals.time);
-        Check(lower.count==size && !HasChoice(lower,117) && !HasChoice(lower,60208), "missing tier excluded");
+        Check(lower.count==size && !HasChoice(lower,60209) && HasChoice(lower,117)==(size==29) && HasChoice(lower,60208)==(size==29), "missing tier excluded");
     }
     const auto without=[](const char* absent,RulesProfile profile) {
         Reset("zs_chaos");
@@ -529,6 +532,13 @@ void FullInstallation()
         Check(!HasChoice(partial,85) && !HasChoice(partial,60207) && HasChoice(partial,60208),
             "base and challenge both require the classic chaos data");
     }
+    for (auto profile : {RulesProfile::Classic, RulesProfile::StandardVer2}) {
+        const auto nav=without("maps/zs_trapgate.nav",profile);
+        Check(!HasChoice(nav,60209) && HasChoice(nav,60205),"the finale requires navigation");
+        const auto sp=without(profile==RulesProfile::Classic ?
+            "maps/classic/zbs_sp_zs_trapgate.cso" : "maps/zbs_sp_zs_trapgate.cso",profile);
+        Check(!HasChoice(sp,60209) && HasChoice(sp,60205),"a bare finale BSP has no player starts");
+    }
     const auto cities=without("maps/classic/zbs_wave_zs_lostcity.cso",RulesProfile::Classic);
     Check(!HasChoice(cities,16074) && !HasChoice(cities,60201) && !HasChoice(cities,60202) &&
         HasChoice(cities,16079), "only the shared city source was removed");
@@ -537,7 +547,7 @@ void FullInstallation()
         "the other profile's missing file does not remove a complete ticket");
     Reset("zs_chaos");
     blockedMap="zs_angra";
-    Check(CSOL_PrecacheScenarioMapVote() && Start() && vote.View(0,0,globals.time).count==28,
+    Check(CSOL_PrecacheScenarioMapVote() && Start() && vote.View(0,0,globals.time).count==29,
         "missing mother nest BSP only excludes the original ticket");
     Reset("zs_chaos");
     missingFile="maps/zbs_wave_zs_angra.cso";

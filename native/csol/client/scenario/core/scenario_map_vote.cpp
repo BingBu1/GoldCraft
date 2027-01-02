@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../runtime.hpp"
+#include "../../resource_refresh.hpp"
 #include "../../overlay_layers.hpp"
 #include "scenario_map_vote.hpp"
 #include "scenario_upgrades.hpp"
@@ -133,10 +134,12 @@ bool Load()
             } catch(const std::exception&) { return false; }
         };
         if(extend(mv::ExpandedPresentationResource,mv::VoteCatalog::Expanded) &&
-           extend(mv::EventPresentationResource,mv::VoteCatalog::Events))
-            extend(mv::ChallengePresentationResource,mv::VoteCatalog::Challenges);
+           extend(mv::EventPresentationResource,mv::VoteCatalog::Events) &&
+           extend(mv::ChallengePresentationResource,mv::VoteCatalog::Challenges))
+            extend(mv::FinalePresentationResource,mv::VoteCatalog::Finale);
         const auto fontBytes=ReadResource(presentation.fontResource.c_str());DWORD count{};
-        privateFont=AddFontMemResourceEx(const_cast<std::byte*>(fontBytes.data()),DWORD(fontBytes.size()),nullptr,&count);
+        if(!privateFont)privateFont=RegisterResourceFont(privateFont,presentation.fontResource.c_str(),presentation.font.c_str(),fontBytes,&count);
+        else count=1;
         if(!privateFont||!count)throw std::runtime_error("original map-vote font unavailable");
         // Decode and upload once during preparation, outside every Paint call.
         for(const auto& path:mv::Resources(presentation))if(path.ends_with(".tga")){
@@ -185,7 +188,8 @@ int Receive(const char*,int size,void* data)
     if(newVote){
         if(voteCatalog!=mv::VoteCatalog::Base) {
             char command[48];
-            const auto* capability=voteCatalog==mv::VoteCatalog::Challenges ? mv::ChallengeVoteCommand :
+            const auto* capability=voteCatalog==mv::VoteCatalog::Finale ? mv::FinaleVoteCommand :
+                voteCatalog==mv::VoteCatalog::Challenges ? mv::ChallengeVoteCommand :
                 voteCatalog==mv::VoteCatalog::Events ? mv::EventVoteCommand : mv::ExpandedVoteCommand;
             std::snprintf(command,sizeof(command),"%s %u\n",capability,state.generation);
             engine.pfnServerCmd(command);
@@ -393,6 +397,22 @@ void ResetScenarioMapVote()
     Close(false);pendingOpen=false;state={};countdown.Reset();loaded=false;voteCatalog=mv::VoteCatalog::Base;selection=0;restoreMouse=false;swallowMouse=false;presentation={};
     if(surface)for(const auto& [path,texture]:textures)if(texture)surface->DeleteTextureByID(texture);textures.clear();
     if(privateFont)RemoveFontMemResourceEx(privateFont);privateFont=nullptr;fontHeight=0;
+}
+void InvalidateMapVoteResources()
+{
+    Close(false);loaded=false;voteCatalog=mv::VoteCatalog::Base;presentation={};
+    if(surface)for(const auto& [path,texture]:textures)if(texture)surface->DeleteTextureByID(texture);
+    textures.clear();
+}
+void PrepareMapVoteResourceFonts(ResourceFontPreparation& output)
+{
+    if(!surface||!font||!ResourceFontIsTracked(&privateFont))return;
+    const auto bytes=ReadResource(mv::PresentationResource);
+    const auto next=mv::ParsePresentation({reinterpret_cast<const char*>(bytes.data()),bytes.size()});
+    int width{},height{};surface->GetScreenSize(width,height);
+    const auto ratio=std::max(.1f,std::min({1.f,float(width)/next.width,float(height)/next.height}));
+    output.sources.push_back({&privateFont,next.fontResource,next.font});
+    output.recipes.push_back({font,next.font,std::max(8,int(next.fontSize*ratio)),next.fontWeight,0,0,vgui::FONTFLAG_ANTIALIAS,0,0xffff});
 }
 void ShutdownScenarioMapVote()
 {

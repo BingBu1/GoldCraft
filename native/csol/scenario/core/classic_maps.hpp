@@ -39,6 +39,7 @@ inline constexpr ClassicMap ClassicMaps[]{
     {60206, "zs_lastclue",      2, true},
     {60207, "zs_chaos",         7, true},
     {60208, "zs_deadend",       2, true},
+    {60209, "zs_trapgate",     20, false},
 };
 
 constexpr const ClassicMap* FindClassicMap(int ticket)

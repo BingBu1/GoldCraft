@@ -46,17 +46,27 @@ bool CCSOLOrdinaryMonsterBehavior::UseSkill(CSOLMonsterSpawnCall& call, const St
     auto* monster = CurrentAlive(call, state);
     if (!monster || !gpGlobals) return false;
     const auto skill = state->spawn->skill;
-    if (skill != 1 && skill != 2)
+    using csol::scenario::trapgate::Timed;
+    if (skill != 1 && skill != 2 && state->timed != Timed::Tracker)
         return services.UseSkill(call, *state, state->error);
-    // 113F0970, mode15. These first-wave skills update their own active and
-    // reuse clocks. They do NOT assign enhancedUntil: the ordinary D0 tail
-    // still restores the material/speed using its independent host deadline.
+    // MP 10186650 / 113F0970. The independent enhancedUntil deadline
+    // also changes melee intervals. Do not use it to time a visual skill.
     float duration{}, cooldown{};
-    if (skill == 1)
+    if (state->timed == Timed::Tracker)
+    {
+        // Trapgate recording, 2225. Retain skill 7 pursuit in RunTree.
+        // Duration and reuse are a host reconstruction of the purple phase.
+        monster->pev->rendermode = kRenderNormal;
+        monster->pev->rendercolor = Vector(128, 0, 128);
+        duration = 10.0f;
+        cooldown = 15.0f;
+    }
+    else if (skill == 1)
     {
         monster->pev->maxspeed = std::min(state->spawn->attributes.speed + 100.0f, 390.0f);
         monster->pev->rendermode = kRenderNormal;
-        monster->pev->rendercolor = Vector(255, 0, 0);
+        monster->pev->rendercolor = state->timed == Timed::Heavy ?
+            Vector(128, 0, 128) : Vector(255, 0, 0);
         duration = 5.0f;
         cooldown = 10.0f;
     }
@@ -66,7 +76,7 @@ bool CCSOLOrdinaryMonsterBehavior::UseSkill(CSOLMonsterSpawnCall& call, const St
         monster->pev->rendermode = kRenderTransAlpha;
         monster->pev->renderfx = kRenderFxNone;
         monster->pev->renderamt = 35;
-        duration = 7.0f;
+        duration = state->timed == Timed::LongStealth ? 10.0f : 7.0f;
         cooldown = 15.0f;
     }
     // Match the separate multiply/add and deadline writes in the original
@@ -353,8 +363,9 @@ bool CCSOLOrdinaryMonsterBehavior::ResetForSpawn(CSOLMonsterSpawnCall& input,
         !AcceptsSpawnType(*monster->Type()) ||
         !std::isfinite(gpGlobals->time))
     { error.message = "ordinary behavior requires a valid propensity0 spawn"; return false; }
-    if (!input.BelongsTo(services->Map()) || monster->Pool() != &services->Pool()) return false;
-    CSOLMonsterSpawnCall call(services->Map(), services->Pool(), services->Deaths(), *monster, this, services);
+    auto& map = services->Map();
+    if (!input.BelongsTo(map) || monster->Pool() != &services->Pool()) return false;
+    CSOLMonsterSpawnCall call(map, services->Pool(), services->Deaths(), *monster, this, services);
     if (!call.Current()) return false;
     if (m_state && m_state->position.startingJump)
     { error.message = "ordinary reset reentered a Jump animation transaction"; return false; }
@@ -375,6 +386,12 @@ bool CCSOLOrdinaryMonsterBehavior::ResetForSpawn(CSOLMonsterSpawnCall& input,
     if (state->lease != spawn.lease)
         state->BeginMeleeLease(spawn.skill, monster->Type()->attackDamage);
     state->lease = spawn.lease;
+    const auto* tables = map.Tables();
+    state->timed = csol::scenario::trapgate::Skill(map.LoadedTicket().value_or(0),
+        tables && tables->rulesProfile == csol::scenario::RulesProfile::Classic, *monster->Type());
+    // A borrowed behavior may be a copy of a different, still buffed type.
+    if (state->timed != csol::scenario::trapgate::Timed::None)
+        state->skillActive.deadline = -1.0f;
     state->phaseRegeneration.Reset(gpGlobals->time);
     state->error = {};
     // Paths contain the previous borrow's checked SpawnCall. Keep behavior
@@ -701,9 +718,7 @@ bool CCSOLOrdinaryMonsterBehavior::UpdateBehavior(CSOLMonsterSpawnCall& call, co
     if (!monster) return false;
     struct ResetContext { CCSOLOrdinaryMonsterBehavior* owner; CSOLMonsterSpawnCall* call; StatePtr state; };
     ResetContext context{this, &call, state};
-    if (!Step(call, state, monster->Animation().UpdateLocomotionGuarded(*monster,
-        state->spawn->sequences, state->spawn->skill, state->deltaX, state->deltaY,
-        gpGlobals->time, state->position.motion.climbSequence, [](void* pointer)
+    const auto resetSequence = [](void* pointer)
         {
             auto& context = *static_cast<ResetContext*>(pointer);
             return CSOL_ResetMonsterSequenceInfo(*context.call, [](const void* pointer)
@@ -711,9 +726,16 @@ bool CCSOLOrdinaryMonsterBehavior::UpdateBehavior(CSOLMonsterSpawnCall& call, co
                 const auto& context = *static_cast<const ResetContext*>(pointer);
                 return context.owner->CurrentAlive(*context.call, context.state) != nullptr;
             }, &context);
-        }, &context), "ordinary locomotion animation failed")) return false;
+        };
+    const bool animated = state->spawn->littleGiant ?
+        (gpGlobals->time < monster->Animation().LockedUntil() ||
+         monster->Animation().UpdateGiantLocomotion(*monster, state->spawn->sequences,
+             state->deltaX, state->deltaY, 36.0f, resetSequence, &context)) :
+        monster->Animation().UpdateLocomotionGuarded(*monster, state->spawn->sequences, state->spawn->skill,
+            state->deltaX, state->deltaY, gpGlobals->time, state->position.motion.climbSequence, resetSequence, &context);
+    if (!Step(call, state, animated, "ordinary locomotion animation failed")) return false;
     monster = CurrentAlive(call, state);
-    if (gpGlobals->time > monster->HostState().enhancedUntil)
+    if (gpGlobals->time > monster->HostState().enhancedUntil && !state->SkillRunning(gpGlobals->time))
     {
         monster->pev->maxspeed = state->spawn->attributes.speed;
         const auto& type = *monster->Type();
@@ -997,6 +1019,8 @@ BOOL CCSOLOrdinaryMonsterBehavior::TakeDamageWithContext(CCSOLScenarioMonster& m
     if (!services || !services->OwnerCurrent() || !state) return FALSE;
     CSOLMonsterSpawnCall call(services->Map(), services->Pool(), services->Deaths(), monster, this, services);
     if (!Current(call, state)) return FALSE;
+    if (state->timed == csol::scenario::trapgate::Timed::Tracker &&
+        gpGlobals && state->SkillRunning(gpGlobals->time)) return FALSE;
     auto owner = m_damage;
     if (!owner)
     {

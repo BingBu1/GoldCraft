@@ -122,12 +122,12 @@ int wmain(int argc,wchar_t** argv) try {
     Set(q.title,"围栏训练队");
     if (mode==L"mixed" || mode.starts_with(L"legacy-")) {
         constexpr int tickets[]{16074,16075,16076,16079,16080,77,85,98,101,106,113,
-                                60201,60202,60203,60204,60205,60206,60207,60208};
+                                60201,60202,60203,60204,60205,60206,60207,60208,60209};
         MapMask expected{};
         for (unsigned i=0;i<grades.size();++i)
             if (std::find(std::begin(tickets),std::end(tickets),Maps[i].ticket)!=std::end(tickets))
                 expected|=MapMask{1}<<i;
-        Check(leader.state.view.classicMaps==expected && std::popcount(expected)==19,"classic catalog");
+        Check(leader.state.view.classicMaps==expected && std::popcount(expected)==20,"classic catalog");
         std::printf("Classic tickets: %u (including eight challenges)\n",unsigned(std::popcount(expected)));
         const auto check=[](const Session& peer,unsigned map,bool classic,unsigned grade) {
             const auto& room=peer.state.view.current;

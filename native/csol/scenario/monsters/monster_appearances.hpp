@@ -34,6 +34,10 @@ struct MonsterAppearance
 
 inline constexpr std::size_t MonsterAppearanceCount = 143;
 std::span<const MonsterAppearance, MonsterAppearanceCount> MonsterAppearances();
+// Keep the original 143-entry API and order. Server-only aliases use
+// independent model slots, including in the cold resource audit.
+inline constexpr std::size_t ServerAppearanceCount = MonsterAppearanceCount + 2;
+std::span<const MonsterAppearance, ServerAppearanceCount> ServerMonsterAppearances();
 // Original mode15 catalog: exact, case-sensitive name; first match wins.
 // A numeric string is a name, not an index. Unknown names have no fallback.
 const MonsterAppearance* FindMonsterAppearance(std::string_view name);

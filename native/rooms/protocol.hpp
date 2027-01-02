@@ -36,7 +36,8 @@ inline constexpr Map Maps[]={
     {60203,"zs_2gate",L"黑暗之门 · 噩梦再临"}, {60204,"zs_trap",L"地狱围栏 · 噩梦"},
     {60205,"zs_trap",L"地狱围栏 · 深渊"}, {60206,"zs_lastclue",L"异乱之战 · 噩梦MAX"},
     {60207,"zs_chaos",L"生化魔方 · 噩梦MAX"}, {60208,"zs_deadend",L"穷途末路 · 噩梦MAX"},
-    {117,"zs_angra",L"母巢之战 · 原版"}
+    {117,"zs_angra",L"母巢之战 · 原版"},
+    {60209,"zs_trapgate",L"灾厄之章Ⅲ(终章)"}
 };
 using Grades=std::array<Byte,std::size(Maps)>;
 using MapMask=std::uint32_t;
@@ -61,7 +62,9 @@ constexpr bool ValidSelection(const Grades& grades,MapMask installed,unsigned ma
 }
 // Older v3 peers reject the entire view if a fixed-grade ticket is in
 // classicMaps. Negotiate that capability in the existing spare request byte.
-constexpr Byte ClassicChallenges=1;
+constexpr Byte ClassicChallenges=1, TrapgateCatalog=2;
+constexpr unsigned TrapgateIndex=29;
+static_assert(std::size(Maps)==TrapgateIndex+1 && Maps[TrapgateIndex].ticket==60209);
 inline constexpr MapMask ChallengeMask=[] {
     MapMask mask{};
     for (unsigned i=0;i<std::size(Maps);++i)
@@ -103,7 +106,7 @@ struct Request {
     Name name{};
     Title title{};
     Password password{};
-    Byte unlock{},classic{},capabilities{ClassicChallenges};
+    Byte unlock{},classic{},capabilities{ClassicChallenges|TrapgateCatalog};
 };
 struct Listing {
     Id id{},leader{};
@@ -119,7 +122,7 @@ struct View {
     std::uint16_t version{Version};
     Id reply{},self{},sequence{};
     Grades grades{};
-    Byte count{},capacity{},reserved[5]{};
+    Byte count{},capacity{},reserved[4]{};
     MapMask classicMaps{};
     Listing current{};
     std::array<Player,MaxMembers> players{};
@@ -137,9 +140,17 @@ template<class T> Bytes AsBytes(const T& v) {
     static_assert(std::is_trivially_copyable_v<T>);
     return {reinterpret_cast<const Byte*>(&v),sizeof(v)};
 }
+// The v3 wire prefix has 29 grades, count, capacity and five spare
+// bytes. Keep the first 29 slots and both counts exactly in place. A
+// supporting peer gets the extra grade in byte 47, previously zero.
+constexpr unsigned WireCount=offsetof(View,grades)+TrapgateIndex;
+static_assert(WireCount==45 && offsetof(View,classicMaps)==52);
 inline std::size_t Encode(const View& v,std::array<Byte,ControlLimit>& out) {
     constexpr auto fixed=offsetof(View,players);
     std::memcpy(out.data(),&v,fixed);
+    out[WireCount]=v.count;
+    out[WireCount+1]=v.capacity;
+    out[WireCount+2]=v.grades[TrapgateIndex];
     const bool inside=v.current.id!=0;
     if (v.count>(inside?MaxMembers:MaxRooms)) return 0;
     const auto n=(inside?sizeof(Player):sizeof(Listing))*v.count;
@@ -152,13 +163,16 @@ inline bool Decode(Bytes raw,View& out) {
     if (raw.size()<fixed || raw.size()>ControlLimit) return false;
     View v;
     std::memcpy(&v,raw.data(),fixed);
+    v.grades[TrapgateIndex]=raw[WireCount+2];
+    v.count=raw[WireCount];
+    v.capacity=raw[WireCount+1];
     if (v.type!=Type::View || v.version!=Version || v.result>=Result::Count ||
         !v.self || !v.sequence || !v.capacity || v.capacity>MaxRooms) return false;
     if (v.classicMaps>>v.grades.size()) return false;
     for (unsigned i=0;i<v.grades.size();++i)
         if (v.grades[i]>7 || (v.grades[i] && v.grades[i]<FixedGrade(i)) ||
             (Available(v.classicMaps,i) && (!csol::scenario::FindClassicMap(Maps[i].ticket) ||
-                (!v.grades[i] && !FixedGrade(i))))) return false;
+                (!v.grades[i] && !FixedGrade(i) && i!=TrapgateIndex)))) return false;
     const auto good=[&](const Listing& r) {
         return r.id && r.leader && r.number && r.number<=v.capacity &&
             r.count && r.count<=r.limit && r.limit<=MaxMembers &&

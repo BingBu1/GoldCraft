@@ -22,7 +22,7 @@ spec = importlib.util.spec_from_file_location('character_menu_exporter',
 kv_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kv_module)
 
-MAX_CHOICES = 29  # map_vote.hpp
+MAX_CHOICES = 30  # map_vote.hpp
 CHALLENGES = (
     (60201, 'zs_lostcitythirty', '失落之城·深渊', '本服自定义，固定第 5 档（地狱）。\n失落之城第 1 至 30 关，共 30 关。',
      '72c56650bc2031d767e6a50185199e35514f70904c83a8058b59baf1719fb471'),
@@ -71,6 +71,15 @@ def classic_survival_cards(maps):
     return merged
 
 
+def finale_cards(cards, tile):
+    if (len(cards) != 29 or any(c['id'] == 60209 or c['map'] == 'zs_trapgate' for c in cards)
+            or len({c['id'] for c in cards}) != 29 or len({c['map'] for c in cards}) != 29):
+        raise ValueError('Expected the complete v4 catalog')
+    return [*cards, dict(id=60209, map='zs_trapgate', name='灾厄之章Ⅲ(终章)',
+                         description='求生模式，共 20 关。\n抵挡僵尸的袭击，坚持到最后。\n\n地图制作  SkyBoyCso\n本服按录像适配波次与技能。',
+                         thumbnail=tile, detail=tile)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
@@ -80,8 +89,11 @@ def main():
                         help='extracted common directory with the original Easy/Hard map art')
     parser.add_argument('--challenge-source', type=Path,
                         help='local CS2024 dstrike folder with eight original gfx/maps previews')
+    parser.add_argument('--finale-source', type=Path, help='local dstrike with the Trapgate preview')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    if args.finale_source and not args.challenge_source:
+        parser.error('finale card requires v4')
     if args.challenge_source and not args.legacy_difficulty_source:
         parser.error('challenge cards require the previous three catalog tiers')
     source, output = args.source.resolve(), args.output.resolve()
@@ -100,7 +112,7 @@ def main():
         if not path.is_relative_to(folder):
             raise ValueError('Input path escapes common')
         data = path.read_bytes()
-        key = ('challenge:' if origin == challenges else 'legacy:') + name if origin else name
+        key = ('challenge:' if origin == challenges else 'finale:' if origin == args.finale_source else 'legacy:') + name if origin else name
         inputs[key] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
         return data
 
@@ -271,10 +283,17 @@ def main():
                          '8d279c6334b190a68f18c39d9c889af44937e44bd06100f9b4b7045ac5527513')
             cards.append(dict(id=117, map='zs_angra', name='母巢之战·原版',
                               description=translations['cso_mapinfo_zs_angra'], thumbnail=tile, detail=tile))
-            if (len(cards) != MAX_CHOICES or len({c['id'] for c in cards}) != MAX_CHOICES
-                    or len({c['map'] for c in cards}) != MAX_CHOICES):
+            if (len(cards) != 29 or len({c['id'] for c in cards}) != 29
+                    or len({c['map'] for c in cards}) != 29):
                 raise ValueError('Challenge selection conflicts with the vote catalog')
             save_menu('models/csol/mapvote_v4.json', cards)
+            if args.finale_source:
+                args.finale_source = args.finale_source.resolve()
+                tile = image('gfx/maps/zs_trapgate2_cso', 'map-zs_trapgate',
+                             'dd7ab4a2f57ebce859742c1fc3605d5e63ad05f3b9d78b787fb7f999fcc6ea6a',
+                             args.finale_source)
+                cards = finale_cards(cards, tile)
+                save_menu('models/csol/mapvote_v5.json', cards)
             menu['maps'] = cards
     output.mkdir(parents=True)
     files = []

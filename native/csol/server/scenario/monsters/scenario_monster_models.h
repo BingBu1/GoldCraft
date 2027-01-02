@@ -58,8 +58,8 @@ public:
         void* attributesContext = nullptr);
 
 private:
-    std::array<int, csol::scenario::MonsterAppearanceCount> m_indices{};
-    std::array<bool, csol::scenario::MonsterAppearanceCount> m_deathSounds{};
+    std::array<int, csol::scenario::ServerAppearanceCount> m_indices{};
+    std::array<bool, csol::scenario::ServerAppearanceCount> m_deathSounds{};
     int m_oberonBlackHoleModel{};
     CSOLZombieGibModels m_zombieGibs{};
     std::array<int, 3> m_lightZombieBomb{};

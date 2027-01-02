@@ -357,7 +357,8 @@ struct Replay
     CCSOLMonsterPool& pool;
     SpawnPoints& points;
     const MonsterTypeTable& types;
-    unsigned opened{};
+    unsigned opened{}, beasts{};
+    float now{};
     static void Dispatch(void* context, const WaveRow& row, RowClock&)
     {
         auto& test = *static_cast<Replay*>(context);
@@ -369,6 +370,14 @@ struct Replay
         if (!test.pool.Events().Claims(*type)) return;
         Require(test.pool.Acquire(*type, row.spawnPoint, test.points) != nullptr,
             "reserved actor joins the saturated pool");
+        if (type->id == 2843)
+        {
+            Check(type->skill == 1000 && row.spawnPoint == 78 && test.beasts < 2 &&
+                row.startTime == (test.beasts == 0 ? 10 : 40) &&
+                test.now >= row.startTime && test.now <= row.startTime + 1,
+                "both one-shot beasts appear at the scheduled entrance and time");
+            ++test.beasts;
+        }
         ++test.opened;
     }
 };
@@ -386,7 +395,7 @@ void CheckMaps(const char* folder, const char* input)
         Require(team == 1 && quota == 0, "real survival point");
         spawns[name].RegisterMonsterPoint({{}, {}, team, id, entity}, quota);
     }
-    Require(stream.eof() && spawns.size() == 3, "survival points file");
+    Require(stream.eof() && spawns.size() == 4, "survival points file");
     auto engine = std::make_unique<Engine>();
     engine->Prepare("0");
     g_engfuncs.pfnGetModelPtr = [](edict_t*) -> void* { return nullptr; };
@@ -398,16 +407,18 @@ void CheckMaps(const char* folder, const char* input)
     auto play = [&](int ticket, bool classic)
     {
         const auto* variant = FindSurvivalMapVariant(ticket);
-        Require(variant != nullptr, "survival ticket");
+        const bool finale = ticket == TrapgateTicket;
+        Require(variant != nullptr || finale, "survival ticket");
+        const auto* name = finale ? "zs_trapgate" : variant->bsp;
         MapResources source;
         ResourceError error;
         ConfigError detail;
-        auto& points = spawns.at(variant->bsp);
-        const auto count = variant->mapId == 74 ? 58u : variant->mapId == 75 ? 75u : 60u;
+        auto& points = spawns.at(name);
+        const auto count = finale ? 78u : variant->mapId == 74 ? 58u : variant->mapId == 75 ? 75u : 60u;
         Require(points.Monsters().size() == count, "matching complete BSP spawn set");
         const auto files = ResourceFileApi{Read, [](void* bytes) { delete[] static_cast<unsigned char*>(bytes); }};
         const auto profile = classic ? RulesProfile::Classic : RulesProfile::StandardVer2;
-        Require(source.BeginMapFromCatalog(profile, variant->bsp, files, error, ticket),
+        Require(source.BeginMapFromCatalog(profile, name, files, error, ticket),
             "read executable event tables");
         const auto& map = *source.Tables();
         int seconds{};
@@ -417,6 +428,8 @@ void CheckMaps(const char* folder, const char* input)
             ++stages;
             const auto plan = map_events::Reservations(map, ticket, i, points);
             const auto seats = plan.Vacant(0) + plan.Vacant(1);
+            const bool doubleBoss = finale && i == 19;
+            if (doubleBoss) Require(plan.Vacant(1) >= 2, "reserve both timed beasts before ordinary spawns");
             if (!seats) continue;
             ++active;
             for (const bool surge : {false, true})
@@ -441,6 +454,7 @@ void CheckMaps(const char* folder, const char* input)
                 for (int tick = 0; tick < seconds * 2; ++tick)
                 {
                     const float elapsed = tick * .5f;
+                    replay.now = elapsed;
                     pool.AdvanceEvents(elapsed);
                     Require(round.Waves().Tick(elapsed, Replay::Dispatch, &replay).valid, "event tick");
                 }
@@ -449,6 +463,12 @@ void CheckMaps(const char* folder, const char* input)
                               << " expected=" << seats << " opened=" << replay.opened << '\n';
                 Check(replay.opened == seats && pool.ActiveCount() == limit + seats,
                     "the schedule can use every reserved seat without evicting any filler");
+                if (doubleBoss)
+                {
+                    Check(replay.beasts == 2, "both beasts remain active in one saturated round");
+                    std::cout << "finale classic=" << classic << " surge=" << surge
+                              << " beasts=" << replay.beasts << " active=" << pool.ActiveCount() << '\n';
+                }
                 openings += replay.opened;
                 Require(pool.RestartRound() && !pool.ActiveCount() && !pool.Events().survival,
                     "replay releases all event and filler slots");
@@ -457,7 +477,7 @@ void CheckMaps(const char* folder, const char* input)
     };
     for (const auto& map : ClassicMaps)
         if (!map.pursuit) { play(map.ticket, true); play(map.ticket, false); }
-    Require(stages == 680 && active && openings, "originals and challenges in both profiles");
+    Require(stages == 720 && active && openings, "originals and challenges in both profiles");
     std::cout << "stages=" << stages << " reservedRounds=" << active << " openings=" << openings << '\n';
     Require(pool.Shutdown(), "release saturation pool");
     engine->Clear();

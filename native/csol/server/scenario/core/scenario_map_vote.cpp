@@ -51,7 +51,7 @@ constexpr std::array<std::pair<std::uint16_t,const char*>,MaxChoices> voteMaps{{
     {ChallengeMaps[5].voteId, ChallengeMaps[5].tableName},
     {ChallengeMaps[6].voteId, ChallengeMaps[6].tableName},
     {ChallengeMaps[7].voteId, ChallengeMaps[7].tableName},
-    {117, "zs_angra"}}};
+    {117, "zs_angra"}, {TrapgateTicket, "zs_trapgate"}}};
 static_assert(voteMaps.size() <= MaxChoices);
 
 std::uint32_t Identity(edict_t* entity)
@@ -147,8 +147,9 @@ bool CSOL_PrecacheScenarioMapVote()
             } catch(const std::exception&) { return false; }
         };
         if(extend(ExpandedPresentationResource,VoteCatalog::Expanded) &&
-           extend(EventPresentationResource,VoteCatalog::Events))
-            extend(ChallengePresentationResource,VoteCatalog::Challenges);
+           extend(EventPresentationResource,VoteCatalog::Events) &&
+           extend(ChallengePresentationResource,VoteCatalog::Challenges))
+            extend(FinalePresentationResource,VoteCatalog::Finale);
     }
     catch(const std::exception&){return false;}
     if(epoch!=startEpoch)return false;
@@ -189,6 +190,15 @@ bool CSOL_StartScenarioMapVote(RulesProfile profile, unsigned seconds)
             const auto* original = FindClassicMap(id);
             if (!original || !g_engfuncs.pfnGetFileSize || !ClassicFilesPresent(*original,
                 [&](const char* file) { return epoch == startEpoch && g_engfuncs.pfnGetFileSize(file) > 0; })) continue;
+        }
+        if (id == TrapgateTicket)
+        {
+            // A bare client BSP has no player starts and no navigation.
+            const auto present = [&](const char* path) {
+                return g_engfuncs.pfnGetFileSize && g_engfuncs.pfnGetFileSize(path) > 0 && epoch == startEpoch;
+            };
+            if (!present("maps/zs_trapgate.nav") || (profile != RulesProfile::Classic &&
+                (!present("maps/zbs_sp_zs_trapgate.cso") || !present("maps/zbs_difficulty_zs_trapgate.cso")))) continue;
         }
         const auto* variant = FindSurvivalMapVariant(id);
         const char* bsp = variant ? variant->bsp : name;
@@ -254,7 +264,7 @@ std::optional<Choice> CSOL_UpdateScenarioMapVote()
         auto* entity=INDEXENT(slot);const auto token=Identity(entity);
         if (epoch!=activeEpoch) return {};
         if (token!=recipient.token) continue;
-        if (Send(entity,recipient.catalog==VoteCatalog::Challenges?snapshot:LegacyView(snapshot,recipient.catalog)))
+        if (Send(entity,recipient.catalog==VoteCatalog::Finale?snapshot:LegacyView(snapshot,recipient.catalog)))
         {
             if (epoch!=activeEpoch) return {};
             recipient.revision=snapshot.revision;recipient.seconds=snapshot.seconds;recipient.sentAt=now;
@@ -266,7 +276,8 @@ std::optional<Choice> CSOL_UpdateScenarioMapVote()
 bool CSOL_ScenarioMapVoteCommand(edict_t* entity,const char* command)
 {
     if (!command) return false;
-    const auto requested = !std::strcmp(command,ChallengeVoteCommand) ? VoteCatalog::Challenges :
+    const auto requested = !std::strcmp(command,FinaleVoteCommand) ? VoteCatalog::Finale :
+        !std::strcmp(command,ChallengeVoteCommand) ? VoteCatalog::Challenges :
         !std::strcmp(command,EventVoteCommand) ? VoteCatalog::Events :
         !std::strcmp(command,ExpandedVoteCommand) ? VoteCatalog::Expanded : VoteCatalog::Base;
     const bool negotiation = requested!=VoteCatalog::Base;

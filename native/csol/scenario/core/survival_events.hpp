@@ -83,8 +83,11 @@ inline void Gate(MapTables& map, bool nightmare)
 {
     if (map.rounds.rows.size() != 20) return;
     const auto* gravity = map.monsterTypes.Find(1040);
-    for (auto& row : map.waves.rows)
+    auto& waves = map.waves;
+    const auto original = waves.rows.size();
+    for (std::size_t i = 0; i < original; ++i)
     {
+        auto& row = waves.rows[i];
         const int p = row.spawnPoint;
         if (row.IsEvent())
         {
@@ -107,12 +110,21 @@ inline void Gate(MapTables& map, bool nightmare)
             (row.waveId == 14 && ((p >= 12 && p <= 15 && row.startTime == 30) ||
                                   (p >= 16 && p <= 19 && row.startTime == 31))))
             row.independentClock = true;
-        // The four 10-second lanes match the black formation in wave 17.
-        // Keep the four faster white stealth lanes intact.
+        // Use the black formation only for the 80s warning. Replacing
+        // every repeat would starve the priority-one host wave at 120s.
         if (!nightmare && row.waveId == 7 && p >= 16 && p <= 19 &&
-            row.startTime == 80 && row.interval == 10 && row.types.size() == 1 &&
-            row.types[0] == 1003 && gravity && gravity->eventClass == 113)
-            row.types[0] = 1040;
+            row.startTime == 80 && row.endTime == 170 && row.interval == 10 &&
+            row.types.size() == 1 && row.types[0] == 1003 && gravity && gravity->eventClass == 113)
+        {
+            auto first = row;
+            first.types[0] = 1040;
+            first.endTime = first.startTime;
+            first.interval = 0;
+            first.independentClock = true;
+            row.startTime += row.interval;
+            waves.groups[7][p].push_back(waves.rows.size());
+            waves.rows.push_back(std::move(first));
+        }
     }
 }
 

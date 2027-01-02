@@ -118,7 +118,7 @@ int main() {
     focus.Point(1155,455);
     CHECK(focus.index==2);
     constexpr int tickets[]{74,75,76,77,85,98,101,106,113,146,255,16074,16075,16076,16086,16079,16087,16080,60101,60102,
-        60201,60202,60203,60204,60205,60206,60207,60208,117};
+        60201,60202,60203,60204,60205,60206,60207,60208,117,60209};
     static_assert(std::size(tickets)==TicketCount);
     Scroll scroll;
     for (int i=0;i<TicketCount;++i) {
@@ -188,25 +188,26 @@ int main() {
         CHECK(picker.Apply(grades,before,requested) && before==i && requested==c.grade);
     }
     for (unsigned n=1;n<=6;++n) CHECK(ValidSelection(grades,0,BallotOrder.back(),n,0));
-    CHECK(!ValidSelection(grades,~0u,BallotOrder.back(),1,1));
+    CHECK(!ValidSelection(grades,~0u,28,1,1)); // Angra
+    CHECK(ValidSelection(grades,~0u,BallotOrder.back(),1,1));
     CHECK(!ValidSelection(grades,~0u,BallotOrder.back(),7,0));
     unsigned classicCount=0;
     for (unsigned i=0;i<grades.size();++i)
         if (ValidSelection(grades,~0u,i,1,1)) ++classicCount;
-    CHECK(classicCount==19);
+    CHECK(classicCount==20);
     MapMask full{};
     for (unsigned i=0;i<grades.size();++i)
         if (ValidSelection(grades,~0u,i,1,1)) full|=1u<<i;
     picker.Open(11,full);
-    CHECK(picker.scroll.count==19 && picker.scroll.Range()>0);
-    for (int pos=0;pos<19;++pos) {
+    CHECK(picker.scroll.count==20 && picker.scroll.Range()>0);
+    for (int pos=0;pos<20;++pos) {
         const auto i=picker.scroll.order[pos];
         picker.Select(i);
         const auto r=picker.scroll.Card(pos);
         CHECK(picker.scroll.Hit(r.x+r.w/2,r.y+r.h/2)==int(i));
         CHECK(picker.Enabled(grades,i) && Available(full,i));
     }
-    CHECK(Maps[picker.candidate].ticket==60208);
+    CHECK(Maps[picker.candidate].ticket==60209);
     picker.Cancel();
     grades.fill(5);
     unsigned map=BallotOrder.front(),grade=4;

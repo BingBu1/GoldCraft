@@ -4,12 +4,15 @@
 #include "scenario_monster_pool.h"
 #include "scenario_monster_resources.h"
 #include "../../../scenario/bosses/oberon_hint.hpp"
-#include "../bosses/scenario_angra_resources.h"
 #include "../bosses/scenario_oberon_resources.h"
+#include "../bosses/scenario_dione_resources.h"
+#include "../bosses/scenario_angra_resources.h"
+#include "../bosses/scenario_revenant.h"
 #include "../bosses/scenario_light_zombie.h"
 #include "../bosses/scenario_light_zombie_bomb.h"
 #include "../bosses/scenario_teddy_tentacle.h"
 #include "../bosses/scenario_teddy_resources.h"
+#include "../../../scenario/bosses/grasshopper.hpp"
 
 #include <set>
 
@@ -69,11 +72,14 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
         const int index = PRECACHE_MODEL(path);
         return current() ? index : 0;
     };
-    std::array<bool, csol::scenario::MonsterAppearanceCount> needed{};
+    std::array<bool, csol::scenario::ServerAppearanceCount> needed{};
     bool needsOberon{};
-    bool needsLightZombie{};
+    bool needsDione{};
     bool needsAngra{};
+    bool needsRevenant{};
+    bool needsLightZombie{};
     bool needsTeddy{};
+    bool needsGrasshopper{};
     // Validate every effective type before the first irreversible engine call.
     for (const auto& [key, row] : types.byId)
     {
@@ -83,9 +89,12 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
         if (!appearance) return Fail(error, "scenario monster appearance is not in the original catalog");
         needed[appearance->index] = true;
         needsOberon = needsOberon || types.rows[row].id == CSOLOberonMonsterTypeId;
-        needsLightZombie = needsLightZombie || types.rows[row].id == csol::scenario::light_zombie::TypeId;
         needsAngra = needsAngra || types.rows[row].id == csol::scenario::angra::Record;
+        needsDione = needsDione || types.rows[row].id == csol::scenario::dione::TypeId;
+        needsRevenant = needsRevenant || types.rows[row].id == csol::scenario::revenant::TypeId;
+        needsLightZombie = needsLightZombie || types.rows[row].id == csol::scenario::light_zombie::TypeId;
         needsTeddy = needsTeddy || types.rows[row].id == csol::scenario::teddy::TypeId;
+        needsGrasshopper = needsGrasshopper || types.rows[row].id == csol::scenario::grasshopper::TypeId;
     }
     if (elite)
     {
@@ -107,9 +116,9 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
             needsOberon = needsOberon || type->id == CSOLOberonMonsterTypeId;
         }
     }
-    const auto catalog = csol::scenario::MonsterAppearances();
-    std::array<int, csol::scenario::MonsterAppearanceCount> candidate{};
-    std::array<bool, csol::scenario::MonsterAppearanceCount> deathSounds{};
+    const auto catalog = csol::scenario::ServerMonsterAppearances();
+    std::array<int, csol::scenario::ServerAppearanceCount> candidate{};
+    std::array<bool, csol::scenario::ServerAppearanceCount> deathSounds{};
     std::set<std::string_view> sounds;
     const auto precacheSound = [&](std::string_view sound)
     {
@@ -158,6 +167,18 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
             if (!precacheSound(sound))
                 return Fail(error, "Oberon attack sound precache failed");
     }
+    if (needsDione)
+    {
+        for (const auto* model : CSOLDioneModels)
+            if (precacheModel(const_cast<char*>(model)) <= 0)
+                return Fail(error, "Dione model precache failed");
+        for (const auto* sprite : CSOLDioneSprites)
+            if (precacheModel(const_cast<char*>(sprite)) <= 0)
+                return Fail(error, "Dione sprite precache failed");
+        for (const auto* sound : CSOLDioneSounds)
+            if (!precacheSound(sound))
+                return Fail(error, "Dione sound precache failed");
+    }
     if (needsAngra)
     {
         for (const auto* path : CSOLAngraAssets)
@@ -167,7 +188,7 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
             if (!precacheSound(sound))
                 return Fail(error, "Angra sound precache failed");
     }
-    if (needsAngra || needsTeddy) // Teddy 109984F0 also PrecacheOther("tentacle")
+    if (needsAngra || needsDione || needsTeddy) // Teddy 109984F0 also PrecacheOther("tentacle")
     {
         // CTentacle::Precache 113E7C10 (all variants), then its debris model.
         for (const auto* model : CSOLTentaclePrecacheModels)
@@ -179,6 +200,14 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
         }
         if (!precacheSound(CSOLTentaclePierceSound) || precacheModel(const_cast<char*>(CSOLTeddyTentacleModels[3])) <= 0)
             return Fail(error, "Dione tentacle resource precache failed");
+    }
+    if (needsRevenant)
+    {
+        // CRevenantImprov precache 113D8F30 models (its PrecacheOther entities
+        // are not implemented) and the global 122BBDB4 dust model.
+        for (const auto* model : CSOLRevenantModels)
+            if (precacheModel(const_cast<char*>(model)) <= 0)
+                return Fail(error, "Revenant model precache failed");
     }
     std::array<int, 3> teddyGround{};
     std::array<int, 3> teddyMeteor{};
@@ -209,6 +238,17 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
                 return Fail(error, "TeddyBear Meteor sprite precache failed");
         if (!precacheSound(CSOLTeddyGiftFireworkSound))
             return Fail(error, "TeddyBear gift firework sound precache failed");
+    }
+    if (needsGrasshopper)
+    {
+        // 10982AF0 (models, awp1.wav, PrecacheOther cloud/dasheffect/shield)
+        // and the shared globals its skills read (122BBDB0/122BB46C/122BBD48).
+        // smoke_ia/ef_bat are TempEmit names registered for stock downloads.
+        for (const auto* model : csol::scenario::grasshopper::PrecacheModels)
+            if (precacheModel(const_cast<char*>(model)) <= 0)
+                return Fail(error, "Grasshopper model precache failed");
+        if (!precacheSound(csol::scenario::grasshopper::PrecacheSound))
+            return Fail(error, "Grasshopper sound precache failed");
     }
     std::array<int, 3> lightZombieBomb{};
     if (needsLightZombie)
@@ -262,7 +302,7 @@ bool CCSOLMonsterModels::Precache(const csol::scenario::MonsterTypeTable& types,
 int CCSOLMonsterModels::ModelIndex(const csol::scenario::MonsterAppearance& appearance) const
 {
     if (!m_ready || appearance.index >= m_indices.size() ||
-        &csol::scenario::MonsterAppearances()[appearance.index] != &appearance) return 0;
+        &csol::scenario::ServerMonsterAppearances()[appearance.index] != &appearance) return 0;
     return m_indices[appearance.index];
 }
 

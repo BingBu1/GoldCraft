@@ -99,7 +99,14 @@ Grades Catalog(const fs::path& game,MapMask& classicMaps) {
             if (original && HasMapGameplay(map.bsp,row->scenarioType) && ClassicFilesPresent(*original,installed))
                 classicMaps|=MapMask{1}<<i;
         }
-        if (grades[i] && (FixedGrade(i) || id==117)) {
+        if (grades[i] && id==TrapgateTicket) {
+            const auto nav=game/"maps"/"zs_trapgate.nav";
+            if (!Plain(nav) || !fs::is_regular_file(nav) || !fs::file_size(nav)) {
+                grades[i]=0;
+                classicMaps &= ~(MapMask{1}<<i);
+            }
+        }
+        if (grades[i] && (FixedGrade(i) || id==117 || id==TrapgateTicket)) {
             const auto has=[&](const char* prefix,const char* stem) {
                 return installed((std::string("maps/zbs_")+prefix+stem+".cso").c_str());
             };
@@ -109,6 +116,7 @@ Grades Catalog(const fs::path& game,MapMask& classicMaps) {
                 !has("",stem) || !has("wave_",variant?variant->Waves():stem) || !has("zt_",stem) ||
                 (pursuit && (!has("trg_",map.bsp) || !has("sk_",map.bsp))) ||
                 (row->scenarioType==4 && !has("rrr_",map.bsp)) ||
+                (id==TrapgateTicket && (!has("sp_",map.bsp) || !has("difficulty_",map.bsp))) ||
                 (id==117 && (!has("sp_",map.bsp) || !has("map_trg_",map.bsp)))) grades[i]=0;
         }
     }

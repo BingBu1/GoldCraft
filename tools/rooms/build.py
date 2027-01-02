@@ -32,8 +32,8 @@ def lobby_art(args):
         return None
     path = default if args.lobby_art == 'AUTO' else Path(args.lobby_art).absolute()
     if (path.resolve() != path or path.suffix.lower() != '.res' or
-            digest(path) != 'cdf81d633f188ef2df4ab3812e8257feaa94b8ceeba992a7297b4fb417c4ec78'):
-        raise ValueError('Unexpected lobby.res. Rebuild with prepare_lobby.py using the verified map-vote v4 resources.')
+            digest(path) != '31ed57acc00ae4d0e2c65ddbc4d99a0ba5c904489503cde9a4c41b725604a02e'):
+        raise ValueError('Unexpected lobby.res. Rebuild with prepare_lobby.py using the verified map-vote v5 resources.')
     return path
 
 

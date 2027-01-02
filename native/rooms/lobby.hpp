@@ -11,7 +11,8 @@ struct Member {
     Result result{};
     Tick nextJoin{};
     unsigned failures{};
-    bool classicChallenges{};
+    bool classicChallenges{},trapgate{};
+    Byte lastMap{},lastGrade{};
 };
 struct Room {
     Listing info{};
@@ -24,6 +25,8 @@ struct Room {
         if (!info.count) info.leader=m.player.id;
         people[info.count++]=&m;
         m.room=info.id;
+        m.lastMap=info.map;
+        m.lastGrade=info.grade;
         m.player.ready=0;
         return true;
     }
@@ -70,10 +73,12 @@ class Lobby {
     Byte capacity_;
     std::array<Room,MaxRooms> rooms_{};
     MapMask Installed(const Member& m) const {
-        return m.classicChallenges ? classicMaps_ : classicMaps_ & ~ChallengeMask;
+        const auto installed=m.classicChallenges ? classicMaps_ : classicMaps_ & ~ChallengeMask;
+        return m.trapgate ? installed : installed & ~(MapMask{1}<<TrapgateIndex);
     }
     bool Settings(const Member& m,const Request& q) const {
-        return q.limit>=1 && q.limit<=MaxMembers && ValidSelection(grades_,Installed(m),q.map,q.grade,q.classic) &&
+        return (m.trapgate || q.map!=TrapgateIndex) && q.limit>=1 && q.limit<=MaxMembers &&
+            ValidSelection(grades_,Installed(m),q.map,q.grade,q.classic) &&
             Valid(q.title) && Valid(q.password,true);
     }
     Result Apply(Member& m,const Request& q,Tick now) {
@@ -106,7 +111,8 @@ class Lobby {
         auto& r=*room;
         auto& info=r.info;
         if (q.op==Op::Join) {
-            if (info.classic && !Available(Installed(m),info.map)) return Result::Gone;
+            if ((!m.trapgate && info.map==TrapgateIndex) ||
+                (info.classic && !Available(Installed(m),info.map))) return Result::Gone;
             if (now<m.nextJoin) return Result::RateLimit;
             if (info.phase==Phase::Starting) return Result::Busy;
             if (!Valid(q.password,true)) return Result::Invalid;
@@ -144,6 +150,9 @@ class Lobby {
         if (q.op==Op::Change) {
             if (!Settings(m,q) || q.limit<info.count || q.unlock>1 ||
                 (q.unlock && !Read(q.password).empty())) return Result::Invalid;
+            if (q.map==TrapgateIndex)
+                for (unsigned i=0;i<info.count;++i)
+                    if (!r.people[i]->trapgate) return Result::Invalid;
             if (q.classic && FixedGrade(q.map))
                 for (unsigned i=0;i<info.count;++i)
                     if (!r.people[i]->classicChallenges) return Result::Invalid;
@@ -181,6 +190,7 @@ public:
             m.player.id=nextPlayer_;
             m.player.name=q.name;
             m.classicChallenges=(q.capabilities & ClassicChallenges)!=0;
+            m.trapgate=(q.capabilities & TrapgateCatalog)!=0;
         }
         if (q.op==Op::Poll) return true;
         if (!q.serial) return false;
@@ -197,6 +207,7 @@ public:
         v.sequence=++m.sequence;
         v.self=m.player.id;
         v.grades=grades_;
+        if (!m.trapgate) v.grades[TrapgateIndex]=0;
         v.classicMaps=Installed(m);
         v.capacity=capacity_;
         if (auto* r=Find(m.room)) {
@@ -215,11 +226,22 @@ public:
                     }
                 }
             }
+            // Legacy members already relaying a match keep the last
+            // representable selection across a vote to the new BSP. No
+            // new joins or authoritative changes use that local view.
+            if (!m.trapgate && v.current.map==TrapgateIndex) {
+                v.current.map=m.lastMap;
+                v.current.grade=m.lastGrade;
+            } else {
+                m.lastMap=v.current.map;
+                m.lastGrade=v.current.grade;
+            }
             v.count=r->info.count;
             for (unsigned i=0;i<v.count;++i) v.players[i]=r->people[i]->player;
         } else {
             for (auto& r:Rooms())
-                if (r.Active() && (!r.info.classic || Available(v.classicMaps,r.info.map)))
+                if (r.Active() && (m.trapgate || r.info.map!=TrapgateIndex) &&
+                    (!r.info.classic || Available(v.classicMaps,r.info.map)))
                     v.list[v.count++]=r.info;
         }
         return v;

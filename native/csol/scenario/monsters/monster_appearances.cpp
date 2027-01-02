@@ -9,7 +9,7 @@ namespace
 // Mode15 compatibility catalog. Names, model paths and hulls are factual
 // records from the original ordered 143-entry table; no executable code.
 // Keep duplicate names in order because lookup returns the first entry.
-constexpr std::array<MonsterAppearance, MonsterAppearanceCount> Catalog{{
+constexpr std::array<MonsterAppearance, ServerAppearanceCount> Catalog{{
     {0, "zombi_host", "models/player/zombi_host/zombi_host.mdl",
         {-16.0f, -16.0f, -36.0f}, {16.0f, 16.0f, 36.0f}, false, 3.0f, "zombi/ZBS_Death_1.wav", -36.0f, 0.0f, 30.0f},
     {1, "zombi_origin", "models/player/zombi_origin/zombi_origin.mdl",
@@ -296,10 +296,21 @@ constexpr std::array<MonsterAppearance, MonsterAppearanceCount> Catalog{{
         {-110.0f, -110.0f, 0.0f}, {110.0f, 110.0f, 280.0f}, true, 0.0f, "zombi/ZBS_Death_1.wav", 0.0f, 0.0f, 50.0f},
     {142, "zbs94z", "models/boss/zbs94/zbs94_boss_z.mdl",
         {-110.0f, -110.0f, 0.0f}, {110.0f, 110.0f, 280.0f}, true, 0.0f, "zombi/ZBS_Death_1.wav", 0.0f, 0.0f, 50.0f},
+    // The supplied DStrike pack maps its own beast over the snowman
+    // model and a rush variant over jun01. Bind only the new table names.
+    {143, "trapgate_beast", "models/monster/trapgate/bonus_mon02.mdl",
+        {-16.0f, -16.0f, -36.0f}, {16.0f, 16.0f, 36.0f}, false, 3.0f, "", -36.0f, 0.0f, 30.0f},
+    {144, "trapgate_rush", "models/monster/trapgate/zbs_bossS_jun01.mdl",
+        {-18.0f, -18.0f, -36.0f}, {18.0f, 18.0f, 55.0f}, false, 3.0f, "zombi/ZBS_Death_1.wav", -36.0f, 18.0f, 47.0f},
 }};
 }
 
 std::span<const MonsterAppearance, MonsterAppearanceCount> MonsterAppearances()
+{
+    return std::span(Catalog).first<MonsterAppearanceCount>();
+}
+
+std::span<const MonsterAppearance, ServerAppearanceCount> ServerMonsterAppearances()
 {
     return Catalog;
 }

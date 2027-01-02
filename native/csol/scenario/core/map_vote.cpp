@@ -82,6 +82,7 @@ bool Decode(std::span<const std::byte> bytes,Snapshot& output)
 
 VoteCatalog RequiredCatalog(std::uint16_t id)
 {
+    if (id == TrapgateTicket) return VoteCatalog::Finale;
     if (id == 117 || FindChallenge(id)) return VoteCatalog::Challenges;
     for (const auto& event : HostEventMaps)
         if (event.id == id) return VoteCatalog::Events;

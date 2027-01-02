@@ -19,23 +19,25 @@ new const models[][] = {
     "models/monster/zbs_bossL_big00.mdl", "models/monster/zbs_bossL_big01.mdl",
     "models/monster/zbs_bossL_big02.mdl", "models/monster/bearboss.mdl",
     "models/monster/lightzombieboss.mdl", "models/monster/zbs_bossL_big06.mdl",
-    "models/monster/zbs_bossL_big03.mdl", "models/monster/zbs_bossL_big05.mdl"
+    "models/monster/zbs_bossL_big03.mdl", "models/monster/zbs_bossL_big05.mdl",
+    "models/monster/trapgate/bonus_mon02.mdl"
 };
 public plugin_init()
 {
-    register_plugin("Scenario map field checks", "18", "GoldCraft contributors");
+    register_plugin("Scenario map field checks", "19", "GoldCraft contributors");
     new ip[32], level[32];
     get_cvar_string("ip", ip, charsmax(ip)); get_mapname(level, charsmax(level));
     if (!is_dedicated_server() || !equal(ip,"127.0.0.1") ||
         (!equal(level,"zs_chaos") && !equal(level,"zs_nightmare") &&
          !equal(level,"zs_nightmare_event") && !equal(level,"zs_nightmare_lightzombie") &&
          !equal(level,"zs_lostcity") && !equal(level,"zs_2gate") && !equal(level,"zs_trap") &&
-         !equal(level,"zs_trace") && !equal(level,"zs_decoy") &&
+         !equal(level,"zs_trace") && !equal(level,"zs_decoy") && !equal(level,"zs_trapgate") &&
          !equal(level,"zs_lastclue") && !equal(level,"zs_deadend") && !equal(level,"zs_angra"))) return;
     register_srvcmd("gc_field_begin","Begin");
     register_srvcmd("gc_field_status","Status");
     register_srvcmd("gc_evt_watch","EventCensus");
     if(equal(level,"zs_2gate"))register_srvcmd("gc_evt_probe","EventShot");
+    if(equal(level,"zs_trapgate"))register_srvcmd("gc_evt_tracker","TrackerSample");
     register_srvcmd("gc_field_peer","Peer");
     register_srvcmd("gc_field_motion","Motion");
     register_srvcmd("gc_field_base","BaseControl");
@@ -459,7 +461,7 @@ public PlayerDamage(id,inflictor,attacker,Float:dmg,bits)
     if(dmg>0.0 && accepted && GetHamReturnStatus()<HAM_SUPERCEDE)
     {
         ++received;
-        if(attacker==lastEntity || received<=4 || !(received%50) || !is_user_alive(id))
+        if(attacker==lastEntity || (Monster(attacker) && Kind(attacker)==11) || received<=4 || !(received%50) || !is_user_alive(id))
             Emit("hurt src=%d boss=%d dmg=%.1f hp=%.1f hits=%d",attacker,lastEntity,dmg,Float:get_entvar(id,var_health),received);
     }
     return HAM_IGNORED;
@@ -719,6 +721,29 @@ public EventShot()
     server_print("GC_EVT_SHOT %d %d",coverCount-before,coverCount);
     return PLUGIN_HANDLED;
 }
+// Exercise the actual TakeDamage handler on one living tracker. Only the
+// explicitly started loopback bot trial may do this. No hit tracing is tested.
+public TrackerSample()
+{
+    if(read_argc()!=1 || !Single() || !Owned() || !botActor || !survival || !is_user_alive(actor) ||
+        get_member_game(m_bFreezePeriod) || get_member_game(m_bRoundTerminating))return PLUGIN_HANDLED;
+    for(new i=0;(i=engfunc(EngFunc_FindEntityByString,i,"classname","monster_entity"))>0;)
+    {
+        if(!Monster(i) || Float:get_entvar(i,var_health)<5000.0)continue;
+        new model[88],Float:rgb[3];
+        get_entvar(i,var_model,model,charsmax(model));
+        if(!equali(model,"models/player/speed_zombi_origin/speed_zombi_origin.mdl"))continue;
+        get_entvar(i,var_rendercolor,rgb);
+        new uid=pev_serial(i), Float:before=Float:get_entvar(i,var_health);
+        new handled=ExecuteHamB(Ham_TakeDamage,i,actor,actor,100.0,DMG_BULLET);
+        if(Monster(i) && pev_serial(i)==uid)
+            Emit("tracker ent=%d serial=%d rgb=%.0f,%.0f,%.0f before=%.1f after=%.1f handled=%d",
+                i,uid,rgb[0],rgb[1],rgb[2],before,Float:get_entvar(i,var_health),handled);
+        break;
+    }
+    server_print("GC_TRACKER");
+    return PLUGIN_HANDLED;
+}
 // Explicit, read-only census on the single local test actor. Sample the active
 // monster models and the actual body group after spawn initialization. This
 // command does not alter the selected row, the clock or the pool.
@@ -738,6 +763,11 @@ public EventCensus()
         Emit("census stage=%d ent=%d model=%s body=%d skin=%d maxhp=%.0f xyz=%.0f,%.0f,%.0f rgb=%.0f,%.0f,%.0f",
             stage,i,model,body,get_entvar(i,var_skin),Float:get_entvar(i,var_max_health),
             pos[0],pos[1],pos[2],rgb[0],rgb[1],rgb[2]);
+        new Float:velocity[3];
+        get_entvar(i,var_velocity,velocity);
+        Emit("motion stage=%d ent=%d seq=%d mode=%d amount=%.0f cap=%.1f vel=%.1f,%.1f,%.1f hp=%.1f",
+            stage,i,get_entvar(i,var_sequence),get_entvar(i,var_rendermode),Float:get_entvar(i,var_renderamt),
+            Float:get_entvar(i,var_maxspeed),velocity[0],velocity[1],velocity[2],Float:get_entvar(i,var_health));
     }
     new level[32];get_mapname(level,charsmax(level));
     if(equal(level,"zs_decoy"))

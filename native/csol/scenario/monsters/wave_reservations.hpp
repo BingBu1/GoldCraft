@@ -17,7 +17,7 @@ public:
     enum Group : unsigned char
     {
         None, Thrower, Shadow, Gravity, Tracker, Heavy, Crusher, Mist, Shaman,
-        Giant, Reward, Count
+        Giant, Reward, Beast, Count
     };
     bool classic{};
     bool survival{};
@@ -44,6 +44,7 @@ public:
         case 141: return Shaman;
         case 150: return Giant;
         case 160: return Reward;
+        case 170: return type.id == 2843 && type.skill == 1000 ? Beast : None;
         default: return None;
         }
     }

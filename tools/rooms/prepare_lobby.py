@@ -12,10 +12,10 @@ import tempfile
 from lobby_artwork import SOURCES, render
 
 ROOT = Path(__file__).resolve().parents[2]
-CATALOG = 'models/csol/mapvote_v4.json'
+CATALOG = 'models/csol/mapvote_v5.json'
 # Pin the complete existing vote artwork, including the associations between
 # ticket, thumbnail and variant. The game binary never reads a server path here.
-VOTE_DIGEST = '1d5963015751d444624a4cd0c4d603ff4bb2b58eb96c9d83256acf5d319887f0'
+VOTE_DIGEST = '18523c65c07e6328b7077cfd87877f3688b42e64c97ab6d36072ca02cb2e018f'
 
 
 def local(path, *allowed):
@@ -33,8 +33,8 @@ def digest(path):
 def vote_files(root):
     root = local(root, 'sandbox', 'build')
     catalog = local(root / CATALOG, 'sandbox', 'build')
-    if digest(catalog) != '69c37513f503336a7206ba2dfcc3e216a8cee2b275ee557398b669064a76188f':
-        raise ValueError('Expected the v4 map vote descriptor')
+    if digest(catalog) != 'b8099bb14a804eeea5a100c14b768fbace30333fbd9bd6a769ad756642bd1fb2':
+        raise ValueError('Expected the v5 map vote descriptor')
     doc = json.loads(catalog.read_bytes())
     files = {CATALOG: catalog, doc['fontResource']: root / doc['fontResource']}
 
@@ -55,7 +55,7 @@ def vote_files(root):
         raise ValueError('Vote images or font do not match the verified catalog')
     # IDs 2200+ follow map_vote::Resources(), sorted and deduplicated by path.
     tgas = sorted(k for k in files if k.endswith('.tga'))
-    if len(tgas) != 75 or len(doc['maps']) != 29:
+    if len(tgas) != 76 or len(doc['maps']) != 30:
         raise ValueError('Incomplete room presentation')
     result = {2100: catalog, 2103: files[doc['fontResource']]}
     result.update({2200 + i: files[name] for i, name in enumerate(tgas)})
@@ -71,7 +71,7 @@ def artwork(folder, dest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, required=True, help='Verified v4 map-vote resource root')
+    parser.add_argument('--root', type=Path, required=True, help='Verified v5 map-vote resource root')
     parser.add_argument('--art', type=Path, default=ROOT / 'build/client-launcher-edition')
     parser.add_argument('--output', type=Path, default=ROOT / 'sandbox/room-lobby')
     parser.add_argument('--rc', default='rc.exe')

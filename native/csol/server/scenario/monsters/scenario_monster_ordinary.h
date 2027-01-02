@@ -5,6 +5,7 @@
 #include "scenario_monster_position.h"
 #include "../core/scenario_navigation.h"
 #include "scenario_monster_damage_behavior.h"
+#include "../../../scenario/monsters/trapgate.hpp"
 
 struct CSOLOrdinaryMonsterState
 {
@@ -131,6 +132,11 @@ protected:
     friend class CCSOLScenarioMonster;
     struct State : CSOLOrdinaryMonsterState
     {
+        csol::scenario::trapgate::Timed timed{};
+        bool SkillRunning(float now) const
+        {
+            return timed != csol::scenario::trapgate::Timed::None && now <= skillActive.deadline;
+        }
         std::shared_ptr<CSOLMonsterSpawnState> spawn;
         std::uint64_t lease{};
         csol::scenario::custom::MonsterPhaseRegeneration phaseRegeneration;

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "map_resources.hpp"
+#include "../monsters/trapgate.hpp"
 #include "spawn_points.hpp"
 #include "../monsters/wave_reservations.hpp"
 
@@ -38,7 +39,8 @@ inline WaveReservations Reservations(const MapTables& map, int ticket,
     switch (ticket)
     {
     case 16074: case 16075: case 16076: case 16079: case 16080:
-    case 60201: case 60202: case 60203: case 60204: case 60205: break;
+    case 60201: case 60202: case 60203: case 60204: case 60205:
+    case TrapgateTicket: break;
     default: return out;
     }
     out.survival = true;
@@ -61,6 +63,24 @@ inline WaveReservations Reservations(const MapTables& map, int ticket,
         int message{};
         const auto& s = row.eventMessage;
         if (std::from_chars(s.data(), s.data() + s.size(), message).ec != std::errc{}) return;
+        if (ticket == TrapgateTicket)
+        {
+            // Custom warning IDs are isolated from newer dialogue with
+            // unrelated meanings. The same alert may call two families.
+            switch (message)
+            {
+            case 40: wanted[Seats::Beast] = true; break;
+            case trapgate::WarningBase + 1909: wanted[Seats::Thrower] = out.throwing = true; break;
+            case trapgate::WarningBase + 2199: wanted[Seats::Giant] = true; break;
+            case trapgate::WarningBase + 2222:
+                wanted[Seats::Heavy] = out.heavyMother = wanted[Seats::Shadow] = true;
+                break;
+            case trapgate::WarningBase + 2224:
+                wanted[Seats::Heavy] = out.heavyMother = wanted[Seats::Shaman] = out.shamanMother = true;
+                break;
+            case trapgate::WarningBase + 2225: wanted[Seats::Tracker] = true; break;
+            }
+        }
         switch (message)
         {
         case 1: wanted[Seats::Shaman] = out.shamanMother = true; break;
@@ -112,7 +132,17 @@ inline WaveReservations Reservations(const MapTables& map, int ticket,
         for (unsigned p = 0; p < seen.size(); ++p)
             for (auto bits = seen[p]; bits; bits &= bits - 1)
             {
-                auto& pack = packs[p][std::countr_zero(bits)];
+                const auto kind = std::countr_zero(bits);
+                auto& pack = packs[p][kind];
+                // Both scheduled one-shot beasts can be alive together.
+                // Repeating formations still reserve just the opening pack.
+                if (ticket == TrapgateTicket && kind == Seats::Beast && !mixed && !row.interval)
+                {
+                    pack.first = std::min(pack.first, row.startTime);
+                    ++pack.size;
+                    pack.last = std::max(pack.last, row.startTime);
+                    continue;
+                }
                 if (row.startTime < pack.first)
                 {
                     pack.first = row.startTime;

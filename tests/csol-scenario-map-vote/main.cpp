@@ -126,17 +126,22 @@ void MixedWire()
     unsigned i=20;
     for (const auto& c : csol::scenario::ChallengeMaps)
         slate[i++]={c.voteId,c.tableName};
-    slate[i]={117,"zs_angra"};
+    slate[i++]={117,"zs_angra"};
+    slate[i]={60209,"zs_trapgate"};
     Vote vote;
-    Check(vote.Begin(1,slate,"zs_lostcity",0,10),"all 29 cards fit in one ballot");
+    Check(vote.Begin(1,slate,"zs_lostcity",0,10),"all 30 cards fit in one ballot");
     vote.Connect(1,101);vote.Connect(2,102);vote.Connect(3,103);
     vote.Cast(1,101,1,16080,1);vote.Cast(2,102,1,16080,1);vote.Cast(3,103,1,200,1);
     const auto full=vote.View(1,101,2);
     const auto legacy=LegacyView(full);
     Snapshot decoded;
     const auto packet=Encode(full), base=Encode(legacy);
-    Check(packet.size()==105 && Decode(packet,decoded) && decoded==full &&
-          decoded.choices[27].id==60208 && decoded.choices[28].id==117,"full slate retains the final two IDs");
+    Check(packet.size()==108 && Decode(packet,decoded) && decoded==full &&
+          decoded.choices[27].id==60208 && decoded.choices[28].id==117 &&
+          decoded.choices[29].id==60209,"full slate retains both previous and new IDs");
+    const auto challenges=LegacyView(full,VoteCatalog::Challenges);
+    Check(challenges.count==29 && challenges.choices[28].id==117 && Encode(challenges).size()==105 &&
+          Decode(Encode(challenges),decoded) && decoded==challenges,"v4 sees its original 29 tickets");
     const auto events=LegacyView(full,VoteCatalog::Events);
     Check(events.count==20 && events.choices[19].id==60102 && Encode(events).size()==78 &&
           Decode(Encode(events),decoded) && decoded==events,"v3 sees exactly the existing twenty cards");

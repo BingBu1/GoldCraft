@@ -222,6 +222,7 @@ bool ResourceReadsAllowed(){return true;}
 void BossImpactCreateMove(int){}
 void CharacterCreateMove(float,usercmd_t*,int){}
 void BuyMenuCreateMove(usercmd_t*,int){}
+void ReleaseStandaloneMovementInput(){}
 void MountWeaponCreateMove(usercmd_t*,int){}
 void GuestCofCreateMove(usercmd_t*,int,bool){}
 bool GuestCofAdmitted(int){return false;}
@@ -496,10 +497,10 @@ void FullBallotCards(bool reverseCatalog)
 {
     constexpr std::array<std::uint16_t,mv::MaxChoices> ids{
         74,75,76,77,85,98,101,106,113,146,255,16074,16075,16076,16086,16079,16087,16080,60101,60102,
-        60201,60202,60203,60204,60205,60206,60207,60208,117};
+        60201,60202,60203,60204,60205,60206,60207,60208,117,60209};
     const auto count=original.maps.size();
     if(count<14)return; // Historical seven- and ten-card descriptors.
-    Check(count==14||count==18||count==20||count==29,"complete server ballot has a known catalog size");
+    Check(count==14||count==18||count==20||count==29||count==30,"complete server ballot has a known catalog size");
     if(failures)return;
     for(const auto [width,height]:std::array{std::pair{1920,1080},std::pair{1280,720},
                                              std::pair{800,600},std::pair{640,480}}) {
@@ -511,8 +512,10 @@ void FullBallotCards(bool reverseCatalog)
         vote.eligible=1;
         for(unsigned i=0;i<vote.count;++i)vote.choices[i]={ids[i],0};
         voteCatalog=count==14?mv::VoteCatalog::Base:count==18?mv::VoteCatalog::Expanded:
-            count==20?mv::VoteCatalog::Events:mv::VoteCatalog::Challenges;
+            count==20?mv::VoteCatalog::Events:count==29?mv::VoteCatalog::Challenges:mv::VoteCatalog::Finale;
         Deliver(vote);
+        if (count==30) Check(commands.size()==1 && commands[0]==std::string(mv::FinaleVoteCommand)+" "+
+            std::to_string(vote.generation)+"\n","v5 negotiation uses the current generation");
         if (count==29) Check(commands.size()==1 && commands[0]==std::string(mv::ChallengeVoteCommand)+" "+
             std::to_string(vote.generation)+"\n","29-card negotiation uses the current generation");
         while(vote.count<count) {

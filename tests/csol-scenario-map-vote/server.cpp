@@ -212,4 +212,23 @@ void ChallengeClients()
     Check(winner && winner->id==117 && Last(1).phase==Phase::Cancelled && Last(3).winner==117,
           "only v4 sees an Angra winner");
 }
-int main(){Network();Completion();InvalidCommands();MixedClients();EventClients();ChallengeClients();Check(transportViolations==0,"all32 recipients and callback reset preserve message boundaries");std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}
+void FinaleClients()
+{
+    const std::array slate{choices[0],Choice{117,"zs_angra"},Choice{60209,"zs_trapgate"}};
+    Reset(4,slate);CSOL_UpdateScenarioMapVote();
+    for (unsigned slot=1;slot<=4;++slot) {
+        const char* command=slot==1?ChallengeVoteCommand:FinaleVoteCommand;
+        arguments={command,std::to_string(generation-(slot==2))};
+        Check(CSOL_ScenarioMapVoteCommand(&entities[slot],command),"finale negotiation consumed");
+        Command(slot,60209);
+    }
+    globals.time=.25f;CSOL_UpdateScenarioMapVote();
+    Check(Last(1).count==2 && Last(2).count==1 && !Last(1).selection && !Last(2).selection &&
+          Last(3).count==3 && Last(4).selection==60209 && Last(3).choices[2].votes==2,
+          "only two current v5 recipients can select the finale");
+    globals.time=10;const auto winner=CSOL_UpdateScenarioMapVote();
+    Check(winner && winner->id==60209 && winner->mapName=="zs_trapgate" &&
+          Last(1).phase==Phase::Cancelled && Last(2).phase==Phase::Cancelled &&
+          Last(3).winner==60209 && Last(4).winner==60209,"v4 does not display a false winner");
+}
+int main(){FinaleClients();Network();Completion();InvalidCommands();MixedClients();EventClients();ChallengeClients();Check(transportViolations==0,"all32 recipients and callback reset preserve message boundaries");std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}

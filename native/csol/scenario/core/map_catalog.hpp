@@ -49,9 +49,12 @@ bool ReadMapCatalog(std::string_view bytes, MapCatalog& output, ConfigError& err
 // original ID. Rows are added only when the template resolves to exactly one
 // ID and the variant filename is absent; nothing in the original file changes.
 struct HostEventMap { int id; const char* fileName; const char* nameToken; const char* templateFile; };
+inline constexpr int TrapgateTicket = 60209;
 inline constexpr HostEventMap HostEventMaps[]{
     {60101, "zs_nightmare_event", "#cso_nightmare_kr", "zs_nightmare"},
     {60102, "zs_nightmare_lightzombie", "#CSO_nightmare_lightzombie", "zs_nightmare"},
+    // The supplied Trapgate map needs a survival template for modern grades.
+    {TrapgateTicket, "zs_trapgate", "#CSO_zs_trapgate", "zs_trap"},
 };
 void AppendHostEventMaps(MapCatalog& catalog);
 }

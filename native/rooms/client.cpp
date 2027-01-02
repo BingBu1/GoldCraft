@@ -207,7 +207,7 @@ public:
     }
 };
 const ClientAPI api{
-    sizeof(ClientAPI),Version,sizeof(Request),sizeof(ClientState),
+    sizeof(ClientAPI),ClientInterfaceVersion,sizeof(Request),sizeof(ClientState),
     [](const char* ip,unsigned port,const Name* name,const wchar_t* profile)->void* {
         if (!ip || !name || !Valid(*name) || !Utf8(Read(*name)) || !port || port>65535) return nullptr;
         try {return new Client(ip,port,*name,profile);} catch (...) {return nullptr;}

@@ -12,7 +12,7 @@ new stage, total, generation, revision, lastCount, lastAlive = -1;
 
 public plugin_init()
 {
-    register_plugin("Classic challenge observation", "1", "GoldCraft contributors");
+    register_plugin("Classic challenge observation", "2", "GoldCraft contributors");
     new bind[32];
     get_cvar_string("ip", bind, charsmax(bind));
     if (!is_dedicated_server() || !equal(bind, "127.0.0.1") || !file_exists(Enabled)) return;
@@ -59,7 +59,7 @@ public BallotMessage(msg, destination, recipient)
 {
     if (recipient != 1 || get_msg_args() < 18 || get_msg_arg_int(1) != 1) return PLUGIN_CONTINUE;
     new count = get_msg_arg_int(18);
-    if (count < 1 || count > 29 || get_msg_args() != 18 + 3 * count) return PLUGIN_CONTINUE;
+    if (count < 1 || count > 30 || get_msg_args() != 18 + 3 * count) return PLUGIN_CONTINUE;
     new key = Read16(3) | (Read16(5) << 16), rev = Read16(7) | (Read16(9) << 16);
     if (key == generation && rev == revision && count == lastCount) return PLUGIN_CONTINUE;
     generation = key;
@@ -84,8 +84,8 @@ public Poll()
         log_to_file(Output, "alive=%d id=%d active=%d requested=%d maximum=%d", alive, mapId, active, requested, maximum);
         lastAlive = alive;
     }
-    if (!alive || active || requested || maximum || !file_exists(Enabled)) return;
-    if (file_exists(Replay) && delete_file(Replay))
+    if (!alive || !file_exists(Enabled)) return;
+    if (!active && !requested && !maximum && file_exists(Replay) && delete_file(Replay))
     {
         log_to_file(Output, "replay id=%d", mapId);
         server_cmd("amx_scenario_replay");
