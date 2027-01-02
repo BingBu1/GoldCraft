@@ -65,11 +65,15 @@ int hintMessage{};
 bool sendingHint{};
 bool ready{},equipmentCatalog{},arsenalCatalog{};
 std::vector<std::string> resources;
-void Send(const Packet& p, CBasePlayer* player=nullptr)
+void SendBytes(const BuyBytes& bytes, CBasePlayer* player)
 {
     if(!message)return;
     if(player)MESSAGE_BEGIN(MSG_ONE,message,nullptr,player->pev);else MESSAGE_BEGIN(MSG_INIT,message);
-    for(auto b:Encode(p))WRITE_BYTE(b);MESSAGE_END();
+    for(auto b:bytes)WRITE_BYTE(b);MESSAGE_END();
+}
+void Send(const Packet& p, CBasePlayer* player=nullptr)
+{
+    SendBytes(Encode(p), player);
 }
 bool Eligible(CBasePlayer* player)
 {
@@ -657,7 +661,7 @@ bool CSOL_PrecacheBuyMenu()
     if(!message)message=REG_USER_MSG(csol::buy::Message,static_cast<int>(csol::buy::MessageBytes));
     hintMessage=REG_USER_MSG("ZBSVer2",-1);
     ready=message>=64&&message<=255&&hintMessage>=64&&hintMessage<=255;
-    if(ready)Send({Kind::Capability,0,std::uint16_t(arsenalCatalog?ArsenalPresentationRevision:equipmentCatalog?EquipmentPresentationRevision:PresentationRevision)});return ready;
+    if(ready)Send({Kind::Capability,ShopQuoteVersion,std::uint16_t(arsenalCatalog?ArsenalPresentationRevision:equipmentCatalog?EquipmentPresentationRevision:PresentationRevision)});return ready;
 }
 bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
 {
@@ -677,13 +681,18 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
     if(retiredSupply||!scope.Current()||!entity||entity->free)return true;
     auto* player=dynamic_cast<CBasePlayer*>(CBaseEntity::Instance(entity));if(!player)return true;
     const int index=player->entindex();if(index<1||index>=int(clients.size()))return true;
-    const bool catalog=!Q_strcmp(command,"csol_buy_menu");std::uint16_t request{},id{};
+    // No argument remains the legacy VGUI entry, including admin menus.
+    const bool quickShop = openWeapons && CMD_ARGC() == 2;
+    const bool catalog = quickShop || !Q_strcmp(command,"csol_buy_menu");
+    std::uint16_t request{},id{};
     const Item* lightOffer = nullptr;
     if (upgrade) {
         if (CMD_ARGC()!=2 || !Number(CMD_ARGV(1),request)) return true;
     } else if (light) {
         if (CMD_ARGC() != 3 || !(lightOffer = Find(CMD_ARGV(1))) ||
             !guest::cof::light::Find(lightOffer->id) || !Number(CMD_ARGV(2), id, true)) return true;
+    } else if (quickShop) {
+        if (!Number(CMD_ARGV(1),request)) return true;
     } else if(mystery || openWeapons) {
         if(CMD_ARGC()!=1) return true;
     }else if (refill) {
@@ -748,7 +757,7 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
     }
     if (!Eligible(player) || !current() ||
         (!mystery && !light && !refill && !player->CanPlayerBuy(false)) || !current()) {
-        if (!replay && !mystery && !openWeapons && !light && !refill && current())
+        if (!replay && !mystery && (!openWeapons || quickShop) && !light && !refill && current())
             Send({Kind::Result,request,id,0,std::max(0,player->m_iAccount),Result::Unavailable,2},player);
         return true;
     }
@@ -761,7 +770,7 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
         ClientPrint(player->pev, HUD_PRINTTALK, notice);
         return true;
     }
-    if (openWeapons)
+    if (openWeapons && !quickShop)
     {
         if (gmsgVGUIMenu) OpenWeaponMenu(*player);
         return true;
@@ -813,6 +822,16 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
             if (!levels || !levels->Classic() || !levels->Publish() || !current()) return true;
         }
         Send({Kind::Begin,request,0,state.classicOffer ? classic::Price : 0,player->m_iAccount,Result::Available,2},player);
+        OfferGroup group;
+        std::size_t count = 0;
+        const auto flush = [&] {
+            BuyBytes bytes;
+            if (count == group.size() && EncodeOfferGroup(group,bytes))
+                SendBytes(bytes,player);
+            else
+                for (std::size_t i=0; i<count && current(); ++i) Send(group[i],player);
+            count = 0;
+        };
         for(const auto& item:Catalog()){
             if (!IsDirectPurchaseItem(item)) continue;
             if(!equipmentCatalog && guest::cof::light::Find(item.id))continue;
@@ -820,9 +839,15 @@ bool CSOL_BuyMenuCommand(edict_t* entity,const char* command)
             if(!current())return true;
             const bool available = DirectOfferAvailable(*player, item);
             if(!current())return true;
-            Send({Kind::Item,request,item.id,Price(player,item),player->m_iAccount,
-                available?Result::Available:Result::Unavailable,2},player);
+            const Packet offer{Kind::Item,request,item.id,Price(player,item),player->m_iAccount,
+                available?Result::Available:Result::Unavailable,2};
+            if (!quickShop) Send(offer,player);
+            else {
+                group[count++] = offer;
+                if (count == group.size()) flush();
+            }
         }
+        if (count && current()) flush();
         if(current())Send({Kind::End,request,0,0,player->m_iAccount,Result::Available,2},player);return true;
     }
     if(state.request!=request)return true;

@@ -3,6 +3,7 @@
 // The engine world, account profile and media existence are explicit fixtures.
 // No production bodies, readiness overrides or private rebuy state are copied.
 #include "../csol-oberon-chain/resources.hpp"
+#include "../../native/csol/scenario/custom/raid_panel_images.hpp"
 #include "../../native/csol/server/scenario/core/scenario_gameplay.h"
 #include "../../native/csol/server/scenario/monsters/scenario_monster_services.h"
 #include "../../native/csol/server/scenario/monsters/scenario_zombie_bomb.h"
@@ -264,6 +265,7 @@ struct Fixture {
     engine.files["bgm/" + std::string(file)] = "controlled BGM existence";
    engine.files[csol::scenario::custom::NightAnimationAtlas] = "controlled night atlas existence";
   }
+  for(const auto& image:csol::raid::prompt::Images)engine.files[image.path]="controlled-raid-prompt";
   for(const auto& image:csol::scenario_respawn_ui::Outcomes)engine.files[image.path]="controlled-image";
   for(const auto& image:csol::scenario_respawn_ui::RetryImages)engine.files[image.path]="controlled-image";
   for(const auto* path:{csol::scenario_respawn_ui::CenterBackground.path,csol::scenario_respawn_ui::ItemSprite,

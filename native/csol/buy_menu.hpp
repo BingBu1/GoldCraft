@@ -40,6 +40,14 @@ enum class Result:std::uint8_t {Available,Unavailable,Insufficient,Success,Faile
 struct Packet {Kind kind{};std::uint16_t request{},id{};std::int32_t price{},balance{};Result result{};std::uint8_t team{};};
 std::array<std::uint8_t,MessageBytes> Encode(const Packet& packet);
 bool Decode(std::span<const std::uint8_t> bytes,Packet& packet);
+
+// Capability.request was zero on older servers. Clients opt in by passing
+// a nonzero request to csol_weapon_shop. Keep legacy CSOBuy at 16 bytes.
+inline constexpr std::uint16_t ShopQuoteVersion = 1;
+using OfferGroup = std::array<Packet,3>;
+using BuyBytes = std::array<std::uint8_t,MessageBytes>;
+bool EncodeOfferGroup(const OfferGroup& items,BuyBytes& bytes);
+bool DecodeOfferGroup(std::span<const std::uint8_t> bytes,OfferGroup& items);
 enum class WeaponSlot : std::uint8_t { ByCategory, Primary, Secondary, Melee };
 // Authored provenance for custom reward pools; category/team tabs are UI data.
 enum class WeaponSource : std::uint8_t { CounterStrike, Cof, Csol };

@@ -158,6 +158,49 @@ bool Decode(std::span<const std::uint8_t> b,Packet& p){
     Packet c{Kind(b[1]),std::uint16_t(get(2,2)),std::uint16_t(get(4,2)),std::bit_cast<std::int32_t>(get(6,4)),std::bit_cast<std::int32_t>(get(10,4)),Result(b[14]),b[15]};
     if(c.price<0||c.balance<0||(c.kind==Kind::Item&&!Find(c.id)))return false;p=c;return true;
 }
+// One reliable frame holds the common request and three id/price pairs.
+// Begin and End carry the wallet. The high bit of each ID means unavailable.
+// Values outside this representation are sent intact as ordinary Item frames.
+bool EncodeOfferGroup(const OfferGroup& items,BuyBytes& bytes)
+{
+    const auto token = items.front().request;
+    if (!token) return false;
+    bytes = {2, std::uint8_t(Kind::Item), std::uint8_t(token), std::uint8_t(token >> 8)};
+    std::size_t offset = 4;
+    for (const auto& p : items)
+    {
+        if (p.kind != Kind::Item || p.request != token || !p.id || p.id > 0x7fff ||
+            p.price < 0 || p.price > 0xffff ||
+            (p.result != Result::Available && p.result != Result::Unavailable)) return false;
+        const auto word = p.id | (p.result == Result::Unavailable ? 0x8000 : 0);
+        bytes[offset++] = std::uint8_t(word);
+        bytes[offset++] = std::uint8_t(word >> 8);
+        bytes[offset++] = std::uint8_t(p.price);
+        bytes[offset++] = std::uint8_t(p.price >> 8);
+    }
+    return true;
+}
+bool DecodeOfferGroup(std::span<const std::uint8_t> bytes,OfferGroup& items)
+{
+    if (bytes.size() != MessageBytes || bytes[0] != 2 || bytes[1] != std::uint8_t(Kind::Item))
+        return false;
+    const auto word = [&](int i) { return std::uint16_t(bytes[i] | (bytes[i+1] << 8)); };
+    const auto token = word(2);
+    if (!token) return false;
+    OfferGroup result;
+    int offset = 4;
+    for (auto& p : result)
+    {
+        const auto key = word(offset);
+        const auto id = std::uint16_t(key & 0x7fff);
+        if (!Find(id)) return false;
+        p = {Kind::Item,token,id,word(offset+2),0,
+            key & 0x8000 ? Result::Unavailable : Result::Available,2};
+        offset += 4;
+    }
+    items = result;
+    return true;
+}
 Presentation ParsePresentation(std::string_view json){
     Require(!json.empty()&&json.size()<=128*1024);rapidjson::Document d;d.Parse(json.data(),json.size());Require(!d.HasParseError());
     const int version=Number(Field(d,"version"),1,4);Presentation p;p.width=Number(Field(d,"width"),320,1280);p.height=Number(Field(d,"height"),240,960);

@@ -391,9 +391,47 @@ void Run(Fixture& f,bool classic,bool combat,bool recovery,int roundBonus,bool i
     p.m_signals.Signal(SIGNAL_BUY);p.m_signals.Update();
     p.m_iAccount=7500;
     f.debits.clear();
+    p.m_signals.Update();
+    f.packets.clear();
+    command("csol_weapon_shop",77);
+    const auto denied=f.Last();
+    Check(f.packets.size()==1 && denied.kind==Kind::Result && denied.result==Result::Unavailable &&
+          denied.request==77 && !denied.id,"outside the zone B can only receive a matching rejection");
+    p.m_signals.Signal(SIGNAL_BUY);p.m_signals.Update();
     if (watergun) { WaterGunPurchase(f,*watergun); return; }
     if (inventory) { InventoryPurchases(f); return; }
     quote(2);
+    const auto standard=f.packets;
+    const auto previousWindows=f.buyWindows.size();
+    f.packets.clear();
+    command("csol_weapon_shop",2);
+    Require(f.buyWindows.size()==previousWindows && f.packets.size()<standard.size(),
+            "paired shop accepts B in one reply without a second VGUI request");
+    std::size_t compared=0;
+    int wallet=0;
+    const auto compare=[&](const csol::buy::Packet& offer){
+        csol::buy::Packet expected;
+        Require(compared<standard.size() && Decode(standard[compared++],expected),"reference catalog decodes");
+        Check(offer.kind==expected.kind && offer.id==expected.id && offer.request==expected.request &&
+              offer.price==expected.price && offer.result==expected.result && offer.balance==expected.balance &&
+              offer.team==expected.team,"paired catalog preserves item identity, order, money and eligibility");
+    };
+    for(const auto& bytes:f.packets){
+        csol::buy::Packet packet;
+        if(Decode(bytes,packet)){
+            if(packet.kind==Kind::Begin)wallet=packet.balance;
+            compare(packet);
+        } else {
+            csol::buy::OfferGroup items;
+            Require(DecodeOfferGroup(bytes,items),"compact server offer frames decode");
+            for(auto& item:items){
+                item.balance=wallet;
+                compare(item);
+            }
+        }
+    }
+    Check(compared==standard.size(),"all standard catalog entries included");
+    std::cout<<"shop frames "<<standard.size()<<" -> "<<f.packets.size()<<'\n';
     command("hup",9);
     Check(p.m_iAccount==7500 && f.debits.empty(),"stale quote not charged");
     if (!classic)

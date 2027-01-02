@@ -633,7 +633,7 @@ void ClassicShopTests(){
  Layout();
  const auto quote=[](int cash){
   Deliver(Kind::Begin,0,Result::Available,-1,cash,3000);
-  Check(!ClassicShop(),"a partial catalog cannot accept level clicks");
+  Check(!catalogReady && ClassicShop()==classicTest.has_value(),"level quote and levels are independent of weapon completion");
   Deliver(Kind::End,0,Result::Available,-1,cash,0);
  };
  quote(7500);
@@ -721,10 +721,17 @@ void ClassicShortcutTests(){
  Check(visible&&commands.empty(),"a classic quote without levels cannot buy a saved weapon");
  classicTest=scenario::classic::Levels{1,1};
  begin(7500);
- press('s');press('d');
- Check(visible&&commands.empty(),"pending classic offers never queue keystrokes");
+ paint();
+ Check(!catalogReady && count(L"升级(S)")==1 && count(L"升级(D)")==1,
+       "classic rows are drawn as soon as levels and quote arrive");
+ Purchase(*Find(22));
+ Check(commands.empty() && visible,"partial weapon catalog still cannot buy a gun");
+ Check(press('s') && !visible && commands==std::vector<std::string>{"hup 7\n"},
+       "S buys exactly once before the weapon tail");
  finish(7500);
- Check(commands.empty()&&healSounds==sounds,"catalog completion does not spend a pending key");
+ Check(!visible && !catalogReady && commands.size()==1 && healSounds==sounds+1,
+       "a late catalog end cannot reopen or replay the upgrade");
+ begin(7500);finish(7500);
  paint();
  Check(count(L"升级(S)")==1&&count(L"升级(D)")==1&&count(L"$3000")==2,
        "the two visible upgrade buttons advertise their own key and cost");
@@ -804,6 +811,73 @@ void ClassicShortcutTests(){
  favorites=saved;
  Check(favoriteStrings==savedConfig,"switching modes preserves the saved favorite configuration");
  Fresh();
+}
+void QuickShopTests(){
+ ResetBuyMenu();time=0;commands.clear();view.health=100;view.spectator=0;
+ Deliver(Kind::Capability,legacyOnly?16:ArsenalPresentationRevision,Result::Available,ShopQuoteVersion);
+ const auto before=std::tuple{reads,uploads,clears,deactivates};
+ resource_refresh_detail::readsAllowed=false;
+ BuyMenuFrame();
+ Check(!loaded && before==std::tuple{reads,uploads,clears,deactivates},"cold preparation waits for resource refresh");
+ resource_refresh_detail::readsAllowed=true;
+ BuyMenuFrame();
+ Check(loaded && !visible && std::get<2>(before)==clears && std::get<3>(before)==deactivates &&
+       commands.empty(),"sign-on prepares menu assets without input or a purchase");
+ const auto ready=std::pair{reads,uploads};
+ classicTest=scenario::classic::Levels{1,2};
+ auto admit=[](int token){Deliver(Kind::Begin,0,Result::Available,token,7500,3000);};
+ Open();Check(!visible && awaitingShop && commands==std::vector<std::string>{"csol_weapon_shop 1\n"},
+              "B requests one authorised catalog");
+ Open();admit(1);
+ Check(!visible && !awaitingShop,"double B cancels a late admission");
+ Open();BuyMenuLeaveZone();admit(2);
+ Check(!visible,"leaving before Begin rejects the pending B");
+ Open();Cancel();admit(3);
+ Check(!visible,"cancel before Begin releases the admission");
+ Open();Deliver(Kind::Result,0,Result::Unavailable,4);admit(4);
+ Check(!visible && !awaitingShop,"denied request cannot open");
+ Open();time=6;admit(5);
+ Check(!visible,"expired admission cannot capture movement");
+ Open();view.health=0;admit(6);view.health=100;
+ Check(!visible,"an admission received while dead cannot capture movement");
+ Open();admit(6);Check(!visible && awaitingShop,"stale reply cannot cancel a newer B");
+ const auto count=commands.size();
+ admit(7);
+ Check(visible && !catalogReady && ClassicShop() && commands.size()==count && ready==std::pair{reads,uploads},
+       "the admission frame has S/D, no second request and no reads or uploads");
+ OfferGroup group{{
+  {Kind::Item,7,22,3100,7500,Result::Available,2},
+  {Kind::Item,7,16,0,7500,Result::Unavailable,2},
+  {Kind::Item,7,2001,65535,7500,Result::Available,2}}};
+ BuyBytes bytes;
+ Check(EncodeOfferGroup(group,bytes),"three independent item quotes in one frame");
+ auto invalid=bytes;invalid[12]=invalid[13]=0;
+ Check(!Receive(Message,int(invalid.size()),invalid.data()) && offers.empty(),"reject a malformed group without exposing its prefix");
+ Check(Receive(Message,int(bytes.size()),bytes.data()) && offers.size()==3 && offers.at(22).price==3100 &&
+       offers.at(16).result==Result::Unavailable && offers.at(2001).price==65535 && balance==7500,
+       "grouped availability and price preserve the admitted wallet");
+ group.back().price=65536;
+ BuyBytes extra;
+ Check(!EncodeOfferGroup(group,extra),"unrepresentable prices must use the full width item message");
+ Purchase(*Find(22));Check(visible && commands.size()==count,"no gun before End");
+ Key('d',true);
+ Check(!visible && commands.size()==count+1 && commands.back()=="dmgup 7\n","an early D works before End");
+ Deliver(Kind::End,0,Result::Available,7);
+ Check(!visible && !catalogReady,"discard the retired catalog");
+ Open();admit(8);Receive(Message,int(bytes.size()),bytes.data());
+ Check(offers.empty() && visible,"stale groups do not mix with a new request");
+ time+=6;Key('s',true);Check(visible && !ClassicShop(),"an unfinished expired catalog cannot spend");
+ Close();classicTest.reset();
+ Open();Deliver(Kind::Begin,0,Result::Available,9,7500,0);
+ for(auto& p:group)p.request=9;
+ group.back().price=100;
+ Check(EncodeOfferGroup(group,bytes) && Receive(Message,int(bytes.size()),bytes.data()),"modern compact offers received");
+ Deliver(Kind::End,0,Result::Available,9,7500,0);
+ Purchase(*Find(22));
+ Check(!visible && commands.back()=="csol_buy 9 22\n","modern gun still buys against a complete catalog");
+ ResetBuyMenu();commands.clear();Deliver(Kind::Capability,16,Result::Available,0);Open();
+ Check(!awaitingShop && !visible && commands==std::vector<std::string>{"csol_weapon_shop\n"},"old server retains VGUI gate");
+ ResetBuyMenu();Check(Load(),"restore legacy layout after compatibility check");Fresh();
 }
 void NativeControls(){
  using namespace buy_native;
@@ -1093,7 +1167,7 @@ int main(int argc,char** argv){
   else fixture::resourceOverlay=argv[2];
  }
  fixture::Setup();
- try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::MeleeCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::WarehouseTests();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::ClassicShopTests();fixture::ClassicShortcutTests();fixture::NativeControls();fixture::SearchFocus();}
+ try{fixture::Check(csol::client::Load(),"complete actual client loads real buy resource and TGA codec");fixture::Check(csol::client::presentation.normalizedLayout,"normalized schema parsed");fixture::EquipmentCatalogTests();fixture::MachinegunCatalogTests();fixture::MeleeCatalogTests();fixture::QuoteLifecycle();fixture::DirectPurchaseFilter();fixture::GradeRows();fixture::WarehouseTests();fixture::StateTests();fixture::WindowFocusTests();fixture::RebuyTests();fixture::RefreshTests();fixture::HotPath();fixture::ClassicShopTests();fixture::ClassicShortcutTests();fixture::QuickShopTests();fixture::NativeControls();fixture::SearchFocus();}
  catch(const std::exception& e){++fixture::failures;std::cerr<<"EXCEPTION "<<e.what()<<'\n';}
  csol::client::extension=nullptr;csol::client::ResetBuyMenu();std::cout<<"checks="<<fixture::checks<<" failures="<<fixture::failures<<'\n';return fixture::failures?1:0;
 }

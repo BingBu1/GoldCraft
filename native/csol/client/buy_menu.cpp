@@ -67,6 +67,8 @@ bool arsenalCatalog{};
 const char* MenuResource(bool) { return negotiatedMenuResource; }
 bool capability{},equipmentCatalog{},loaded{},visible{},catalogReady{},swallowMouse{},restoreMouse{};
 bool inputSuspended{};
+bool quickShop{}, awaitingShop{}, groupedOffers{}, prepared{};
+bool receivedBegin{};
 bool classicOffer{};
 constexpr int ClassicFirst = 42;
 constexpr MenuRect ClassicRow(int row) { return {375, 50 + row * 45, 210, 40}; }
@@ -165,6 +167,7 @@ void Close(bool gameplay=true)
 {
     const bool hadMenu=visible;
     visible=false;catalogReady=false;classicOffer=false;
+    awaitingShop=false;groupedOffers=false;receivedBegin=false;
     if(menuLayer)menuLayer->SetVisible(false);
     if(!hadMenu)return;
     hover=-1;swallowMouse=true;inputSuspended=false;leftInput.Reset();rightInput.Reset();
@@ -194,18 +197,26 @@ bool Load()
         PrepareImages();loaded=true;return true;}
     catch(const std::exception& e){engine.Con_Printf("CSOL 购买菜单资源：%s\n",e.what());return false;}
 }
-void Refresh()
+void RequestOffers(bool open)
 {
     if(++request==0)++request;
     submittedPurchases[request]=0;
     classicOffer=false;
     offers.clear();priceText.clear();catalogReady=false;rowsCategory=-2;
-    requestedAt=engine.GetClientTime();std::string command="csol_buy_menu "+std::to_string(request)+"\n";engine.pfnServerCmd(command.data());
+    awaitingShop=open;groupedOffers=false;receivedBegin=false;
+    requestedAt=engine.GetClientTime();
+    char command[40];
+    std::snprintf(command,sizeof(command),"%s %u\n",open ? "csol_weapon_shop" : "csol_buy_menu",unsigned(request));
+    engine.pfnServerCmd(command);
+}
+void Refresh()
+{
+    RequestOffers(false);
 }
 bool ExpireRequest()
 {
     if(!visible||catalogReady||engine.GetClientTime()-requestedAt<=5)return false;
-    catalogReady=false;status=L"购买请求超时；请关闭后重试";
+    classicOffer=false;catalogReady=false;status=L"购买请求超时；请关闭后重试";
     return true;
 }
 void ResumeInput()
@@ -223,7 +234,7 @@ void ResumeInput()
     surface->UnlockCursor();
     surface->SetCursor(2);
 }
-void OpenMenu(bool fallback)
+void OpenMenu(bool fallback,bool admitted=false)
 {
     if(visible){Close();return;}
     if(!capability||!surface||!input||!extension||!Load()){if(fallback){if(oldBuy)oldBuy();else engine.pfnServerCmd("buy\n");}return;}
@@ -237,6 +248,7 @@ void OpenMenu(bool fallback)
     visible=true;restoreMouse=false;detailItem=0;category=-1;page=0;hover=-1;rowsCategory=-2;query.clear();status=L"正在获取商品与余额…";LoadFavorites();
     if(!searchEntry&&g_pVGuiInput2&&g_pVGuiSurface2&&g_pVGui&&g_pVGuiPanel){
         searchEntry=new vgui::TextEntry(nullptr,"CSOLBuySearch");searchEntry->SetParent(surface->GetEmbeddedPanel());
+        if(font)searchEntry->SetFont(font);
         searchEntry->SetAllowNonAsciiCharacters(true);
         searchEntry->SetMaximumCharCount(48);searchEntry->SetCatchEnterKey(true);searchEntry->SetZPos(300);
     }
@@ -247,17 +259,25 @@ void OpenMenu(bool fallback)
     engine.GetViewAngles(angles);
     if(Focused())ResumeInput();
     else SuspendInput();
-    Refresh();
+    if (!admitted) Refresh();
 }
 void Open()
 {
     if (visible) { Close(); return; }
     if (!capability) { OpenMenu(true); return; }
-    // MP 11410A07 only sends VGUI 28 / #Buy after confirming the buy bit.
-    // Do not read resources, freeze movement or take the cursor before that packet.
+    // The server checks the buy bit (MP 11410A07). Only a matching Begin
+    // can take input. Legacy servers still send a separate VGUI 28 / #Buy.
+    if (quickShop) {
+        if (awaitingShop && engine.GetClientTime()-requestedAt <= 5) {
+            awaitingShop=false;
+            return;
+        }
+        RequestOffers(true);
+        return;
+    }
     engine.pfnServerCmd("csol_weapon_shop\n");
 }
-void Cancel(){if(visible)Close();else if(oldCancel)oldCancel();}
+void Cancel(){if(visible||awaitingShop)Close();else if(oldCancel)oldCancel();}
 const std::vector<const Item*>& Rows()
 {
     if(rowsCategory!=category){visibleRows.clear();visibleRows.reserve(Catalog().size()+warehouse::PageSize);rowsCategory=category;
@@ -307,7 +327,7 @@ bool ClassicPanel()
 }
 bool ClassicShop()
 {
-    return visible && catalogReady && classicOffer && ClassicUpgrades().has_value();
+    return visible && classicOffer && ClassicUpgrades().has_value();
 }
 void UpdateClassicShop()
 {
@@ -337,7 +357,7 @@ void UpdateClassicShop()
 }
 void BuyLevel(int row)
 {
-    if (!ClassicShop() || row < 0 || row >= 2 || inputSuspended || view.health <= 0 ||
+    if (!ClassicShop() || ExpireRequest() || row < 0 || row >= 2 || inputSuspended || view.health <= 0 ||
         view.spectator || (engine.Con_IsVisible && engine.Con_IsVisible())) return;
     // A Money message may have arrived since the last HUD frame.
     UpdateClassicShop();
@@ -372,10 +392,37 @@ void Rebuy()
     // The server owns the equipment snapshot and completes its entire replay.
     engine.pfnServerCmd("cl_rebuy\n");
 }
+void AcceptItem(const Packet& p)
+{
+    const auto* item = Find(p.id);
+    if (!item || !IsDirectPurchaseItem(*item)) return;
+    // Only verified CSOL knife selections carry a zero quote.
+    if (item->source == WeaponSource::Csol && (p.price == 0) != (item->extendedPrice == 0)) {
+        offers.erase(p.id);
+        priceText.erase(p.id);
+        rowsCategory = -2;
+        return;
+    }
+    offers[p.id] = p;
+    priceText[p.id] = L"$" + std::to_wstring(p.price);
+}
 int Receive(const char*,int size,void* data)
 {
     SynchronizeSession();Packet p;
-    if(!data||size<0||!Decode({static_cast<const std::uint8_t*>(data),std::size_t(size)},p)){++rejected;return 0;}
+    if (!data || size!=MessageBytes) {++rejected;return 0;}
+    const std::span<const std::uint8_t> bytes(static_cast<const std::uint8_t*>(data),MessageBytes);
+    if (bytes[0]==2) {
+        OfferGroup items;
+        if (!DecodeOfferGroup(bytes,items)) {++rejected;return 0;}
+        if (!visible || !groupedOffers || !receivedBegin || catalogReady ||
+            items.front().request!=request || ExpireRequest()) return 1;
+        for (auto& offer:items) {
+            offer.balance=balance;
+            AcceptItem(offer);
+        }
+        return 1;
+    }
+    if (!Decode(bytes,p)) {++rejected;return 0;}
     if(p.kind==Kind::Capability){
         const bool withArsenal = p.id == ArsenalPresentationRevision || p.id == 30 || p.id == 27 || p.id == 24 || p.id == 21 || p.id == LegacyArsenalPresentationRevision;
         const bool withEquipment = withArsenal || p.id == EquipmentPresentationRevision || p.id == 29 || p.id == 26 || p.id == 23 || p.id == 20 ||
@@ -402,7 +449,8 @@ int Receive(const char*,int size,void* data)
         case LegacyArsenalPresentationRevision: resource = LegacyArsenalPresentationResource; break;
         default: resource = LegacyPresentationResource; break;
         }
-        if (negotiatedMenuResource != resource && loaded) InvalidateBuyResources();
+        if (negotiatedMenuResource != resource && (loaded || prepared)) InvalidateBuyResources();
+        quickShop = p.request == ShopQuoteVersion;
         negotiatedMenuResource = resource;
         arsenalCatalog = withArsenal; equipmentCatalog = withEquipment; capability = true; return 1;
     }
@@ -411,6 +459,16 @@ int Receive(const char*,int size,void* data)
         submittedPurchases[p.request]=0;
         if(p.result==Result::Success)++purchases;
         return 1;
+    }
+    if (awaitingShop && p.request==request) {
+        if (p.kind==Kind::Result) {awaitingShop=false;return 1;}
+        if (p.kind!=Kind::Begin) return 1;
+        awaitingShop=false;
+        if (p.id || p.result!=Result::Available || p.team!=2 ||
+            (p.price && p.price!=classic::Price) || engine.GetClientTime()-requestedAt>5 ||
+            view.health<=0 || view.spectator || (engine.Con_IsVisible && engine.Con_IsVisible())) return 1;
+        OpenMenu(false,true);
+        groupedOffers=visible;
     }
     if(!visible||p.request!=request)return 1;
     if(ExpireRequest())return 1;
@@ -423,20 +481,12 @@ int Receive(const char*,int size,void* data)
     switch(p.kind){
     case Kind::Begin:
         classicOffer = p.id==0 && p.price==classic::Price && p.result==Result::Available;
-        offers.clear();priceText.clear();catalogReady=false;rowsCategory=-2;break;
+        receivedBegin=true;
+        offers.clear();priceText.clear();catalogReady=false;rowsCategory=-2;
+        UpdateClassicShop();
+        break;
     case Kind::Item:
-        if (const auto* item = Find(p.id); item && IsDirectPurchaseItem(*item))
-        {
-            // Only verified CSOL knife selections carry a zero quote.
-            if (item->source == WeaponSource::Csol && (p.price == 0) != (item->extendedPrice == 0)) {
-                offers.erase(p.id);
-                priceText.erase(p.id);
-                rowsCategory = -2;
-                break;
-            }
-            offers[p.id] = p;
-            priceText[p.id] = L"$" + std::to_wstring(p.price);
-        }
+        AcceptItem(p);
         break;
     case Kind::End:catalogReady=true;rowsCategory=-2;status=L"";UpdateClassicShop();break;
     default:break;
@@ -1161,12 +1211,12 @@ void InitializeBuyMenu()
 }
 void ResetBuyMenu()
 {
-    Close(false);capability=false;equipmentCatalog=false;arsenalCatalog=false;negotiatedMenuResource=LegacyPresentationResource;loaded=false;offers.clear();visibleRows.clear();rowsCategory=-2;restoreMouse=false;swallowMouse=false;request=0;submittedPurchases={};presentation={};query.clear();priceText.clear();
+    Close(false);quickShop=false;prepared=false;capability=false;equipmentCatalog=false;arsenalCatalog=false;negotiatedMenuResource=LegacyPresentationResource;loaded=false;offers.clear();visibleRows.clear();rowsCategory=-2;restoreMouse=false;swallowMouse=false;request=0;submittedPurchases={};presentation={};query.clear();priceText.clear();
     if(surface)for(const auto& [path,texture]:textures)if(texture)surface->DeleteTextureByID(texture);textures.clear();imageRefs.clear();fontScreenW=fontScreenH=0;
 }
 void InvalidateBuyResources()
 {
-    Close(false);loaded=false;visibleRows.clear();rowsCategory=-2;presentation={};
+    Close(false);prepared=false;loaded=false;visibleRows.clear();rowsCategory=-2;presentation={};
     menuFonts.InvalidateFailures();fontRefreshPending=true;fontScreenW=fontScreenH=0;
     if(surface)for(const auto& [path,texture]:textures)if(texture)surface->DeleteTextureByID(texture);
     textures.clear();imageRefs.clear();
@@ -1196,7 +1246,18 @@ void ShutdownBuyMenu()
 void BuyMenuFrame()
 {
     // Never swap a player's row mapping while the menu owns input.
-    if (!visible) {warehouse::Profiles().Poll();return;}
+    if (!visible) {
+        warehouse::Profiles().Poll();
+        // Sign-on selects the layout. Prime the resource generation once,
+        // without creating a popup or acquiring input before admission.
+        if (!prepared && capability && surface && extension && ResourceReadsAllowed()) {
+            prepared=true;
+            if (Load()) Layout();
+        }
+        if (awaitingShop && (view.health<=0 || view.spectator ||
+            engine.GetClientTime()-requestedAt>5)) awaitingShop=false;
+        return;
+    }
     if(view.health<=0||view.spectator){Close();return;}
     const bool requestExpired=ExpireRequest();
     // The shop is still drawn while unfocused. Synchronize the labels
@@ -1223,7 +1284,7 @@ void BuyMenuCreateMove(usercmd_t* cmd,int active)
     std::copy_n(angles,3,cmd->viewangles);engine.SetViewAngles(angles);
 }
 bool BuyMenuVisible(){return visible;}
-void BuyMenuLeaveZone(){if (visible) Close();}
+void BuyMenuLeaveZone(){if (visible || awaitingShop) Close();}
 bool PrepareBuyMenuItem(int id)
 {
     if (!ResourceReadsAllowed() || !surface || !extension || !Load()) return false;
