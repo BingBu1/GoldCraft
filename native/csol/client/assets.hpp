@@ -36,6 +36,25 @@ struct Material : MaterialPolicy
 };
 struct Vertex { float position[3],normal[3],uv[2]; int bone,normalBone; };
 struct Batch { unsigned offset{},count{}; int group{},submodel{},skinref{}; };
+struct CutRange { unsigned offset{}, count{}; };
+struct CutBatch
+{
+    struct Faces { CutRange range; unsigned crossing; };
+    std::vector<Faces> faces;
+    std::array<CutRange, 5> caps{};
+};
+struct CutJoint
+{
+    int bone{}, parent{};
+    std::array<float, 3> offset{};
+};
+struct CutMesh
+{
+    std::array<unsigned char, MAXSTUDIOBONES> part{}, hit{};
+    std::array<CutJoint, 5> joints{};
+    std::vector<CutBatch> batches;
+    unsigned available{};
+};
 struct SourceView
 {
     struct Sample { float position[3], rotation[4]; };
@@ -73,6 +92,7 @@ struct Asset
     GLuint vao{},vbo{},ibo{},blendVbo{};
     std::vector<std::byte> sourceMesh;
     std::unique_ptr<SourceView> sourceView;
+    std::unique_ptr<CutMesh> cuts;
     int TextureIndex(const Batch& mesh, std::span<const int16_t> textures) const
     {
         return sourceView ? mesh.skinref : textures[mesh.skinref];

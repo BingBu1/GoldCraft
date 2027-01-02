@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "source_mesh.hpp"
 #include "assets.hpp"
+#include "scenario/monsters/cut_mesh.hpp"
 #include "../scenario/custom/body_stains.hpp"
 #include "scenario/core/enchant_glint.hpp"
 #include "../model_codec.hpp"
@@ -377,6 +378,7 @@ void Geometry(Asset& asset)
             }
         }
     }
+    sever::Prepare(asset, vertices, indices);
     glGenVertexArrays(1,&asset.vao);glGenBuffers(1,&asset.vbo);glGenBuffers(1,&asset.ibo);glBindVertexArray(asset.vao);
     glBindBuffer(GL_ARRAY_BUFFER,asset.vbo);glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(Vertex),vertices.data(),GL_STATIC_DRAW);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,asset.ibo);glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size()*4,indices.data(),GL_STATIC_DRAW);
@@ -460,7 +462,7 @@ Asset* GetAsset(model_t* model)
     asset->special|=asset->revive;
     asset->nativePlayer&=!asset->revive && asset->profile==BodyEffectProfile::None && PartsProfile(name).Actions.empty();
     Materials(*asset);FindHandModels(*asset);
-    if(asset->special && !asset->nativePlayer)Geometry(*asset);
+    if((asset->special || sever::Candidate(name)) && !asset->nativePlayer)Geometry(*asset);
     auto* result=asset.get();assets.emplace(name,std::move(asset));modelAssets[model]=result;return result;
 }
 Asset* ViewHandAsset(Asset* original)

@@ -24,6 +24,7 @@
 #include "scenario/monsters/frozen_smoke.hpp"
 #include "scenario/core/particle_effects.hpp"
 #include "scenario/core/body_stains.hpp"
+#include "scenario/monsters/dismemberment.hpp"
 #include "scenario/core/ammo_enchant.hpp"
 #include "camera.hpp"
 #include "weapons/projectiles.hpp"
@@ -74,12 +75,13 @@ HGLRC graphicsContext{};
 cvar_t* colorSettings[6]{};
 GLuint program{},quadVAO{},quadVBO{};
 struct Uniforms { GLint world,projection,bones,uv,color,eye,light,lightColor,ambient,shade,fullbright,masked,environment,environmentAdd,gamma,lighting,flatshade,stainUv; } uniform{};
-GLint contactStainCount{-1}, contactStains{-1};
+GLint contactStainCount{-1}, contactStains{-1}, cutSurface{-1};
 GLint sourceMode{-1}, sourceLight{-1}, sourceToWorld{-1};
 GLint enchantParams{-1}, sourceBump{-1}, sourceSelfIllum{-1};
 struct State
 {
     Asset* asset{};model_t* model{};int frame=-1,sequence=-1;double time=-1,start{},reviveTime{},action{};
+    unsigned severed{};
     Bones bones{};std::vector<std::array<float,3>> attachments;
     std::array<float,3> lightDirection{},lightColor{};
     int ambient{},shade{},eventFrame=-1,eventRequestedFrame=-1;
@@ -331,7 +333,20 @@ uniform vec3 eye,light,lightColor;uniform float ambient,shade,environmentAdd;
 uniform vec4 gammaSettings; // display gamma, texture gamma, light gamma, gamma blending
 uniform vec2 lightingSettings; // brightness, lambert
 uniform bool fullbright,masked,environment,flatshade;
-void main(){vec4 tex=texture(diffuse,uv);if(masked && tex.a<0.5)discard;
+uniform bool cutSurface;
+void main(){
+if (cutSurface) {
+    float radius=uv.x;
+    float fiber=sin(uv.y*31.0+radius*6.0)*sin(radius*38.0-uv.y*17.0);
+    float core=1.0-smoothstep(.09,.19,radius+.035*fiber);
+    vec3 flesh=mix(vec3(.53,.075,.047),vec3(.16,.012,.016),radius);
+    flesh=mix(flesh,vec3(.76,.53,.34),core);
+    float intensity=clamp((ambient+shade*.55)/165.0,.42,1.0);
+    vec3 tissue=flesh*(1.0+.21*fiber)*intensity;
+    outputColor=vec4(gammaSettings.w>0.5?tissue:pow(tissue,vec3(2.2)),1);
+    return;
+}
+vec4 tex=texture(diffuse,uv);if(masked && tex.a<0.5)discard;
 vec3 rgb=tex.rgb;
 vec3 surfaceNormal=normalize(worldNormal);
 vec3 reflection=vec3(0);
@@ -443,6 +458,7 @@ outputColor=vec4(rgb+reflection,tex.a*color.a);}
     GLint ok{};glGetProgramiv(program,GL_LINK_STATUS,&ok);if(!ok){char log[4096]{};glGetProgramInfoLog(program,sizeof(log),nullptr,log);glDeleteProgram(program);program=0;throw std::runtime_error(log);}
     auto location=[](const char* name){return glGetUniformLocation(program,name);};
     uniform={location("world"),location("projection"),location("bones"),location("uvTransform"),location("color"),location("eye"),location("light"),location("lightColor"),location("ambient"),location("shade"),location("fullbright"),location("masked"),location("environment"),location("environmentAdd"),location("gammaSettings"),location("lightingSettings"),location("flatshade"),location("stainUvTransform")};
+    cutSurface=location("cutSurface");
     contactStainCount=location("gcContactCount");contactStains=location("gcContactStains");
     glUseProgram(program);glUniform1i(location("diffuse"),0);glUniform1i(location("environmentMap"),1);
     glUniform1i(location("stainTexture"),MetaRendererStudioStainTextureUnit);
@@ -1065,7 +1081,39 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubm
         }
         if (asset.sourceView || !asset.sourceMesh.empty()) sourceBinding.Apply(m,viewModel && asset.sourceView);
         if (world) ++worldStats.meshes;
-        glDrawElements(GL_TRIANGLES,batch.count,GL_UNSIGNED_INT,(void*)(size_t(batch.offset)*4));
+        if (!state.severed)
+        {
+            glDrawElements(GL_TRIANGLES,batch.count,GL_UNSIGNED_INT,(void*)(size_t(batch.offset)*4));
+            continue;
+        }
+        const auto& split = asset.cuts->batches[&batch - asset.batches.data()];
+        auto render = [](CutRange range) {
+            glDrawElements(GL_TRIANGLES, range.count, GL_UNSIGNED_INT,
+                reinterpret_cast<const void*>(size_t(range.offset) * sizeof(unsigned)));
+        };
+        for (auto& faces : split.faces)
+            if (!(faces.crossing & state.severed)) render(faces.range);
+        bool opened = false;
+        for (unsigned bits = state.severed; bits; bits &= bits - 1)
+        {
+            const auto cap = split.caps[std::countr_zero(bits)];
+            if (!cap.count) continue;
+            if (!opened)
+            {
+                glUniform1i(cutSurface, 1);
+                glUniform4f(uniform.uv, 1, 1, 0, 0);
+                glDisable(GL_CULL_FACE);
+                opened = true;
+            }
+            render(cap);
+            ++sever::stats.caps;
+        }
+        if (opened)
+        {
+            glUniform1i(cutSurface, 0);
+            glUniform4f(uniform.uv, 1/width, 1/height, scroll[0], scroll[1]);
+            GLState::Enable(GL_CULL_FACE, culls);
+        }
     }
     if(bodyAlpha)materialAlpha=savedAlpha;bodyAlpha=false;
     }
@@ -1252,7 +1300,8 @@ bool DrawWorldWeaponPoints(void (*drawStudio)())
         const bool nativePlayer=character && asset->nativePlayer;
         if(nativePlayer && !asset->spriteEvents && asset->sprites.empty())
             return DrawPlayerSkins(*asset,source->curstate.sequence,nullptr,drawStudio);
-        if(!nativePlayer && !asset->special)
+        const auto hits = asset->cuts && !attached ? MonsterHits(source, model) : MonsterContacts{};
+        if(!nativePlayer && !asset->special && hits.hits.empty())
         {
             const auto& color=source->curstate.rendercolor;
             const bool colored=(color.r|color.g|color.b) && (color.r!=255 || color.g!=255 || color.b!=255);
@@ -1279,6 +1328,7 @@ bool DrawWorldWeaponPoints(void (*drawStudio)())
         // Its sequence number is not the player's skull8 sequence.
         if(attached){slot->entity.curstate.sequence=0;slot->entity.curstate.frame=0;}
         auto& state=Capture(&slot->entity,*asset);
+        state.severed = sever::Update(source, *asset, state.bones, hits, now);
         if(nativePlayer && !asset->spriteEvents)
             return DrawPlayerSkins(*asset,source->curstate.sequence,&state,drawStudio);
         if(!nativePlayer){
@@ -1507,6 +1557,7 @@ void InitializeScene()
 {
     enabled=engine.pfnRegisterVariable("csol_enable","1",FCVAR_ARCHIVE);InitializeHands();
     InitializeStudioPoses();
+    sever::Initialize();
     studioWorldBatch=engine.pfnRegisterVariable("csol_studio_world_batch","1",0);
     studioSoundDiagnostics=engine.pfnRegisterVariable("csol_studio_sound_diagnostics","0",0);
     // HookUserMsg only replaces an existing message; CsolPart is a new message.
@@ -1529,6 +1580,7 @@ void ShutdownSceneDiagnostics() noexcept
 }
 void ClearScene()
 {
+    sever::Reset();
     ResetStudioPoses();
     ResetCofLightEquipment();
     InvalidateGuestCofAdmission();
@@ -1578,6 +1630,15 @@ void SceneFrame()
     if(state)for(size_t i=0;i<state->body.Groups.size();++i){if(i)file<<',';const auto& group=state->body.Groups[i];file<<'['<<group.Body<<','<<group.Alpha<<']';}
     file<<']';WeaponDiagnostics(file);GuestCofAdmissionDiagnostics(file);CameraDiagnostics(file);ProjectileDiagnostics(file);CharacterDiagnostics(file);PlayerAnimationDiagnostics(file);StockHandDiagnostics(file);BuyMenuDiagnostics(file);Balrog11FlameDiagnostics(file);RenderSettingsDiagnostics(file);StudioSoundDiagnostics(file);
     StudioPoseDiagnostics(file);
+    const auto& cuts = sever::stats;
+    file<<",\"dismemberment\":{\"bullet\":"<<(sever::physics != nullptr)
+        <<",\"active\":"<<(sever::enabled && sever::enabled->value > 0)
+        <<",\"bone\":"<<cuts.lastBone<<",\"part\":"<<cuts.lastPart
+        <<",\"solid\":"<<cuts.solid<<",\"activity\":"<<cuts.activity
+        <<",\"hits\":"<<cuts.hits<<",\"cuts\":"<<cuts.cuts<<",\"released\":"<<cuts.released
+        <<",\"live\":"<<cuts.live<<",\"jets\":"<<cuts.jets<<",\"caps\":"<<cuts.caps
+        <<",\"groups\":["<<cuts.groups[0]<<','<<cuts.groups[1]<<','<<cuts.groups[2]<<','
+        <<cuts.groups[3]<<','<<cuts.groups[4]<<"]}";
     file<<",\"studioWorld\":{\"batched\":"<<(studioWorldBatch && studioWorldBatch->value == 1)
         <<",\"assets\":"<<worldStats.assets<<",\"meshes\":"<<worldStats.meshes
         <<",\"cameras\":"<<worldStats.cameras<<",\"palettes\":"<<worldStats.palettes

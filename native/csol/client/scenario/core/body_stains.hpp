@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "../../../scenario/custom/body_stains.hpp"
+#include "../../../scenario/custom/monster_stains.hpp"
 
 struct cl_entity_s;
 struct entity_state_s;
@@ -32,6 +32,12 @@ void InitializeBodyStains() noexcept;
 void ResetBodyStains() noexcept;
 void ResetMonsterStains() noexcept;
 bool ConsumeMonsterStains(int size, const void* payload) noexcept;
+struct MonsterContacts
+{
+    unsigned id{};
+    std::span<const scenario::custom::MonsterStain> hits;
+};
+MonsterContacts MonsterHits(const cl_entity_s* entity, const model_s* model) noexcept;
 unsigned ProjectMonsterStains(const cl_entity_s* entity, const model_s* model, const float (*bones)[3][4],
     unsigned boneCount, goldcraft::studio_stain::Contact* output) noexcept;
 void ShutdownBodyStains() noexcept;

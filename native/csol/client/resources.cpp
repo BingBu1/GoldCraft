@@ -2,6 +2,7 @@
 #include "runtime.hpp"
 #include "resource_refresh.hpp"
 #include "source_mesh.hpp"
+#include "scenario/monsters/cut_mesh.hpp"
 #include "gl_state.hpp"
 #include "sequence_guard.hpp"
 #include "model_crc.hpp"
@@ -115,7 +116,7 @@ void __cdecl LoadStudio(model_t* model,void* bytes,const void* caller=nullptr,co
         SequenceLoadScope sequenceLoad(model,owned,requireTagged);
         loadStudio(model,owned.data());
         sequenceLoad.Complete();
-        if (sourceMesh && owner && EnsureGraphics())
+        if ((sourceMesh || sever::Candidate(model->name)) && owner && EnsureGraphics())
         {
             try
             {
@@ -124,7 +125,7 @@ void __cdecl LoadStudio(model_t* model,void* bytes,const void* caller=nullptr,co
             }
             catch (const std::exception& error)
             {
-                engine.Con_Printf("CSOLSupport: Source mesh %s: %s\n", model->name, error.what());
+                engine.Con_Printf("CSOLSupport: Studio mesh %s: %s\n", model->name, error.what());
             }
         }
         engine.Con_DPrintf("CSOLSupport: MDL decoded %s\n",model->name);

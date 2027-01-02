@@ -70,15 +70,16 @@ diff --git a/src/BasePhysicManager.cpp b/src/BasePhysicManager.cpp
 index 70cc1c3..41c7409 100644
 --- a/src/BasePhysicManager.cpp
 +++ b/src/BasePhysicManager.cpp
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,8 @@
  
  #include "CounterStrike.h"
  #include "BasePhysicManager.h"
 +#include "AutoRagdoll.h"
++#include <../csol/scenario/custom/monster_stains.hpp>
  #include "ClientEntityManager.h"
  #include "PhysicUTIL.h"
  
-@@ -42,28 +43,18 @@ IClientPhysicManager* ClientPhysicManager()
+@@ -42,28 +44,18 @@ IClientPhysicManager* ClientPhysicManager()
      return g_pClientPhysicManager;
  }
  
@@ -116,7 +117,7 @@ index 70cc1c3..41c7409 100644
  
      if (
          pseqdesc->activity == ACT_DIESIMPLE ||
-@@ -112,6 +103,13 @@ bool StudioGetActivityType(model_t* mod, entity_state_t* entstate, StudioAnimAct
+@@ -112,6 +104,13 @@ bool StudioGetActivityType(model_t* mod, entity_state_t* entstate, StudioAnimAct
      return true;
  }
  
@@ -130,7 +131,7 @@ index 70cc1c3..41c7409 100644
  bool CheckPhysicComponentSubFilters(IPhysicComponent* pPhysicComponent, const CPhysicComponentSubFilters& subfilter)
  {
      if (subfilter.m_HasWithoutFlags)
-@@ -754,11 +752,16 @@ void CBasePhysicManager::Init()
+@@ -754,11 +753,16 @@ void CBasePhysicManager::Init()
  
  void CBasePhysicManager::Shutdown()
  {
@@ -147,7 +148,7 @@ index 70cc1c3..41c7409 100644
      RemoveAllPhysicObjectConfigs(PhysicObjectFlag_FromBSP, 0);
  
      m_allocatedPhysicComponentId = 0;
-@@ -3360,8 +3363,7 @@ std::shared_ptr<CClientPhysicObjectConfig> CBasePhysicManager::LoadPhysicObjectC
+@@ -3360,8 +3364,7 @@ std::shared_ptr<CClientPhysicObjectConfig> CBasePhysicManager::LoadPhysicObjectC
  
      if (modelindex >= (int)m_physicObjectConfigs.size())
      {
@@ -157,7 +158,7 @@ index 70cc1c3..41c7409 100644
      }
  
      auto& Storage = m_physicObjectConfigs[modelindex];
-@@ -3393,8 +3395,7 @@ std::shared_ptr<CClientPhysicObjectConfig> CBasePhysicManager::CreateEmptyPhysic
+@@ -3393,8 +3396,7 @@ std::shared_ptr<CClientPhysicObjectConfig> CBasePhysicManager::CreateEmptyPhysic
  
      if (modelindex >= (int)m_physicObjectConfigs.size())
      {
@@ -167,7 +168,7 @@ index 70cc1c3..41c7409 100644
      }
  
      auto& Storage = m_physicObjectConfigs[modelindex];
-@@ -3422,8 +3423,7 @@ std::shared_ptr<CClientPhysicObjectConfig> CBasePhysicManager::CreateEmptyPhysic
+@@ -3422,8 +3424,7 @@ std::shared_ptr<CClientPhysicObjectConfig> CBasePhysicManager::CreateEmptyPhysic
  
      if (modelindex >= (int)m_physicObjectConfigs.size())
      {
@@ -177,7 +178,7 @@ index 70cc1c3..41c7409 100644
      }
  
      auto& Storage = m_physicObjectConfigs[modelindex];
-@@ -3469,143 +3469,119 @@ void CBasePhysicManager::CreatePhysicObjectForEntity(cl_entity_t* ent, entity_st
+@@ -3469,143 +3470,126 @@ void CBasePhysicManager::CreatePhysicObjectForEntity(cl_entity_t* ent, entity_st
      {
          CreatePhysicObjectForStudioModel(ent, state, mod);
      }
@@ -224,8 +225,15 @@ index 70cc1c3..41c7409 100644
 -            }
 +bool IsNetworkDeath(const entity_state_t& state, bool player)
 +{
-+    return !state.spectator && state.solid == SOLID_NOT &&
-+        (state.movetype == MOVETYPE_TOSS || (player && state.movetype == MOVETYPE_NONE));
++    if (state.spectator || state.solid != SOLID_NOT) return false;
++    if (state.movetype == MOVETYPE_TOSS) return true;
++    if (player) return state.movetype == MOVETYPE_NONE;
++    // Scenario corpses also arrive stationary or stepping. A tagged wound
++    // admits them to the normal Studio death-activity check below.
++    namespace marks = csol::scenario::custom;
++    const auto wound = marks::MonsterStainField(state.fuser4);
++    return (state.movetype == MOVETYPE_NONE || state.movetype == MOVETYPE_STEP) &&
++        marks::MonsterStainId(wound) && marks::MonsterStainCount(wound);
 +}
 +}
  
@@ -407,7 +415,7 @@ index 70cc1c3..41c7409 100644
      }
  }
  
-@@ -3657,7 +3633,7 @@ void CBasePhysicManager::SetupBonesForRagdoll(cl_entity_t* ent, entity_state_t*
+@@ -3657,7 +3641,7 @@ void CBasePhysicManager::SetupBonesForRagdoll(cl_entity_t* ent, entity_state_t*
  
          (*gpStudioInterface)->StudioDrawModel(STUDIO_RAGDOLL_SETUP_BONES);
  
@@ -416,7 +424,7 @@ index 70cc1c3..41c7409 100644
      }
  
      (*currententity) = saved_currententity;
-@@ -3735,6 +3711,8 @@ void CBasePhysicManager::SetupBonesForRagdollEx(cl_entity_t* ent, entity_state_t
+@@ -3735,6 +3719,8 @@ void CBasePhysicManager::SetupBonesForRagdollEx(cl_entity_t* ent, entity_state_t
          int   iSavedSequence     = ent->curstate.sequence;
          int   iSavedGaitSequence = ent->curstate.gaitsequence;
          float flSavedFrame       = ent->curstate.frame;
@@ -425,7 +433,7 @@ index 70cc1c3..41c7409 100644
          byte  ubSavedController[4];
          byte  ubSavedBlending[4];
  
-@@ -3778,6 +3756,8 @@ void CBasePhysicManager::SetupBonesForRagdollEx(cl_entity_t* ent, entity_state_t
+@@ -3778,6 +3764,8 @@ void CBasePhysicManager::SetupBonesForRagdollEx(cl_entity_t* ent, entity_state_t
          ent->curstate.sequence     = iSavedSequence;
          ent->curstate.gaitsequence = iSavedGaitSequence;
          ent->curstate.frame        = flSavedFrame;
@@ -434,7 +442,7 @@ index 70cc1c3..41c7409 100644
      }
  
      (*currententity) = saved_currententity;
-@@ -4048,10 +4028,28 @@ void CBasePhysicManager::RemoveAllPhysicConfigs()
+@@ -4048,10 +4036,28 @@ void CBasePhysicManager::RemoveAllPhysicConfigs()
  
  //Private impls
  
@@ -464,7 +472,7 @@ index 70cc1c3..41c7409 100644
      if (!pPhysicConfig)
          return;
  
-@@ -4068,7 +4066,8 @@ void CBasePhysicManager::CreatePhysicObjectFromConfig(cl_entity_t* ent, entity_s
+@@ -4068,7 +4074,8 @@ void CBasePhysicManager::CreatePhysicObjectFromConfig(cl_entity_t* ent, entity_s
  
          if (mod->type == mod_studio)
          {
@@ -474,7 +482,7 @@ index 70cc1c3..41c7409 100644
              CreationParam.m_model_scaling = ClientEntityManager()->GetEntityModelScaling(ent, mod);
          }
  
-@@ -4218,6 +4217,21 @@ void CBasePhysicManager::AddPhysicObject(int entindex, IPhysicObject* pPhysicObj
+@@ -4218,6 +4225,21 @@ void CBasePhysicManager::AddPhysicObject(int entindex, IPhysicObject* pPhysicObj
      RemovePhysicObject(entindex);
  
      m_physicObjects[entindex] = pPhysicObject;
@@ -496,7 +504,7 @@ index 70cc1c3..41c7409 100644
  }
  
  bool CBasePhysicManager::RemovePhysicObject(int entindex)
-@@ -4228,7 +4242,7 @@ bool CBasePhysicManager::RemovePhysicObject(int entindex)
+@@ -4228,7 +4250,7 @@ bool CBasePhysicManager::RemovePhysicObject(int entindex)
      {
          auto pPhysicObject = itor->second;
  
@@ -505,7 +513,7 @@ index 70cc1c3..41c7409 100644
  
          m_physicObjects.erase(itor);
  
-@@ -4264,7 +4278,7 @@ void CBasePhysicManager::RemoveAllPhysicObjects(int withflags, int withoutflags)
+@@ -4264,7 +4286,7 @@ void CBasePhysicManager::RemoveAllPhysicObjects(int withflags, int withoutflags)
  
          if ((pPhysicObject->GetObjectFlags() & withflags) && !(pPhysicObject->GetObjectFlags() & withoutflags))
          {
@@ -514,7 +522,7 @@ index 70cc1c3..41c7409 100644
  
              itor = m_physicObjects.erase(itor);
              continue;
-@@ -4279,6 +4293,7 @@ void CBasePhysicManager::UpdateAllPhysicObjects(TEMPENTITY** ppTempEntFree, TEMP
+@@ -4279,6 +4301,7 @@ void CBasePhysicManager::UpdateAllPhysicObjects(TEMPENTITY** ppTempEntFree, TEMP
      if (frame_time <= 0)
          return;
  
@@ -522,7 +530,7 @@ index 70cc1c3..41c7409 100644
      for (auto itor = m_physicObjects.begin(); itor != m_physicObjects.end();)
      {
          auto entindex      = itor->first;
-@@ -4287,6 +4302,8 @@ void CBasePhysicManager::UpdateAllPhysicObjects(TEMPENTITY** ppTempEntFree, TEMP
+@@ -4287,6 +4310,8 @@ void CBasePhysicManager::UpdateAllPhysicObjects(TEMPENTITY** ppTempEntFree, TEMP
          CPhysicObjectUpdateContext ObjectUpdateContext;
  
          ObjectUpdateContext.m_flGravity = cl_gravity;
@@ -531,7 +539,7 @@ index 70cc1c3..41c7409 100644
  
          if (!ObjectUpdateContext.m_bShouldFree)
          {
-@@ -4304,7 +4321,7 @@ void CBasePhysicManager::UpdateAllPhysicObjects(TEMPENTITY** ppTempEntFree, TEMP
+@@ -4304,7 +4329,7 @@ void CBasePhysicManager::UpdateAllPhysicObjects(TEMPENTITY** ppTempEntFree, TEMP
  
          if (ObjectUpdateContext.m_bShouldFree)
          {
@@ -1204,6 +1212,61 @@ index 032af3e..a2b0d0d 100644
  
      //IEngineStudio / efxapi (public interface-derived, not game-private)
      int (*studioapi_StudioCheckBBox)(void);
+diff --git a/src/BulletPhysicManager.cpp b/src/BulletPhysicManager.cpp
+index 181fd66..80cbb4b 100644
+--- a/src/BulletPhysicManager.cpp
++++ b/src/BulletPhysicManager.cpp
+@@ -12,6 +12,7 @@
+ #include "BulletStaticObject.h"
+ #include "BulletDynamicObject.h"
+ #include "BulletRagdollObject.h"
++#include <goldcraft/ragdoll_joint.hpp>
+ 
+ #include "BulletSimpleBuoyancyBehavior.h"
+ #include "BulletRigidBodyRelocationBehavior.h"
+@@ -2027,6 +2028,42 @@ void CBulletPhysicManager::SetGravity(float velocity)
+     m_dynamicsWorld->setGravity(vecGravity);
+ }
+ 
++class CGoldCraftRagdollJoint final : public IGoldCraftRagdollJoint
++{
++public:
++    bool Detach(const cl_entity_t* entity, const model_t* model, int bone,
++        const float* velocity) noexcept override
++    {
++        if (!entity || entity->player || entity->index <= 0 || entity->model != model ||
++            bone < 0 || bone >= MAXSTUDIOBONES || !velocity) return false;
++        auto* object = ClientPhysicManager()->GetPhysicObject(entity->index);
++        if (!object || !object->IsRagdollObject() || object->GetClientEntity() != entity ||
++            object->GetModel() != model || !(object->GetObjectFlags() & PhysicObjectFlag_AutoRagdoll) ||
++            static_cast<IRagdollObject*>(object)->GetActivityType() != StudioAnimActivityType_Death)
++            return false;
++
++        // BuildAutoRagdoll names each parent constraint after its child.
++        const auto name = "bone" + std::to_string(bone);
++        auto* link = object->GetConstraintByName(name);
++        auto* child = object->GetRigidBodyByName(name);
++        if (!link || !child) return false;
++        auto* joint = static_cast<btTypedConstraint*>(link->GetInternalConstraint());
++        auto* body = static_cast<btRigidBody*>(child->GetInternalRigidBody());
++        if (!joint || !body || (body != &joint->getRigidBodyA() && body != &joint->getRigidBodyB()))
++            return false;
++        if (!joint->isEnabled()) return true;
++        btVector3 kick(velocity[0], velocity[1], velocity[2]);
++        if (!(kick.length2() <= 512.f * 512.f)) return false;
++        Vector3GoldSrcToBullet(kick);
++        joint->setEnabled(false);
++        body->activate(true);
++        body->setLinearVelocity(body->getLinearVelocity() + kick);
++        body->setAngularVelocity(body->getAngularVelocity() + btVector3(4, -6, 3));
++        return true;
++    }
++};
++EXPOSE_SINGLE_INTERFACE(CGoldCraftRagdollJoint, IGoldCraftRagdollJoint, GoldCraftRagdollJointVersion);
++
+ void CBulletPhysicManager::StepSimulation(double frametime)
+ {
+     CBasePhysicManager::StepSimulation(frametime);
 diff --git a/src/AutoRagdoll.cpp b/src/AutoRagdoll.cpp
 new file mode 100644
 index 0000000..b70a8ef

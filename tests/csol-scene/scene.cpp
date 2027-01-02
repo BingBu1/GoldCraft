@@ -58,6 +58,7 @@ void PruneBeamEffects(){}void DrawBeamgunTracers(){}void DrawCannonSmoke(){}
 // Independent particle systems are outside this mesh/event routing fixture.
 void DrawScenarioSmoke(){}void DrawEliteVisuals(){}void DrawFrozenSmoke(){}
 void DrawBalrog11Flame(){}void ResetBalrog11Flame(){}void ResetEmotionVoices(){}
+MonsterContacts MonsterHits(const cl_entity_t*, const model_t*) noexcept { return {}; }
 void DrawGuestCofOpaqueScene() noexcept{}void DrawParticleEffects(){}void ResetParticleEffects(){}
 void InitializeStudioPoses(){}
 void ResetStudioPoses(){}

@@ -247,18 +247,24 @@ bool ConsumeMonsterStains(int size, const void* payload) noexcept
     return true;
 }
 
-unsigned ProjectMonsterStains(const cl_entity_t* entity, const model_t* model, const float (*bones)[3][4],
-    unsigned boneCount, goldcraft::studio_stain::Contact* output) noexcept
+MonsterContacts MonsterHits(const cl_entity_t* entity, const model_t* model) noexcept
 {
     if (!snapshotPolicy || !entity || entity == viewEntity || entity->player || model != entity->model ||
-        (entity->curstate.effects & EF_NODRAW)) return 0;
+        (entity->curstate.effects & EF_NODRAW)) return {};
     const auto field = custom::MonsterStainField(entity->curstate.fuser4);
     const auto slot = static_cast<unsigned>(entity->index);
     if (!field || !slot || slot >= monsterStains.size() || !engine.GetEntityByIndex ||
-        engine.GetEntityByIndex(entity->index) != entity) return 0;
+        engine.GetEntityByIndex(entity->index) != entity) return {};
     const auto& entry = monsterStains[slot];
-    if (entry.id != custom::MonsterStainId(field)) return 0;
-    const auto count = std::min(entry.count, custom::MonsterStainCount(field));
+    if (entry.id != custom::MonsterStainId(field)) return {};
+    return {entry.id, {entry.hits.data(), std::min(entry.count, custom::MonsterStainCount(field))}};
+}
+
+unsigned ProjectMonsterStains(const cl_entity_t* entity, const model_t* model, const float (*bones)[3][4],
+    unsigned boneCount, goldcraft::studio_stain::Contact* output) noexcept
+{
+    const auto entry = MonsterHits(entity, model);
+    const auto count = entry.hits.size();
     unsigned written{};
     for (unsigned i = 0; i < count; ++i)
     {
