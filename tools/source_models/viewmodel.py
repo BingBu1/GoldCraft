@@ -99,7 +99,7 @@ def native_view(template, model, folder, options):
     fov = float(options["fov"])
     if not 1 <= len(mapping) <= 256 or "idle" not in mapping or not 10 <= fov <= 150:
         raise ValueError("Provide view fov, idle and action bindings")
-    header = struct.pack("<8sf4I", b"GCSVMDL2", fov, len(models), len(joints), len(mapping), sequences["idle"])
+    header = struct.pack("<8sf4I", b"GCSVMDL3", fov, len(models), len(joints), len(mapping), sequences["idle"])
     parents = np.array(model.parents, dtype="<i4")
     if np.any(parents < -1) or np.any(parents >= np.arange(len(joints))):
         raise ValueError("Invalid view bone order")

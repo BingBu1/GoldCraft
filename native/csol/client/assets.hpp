@@ -24,6 +24,9 @@ struct Material : MaterialPolicy
     int width{},height{},flags{},hand=-1,originalHeight{},sprite=-1,fade=-1;
     float environmentAdd{};
     unsigned stainArm{};
+    // The final vec4 holds the optional environment Fresnel curve.
+    std::array<float,24> sourceLight{};
+    GLuint exponentMap{}, lightWarp{};
     unsigned sourceFlags{};
     float sourceRate{};
     std::span<const GLuint> sourceFrames;

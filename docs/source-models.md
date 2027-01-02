@@ -53,6 +53,14 @@ SourceModels/
 }
 ```
 
-view 路径直接读取两套原 MDL、VVD 和 VTX。按同名骨骼绑定手臂，按原始帧率插值播放服务器从 MDL 解出的绝对动作轨道。sequences 左边是目标模型序列名，右边是原模型的动画轨道名。未绑定和已结束的动作回到 idle。支持 v49 单身体单模型下的多个网格和条带组、至多 128 骨的内嵌绝对动作，要求 VVD 无顶点修正表。arms 可省略。此方式沿用槽位的 HUD、武器音效、判伤与攻击冷却。光照取自当前地图，包含带遮罩法线的近似高光。多帧 VTF 按 VMT 中 AnimatedTexture 的帧率播放。支持半透明、加色、颜色乘数、法线与基础自发光。每个分发文件上限 64 MiB。原作独立的高光指数、菲涅耳、明暗渐变、环境探针、动作图与动态血迹仍需适配。
+view 路径直接读取两套原 MDL、VVD 和 VTX。按同名骨骼绑定手臂，按原始帧率插值播放服务器从 MDL 解出的绝对动作轨道。sequences 左边是目标模型序列名，右边是原模型的动画轨道名。未绑定和已结束的动作回到 idle。支持 v49 单身体单模型下的多个网格和条带组、至多 128 骨的内嵌绝对动作，要求 VVD 无顶点修正表。arms 可省略。此方式沿用槽位的 HUD、武器音效、判伤与攻击冷却。光照来自当前地图。多帧 VTF 按 VMT 中 AnimatedTexture 的帧率播放。支持半透明、加色、颜色乘数、法线与基础自发光。每个分发文件上限 64 MiB。
+
+## Source 1 材质光照
+
+先更新玩家的 CSOLSupport.dll，再更新 ModelTools 中的 source1.py、draw.py 和 viewmodel.py。重启房间大厅，导入器根据脚本摘要重建缓存。新版可读 V1、V2 和 V3 绘制段。旧绘制段沿用原有高光，使用 VMT 光照需要重新导入。
+
+V3 按材质读取 Phong 指数和遮罩、菲涅耳、边缘光、明暗渐变、漫反射指数和自发光色。env_cubemap 使用当前 BSP 的 skyname 六面贴图，支持单独的环境菲涅耳范围与指数。第一人称按相机朝向把反射向量转回世界坐标。天空盒缺面时跳过环境反射。地图局部反射探针、原生动作图和动态血迹仍待适配。
+
+本机实测使用 L4D2 基础包的消防斧和 mechanic 手臂。上例要求 @deploy 与 @swinghard_n_s 为绝对轨道，遇到更新包的增量轨道会拒绝该绑定。
 
 构建工具时按 tools/source_models/bundle.py 中的名称和 SHA-256 准备五个压缩包，运行 python tools/source_models/bundle.py <归档目录> <新建的ModelTools目录>。社区测试来源包括 H-H JuiCeMaN — HEAD HUNTERS 的 CS:S Russian SSO、zazish 的 CS:GO Bare Hands 和 sponxy 基于 ThreadedMetal 制作的 CS2 Laser Mine。测试资产仅供本地验证。

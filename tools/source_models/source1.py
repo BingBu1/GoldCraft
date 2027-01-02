@@ -107,6 +107,62 @@ class Files:
                 pass
         raise FileNotFoundError(", ".join(names))
 
+    def lighting(self, values):
+        def scalar(key, default):
+            value = float(values.get(key, default))
+            if not 0 <= value <= 1024:
+                raise ValueError(f"Invalid lighting value {key}")
+            return value
+
+        def vector(key, default):
+            raw = values.get(key, default)
+            channels = tuple(map(float, raw.strip("[]{} ").split()))
+            if len(channels) != 3 or not all(0 <= channel <= 1024 for channel in channels):
+                raise ValueError(f"Invalid lighting color {key}")
+            if raw.startswith("{"):
+                return tuple(channel / 255 for channel in channels)
+            return channels
+
+        def rgb_map(key):
+            from SourceIO.library.utils.pylib.vtf import load_vtf_texture
+            if key not in values:
+                return b""
+            name = relative(values[key]).removesuffix(".vtf")
+            try:
+                blob = self.get(f"materials/{name}.vtf")
+            except FileNotFoundError:
+                return b""
+            w, h = struct.unpack_from("<HH", blob, 16)
+            if not w or not h or w*h > 4096**2 or struct.unpack_from("<H", blob, 24)[0] != 1:
+                raise ValueError(f"Invalid lighting map {name}")
+            pixels, width, height, floating = load_vtf_texture(blob)
+            if floating or (width, height) != (w, h):
+                raise ValueError(f"Expected LDR lighting map {name}")
+            return Image.frombytes("RGBA", (w, h), bytes(pixels)).convert("RGB")
+
+        phong = values.get("$phong") == "1"
+        cube = values.get("$envmap", "").lower() == "env_cubemap"
+        rim = values.get("$rimlight") == "1"
+        exponent = rgb_map("$phongexponenttexture") if phong else None
+        warp = rgb_map("$lightwarptexture")
+        if not (phong or cube or rim or warp or "$diffuseexp" in values or "$selfillumtint" in values):
+            return None
+        flags = 0
+        for bit, key in enumerate(("$basemapalphaphongmask", "$basemapluminancephongmask",
+                                   "$phongalbedotint", "$normalmapalphaenvmapmask",
+                                   "$envmapfresnel", "$halflambert", "$invertphongmask")):
+            if values.get(key) == "1":
+                flags |= 1 << bit
+        tint = vector("$envmaptint", "1 1 1") if cube else (0, 0, 0)
+        params = (scalar("$phongexponent", 5), scalar("$phongboost", 1) if phong else 0,
+                  scalar("$diffuseexp", 1), scalar("$rimlightexponent", 4),
+                  *vector("$phongfresnelranges", "0 0.5 1"), scalar("$rimlightboost", 1) if rim else 0,
+                  *vector("$phongtint", "1 1 1"), flags, *tint, scalar("$envmapfresnel", 0),
+                  *vector("$selfillumtint", "1 1 1"), scalar("$phongexponentfactor", 149))
+        if cube and "$envmapfresnelminmaxexp" in values and params[15] > 0:
+            params = (*params[:11], flags | 128, *params[12:], *vector("$envmapfresnelminmaxexp", ""))
+        return params, exponent, warp
+
     def material(self, name, paths):
         from SourceIO.library.utils.pylib.vtf import load_vtf_texture
         vmts = ["materials/" + relative(p + name) + ".vmt" for p in [*paths, ""]]
@@ -126,6 +182,7 @@ class Files:
                     raise ValueError(f"HDR material requires an LDR diffuse map {texture}")
                 image = Image.frombytes("RGBA", (width, height), bytes(pixels)).convert("RGB")
                 image.info["source"] = material_settings(text, values)
+                image.info["lighting"] = self.lighting(values)
                 frames = vtf_layout(data)
                 if frames:
                     image.info["vtf"] = data

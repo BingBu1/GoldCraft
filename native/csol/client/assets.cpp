@@ -53,6 +53,68 @@ GLuint LoadImage(const std::string& path, int& width, int& height)
     width=image.Width;height=image.Height;
     const auto id=UploadImage(image);images.emplace(path,CachedImage{id,width,height});return id;
 }
+void UploadEnvironment(const std::string& selected, Environment& result)
+{
+    constexpr const char* suffix[]{"rt","bk","lf","ft","up","dn"};
+    constexpr GLenum targets[]{GL_TEXTURE_CUBE_MAP_POSITIVE_X,GL_TEXTURE_CUBE_MAP_POSITIVE_Y,GL_TEXTURE_CUBE_MAP_NEGATIVE_X,GL_TEXTURE_CUBE_MAP_NEGATIVE_Y,GL_TEXTURE_CUBE_MAP_POSITIVE_Z,GL_TEXTURE_CUBE_MAP_NEGATIVE_Z};
+    std::array<Image,6> faces;
+    for(int f=0;f<6;++f)
+    {
+        const auto image=DecodeTGA(ReadResource(("gfx/env/"+selected+suffix[f]+".tga").c_str()));
+        if(image.Width!=image.Height || image.Width<128 || image.Width%128)throw std::runtime_error("invalid cubemap size");
+        faces[f]={128,128,std::vector<uint8_t>(128*128*4)};const unsigned step=image.Width/128;
+        for(int y=0;y<128;++y)for(int x=0;x<128;++x)
+        {
+            int dx=y,dy=x;if(f==1){dx=x;dy=127-y;}else if(f==2){dx=127-y;dy=127-x;}else if(f==3){dx=127-x;dy=y;}
+            memcpy(faces[f].RGBA.data()+(dy*128+dx)*4,image.RGBA.data()+(y*step*image.Width+x*step)*4,4);
+        }
+    }
+    glGenTextures(1,&result.texture);glBindTexture(GL_TEXTURE_CUBE_MAP,result.texture);
+    for(int f=0;f<6;++f)glTexImage2D(targets[f],0,GL_RGBA8,128,128,0,GL_RGBA,GL_UNSIGNED_BYTE,faces[f].RGBA.data());
+    glTexParameteri(GL_TEXTURE_CUBE_MAP,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_CUBE_MAP,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    for(auto p:{GL_TEXTURE_WRAP_S,GL_TEXTURE_WRAP_T,GL_TEXTURE_WRAP_R})glTexParameteri(GL_TEXTURE_CUBE_MAP,p,GL_CLAMP_TO_EDGE);
+}
+
+GLuint SourceEnvironment()
+{
+    const char* level = engine.pfnGetLevelName();
+    if (!level || !SafePath(level)) return 0;
+    const auto key = std::string("source/") + level;
+    auto [entry, inserted] = environments.try_emplace(key);
+    if (!inserted) return entry->second.texture;
+    try
+    {
+        // Legacy BSPs have a worldspawn sky instead of Source reflection probes.
+        auto* world = engine.GetEntityByIndex(0);
+        std::vector<std::byte> file;
+        std::string_view entities;
+        if (world && world->model && world->model->entities)
+            entities = world->model->entities;
+        else
+        {
+            file = ReadResource(level);
+            source_mesh::Reader bsp{file};
+            const auto offset = bsp.Field(4), length = bsp.Field(8);
+            const auto bytes = bsp.At(offset).Take(length);
+            entities = {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+        }
+        const auto worldspawn = entities.substr(0, entities.find('}'));
+        const auto keyAt = worldspawn.find("\"skyname\"");
+        if (keyAt == worldspawn.npos) return 0;
+        const auto first = worldspawn.find('"', keyAt+9);
+        if (first == worldspawn.npos) return 0;
+        const auto sky = worldspawn.substr(first+1, worldspawn.find('"', first+1)-first-1);
+        if (sky.size() > 64 || !SafePath(sky)) return 0;
+        UploadEnvironment(std::string(sky), entry->second);
+        engine.Con_DPrintf("CSOLSupport: Source reflection %s %.*s\n",level,int(sky.size()),sky.data());
+    }
+    catch (const std::exception& e)
+    {
+        engine.Con_DPrintf("CSOLSupport: Source sky unavailable: %s\n", e.what());
+    }
+    return entry->second.texture;
+}
+
 Environment LoadEnvironment(std::string_view name)
 {
     const int at=name.starts_with('@')?0:name.size()>=7 && name[3]=='@'?3:-1;
@@ -72,24 +134,7 @@ Environment LoadEnvironment(std::string_view name)
     std::istringstream mapping(Text("shader/env.txt"));std::string line,selected;
     while(std::getline(mapping,line)){std::istringstream row(line);int number{};std::string file,extra;if((row>>number>>file) && !(row>>extra) && number==index)selected=file;}
     if(!SafePath(selected))throw std::runtime_error("missing environment mapping");
-    constexpr const char* suffix[]{"rt","bk","lf","ft","up","dn"};
-    constexpr GLenum targets[]{GL_TEXTURE_CUBE_MAP_POSITIVE_X,GL_TEXTURE_CUBE_MAP_POSITIVE_Y,GL_TEXTURE_CUBE_MAP_NEGATIVE_X,GL_TEXTURE_CUBE_MAP_NEGATIVE_Y,GL_TEXTURE_CUBE_MAP_POSITIVE_Z,GL_TEXTURE_CUBE_MAP_NEGATIVE_Z};
-    std::array<Image,6> faces;
-    for(int f=0;f<6;++f)
-    {
-        const auto image=DecodeTGA(ReadResource(("gfx/env/"+selected+suffix[f]+".tga").c_str()));
-        if(image.Width!=image.Height || image.Width<128 || image.Width%128)throw std::runtime_error("invalid cubemap size");
-        faces[f]={128,128,std::vector<uint8_t>(128*128*4)};const unsigned step=image.Width/128;
-        for(int y=0;y<128;++y)for(int x=0;x<128;++x)
-        {
-            int dx=y,dy=x;if(f==1){dx=x;dy=127-y;}else if(f==2){dx=127-y;dy=127-x;}else if(f==3){dx=127-x;dy=y;}
-            memcpy(faces[f].RGBA.data()+(dy*128+dx)*4,image.RGBA.data()+(y*step*image.Width+x*step)*4,4);
-        }
-    }
-    glGenTextures(1,&result.texture);glBindTexture(GL_TEXTURE_CUBE_MAP,result.texture);
-    for(int f=0;f<6;++f)glTexImage2D(targets[f],0,GL_RGBA8,128,128,0,GL_RGBA,GL_UNSIGNED_BYTE,faces[f].RGBA.data());
-    glTexParameteri(GL_TEXTURE_CUBE_MAP,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_CUBE_MAP,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-    for(auto p:{GL_TEXTURE_WRAP_S,GL_TEXTURE_WRAP_T,GL_TEXTURE_WRAP_R})glTexParameteri(GL_TEXTURE_CUBE_MAP,p,GL_CLAMP_TO_EDGE);
+    UploadEnvironment(selected, result);
     environments.emplace(descriptor,result);return result;
 }
 
@@ -237,7 +282,9 @@ void Geometry(Asset& asset)
         imported.Parse(asset.sourceMesh, asset);
         for (const auto& surface : imported.surfaces)
         {
-            const auto key = asset.name + (surface.normalMap ? "#normal/" : "#source/") + std::to_string(surface.texture);
+            using Map = source_mesh::Surface::Map;
+            const auto key = asset.name + (surface.normalMap ? "#normal/" : "#source/") +
+                std::to_string(surface.texture) + "/" + std::to_string(int(surface.map));
             auto& image = images[key];
             if (!image.texture)
             {
@@ -260,15 +307,32 @@ void Geometry(Asset& asset)
                     glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maximum);
                     glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(8.f, maximum));
                 }
+                if (surface.map == Map::LightWarp)
+                {
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                }
                 image.width = surface.width;
                 image.height = surface.height;
             }
             auto& m = asset.materials[surface.texture];
+            if (surface.map == Map::Exponent)
+            {
+                m.exponentMap = image.texture;
+                continue;
+            }
+            if (surface.map == Map::LightWarp)
+            {
+                m.lightWarp = image.texture;
+                continue;
+            }
             if (surface.normalMap)
             {
                 m.normalMap = image.texture;
                 continue;
             }
+            if ((m.sourceFlags & 128) && (m.sourceLight[12] || m.sourceLight[13] || m.sourceLight[14]))
+                m.environment = SourceEnvironment();
             m.sourceFrames = image.frames;
             m.texture = image.frames.empty() ? image.texture : image.frames.front();
             m.width = image.width;

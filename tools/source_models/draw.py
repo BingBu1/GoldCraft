@@ -35,6 +35,9 @@ def material_data(image):
         raise ValueError("Animated VTF needs animatedTextureFrameRate")
     if vtf:
         flags |= 64
+    lighting = image.info.get("lighting")
+    if lighting:
+        flags |= 128
     data = bytearray(struct.pack("<3I4f", *image.size, flags, fps, *color))
     for raw in (pixels, normal):
         packed = compress_vtf(raw) if len(raw) >= 65536 else raw
@@ -42,6 +45,16 @@ def material_data(image):
             packed = raw
         data.extend(struct.pack("<2I", len(raw), len(packed)))
         data.extend(packed)
+    if lighting:
+        params, exponent, warp = lighting
+        layout = "<23f" if int(params[11]) & 128 else "<20f"
+        data.extend(struct.pack(layout, *params))
+        for texture in (exponent, warp):
+            if texture:
+                data.extend(struct.pack("<2I", *texture.size))
+                data.extend(texture.tobytes())
+            else:
+                data.extend(struct.pack("<2I", 0, 0))
     return data
 
 
@@ -108,4 +121,4 @@ def surface_data(source, fitted, poses, faces, flip):
 
 def render_data(body, original_groups, skinref, surfaces):
     data = b"".join(surfaces)
-    return struct.pack("<8s4I", b"GCSMESH2", body, original_groups, skinref, len(surfaces)) + data
+    return struct.pack("<8s4I", b"GCSMESH3", body, original_groups, skinref, len(surfaces)) + data

@@ -16,7 +16,8 @@ inline bool Tagged(Bytes bytes)
 {
     return bytes.size() >= 8 && (!std::memcmp(bytes.data(), "GCSMESH1", 8) ||
         !std::memcmp(bytes.data(), "GCSVMDL1", 8) || !std::memcmp(bytes.data(), "GCSVMDL2", 8) ||
-        !std::memcmp(bytes.data(), "GCSMESH2", 8));
+        !std::memcmp(bytes.data(), "GCSMESH2", 8) || !std::memcmp(bytes.data(), "GCSMESH3", 8) ||
+        !std::memcmp(bytes.data(), "GCSVMDL3", 8));
 }
 
 // VTX is packed on byte boundaries. Use copies for unaligned fields.
@@ -61,6 +62,7 @@ struct Surface
     bool normalMap{};
     unsigned expanded{};
     float fps{};
+    enum class Map { Base, Exponent, LightWarp } map{};
 
     void Upload(std::vector<GLuint>& frames) const
     {
@@ -166,13 +168,14 @@ struct Mesh
     std::vector<Batch> batches;
     std::vector<Surface> surfaces;
 
+    bool lightingFormat{};
     size_t textureBudget = 256u << 20;
 
     void ReadMaterial(Reader& input, Material& material, int index, unsigned width, unsigned height)
     {
         const auto w = input.Word(), h = input.Word(), flags = input.Word();
         const auto fps = input.Read<float>();
-        Check(w && h && w <= 8192 && h <= 8192 && w*h <= 16777216 && flags < 128 &&
+        Check(w && h && w <= 8192 && h <= 8192 && w*h <= 16777216 && flags < (lightingFormat ? 256 : 128) &&
               fps >= 0 && fps <= 480 && (!width || (width == w && height == h)));
         material.sourceTint = input.Read<std::array<float,3>>();
         for (float channel : material.sourceTint) Check(channel >= 0 && channel <= 16);
@@ -193,6 +196,27 @@ struct Mesh
             const bool vtf = i || (flags & 64);
             Check(vtf || raw == w*h*3);
             surfaces.push_back({index, w, h, input.Take(size), vtf, i != 0, raw, fps});
+        }
+        if (!(flags & 128)) return;
+        auto& light = material.sourceLight;
+        const auto parameters = input.Read<std::array<float,20>>();
+        std::copy(parameters.begin(), parameters.end(), light.begin());
+        Check(light[11] >= 0 && light[11] <= 255 && light[11] == std::floor(light[11]));
+        if (int(light[11]) & 128)
+        {
+            const auto curve = input.Read<std::array<float,3>>();
+            std::copy(curve.begin(), curve.end(), light.begin() + 20);
+        }
+        for (float value : material.sourceLight) Check(value >= 0 && value <= 1024);
+        for (auto kind : {Surface::Map::Exponent, Surface::Map::LightWarp})
+        {
+            const auto width = input.Word(), height = input.Word();
+            if (!width && !height) continue;
+            Check(width && height && width <= 8192 && height <= 8192 && width*height <= 16777216);
+            const auto bytes = width * height * 3;
+            Check(bytes <= textureBudget);
+            textureBudget -= bytes;
+            surfaces.push_back({index, width, height, input.Take(bytes), false, false, 0, 0, kind});
         }
     }
 
@@ -478,7 +502,8 @@ struct Mesh
     {
         Check(Tagged(data));
         Reader input{data.subspan(8)};
-        const bool multi = data[7] == std::byte{'2'};
+        lightingFormat = data[7] == std::byte{'3'};
+        const bool multi = lightingFormat || data[7] == std::byte{'2'};
         if (!std::memcmp(data.data(), "GCSVMDL", 7))
         {
             Check(asset.name.starts_with("models/v_"));

@@ -75,6 +75,7 @@ cvar_t* colorSettings[6]{};
 GLuint program{},quadVAO{},quadVBO{};
 struct Uniforms { GLint world,projection,bones,uv,color,eye,light,lightColor,ambient,shade,fullbright,masked,environment,environmentAdd,gamma,lighting,flatshade,stainUv; } uniform{};
 GLint contactStainCount{-1}, contactStains{-1};
+GLint sourceMode{-1}, sourceLight{-1}, sourceToWorld{-1};
 GLint enchantParams{-1}, sourceBump{-1}, sourceSelfIllum{-1};
 struct State
 {
@@ -319,6 +320,10 @@ uv=texcoord*uvTransform.xy+uvTransform.zw;gl_Position=projection*world*vec4(worl
 )";
     const auto fs = std::string("#version 330 core\n") + goldcraft::studio_stain::Shader + goldcraft::studio_enchant::Shader + R"(
 in vec3 worldPosition,worldNormal;in vec2 uv;out vec4 outputColor;
+uniform sampler2D sourceExponent,sourceWarp;
+uniform mat3 sourceToWorld;
+uniform int sourceMode;
+uniform vec4 sourceLight[6];
 uniform bool sourceBump,sourceSelfIllum;
 uniform sampler2D diffuse,stainTexture,sourceNormals;uniform samplerCube environmentMap;
 uniform samplerCube environmentMap;uniform vec4 color,stainUvTransform;
@@ -330,21 +335,24 @@ void main(){vec4 tex=texture(diffuse,uv);if(masked && tex.a<0.5)discard;
 vec3 rgb=tex.rgb;
 vec3 surfaceNormal=normalize(worldNormal);
 vec3 reflection=vec3(0);
+vec4 map=vec4(.5,.5,1,1);
 if(sourceBump) {
     vec3 dpdx=dFdx(worldPosition), dpdy=dFdy(worldPosition);
     vec2 du=dFdx(uv), dv=dFdy(uv);
     vec3 tx=cross(dpdy,surfaceNormal), ty=cross(surfaceNormal,dpdx);
     vec3 tangent=tx*du.x + ty*dv.x, bitangent=tx*du.y + ty*dv.y;
     float scale=inversesqrt(max(max(dot(tangent,tangent),dot(bitangent,bitangent)),1e-12));
-    vec4 map=texture(sourceNormals,uv);
+    map=texture(sourceNormals,uv);
     vec3 n=map.xyz*2.0-1.0;
     surfaceNormal=normalize((tangent*n.x + bitangent*n.y)*scale+surfaceNormal*n.z);
-    vec3 v=normalize(eye-worldPosition);
-    float rim=1.0-abs(dot(surfaceNormal,v));
-    float spec=max(dot(reflect(light,surfaceNormal),v),0.0);
-    reflection=lightColor*map.a*(0.14*spec+0.23*rim*rim);
+    if(sourceMode==0){
+        vec3 v=normalize(eye-worldPosition);
+        float rim=1.0-abs(dot(surfaceNormal,v));
+        float spec=max(dot(reflect(light,surfaceNormal),v),0.0);
+        reflection=lightColor*map.a*(0.14*spec+0.23*rim*rim);
+    }
 }
-if(environment){vec3 r=reflect(worldPosition-eye,normalize(worldNormal));r.z=-r.z;rgb=(rgb+environmentAdd)*texture(environmentMap,r).rgb;}
+if(environment && sourceMode==0){vec3 r=reflect(worldPosition-eye,normalize(worldNormal));r.z=-r.z;rgb=(rgb+environmentAdd)*texture(environmentMap,r).rgb;}
 float enchantCoverage=1.0;
 if(stainUvTransform.x!=0.0){
     vec2 p=uv*stainUvTransform.xy+stainUvTransform.zw;
@@ -358,15 +366,68 @@ if(gcContactCount>0 && !fullbright){
 }
 float exponent=gammaSettings.w>0.5?1.0/gammaSettings.x:1.0;
 rgb=pow(max(rgb,vec3(0)),vec3(gammaSettings.y*exponent));
+vec3 studioLight=vec3(1);
 if(!fullbright){float cosine=dot(surfaceNormal,light);float illumination=ambient+shade;
 if(flatshade)illumination=ambient+shade*0.8;
 else {cosine=(cosine+lightingSettings.y-1.0)/lightingSettings.y;if(cosine>0.0)illumination-=shade*cosine;}
 float brightness=lightingSettings.x;float threshold=brightness<=0.0?0.125:brightness>1.0?0.05:0.125-brightness*brightness*0.075;
 float lv=pow(clamp(illumination/255.0,0.0,1.0),gammaSettings.z);if(brightness>1.0)lv*=brightness;
 lv=lv>threshold?0.125+(lv-threshold)/(1.0-threshold)*0.875:lv/threshold*0.125;
-vec3 studioLight=max(lightColor*lv,vec3(0));
-if(sourceSelfIllum)studioLight=mix(studioLight,vec3(1),tex.a);
-rgb*=pow(studioLight,vec3(exponent));}
+studioLight=max(lightColor*lv,vec3(0));
+if(sourceSelfIllum)studioLight=mix(studioLight,vec3(1),tex.a);}
+if (sourceMode != 0 && !fullbright) {
+    vec4 spec = sourceLight[0], fresnel = sourceLight[1], tint = sourceLight[2];
+    vec4 env = sourceLight[3], emission = sourceLight[4];
+    int flags = int(tint.w);
+    vec3 V = normalize(eye-worldPosition);
+    vec3 L = -light * inversesqrt(max(dot(light,light),1e-8));
+    float nl = dot(surfaceNormal,L);
+    float edge = 1.0-clamp(dot(surfaceNormal,V),0.0,1.0);
+    float facing = edge*edge;
+    float f = mix(mix(fresnel.x,fresnel.y,min(2.0*facing,1.0)),fresnel.z,max(2.0*facing-1.0,0.0));
+    float direct = max(nl,0.0);
+    float halfLambert = clamp(0.5+0.5*nl,0.0,1.0);
+    vec3 diffuseTerm = vec3((flags&32)!=0 ? halfLambert*halfLambert : direct);
+    if ((sourceMode&4)!=0)
+        diffuseTerm = texture(sourceWarp,vec2(halfLambert,0.5)).rgb * 2.0;
+    diffuseTerm = pow(max(diffuseTerm,vec3(0.0)),vec3(max(spec.z,0.001)));
+    vec3 irradiance = max(lightColor,vec3(0.0));
+    vec3 sunlight = irradiance * (shade/255.0);
+    studioLight = irradiance*(ambient/255.0) + sunlight*diffuseTerm;
+    vec3 exponentTex = vec3(0,1,1);
+    float power = spec.x;
+    if ((sourceMode&2)!=0) {
+        exponentTex = texture(sourceExponent,uv).rgb;
+        power = 1.0 + exponentTex.r*emission.w;
+    }
+    float mask = map.a;
+    if ((flags&1)!=0) mask = tex.a;
+    if ((flags&2)!=0) mask = dot(tex.rgb,vec3(.299,.587,.114));
+    if ((flags&64)!=0) mask = 1.0-mask;
+    vec3 shine = tint.rgb;
+    if ((flags&4)!=0) shine *= mix(vec3(1.0),tex.rgb,exponentTex.g);
+    float lobe = pow(max(dot(reflect(-L,surfaceNormal),V),0.0),max(power,.001));
+    reflection = sunlight * direct * lobe * mask * f * spec.y * shine;
+    reflection += irradiance * pow(edge,max(.001,spec.w)) * fresnel.w * exponentTex.b;
+    if (environment) {
+        vec3 r = reflect(-V,surfaceNormal);
+        if ((sourceMode&8)!=0) r = sourceToWorld*r;
+        r.z=-r.z;
+        float amount = (flags&8)!=0 ? map.a : 1.0;
+        if ((flags&128)!=0) {
+            vec3 curve = sourceLight[5].xyz;
+            float weight = mix(curve.x,curve.y,pow(edge,max(curve.z,0.001)));
+            amount *= mix(1.0,weight,clamp(env.w,0.0,1.0));
+        } else if ((flags&16)!=0) {
+            amount *= mix(1.0,f,clamp(env.w,0.0,1.0));
+        }
+        vec3 sky = pow(texture(environmentMap,r).rgb,vec3(gammaSettings.y));
+        reflection += sky*env.rgb*amount;
+    }
+    if (sourceSelfIllum) studioLight=mix(studioLight,emission.rgb,tex.a);
+    reflection = pow(max(reflection,vec3(0.0)),vec3(exponent));
+}
+if(!fullbright)rgb*=pow(studioLight,vec3(exponent));
 vec3 modulation=gammaSettings.w>0.5?color.rgb:pow(max(color.rgb,vec3(0)),vec3(gammaSettings.x));
 rgb*=modulation;
 if(gcEnchantParams.w>.001){
@@ -385,6 +446,11 @@ outputColor=vec4(rgb+reflection,tex.a*color.a);}
     contactStainCount=location("gcContactCount");contactStains=location("gcContactStains");
     glUseProgram(program);glUniform1i(location("diffuse"),0);glUniform1i(location("environmentMap"),1);
     glUniform1i(location("stainTexture"),MetaRendererStudioStainTextureUnit);
+    sourceMode=location("sourceMode");
+    sourceLight=location("sourceLight[0]");
+    sourceToWorld=location("sourceToWorld");
+    glUniform1i(location("sourceExponent"),5);
+    glUniform1i(location("sourceWarp"),6);
     sourceBump=location("sourceBump");
     sourceSelfIllum=location("sourceSelfIllum");
     glUniform1i(location("sourceNormals"),4);
@@ -772,43 +838,64 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubm
     const auto contactCount = ProjectMonsterStains(surfaceEntity, ent->model,
         reinterpret_cast<const float (*)[3][4]>(state.bones.data()), h.numbones, contacts);
     bool drawContacts = false;
-    struct NormalBinding
+    struct SourceBinding
     {
-        GLint texture{}, sampler{};
-        bool saved{}, selfIllum{};
-        void Apply(const Material& material)
+        struct Unit
+        {
+            GLint texture{}, sampler{};
+            GLuint bound{};
+            bool saved{};
+            void Bind(unsigned unit, GLuint id)
+            {
+                if (bound == id) return;
+                glActiveTexture(GL_TEXTURE0 + unit);
+                if (!saved)
+                {
+                    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+                    glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
+                    if (sampler) glBindSampler(unit, 0);
+                    saved = true;
+                }
+                glBindTexture(GL_TEXTURE_2D, id);
+                bound = id;
+            }
+            void Restore(unsigned unit)
+            {
+                if (!saved) return;
+                glActiveTexture(GL_TEXTURE0 + unit);
+                glBindTexture(GL_TEXTURE_2D, texture);
+                if (sampler) glBindSampler(unit, sampler);
+            }
+        } maps[3];
+        bool selfIllum{}, bump{};
+        int mode{};
+        void Apply(const Material& material, bool firstPerson)
         {
             const bool emit = (material.sourceFlags & 32) != 0;
-            if (selfIllum != emit)
+            if (selfIllum != emit) glUniform1i(sourceSelfIllum, selfIllum = emit);
+            const bool normal = material.normalMap != 0;
+            if (normal != bump) glUniform1i(sourceBump, bump = normal);
+            int next = 0;
+            if (material.sourceFlags & 128)
             {
-                glUniform1i(sourceSelfIllum, emit);
-                selfIllum = emit;
+                next = 1 | (material.exponentMap ? 2 : 0) | (material.lightWarp ? 4 : 0) | (firstPerson ? 8 : 0);
+                glUniform4fv(sourceLight, 6, material.sourceLight.data());
             }
-            const GLuint normal = material.normalMap;
-            if (!normal && !saved) return;
-            glActiveTexture(GL_TEXTURE4);
-            if (!saved)
-            {
-                glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
-                glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
-                if (sampler) glBindSampler(4, 0);
-                saved = true;
-            }
-            glBindTexture(GL_TEXTURE_2D, normal);
-            glActiveTexture(GL_TEXTURE0);
-            glUniform1i(sourceBump, normal != 0);
+            if (mode != next) glUniform1i(sourceMode, mode = next);
+            if (normal) maps[0].Bind(4, material.normalMap);
+            if (material.exponentMap) maps[1].Bind(5, material.exponentMap);
+            if (material.lightWarp) maps[2].Bind(6, material.lightWarp);
+            if (normal || material.exponentMap || material.lightWarp) glActiveTexture(GL_TEXTURE0);
         }
-        ~NormalBinding()
+        ~SourceBinding()
         {
             if (selfIllum) glUniform1i(sourceSelfIllum, 0);
-            if (!saved) return;
-            glActiveTexture(GL_TEXTURE4);
-            glBindTexture(GL_TEXTURE_2D, texture);
-            if (sampler) glBindSampler(4, sampler);
-            glActiveTexture(GL_TEXTURE0);
-            glUniform1i(sourceBump, 0);
+            if (bump) glUniform1i(sourceBump, 0);
+            if (mode) glUniform1i(sourceMode, 0);
+            for (unsigned i=0; i<3; ++i) maps[i].Restore(4+i);
+            if (maps[0].saved || maps[1].saved || maps[2].saved) glActiveTexture(GL_TEXTURE0);
         }
-    } normals;
+    } sourceBinding;
     struct StainBinding
     {
         GLuint texture{};
@@ -864,6 +951,9 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubm
             auto component = [&](const float* axis) {
                 return axis[0]*state.lightDirection[0] + axis[1]*state.lightDirection[1] + axis[2]*state.lightDirection[2];
             };
+            const float basis[]{view.forward[0],view.forward[1],view.forward[2],
+                                -view.right[0],-view.right[1],-view.right[2],view.up[0],view.up[1],view.up[2]};
+            glUniformMatrix3fv(sourceToWorld,1,GL_FALSE,basis);
             glUniform3f(uniform.eye,0,0,0);
             glUniform3f(uniform.light,component(view.forward),-component(view.right),component(view.up));
         }
@@ -973,7 +1063,7 @@ void DrawAsset(cl_entity_t* ent,Asset& asset,State& state,int onlyPass,WorldSubm
             enchantBinding.Apply(solid ? enchant : nullptr);
             RecordEnchantMaterial(solid, m.enchantArm);
         }
-        if (asset.sourceView || !asset.sourceMesh.empty()) normals.Apply(m);
+        if (asset.sourceView || !asset.sourceMesh.empty()) sourceBinding.Apply(m,viewModel && asset.sourceView);
         if (world) ++worldStats.meshes;
         glDrawElements(GL_TRIANGLES,batch.count,GL_UNSIGNED_INT,(void*)(size_t(batch.offset)*4));
     }
