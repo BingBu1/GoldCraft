@@ -19,6 +19,7 @@
     "docs/character-compact.md",
     "docs/scenario-map-events.md",
     "docs/scenario-trapgate.md",
+    "tools/rooms/event_title_update.py",
     "tools/rooms/blood_flow_update.py",
     "tools/rooms/shop_response_update.py",
     "tools/rooms/trapgate_update.py",
