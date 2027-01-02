@@ -932,21 +932,22 @@ index 0b36057..ad54dda 100644
  			else
  			{
 diff --git a/rehlds/engine/pr_cmds.cpp b/rehlds/engine/pr_cmds.cpp
-index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2eeeecc048d 100644
+index 4f8892998f5de29b68874886562c2b13b2960209..0333fffc69906567c7e841a1e4db2a9b5bc98ec2 100644
 --- a/rehlds/engine/pr_cmds.cpp
 +++ b/rehlds/engine/pr_cmds.cpp
-@@ -27,6 +27,10 @@
+@@ -27,6 +27,11 @@
  */
  
  #include "precompiled.h"
 +#include "lightstyles.h"
++#include "scenario_zombie_trace.h"
 +#include "userinfo.h"
 +#include "precache.h"
 +#include "reliable_message_trace.h"
  
  vec_t gHullMins[4][3] = {
  		{ 0.0f,   0.0f,   0.0f },
-@@ -112,45 +116,22 @@ void EXT_FUNC PF_setsize_I(edict_t *e, const float *rgflMin, const float *rgflMa
+@@ -112,45 +117,23 @@ void EXT_FUNC PF_setsize_I(edict_t *e, const float *rgflMin, const float *rgflMa
  
  void EXT_FUNC PF_setmodel_I(edict_t *e, const char *m)
  {
@@ -998,13 +999,14 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
 -	}
 -
 -	Host_Error("%s: no precache: %s\n", __func__, m);
++    csol::zombie::Bind(e, m);
 +    model_t *mod = gc_precache.models[i];
 +    if (mod) SetMinMaxSize(e, mod->mins, mod->maxs, 1);
 +    else SetMinMaxSize(e, vec3_origin, vec3_origin, 1);
  }
  
  int EXT_FUNC PF_modelindex(const char *pstr)
-@@ -160,13 +141,13 @@ int EXT_FUNC PF_modelindex(const char *pstr)
+@@ -160,13 +143,13 @@ int EXT_FUNC PF_modelindex(const char *pstr)
  
  int EXT_FUNC ModelFrames(int modelIndex)
  {
@@ -1020,7 +1022,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  }
  
  void EXT_FUNC PF_bprint(char *s)
-@@ -276,16 +257,16 @@ void EXT_FUNC PF_ambientsound_I(edict_t *entity, float *pos, const char *samp, f
+@@ -276,16 +259,16 @@ void EXT_FUNC PF_ambientsound_I(edict_t *entity, float *pos, const char *samp, f
  	}
  	else
  	{
@@ -1040,7 +1042,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  		{
  			Con_Printf("no precache: %s\n", samp);
  			return;
-@@ -302,7 +283,7 @@ void EXT_FUNC PF_ambientsound_I(edict_t *entity, float *pos, const char *samp, f
+@@ -302,7 +285,7 @@ void EXT_FUNC PF_ambientsound_I(edict_t *entity, float *pos, const char *samp, f
  	MSG_WriteCoord(pout, pos[1]);
  	MSG_WriteCoord(pout, pos[2]);
  
@@ -1049,7 +1051,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  	MSG_WriteByte(pout, (vol * 255.0));
  	MSG_WriteByte(pout, (attenuation * 64.0));
  	MSG_WriteShort(pout, ent);
-@@ -393,7 +374,7 @@ void EXT_FUNC TraceModel(const float *v1, const float *v2, int hullNumber, edict
+@@ -393,7 +376,7 @@ void EXT_FUNC TraceModel(const float *v1, const float *v2, int hullNumber, edict
  	if (hullNumber < 0 || hullNumber > 3)
  		hullNumber = 0;
  
@@ -1058,7 +1060,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  	if (pmodel && pmodel->type == mod_brush)
  	{
  		oldMovetype = pent->v.movetype;
-@@ -498,7 +479,7 @@ const char* EXT_FUNC TraceTexture(edict_t *pTextureEntity, const float *v1, cons
+@@ -498,7 +481,7 @@ const char* EXT_FUNC TraceTexture(edict_t *pTextureEntity, const float *v1, cons
  	firstnode = 0;
  	if (pTextureEntity)
  	{
@@ -1067,7 +1069,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  		if (!pmodel || pmodel->type)
  			return NULL;
  
-@@ -602,7 +583,7 @@ void EXT_FUNC PF_TraceToss_DLL(edict_t *pent, edict_t *pentToIgnore, TraceResult
+@@ -602,7 +585,7 @@ void EXT_FUNC PF_TraceToss_DLL(edict_t *pent, edict_t *pentToIgnore, TraceResult
  int EXT_FUNC TraceMonsterHull(edict_t *pEdict, const float *v1, const float *v2, int fNoMonsters, edict_t *pentToSkip, TraceResult *ptr)
  {
  	qboolean monsterClip = (pEdict->v.flags & FL_MONSTERCLIP) ? TRUE : FALSE;
@@ -1076,7 +1078,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  	if (ptr)
  	{
  		ptr->fAllSolid = trace.allsolid;
-@@ -1017,49 +998,14 @@ int EXT_FUNC PF_precache_sound_I(const char *s)
+@@ -1017,49 +1000,14 @@ int EXT_FUNC PF_precache_sound_I(const char *s)
  
  int EXT_FUNC PF_precache_sound_I_internal(const char *s)
  {
@@ -1134,7 +1136,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  }
  
  unsigned short EXT_FUNC EV_Precache(int type, const char *psz)
-@@ -1290,7 +1236,7 @@ void EXT_FUNC EV_Playback(int flags, const edict_t *pInvoker, unsigned short eve
+@@ -1290,7 +1238,7 @@ void EXT_FUNC EV_Playback(int flags, const edict_t *pInvoker, unsigned short eve
  
  		if (pInvoker && !(flags & FEV_GLOBAL))
  		{
@@ -1143,7 +1145,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  				continue;
  		}
  
-@@ -1364,26 +1310,7 @@ void EXT_FUNC EV_SV_Playback(int flags, int clientindex, unsigned short eventind
+@@ -1364,26 +1312,7 @@ void EXT_FUNC EV_SV_Playback(int flags, int clientindex, unsigned short eventind
  
  int SV_LookupModelIndex(const char *name)
  {
@@ -1171,7 +1173,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  }
  
  int EXT_FUNC PF_precache_model_I(const char *s)
-@@ -1393,74 +1320,16 @@ int EXT_FUNC PF_precache_model_I(const char *s)
+@@ -1393,74 +1322,16 @@ int EXT_FUNC PF_precache_model_I(const char *s)
  
  int EXT_FUNC PF_precache_model_I_internal(const char *s)
  {
@@ -1255,7 +1257,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  }
  
  int EXT_FUNC PF_precache_generic_I(const char *s)
-@@ -1489,31 +1358,12 @@ int EXT_FUNC PF_precache_generic_I_internal(const char *s)
+@@ -1489,31 +1360,12 @@ int EXT_FUNC PF_precache_generic_I_internal(const char *s)
  	bool isSoundPrefixed = !Q_strnicmp(resName, "sound/", soundPrefixLength);
  
  	// TODO: check sound with index 0?
@@ -1289,7 +1291,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  }
  #else // REHLDS_FIXES
  int EXT_FUNC PF_precache_generic_I_internal(const char *s)
-@@ -1728,6 +1578,7 @@ int EXT_FUNC PF_DecalIndex(const char *name)
+@@ -1728,6 +1580,7 @@ int EXT_FUNC PF_DecalIndex(const char *name)
  
  void EXT_FUNC PF_lightstyle_I(int style, const char *val)
  {
@@ -1297,7 +1299,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  #ifdef REHLDS_FIXES
  	Q_strlcpy(g_rehlds_sv.lightstyleBuffers[style], val);
  	g_psv.lightstyles[style] = g_rehlds_sv.lightstyleBuffers[style];
-@@ -1997,6 +1848,7 @@ edict_t *EXT_FUNC CreateFakeClient_internal(const char *netname)
+@@ -1997,6 +1850,7 @@ edict_t *EXT_FUNC CreateFakeClient_internal(const char *netname)
  	if (fakeclient->frames)
  		SV_ClearFrames(&fakeclient->frames);
  
@@ -1305,7 +1307,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  	Q_memset(fakeclient, 0, sizeof(client_t));
  	fakeclient->resourcesneeded.pPrev = &fakeclient->resourcesneeded;
  	fakeclient->resourcesneeded.pNext = &fakeclient->resourcesneeded;
-@@ -2097,6 +1949,8 @@ sizebuf_t* EXT_FUNC WriteDest_Parm(int dest)
+@@ -2097,6 +1951,8 @@ sizebuf_t* EXT_FUNC WriteDest_Parm(int dest)
  		return &g_psv.reliable_datagram;
  	case MSG_PVS:
  	case MSG_PAS:
@@ -1314,7 +1316,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  		return &g_psv.multicast;
  	case MSG_SPEC:
  		return &g_psv.spectator;
-@@ -2128,7 +1982,7 @@ void EXT_FUNC PF_MessageBegin_I(int msg_dest, int msg_type, const float *pOrigin
+@@ -2128,7 +1984,7 @@ void EXT_FUNC PF_MessageBegin_I(int msg_dest, int msg_type, const float *pOrigin
  	gMsgType = msg_type;
  	gMsgEntity = ed;
  	gMsgDest = msg_dest;
@@ -1323,7 +1325,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  	{
  		if (pOrigin)
  		{
-@@ -2144,6 +1998,7 @@ void EXT_FUNC PF_MessageBegin_I(int msg_dest, int msg_type, const float *pOrigin
+@@ -2144,6 +2000,7 @@ void EXT_FUNC PF_MessageBegin_I(int msg_dest, int msg_type, const float *pOrigin
  
  	gMsgBuffer.flags = SIZEBUF_ALLOW_OVERFLOW;
  	gMsgBuffer.cursize = 0;
@@ -1331,7 +1333,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  }
  
  // Validates user message type and checks to see if it's variable length
-@@ -2222,6 +2077,14 @@ void WriteMessageToBuffer(qboolean isVariableLengthMsg, sizebuf_t *buf)
+@@ -2222,6 +2079,14 @@ void WriteMessageToBuffer(qboolean isVariableLengthMsg, sizebuf_t *buf)
  		}
  	}
  
@@ -1346,7 +1348,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  	// write the message type to the buffer
  	MSG_WriteByte(buf, gMsgType);
  
-@@ -2343,7 +2206,7 @@ void EXT_FUNC PF_MessageEnd_I(void)
+@@ -2343,7 +2208,7 @@ void EXT_FUNC PF_MessageEnd_I(void)
  		break;
  
  	case MSG_PVS_R:
@@ -1355,7 +1357,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  		break;
  
  	case MSG_PAS_R:
-@@ -2374,7 +2237,7 @@ void EXT_FUNC PF_WriteShort_I(int iValue)
+@@ -2374,7 +2239,7 @@ void EXT_FUNC PF_WriteShort_I(int iValue)
  {
  	if (!gMsgStarted)
  		Sys_Error("%s: called with no active message\n", __func__);
@@ -1364,7 +1366,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  }
  
  void EXT_FUNC PF_WriteLong_I(int iValue)
-@@ -2415,7 +2278,7 @@ void EXT_FUNC PF_WriteEntity_I(int iValue)
+@@ -2415,7 +2280,7 @@ void EXT_FUNC PF_WriteEntity_I(int iValue)
  void EXT_FUNC PF_makestatic_I(edict_t *ent)
  {
  	MSG_WriteByte(&g_psv.signon, svc_spawnstatic);
@@ -1373,7 +1375,7 @@ index 4f8892998f5de29b68874886562c2b13b2960209..c0d598629a289853263a5fb3ca73b2ee
  	MSG_WriteByte(&g_psv.signon, ent->v.sequence);
  	MSG_WriteByte(&g_psv.signon, (int)ent->v.frame);
  	MSG_WriteWord(&g_psv.signon, ent->v.colormap);
-@@ -2451,7 +2314,7 @@ void EXT_FUNC PF_StaticDecal(const float *origin, int decalIndex, int entityInde
+@@ -2451,7 +2316,7 @@ void EXT_FUNC PF_StaticDecal(const float *origin, int decalIndex, int entityInde
  	MSG_WriteShort(&g_psv.signon, entityIndex);
  
  	if (entityIndex)
@@ -2844,19 +2846,20 @@ index c35b293..383fdb4 100644
  	{
  		Steam3Server()->Shutdown();
 diff --git a/rehlds/engine/sv_user.cpp b/rehlds/engine/sv_user.cpp
-index ecbbe4b..6e2c7f7 100644
+index 4e0d26e19eaf6a8bed89f33b9dc518b23c22b0fe..1f8238753589dde82682231960e7f48d8ae5e604 100644
 --- a/rehlds/engine/sv_user.cpp
 +++ b/rehlds/engine/sv_user.cpp
-@@ -27,6 +27,8 @@
+@@ -27,6 +27,9 @@
  */
  
  #include "precompiled.h"
 +#include "precache.h"
 +#include "player_think_stage.h"
++#include "scenario_zombie_trace.h"
  
  sv_adjusted_positions_t truepositions[MAX_CLIENTS];
  qboolean g_balreadymoved;
-@@ -42,7 +44,7 @@ edict_t *sv_player;
+@@ -42,7 +45,7 @@ edict_t *sv_player;
  qboolean nofind;
  
  #if defined(SWDS) && defined(REHLDS_FIXES)
@@ -2865,7 +2868,7 @@ index ecbbe4b..6e2c7f7 100644
  #else
  const char *clcommands[23] = { "status", "god", "notarget", "fly", "name", "noclip", "kill", "pause", "spawn", "new", "sendres", "dropclient", "kick", "ping", "dlfile", "nextdl", "setinfo", "showinfo", "sendents", "fullupdate", "setpause", "unpause", NULL };
  #endif
-@@ -107,7 +109,7 @@ void SV_ParseConsistencyResponse(client_t *pSenderClient)
+@@ -107,7 +110,7 @@ void SV_ParseConsistencyResponse(client_t *pSenderClient)
  
  	while (MSG_ReadBits(1))
  	{
@@ -2874,7 +2877,7 @@ index ecbbe4b..6e2c7f7 100644
  		if (idx < 0 || idx >= g_psv.num_resources)
  		{
  			c = -1;
-@@ -115,7 +117,7 @@ void SV_ParseConsistencyResponse(client_t *pSenderClient)
+@@ -115,7 +118,7 @@ void SV_ParseConsistencyResponse(client_t *pSenderClient)
  		}
  
  #ifdef REHLDS_FIXES
@@ -2883,7 +2886,7 @@ index ecbbe4b..6e2c7f7 100644
  #else // REHLDS_FIXES
  		resource_t *r = &g_psv.resourcelist[idx];
  #endif // REHLDS_FIXES
-@@ -205,12 +207,12 @@ void SV_ParseConsistencyResponse(client_t *pSenderClient)
+@@ -205,12 +208,12 @@ void SV_ParseConsistencyResponse(client_t *pSenderClient)
  #ifdef REHLDS_FIXES
  		dropmessage[0] = '\0';
  
@@ -2898,7 +2901,7 @@ index ecbbe4b..6e2c7f7 100644
  			return;
  		}
  #else // REHLDS_FIXES
-@@ -260,7 +262,7 @@ int EXT_FUNC SV_TransferConsistencyInfo_internal(void)
+@@ -260,7 +263,7 @@ int EXT_FUNC SV_TransferConsistencyInfo_internal(void)
  	for (int i = 0; i < g_psv.num_resources; i++)
  	{
  #ifdef REHLDS_FIXES
@@ -2907,7 +2910,7 @@ index ecbbe4b..6e2c7f7 100644
  #else // REHLDS_FIXES
  		resource_t *r = &g_psv.resourcelist[i];
  #endif // REHLDS_FIXES
-@@ -346,15 +348,16 @@ void SV_SendConsistencyList(sizebuf_t *msg)
+@@ -346,15 +349,16 @@ void SV_SendConsistencyList(sizebuf_t *msg)
  	int delta = 0;
  	int lastcheck = 0;
  #ifdef REHLDS_FIXES
@@ -2926,7 +2929,7 @@ index ecbbe4b..6e2c7f7 100644
  		if (r && (r->ucFlags & RES_CHECKFILE) != 0)
  		{
  			MSG_WriteBits(1, 1);
-@@ -363,7 +366,7 @@ void SV_SendConsistencyList(sizebuf_t *msg)
+@@ -363,7 +367,7 @@ void SV_SendConsistencyList(sizebuf_t *msg)
  			if (delta > 31)
  			{
  				MSG_WriteBits(0, 1);
@@ -2935,7 +2938,7 @@ index ecbbe4b..6e2c7f7 100644
  			}
  			else
  			{
-@@ -412,7 +415,7 @@ void SV_CopyEdictToPhysent(physent_t *pe, int e, edict_t *check)
+@@ -412,7 +416,7 @@ void SV_CopyEdictToPhysent(physent_t *pe, int e, edict_t *check)
  
  	if (check->v.solid == SOLID_BSP)
  	{
@@ -2944,7 +2947,7 @@ index ecbbe4b..6e2c7f7 100644
  		Q_strncpy(pe->name, pe->model->name, sizeof(pe->name) - 1);
  		pe->name[sizeof(pe->name) - 1] = 0;
  	}
-@@ -420,7 +423,7 @@ void SV_CopyEdictToPhysent(physent_t *pe, int e, edict_t *check)
+@@ -420,7 +424,7 @@ void SV_CopyEdictToPhysent(physent_t *pe, int e, edict_t *check)
  	{
  		if (check->v.modelindex)
  		{
@@ -2953,7 +2956,7 @@ index ecbbe4b..6e2c7f7 100644
  			Q_strncpy(pe->name, pe->model->name, sizeof(pe->name) - 1);
  			pe->name[sizeof(pe->name) - 1] = 0;
  		}
-@@ -455,7 +458,7 @@ void SV_CopyEdictToPhysent(physent_t *pe, int e, edict_t *check)
+@@ -455,7 +459,7 @@ void SV_CopyEdictToPhysent(physent_t *pe, int e, edict_t *check)
  		{
  			if (check->v.modelindex)
  			{
@@ -2962,7 +2965,16 @@ index ecbbe4b..6e2c7f7 100644
  				if (pModel)
  				{
  					if (pModel->flags & STUDIO_TRACE_HITBOX)
-@@ -853,8 +856,13 @@ void SV_RunCmd(usercmd_t* ucmd, int random_seed, qboolean fNetCmd, qboolean fCho
+@@ -813,6 +817,8 @@ void SV_RunCmd(usercmd_t* ucmd, int random_seed, qboolean fNetCmd, qboolean fCho
+ 
+ 	if (!host_client->fakeclient)
+ 		SV_SetupMove(host_client);
++	csol::zombie::CommandScope zombieCommand(
++		!host_client->fakeclient && !nofind ? host_client : nullptr, ucmd->lerp_msec);
+ 
+ #ifdef REHLDS_FIXES
+ 	if (sv_usercmd_custom_random_seed.value)
+@@ -853,8 +859,13 @@ void SV_RunCmd(usercmd_t* ucmd, int random_seed, qboolean fNetCmd, qboolean fCho
  		sv_player->v.v_angle[1] = ucmd->viewangles[1];
  		sv_player->v.v_angle[2] = ucmd->viewangles[2];
  	}
@@ -2977,7 +2989,7 @@ index ecbbe4b..6e2c7f7 100644
  	if (Length(sv_player->v.basevelocity) > 0.0)
  	{
  		sv_player->v.clbasevelocity[0] = sv_player->v.basevelocity[0];
-@@ -1698,7 +1706,9 @@ void SV_ParseMove(client_t *pSenderClient)
+@@ -1698,7 +1709,9 @@ void SV_ParseMove(client_t *pSenderClient)
  	//check move commands rate for this player
  #ifdef REHLDS_FIXES
  	int numCmdsToIssue = numcmds;
@@ -3131,10 +3143,10 @@ index 1c62ebc..4d8fdfb 100644
  NOXREF void Sys_ShutdownLauncherInterface();
  void Sys_InitAuthentication();
 diff --git a/rehlds/engine/world.cpp b/rehlds/engine/world.cpp
-index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f58269c45bb1c 100644
+index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..d2ebe56e2af3aa77f83b18b065b872daa95c320c 100644
 --- a/rehlds/engine/world.cpp
 +++ b/rehlds/engine/world.cpp
-@@ -27,6 +27,10 @@
+@@ -27,6 +27,11 @@
  */
  
  #include "precompiled.h"
@@ -3142,10 +3154,11 @@ index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f5826
 +#include "map_physics.h"
 +#include "csol_bsp_hulls.h"
 +#include "scp682_collision.h"
++#include "scenario_zombie_trace.h"
  
  hull_t box_hull;
  hull_t beam_hull;
-@@ -214,6 +218,12 @@ hull_t *SV_HullForBsp(edict_t *ent, const vec_t *mins, const vec_t *maxs, vec_t
+@@ -214,6 +219,12 @@ hull_t *SV_HullForBsp(edict_t *ent, const vec_t *mins, const vec_t *maxs, vec_t
  		// calculate an offset value to center the origin
  		VectorSubtract(hull->clip_mins, mins, offset);
  
@@ -3158,15 +3171,16 @@ index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f5826
  #ifdef REHLDS_FIXES
  		if (sv_rehlds_hull_centering.value && (mins[0] + maxs[0]) == 0.0f)
  			offset[0] = 0.0f;
-@@ -297,6 +307,7 @@ areanode_t *SV_CreateAreaNode(int depth, vec_t *mins, vec_t *maxs)
+@@ -297,6 +308,8 @@ areanode_t *SV_CreateAreaNode(int depth, vec_t *mins, vec_t *maxs)
  // called after the world model has been loaded, before linking any entities
  void SV_ClearWorld()
  {
 +	GoldCraft_MapPhysicsReset();
++	csol::zombie::Reset();
  	SV_InitBoxHull();
  
  	Q_memset(sv_areanodes, 0, sizeof(sv_areanodes));
-@@ -365,15 +376,23 @@ void SV_TouchLinks(edict_t *ent, areanode_t *node)
+@@ -365,15 +378,23 @@ void SV_TouchLinks(edict_t *ent, areanode_t *node)
  		// check brush triggers accuracy
  		if (Mod_GetType(touch->v.modelindex) == mod_brush)
  		{
@@ -3197,7 +3211,7 @@ index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f5826
  		}
  
  		gGlobalVariables.time = g_psv.time;
-@@ -694,7 +713,9 @@ int SV_LinkContents(areanode_t *node, const vec_t *pos)
+@@ -694,7 +715,9 @@ int SV_LinkContents(areanode_t *node, const vec_t *pos)
  // does not check any entities at all
  int SV_PointContents(const vec_t *p)
  {
@@ -3208,7 +3222,7 @@ index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f5826
  	if (cont <= CONTENTS_CURRENT_0 && cont >= CONTENTS_CURRENT_DOWN)
  	{
  		cont = CONTENTS_WATER;
-@@ -1036,7 +1057,7 @@ void SV_SingleClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mi
+@@ -1036,7 +1059,7 @@ void SV_SingleClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mi
  #ifdef REHLDS_FIXES
  	if (Mod_GetType(ent->v.modelindex) == mod_studio)
  #else
@@ -3217,7 +3231,7 @@ index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f5826
  #endif // REHLDS_FIXES
  	{
  		// get the clipping hull from studio model
-@@ -1080,7 +1101,8 @@ void SV_SingleClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mi
+@@ -1080,7 +1103,8 @@ void SV_SingleClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mi
  	// trace a line through the appropriate clipping hull
  	if (numhulls == 1)
  	{
@@ -3227,7 +3241,7 @@ index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f5826
  	}
  	else
  	{
-@@ -1148,6 +1170,13 @@ trace_t SV_ClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mins,
+@@ -1148,8 +1172,15 @@ trace_t SV_ClipMoveToEntity(edict_t *ent, const vec_t *start, const vec_t *mins,
  	return trace;
  }
  
@@ -3239,18 +3253,56 @@ index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f5826
 +}
 +
  // Mins and maxs enclose the entire area swept by the move
- void SV_ClipToLinks(areanode_t *node, moveclip_t *clip)
+-void SV_ClipToLinks(areanode_t *node, moveclip_t *clip)
++static void SV_ClipToLinks_r(areanode_t *node, moveclip_t *clip, const csol::zombie::Shot &shot)
  {
-@@ -1249,7 +1278,7 @@ void SV_ClipToLinks(areanode_t *node, moveclip_t *clip)
+ 	link_t *next, *l;
+ 	edict_t *touch;
+@@ -1206,7 +1237,8 @@ void SV_ClipToLinks(areanode_t *node, moveclip_t *clip)
+ 		if (clip->ignoretrans && touch->v.rendermode != kRenderNormal && !(touch->v.flags & FL_WORLDBRUSH))
+ 			continue;
+ 
+-		if (!BoundsIntersect(clip->boxmins, clip->boxmaxs, touch->v.absmin, touch->v.absmax))
++		vec3_t shift = {};
++		if (!shot.Candidate(touch, *clip, shift))
+ 			continue;
+ 
+ 		if (touch->v.solid != SOLID_SLIDEBOX
+@@ -1247,9 +1279,9 @@ void SV_ClipToLinks(areanode_t *node, moveclip_t *clip)
+ 
+ 		trace_t trace;
  		if (touch->v.flags & FL_MONSTER)
- 			trace = SV_ClipMoveToEntity(touch, clip->start, clip->mins2, clip->maxs2, clip->end);
+-			trace = SV_ClipMoveToEntity(touch, clip->start, clip->mins2, clip->maxs2, clip->end);
++			trace = csol::zombie::Clip(touch, *clip, shift);
  		else
 -			trace = SV_ClipMoveToEntity(touch, clip->start, clip->mins, clip->maxs, clip->end);
 +			trace = SV_ClipMoverToEntity(touch, clip->start, clip->mins, clip->maxs, clip->end, clip->scp682Body);
  
  		if (trace.allsolid || trace.startsolid || trace.fraction < clip->trace.fraction)
  		{
-@@ -1301,7 +1330,7 @@ void SV_ClipToWorldbrush(areanode_t *node, moveclip_t *clip)
+@@ -1270,11 +1302,17 @@ void SV_ClipToLinks(areanode_t *node, moveclip_t *clip)
+ 	if (node->axis == -1)
+ 		return;
+ 
+-	if (clip->boxmaxs[node->axis] > node->dist)
+-		SV_ClipToLinks(node->children[0], clip);
++	if (clip->boxmaxs[node->axis] + shot.padding > node->dist)
++		SV_ClipToLinks_r(node->children[0], clip, shot);
+ 
+-	if (node->dist > clip->boxmins[node->axis])
+-		SV_ClipToLinks(node->children[1], clip);
++	if (node->dist > clip->boxmins[node->axis] - shot.padding)
++		SV_ClipToLinks_r(node->children[1], clip, shot);
++}
++
++void SV_ClipToLinks(areanode_t *node, moveclip_t *clip)
++{
++	const csol::zombie::Shot shot(*clip);
++	SV_ClipToLinks_r(node, clip, shot);
+ }
+ 
+ // Mins and maxs enclose the entire area swept by the move
+@@ -1301,7 +1339,7 @@ void SV_ClipToWorldbrush(areanode_t *node, moveclip_t *clip)
  		if (clip->trace.allsolid)
  			return;
  
@@ -3259,7 +3311,7 @@ index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f5826
  		if (trace.allsolid || trace.startsolid || trace.fraction < clip->trace.fraction)
  		{
  			trace.ent = touch;
-@@ -1352,7 +1381,8 @@ trace_t SV_MoveNoEnts(const vec_t *start, vec_t *mins, vec_t *maxs, const vec_t
+@@ -1352,7 +1390,8 @@ trace_t SV_MoveNoEnts(const vec_t *start, vec_t *mins, vec_t *maxs, const vec_t
  	float trace_fraction;
  
  	Q_memset(&clip, 0, sizeof(clip));
@@ -3269,7 +3321,7 @@ index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f5826
  
  	if (clip.trace.fraction != 0.0f)
  	{
-@@ -1392,13 +1422,19 @@ trace_t SV_MoveNoEnts(const vec_t *start, vec_t *mins, vec_t *maxs, const vec_t
+@@ -1392,13 +1431,19 @@ trace_t SV_MoveNoEnts(const vec_t *start, vec_t *mins, vec_t *maxs, const vec_t
  // where mosnters shouldn't be considered solid objects
  // passedict is explicitly excluded from clipping checks (normally NULL)
  trace_t SV_Move(const vec_t *start, const vec_t *mins, const vec_t *maxs, const vec_t *end, int type, edict_t *passedict, qboolean monsterClipBrush)
@@ -3290,7 +3342,7 @@ index 8038ab755a5ae9bf4929a0ea4796d640af93e56c..7f9e736ef2f2f12b58024742ee4f5826
  
  	if (clip.trace.fraction != 0.0f)
  	{
-@@ -1452,8 +1488,9 @@ void SV_SingleClipMoveToPoint(const vec_t *start, const vec_t *end, trace_t *tra
+@@ -1452,8 +1497,9 @@ void SV_SingleClipMoveToPoint(const vec_t *start, const vec_t *end, trace_t *tra
  	trace->allsolid = TRUE;
  	VectorCopy(end, trace->endpos);
  
